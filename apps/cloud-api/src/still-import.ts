@@ -154,6 +154,7 @@ export async function publishKeptStill(
   pdfCropPage?: Awaited<
     ReturnType<CloudApiDependencies["catalog"]["library"]["preparePdfCropPage"]>
   >,
+  savedAt?: string,
 ) {
   if (bytes.byteLength > MAX_STILL_BYTES)
     throw new StillImportError(413, "This image exceeds the size limit.");
@@ -195,6 +196,7 @@ export async function publishKeptStill(
     provenance: { altText: metadata.altText, ...provenance, inputSha256 },
     source,
     ...(pdfCropPage && { pdfCropPage }),
+    ...(savedAt && { savedAt }),
   });
 }
 

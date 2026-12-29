@@ -1,4 +1,5 @@
 import type { EnrollmentMenu } from "./project-enrollment-review.tsx";
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import "./discord-settings.css";
 import {
@@ -82,12 +83,14 @@ function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   account: { name: string; handle?: string | undefined };
   tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   plannedDowntime?: PlannedDowntimeSource | undefined;
   newPeople?: EnrollmentMenu | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
@@ -96,6 +99,8 @@ export type ResearchFrameHeaderProps = Readonly<{
   ownProjectNames?: readonly string[] | undefined;
   /** Native-only interim account and local setup controls, reached from Account. */
   nativeAccount?: { content: ReactNode; unreadCount: number };
+  /** The YouTube comments switch, shown inside Your settings (#981). */
+  personalSettings?: ReactNode;
   projectSwitcher?: {
     currentId: string;
     projects: readonly { id: string; name: string }[];
@@ -176,10 +181,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (downtimeScope !== downtimeSource?.scopeKey) setDowntimeScope(undefined);
   }, [downtimeScope, downtimeSource?.scopeKey]);
   const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  const accountSettingsKey =
+    props.accountReading?.scopeKey ?? props.discordSettings?.scopeKey;
   useLayoutEffect(() => {
-    if (accountSettingsScope !== props.discordSettings?.scopeKey)
+    if (accountSettingsScope !== accountSettingsKey)
       setAccountSettingsScope(undefined);
-  }, [accountSettingsScope, props.discordSettings?.scopeKey]);
+  }, [accountSettingsScope, accountSettingsKey]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
@@ -285,6 +292,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     setUiState((current) => ({ ...current, ...next }));
   };
 
+  const openAccountSettings = () => {
+    setUi({ open: null });
+    setAccountSettingsScope(accountSettingsKey);
+  };
   const openDowntime = () => {
     if (!downtimeSource) return;
     setUi({ open: null });
@@ -566,7 +577,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount || props.discordSettings || props.newPeople ? (
+            props.nativeAccount || accountSettingsKey || props.newPeople ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -574,7 +585,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 className="native-frame-account-menu"
                 onKeyDown={moveInMenu}
               >
-                {(props.discordSettings || props.newPeople) && (
+                {(accountSettingsKey || props.newPeople) && (
                   <div className="discord-menu-identity">
                     <strong>{values.who}</strong>
                     <span>
@@ -602,14 +613,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     )}
                   </button>
                 )}
-                {props.discordSettings && (
+                {accountSettingsKey && (
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setUi({ open: null });
-                      setAccountSettingsScope(props.discordSettings?.scopeKey);
-                    }}
+                    onClick={openAccountSettings}
                   >
                     Your settings
                   </button>
@@ -661,6 +669,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 isAdmin={downtimeSubtitle !== undefined}
                 dtMenuSub={downtimeSubtitle ?? ""}
                 openDowntime={openDowntime}
+                hasSettings={accountSettingsKey !== undefined}
+                openYs={openAccountSettings}
                 acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
@@ -686,25 +696,26 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           }}
         />
       )}
-      {props.discordSettings &&
-        accountSettingsScope === props.discordSettings.scopeKey && (
-          <Suspense fallback={null}>
-            <DiscordSettings
-              key={accountSettingsScope}
-              source={props.discordSettings}
-              name={props.account.name}
-              hideHelp={props.hideHelp === true}
-              onClose={() => {
-                setAccountSettingsScope(undefined);
-                requestAnimationFrame(() =>
-                  root.current
-                    ?.querySelector<HTMLElement>("[data-acct-btn]")
-                    ?.focus(),
-                );
-              }}
-            />
-          </Suspense>
-        )}
+      {accountSettingsKey && accountSettingsScope === accountSettingsKey && (
+        <Suspense fallback={null}>
+          <DiscordSettings
+            key={accountSettingsScope}
+            source={props.discordSettings}
+            reading={props.accountReading}
+            personalSettings={props.personalSettings}
+            name={props.account.name}
+            hideHelp={props.hideHelp === true}
+            onClose={() => {
+              setAccountSettingsScope(undefined);
+              requestAnimationFrame(() =>
+                root.current
+                  ?.querySelector<HTMLElement>("[data-acct-btn]")
+                  ?.focus(),
+              );
+            }}
+          />
+        </Suspense>
+      )}
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

@@ -97,6 +97,8 @@ export interface BrowserAuth {
     authoringGated?: (request: FastifyRequest) => boolean,
     sharedSignOut?: SignOutHandler,
     enrollmentEnabled?: boolean,
+    /** Whether this server checks released videos for YouTube comments (#981). */
+    youtubeComments?: boolean,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
@@ -517,6 +519,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       authoringGated,
       sharedSignOut,
       enrollmentEnabled = false,
+      youtubeComments = false,
     ) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
@@ -1238,6 +1241,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           ...(user && authoringGated
             ? { authoringGated: authoringGated(request) }
             : {}),
+          ...(user && youtubeComments ? { youtubeComments: true } : {}),
           ...(user && downtime
             ? {
                 plannedDowntime: await noticeFor(downtime, {

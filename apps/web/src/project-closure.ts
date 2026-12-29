@@ -8,7 +8,7 @@
 import { useEffect, useRef } from "react";
 import { z } from "zod";
 import {
-  OwnProjectAccessSchema,
+  ResearchProjectAccessSchema,
   ProjectSummarySchema,
   type ProjectRole,
   type ProjectStateCommand,
@@ -23,6 +23,7 @@ export type ProjectNow = {
   version: number;
   state: "active" | "archived";
   role: ProjectRole;
+  ownerName?: string;
 };
 
 /** Why someone is back on the project list. */
@@ -69,17 +70,37 @@ export async function readProjectNow(
   ask: ProjectAsk,
   projectId: string,
   init?: RequestInit,
+  nameOwner = false,
 ): Promise<ProjectNow> {
-  const { membership, project } = OwnProjectAccessSchema.parse(
-    await ask("/my-membership", init),
+  const access = ResearchProjectAccessSchema.parse(
+    await ask("/research-access", init),
   );
-  if (project.id !== projectId || membership.projectId !== projectId)
+  const { effectiveRole, project } = access;
+  if (project.id !== projectId)
     throw new Error("The answer was about another project.");
+  let ownerName: string | undefined;
+  if (
+    nameOwner &&
+    access.kind === "vera-administrator" &&
+    access.membership?.role !== "owner"
+  ) {
+    const summary = ProjectSummarySchema.parse(await ask("/release", init));
+    if (
+      summary.id !== projectId ||
+      summary.version !== project.version ||
+      summary.administratorAccess?.membershipRole !==
+        (access.membership?.role ?? null) ||
+      !summary.ownerDisplayName
+    )
+      throw new Error("The project owner could not be confirmed. Try again.");
+    ownerName = summary.ownerDisplayName;
+  }
   return {
+    ...(ownerName ? { ownerName } : {}),
     name: project.name,
     version: project.version,
     state: project.state,
-    role: membership.role,
+    role: effectiveRole,
   };
 }
 

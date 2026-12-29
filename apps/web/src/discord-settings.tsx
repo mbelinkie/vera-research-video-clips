@@ -1,6 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { OwnSignInMethods } from "@research-video/contracts";
 import { useHelpScreen } from "./help/help-state.ts";
+import {
+  AccountReadingPanel,
+  type AccountReadingSource,
+} from "./account-reading-panel.tsx";
 import "./discord-settings.css";
 
 export type DiscordSettingsSource = {
@@ -11,15 +15,37 @@ export type DiscordSettingsSource = {
 
 export function DiscordSettings({
   source,
+  reading,
   name,
   hideHelp,
+  personalSettings,
   onClose,
 }: {
-  source: DiscordSettingsSource;
+  source?: DiscordSettingsSource | undefined;
+  reading?: AccountReadingSource | undefined;
   name: string;
   hideHelp?: boolean;
+  /** The YouTube comments switch. It reads the saved choice when shown. */
+  personalSettings?: ReactNode;
   onClose(): void;
 }) {
+  const [chosen, setSection] = useState<
+    "you" | "reading" | "youtube" | undefined
+  >(source ? "you" : reading ? "reading" : undefined);
+  const [closed, setClosed] = useState(false);
+  const [readingOpened, setReadingOpened] = useState(!source);
+  const sections = [
+    ...(source ? [{ id: "you" as const, label: "You" }] : []),
+    ...(reading ? [{ id: "reading" as const, label: "Reading" }] : []),
+    ...(personalSettings
+      ? [{ id: "youtube" as const, label: "YouTube comments" }]
+      : []),
+  ];
+  // A section that goes away, such as sign-in, falls back to the first left.
+  const section = sections.some(({ id }) => id === chosen)
+    ? chosen
+    : sections[0]?.id;
+  const showReading = section === "reading";
   const dialog = useRef<HTMLDialogElement>(null);
   useHelpScreen(hideHelp ? undefined : "your-settings", 3, {
     ref: dialog,
@@ -35,8 +61,21 @@ export function DiscordSettings({
     dialog.current?.showModal();
   }, []);
   useLayoutEffect(() => () => request.current?.abort(), []);
+  // Reading can remain mounted when the sign-in surface becomes unavailable.
+  // Retire the link permanently; re-enabling Discord must never revive it.
+  useLayoutEffect(() => {
+    request.current?.abort();
+    request.current = undefined;
+    setBusy(false);
+    setError(undefined);
+  }, [
+    source?.scopeKey,
+    source?.methods.discordUsername,
+    source?.methods.emailPassword,
+  ]);
   const connect = async () => {
     if (
+      !source ||
       request.current ||
       source.methods.discordUsername !== null ||
       !source.methods.emailPassword
@@ -47,7 +86,7 @@ export function DiscordSettings({
     const active = () =>
       !controller.signal.aborted &&
       request.current === controller &&
-      latest.current.scopeKey === source.scopeKey &&
+      latest.current?.scopeKey === source.scopeKey &&
       latest.current.methods.discordUsername === null &&
       latest.current.methods.emailPassword;
     setBusy(true);
@@ -68,6 +107,7 @@ export function DiscordSettings({
   };
   const close = () => {
     request.current?.abort();
+    setClosed(true);
     onClose();
   };
   return (
@@ -91,47 +131,111 @@ export function DiscordSettings({
           Close
         </button>
       </header>
-      <div className="discord-settings-card">
+      <div
+        className={
+          reading || sections.length > 1
+            ? "discord-settings-card reading-settings-card"
+            : "discord-settings-card"
+        }
+      >
         <div>
           <h1 id="discord-settings-title">Your settings</h1>
           <p>Yours on every project.</p>
         </div>
-        <section aria-labelledby="discord-methods">
-          <h2 id="discord-methods">How you sign in</h2>
-          {source.methods.emailPassword && (
+        {(reading || sections.length > 1) && (
+          <nav className="account-settings-nav" aria-label="Your settings">
+            {sections.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-current={section === id ? "page" : undefined}
+                onClick={() => {
+                  if (id === "reading") setReadingOpened(true);
+                  setSection(id);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
+        {reading && (showReading || readingOpened) && !closed && (
+          <div hidden={!showReading}>
+            <AccountReadingPanel key={reading.scopeKey} source={reading} />
+          </div>
+        )}
+        {source && (
+          <section aria-labelledby="discord-methods" hidden={section !== "you"}>
+            <h2 id="discord-methods">How you sign in</h2>
+            {source.methods.emailPassword && (
+              <div className="discord-settings-row">
+                <div>
+                  <strong>Email and password</strong>
+                  {source.methods.verifiedEmail && (
+                    <span>{source.methods.verifiedEmail}</span>
+                  )}
+                </div>
+                <span className="discord-settings-on">On</span>
+              </div>
+            )}
             <div className="discord-settings-row">
               <div>
-                <strong>Email and password</strong>
-                {source.methods.verifiedEmail && (
-                  <span>{source.methods.verifiedEmail}</span>
-                )}
+                <strong>Discord</strong>
+                <span>
+                  {source.methods.discordUsername ??
+                    "Sign in with Discord too. Your projects and history stay the same."}
+                </span>
               </div>
-              <span className="discord-settings-on">On</span>
+              {source.methods.discordUsername !== null ? (
+                <span className="discord-settings-on">On</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void connect()}
+                  disabled={busy}
+                >
+                  {busy ? "Connecting…" : "Connect Discord"}
+                </button>
+              )}
             </div>
-          )}
-          <div className="discord-settings-row">
-            <div>
-              <strong>Discord</strong>
-              <span>
-                {source.methods.discordUsername ??
-                  "Sign in with Discord too. Your projects and history stay the same."}
-              </span>
-            </div>
-            {source.methods.discordUsername !== null ? (
-              <span className="discord-settings-on">On</span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void connect()}
-                disabled={busy}
-              >
-                {busy ? "Connecting…" : "Connect Discord"}
-              </button>
-            )}
-          </div>
-          {error && <p role="alert">{error}</p>}
-        </section>
+            {error && <p role="alert">{error}</p>}
+          </section>
+        )}
+        {section === "youtube" && !closed && personalSettings}
       </div>
     </dialog>
+  );
+}
+
+/** The transient registered shell has no frame account menu. Own the open
+ * state here so leaving that shell or changing account cannot reopen it. */
+export function FallbackAccountSettings({
+  reading,
+  source,
+  name,
+}: {
+  reading: AccountReadingSource;
+  source?: DiscordSettingsSource | undefined;
+  name: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={trigger} type="button" onClick={() => setOpen(true)}>
+        Your settings
+      </button>
+      {open && (
+        <DiscordSettings
+          reading={reading}
+          source={source}
+          name={name}
+          onClose={() => {
+            setOpen(false);
+            requestAnimationFrame(() => trigger.current?.focus());
+          }}
+        />
+      )}
+    </>
   );
 }

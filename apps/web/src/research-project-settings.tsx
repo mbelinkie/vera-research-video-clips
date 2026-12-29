@@ -3,6 +3,7 @@
  * The existing Members region and command adapter preserve their role rules.
  */
 import {
+  type ReactNode,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -16,9 +17,11 @@ import {
   ProjectMemberRosterEntrySchema,
   ProjectInvitationSchema,
   ProjectSummarySchema,
+  ResearchProjectAccessSchema,
   type ProjectInvitation,
   type ProjectKind,
   type ProjectSummary,
+  type ResearchProjectAccess,
 } from "@research-video/contracts";
 
 import {
@@ -52,6 +55,7 @@ export type ProjectSettingsSource = Readonly<{
   projectDescription?: string | undefined;
   projectKind?: ProjectKind | undefined;
   selfUserId: string;
+  veraAdministrator?: boolean;
   discordContact?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
@@ -70,6 +74,35 @@ export type ProjectSettingsSource = Readonly<{
     onUnavailable?: ((reason?: UnavailableReason) => void) | undefined;
   };
 }>;
+
+/** The approved box under the member list (released r7, #973). Nothing is
+ * added when VERA has no Administrator, because then nobody has this access. */
+function MembersWithAdministrator({
+  administrator,
+  selfUserId,
+  children,
+}: {
+  administrator: ResearchProjectAccess["veraAdministrator"];
+  selfUserId: string;
+  children: ReactNode;
+}) {
+  if (!administrator) return children;
+  return (
+    <div className="ps-members">
+      {children}
+      <div className="ps-card" data-vera-administrator="1">
+        <span className="ps-title">VERA’s administrator</span>
+        <span className="ps-note">
+          {administrator.userId === selfUserId
+            ? "You"
+            : administrator.displayName}{" "}
+          can open every project, including this one, and do anything its owner
+          can.
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
@@ -97,6 +130,9 @@ export function ResearchProjectSettings(
   const enrollmentCapability = useEnrollmentCapability(
     ownRole === "owner" || ownRole === "administrator",
   );
+  const [verifiedAdministrator, setVerifiedAdministrator] = useState(false);
+  const [veraAdministrator, setVeraAdministrator] =
+    useState<ResearchProjectAccess["veraAdministrator"]>();
   const [failure, setFailure] = useState<{
     message: string;
     roleUserId?: string;
@@ -155,6 +191,19 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
+    const reading = request(controller, "/research-access").then((payload) =>
+      ResearchProjectAccessSchema.parse(payload),
+    );
+    // Only the Administrator's own controls depend on this read. For everyone
+    // else it names the Administrator, and Members works without it.
+    const naming = reading.catch(() => undefined);
+    const access = props.veraAdministrator ? await reading : undefined;
+    const administrator =
+      access?.kind === "vera-administrator" &&
+      access.userId === props.selfUserId &&
+      access.project.id === props.projectId;
+    if (props.veraAdministrator && !administrator)
+      throw new Error("You no longer have Administrator access.");
     const roster = ProjectMemberRosterEntrySchema.array()
       .parse(
         await request(
@@ -163,13 +212,19 @@ export function ResearchProjectSettings(
         ),
       )
       .map((member) =>
-        props.archived && member.userId === props.selfUserId
+        props.archived && !administrator && member.userId === props.selfUserId
           ? { ...member, role: "viewer" as const }
           : member,
       );
     const me = roster.find((m) => m.userId === props.selfUserId);
+    if (
+      administrator &&
+      (me?.role ?? null) !== (access?.membership?.role ?? null)
+    )
+      throw new Error("Project membership changed; try again.");
     const pending =
-      me?.role === "owner" || me?.role === "administrator"
+      !props.archived &&
+      (administrator || me?.role === "owner" || me?.role === "administrator")
         ? ProjectInvitationSchema.array().parse(
             await request(
               controller,
@@ -177,8 +232,12 @@ export function ResearchProjectSettings(
             ),
           )
         : [];
+    const named = (await naming)?.veraAdministrator;
     if (!active(controller)) return;
-    if (!me) throw new Error("You no longer have access to this project.");
+    if (!me && !administrator)
+      throw new Error("You no longer have access to this project.");
+    setVerifiedAdministrator(administrator);
+    setVeraAdministrator(named);
     setMembers(roster);
     setInvitations(pending);
   }
@@ -188,6 +247,7 @@ export function ResearchProjectSettings(
       return true;
     } catch (error) {
       if (!active(controller)) return false;
+      setVerifiedAdministrator(false);
       setMembers([]);
       setInvitations([]);
       setFailure({
@@ -323,6 +383,8 @@ export function ResearchProjectSettings(
     projectName: source.projectName,
     projectKind: source.projectKind,
     selfUserId: props.selfUserId,
+    veraAdministrator: verifiedAdministrator,
+    readOnly: Boolean(props.archived),
     members: members ?? [],
     openToJoin: source.openToJoin,
     projectVersion: source.projectVersion,
@@ -342,10 +404,12 @@ export function ResearchProjectSettings(
     <ResearchSettingsR7
       source={{
         ...source,
+        veraAdministrator: verifiedAdministrator,
         onKeywordPermissionDenied: () => {
           const controller = lifetime.current;
           if (!controller || !active(controller)) return;
           // The open panel's cached role is no longer authoritative.
+          setVerifiedAdministrator(false);
           setMembers(undefined);
           setInvitations([]);
           void refresh(controller).then(() => {
@@ -354,7 +418,14 @@ export function ResearchProjectSettings(
         },
       }}
       onProjectSaved={rememberSummary}
-      role={members?.find((member) => member.userId === props.selfUserId)?.role}
+      role={
+        props.archived
+          ? "viewer"
+          : verifiedAdministrator
+            ? "owner"
+            : members?.find((member) => member.userId === props.selfUserId)
+                ?.role
+      }
       onClose={props.onClose}
       onEscape={closeMemberMenu}
       producerNames={
@@ -367,38 +438,43 @@ export function ResearchProjectSettings(
       }
       members={
         members ? (
-          <LiftedVeraProjectMembers
-            {...values}
-            legacyInviteManage={
-              values.legacyInviteManage && !enrollmentCapability
-            }
-            enrollmentInvite={
-              enrollmentCapability &&
-              (ownRole === "owner" || ownRole === "administrator") ? (
-                <EnrollmentMembers
-                  key={props.projectId + ":" + props.selfUserId}
-                  capability={enrollmentCapability}
-                  projectName={source.projectName}
-                  disabled={busy}
-                  request={(path, init) => {
-                    const controller = lifetime.current;
-                    if (!controller || !active(controller))
-                      return Promise.reject(new Error("Settings closed."));
-                    return request(controller, path, init);
-                  }}
-                  onChanged={() => {
-                    const controller = lifetime.current;
-                    if (controller && active(controller))
-                      void refresh(controller).then(() => {
-                        if (active(controller)) latest.current.onChanged?.();
-                      });
-                  }}
-                />
-              ) : null
-            }
-            secMembers={true}
-            secOther={false}
-          />
+          <MembersWithAdministrator
+            administrator={veraAdministrator}
+            selfUserId={props.selfUserId}
+          >
+            <LiftedVeraProjectMembers
+              {...values}
+              legacyInviteManage={
+                values.legacyInviteManage && !enrollmentCapability
+              }
+              enrollmentInvite={
+                enrollmentCapability &&
+                (ownRole === "owner" || ownRole === "administrator") ? (
+                  <EnrollmentMembers
+                    key={props.projectId + ":" + props.selfUserId}
+                    capability={enrollmentCapability}
+                    projectName={source.projectName}
+                    disabled={busy}
+                    request={(path, init) => {
+                      const controller = lifetime.current;
+                      if (!controller || !active(controller))
+                        return Promise.reject(new Error("Settings closed."));
+                      return request(controller, path, init);
+                    }}
+                    onChanged={() => {
+                      const controller = lifetime.current;
+                      if (controller && active(controller))
+                        void refresh(controller).then(() => {
+                          if (active(controller)) latest.current.onChanged?.();
+                        });
+                    }}
+                  />
+                ) : null
+              }
+              secMembers={true}
+              secOther={false}
+            />
+          </MembersWithAdministrator>
         ) : (
           <div className="ps-body">
             <p role="status" className="ps-about">

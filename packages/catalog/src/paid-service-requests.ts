@@ -408,13 +408,12 @@ export class PaidServiceRequestStore {
     accountId: string,
     requestId: string,
     input: DecidePaidServiceRequest,
+    authorizeManager?: () => Promise<ProjectRole>,
   ): Promise<PaidServiceRequest> {
     const outcome = await this.database.transaction(async () => {
-      const role = await lockPaidServiceMembership(
-        this.database,
-        projectId,
-        accountId,
-      );
+      const role = authorizeManager
+        ? await authorizeManager()
+        : await lockPaidServiceMembership(this.database, projectId, accountId);
       requirePermission(role, "manage_project");
       const now = this.now();
       const row = await this.lock(projectId, requestId);

@@ -53,6 +53,14 @@ jobs:
         env:
           CI: "true"
           PLAYWRIGHT_HTML_REPORT: playwright-report/browser-auth
+      - name: Upload Reading settings whole-window evidence (#1170)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: research-reading-settings-screens
+          path: test-results/**/1170-*.png
+          if-no-files-found: warn
+          retention-days: 30
       - name: Export preflight, pilot queue and typed quotes
         if: ${{ !cancelled() }}
         run: npm run test:e2e -- tests/e2e/export-preflight.spec.ts tests/e2e/pilot-queue.spec.ts tests/e2e/typed-quotes.spec.ts --project=chromium --workers=1 --reporter=line,html

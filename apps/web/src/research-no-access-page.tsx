@@ -1,4 +1,5 @@
 import type { EnrollmentMenu } from "./project-enrollment-review.tsx";
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 /**
  * "Not a member" (RS-DF-10, #253), from TL1104 VERA shell r2: someone signed
@@ -38,6 +39,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   accountNotice?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
   newPeople?: EnrollmentMenu | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy?: boolean;
   canStartProjects?: boolean;
   onGoHome(): void;
@@ -105,6 +107,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         account={account}
         discordSettings={props.discordSettings}
         newPeople={props.newPeople}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -157,6 +160,7 @@ export function ResearchAccessCheckPage(props: {
   accountNotice?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
   newPeople?: EnrollmentMenu | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy: boolean;
   onRetry(): void;
   onGoHome(): void;
@@ -171,6 +175,7 @@ export function ResearchAccessCheckPage(props: {
         account={props.account}
         discordSettings={props.discordSettings}
         newPeople={props.newPeople}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"

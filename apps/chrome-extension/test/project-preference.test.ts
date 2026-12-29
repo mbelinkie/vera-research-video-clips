@@ -5,6 +5,9 @@ import {
   rememberProject,
   captureBinding,
   sameCaptureAccount,
+  captureConnection,
+  captureProjects,
+  verifiedConnection,
   registrationLink,
   enrollmentTab,
   beginInvitation,
@@ -182,6 +185,52 @@ it("says plainly when VERA can't be reached or the project is closed", async () 
   );
   // Handled as a lost project: the save window asks for another one.
   await expect(save()).rejects.toMatchObject({ status: 403 });
+});
+
+it("uses only the last verified project list and identity when the server is unreachable", async () => {
+  const paired = { origin: "https://vera.example", key: "original-key" };
+  const store: Record<string, unknown> = { connection: paired };
+  vi.stubGlobal("chrome", {
+    storage: {
+      local: {
+        setAccessLevel: async () => {},
+        get: async (key: string) => ({ [key]: store[key] }),
+        set: async (values: Record<string, unknown>) =>
+          Object.assign(store, values),
+      },
+    },
+  });
+  const accountId = "11111111-1111-4111-8111-111111111111";
+  const list = [{ id: "project", name: "Project" }];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.endsWith("connection-info")
+          ? {
+              accountId,
+              account: "Original",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+            }
+          : list,
+      ),
+    ),
+  );
+  const verified = await verifiedConnection(paired);
+  expect(await captureProjects(verified)).toEqual(list);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new TypeError("offline");
+    }),
+  );
+  const offline = await captureConnection(paired);
+  expect(offline).toMatchObject({ accountId, offline: true, expired: false });
+  expect(await captureProjects(offline)).toEqual(list);
+  const replacement = { ...paired, key: "other-key" };
+  store.connection = replacement;
+  await expect(captureConnection(replacement)).rejects.toThrow();
+  await expect(captureProjects(replacement)).rejects.toThrow();
 });
 
 it("only offers the public registration link when the server explicitly enables it", async () => {

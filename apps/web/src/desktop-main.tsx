@@ -1,3 +1,4 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
@@ -28,6 +29,7 @@ import {
 } from "./api-client.ts";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
 import { help } from "./help/help-state.ts";
+import { VeraAdministratorContext } from "./video-rail-records.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -763,6 +765,22 @@ function App() {
       onSignOut={completeDesktopSignOut}
     />
   );
+  const youtubeComments = useYouTubeComments(
+    authorization ? user?.id : undefined,
+    async (path, init) => {
+      const response = await apiFetch(
+        "cloud",
+        path,
+        {
+          method: init?.method ?? "GET",
+          ...(init?.body ? { body: init.body } : {}),
+        },
+        authorization,
+      );
+      if (!response.ok) throw new Error("Comment request unavailable");
+      return response.json();
+    },
+  );
   const accountSettings = (
     <>
       <AccountLanguageServicesPanel
@@ -780,6 +798,7 @@ function App() {
         signedIn={Boolean(authorization)}
       />
       <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+      {youtubeComments.settings}
     </>
   );
   const frameHeader =
@@ -882,6 +901,7 @@ function App() {
 
   return (
     <WorkspaceShell
+      overlay={youtubeComments.overlay}
       projects={projects}
       frameHeader={frameHeader}
       projectId={projectId}
@@ -906,89 +926,93 @@ function App() {
           )}
           {activeProject &&
             (destination === "videos" || destination === "clips") && (
-              <ResearchProject
-                viewSettings={{
-                  size: researchTextSize,
-                  onSize: setResearchTextSize,
-                }}
-                key={JSON.stringify([
-                  projectId,
-                  authorization,
-                  user?.id,
-                  activeProject.currentUserRole,
-                ])}
-                project={activeProject}
-                userId={user?.id}
-                onCounts={reportCounts}
-                onSync={setProjectSync}
-                readAgain={readAgain}
-                keywordSources={
-                  keywordSources?.scope === sourceScope
-                    ? keywordSources
-                    : undefined
-                }
-                onClearKeywordSources={() => setKeywordSources(undefined)}
-                onEditKeywords={
-                  activeProject.state === "archived"
-                    ? undefined
-                    : () => {
-                        if (
-                          currentSourceScope.current !== sourceScope ||
-                          activeProject.state === "archived" ||
-                          !["owner", "administrator"].includes(
-                            activeProject.currentUserRole,
+              <VeraAdministratorContext.Provider
+                value={activeProject.veraAdministrator}
+              >
+                <ResearchProject
+                  viewSettings={{
+                    size: researchTextSize,
+                    onSize: setResearchTextSize,
+                  }}
+                  key={JSON.stringify([
+                    projectId,
+                    authorization,
+                    user?.id,
+                    activeProject.currentUserRole,
+                  ])}
+                  project={activeProject}
+                  userId={user?.id}
+                  onCounts={reportCounts}
+                  onSync={setProjectSync}
+                  readAgain={readAgain}
+                  keywordSources={
+                    keywordSources?.scope === sourceScope
+                      ? keywordSources
+                      : undefined
+                  }
+                  onClearKeywordSources={() => setKeywordSources(undefined)}
+                  onEditKeywords={
+                    activeProject.state === "archived"
+                      ? undefined
+                      : () => {
+                          if (
+                            currentSourceScope.current !== sourceScope ||
+                            activeProject.state === "archived" ||
+                            !["owner", "administrator"].includes(
+                              activeProject.currentUserRole,
+                            )
                           )
-                        )
-                          return;
-                        setKeywordSettings({ scope: sourceScope });
-                      }
-                }
-                auth={{ authorization }}
-                browserSession={false}
-                desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
-                openSingleDesktopVideo
-                desktopExportAuthorization={authorization}
-                localImport
-                audioTranscriptRunner={audioTranscripts}
-                canWrite={activeProject.currentUserRole !== "viewer"}
-                viewer={activeProject.currentUserRole === "viewer"}
-                canHide={
-                  activeProject.currentUserRole === "owner" ||
-                  activeProject.currentUserRole === "administrator"
-                }
-                tab={destination === "clips" ? "library" : "sources"}
-                sourceId={activeResearchSource}
-                notificationTarget={
-                  activeNotificationTarget?.kind === "mention" ||
-                  activeNotificationTarget?.kind === "logged_export"
-                    ? activeNotificationTarget
-                    : undefined
-                }
-                onNotificationHandled={clearNotification}
-                sourceTarget={
-                  activeResearchSource ? researchSource?.target : undefined
-                }
-                onOpenSource={openResearchSource}
-                onCloseSource={() => setResearchSource(undefined)}
-                onOpenLibrary={() => {
-                  setResearchSource(undefined);
-                  setDestination("clips");
-                }}
-                onOpenSources={() => {
-                  setResearchSource(undefined);
-                  setDestination("videos");
-                }}
-                bulkPolicy={{
-                  transcriptionExecutionPolicy,
-                  ...(transcriptionConsent ? { transcriptionConsent } : {}),
-                  ...(translationConsent ? { translationConsent } : {}),
-                  providerSelector: (
-                    <BatchTranscriptionProviderPanel
-                      choices={languageChoices}
-                    />
-                  ),
-                }}
-              />
+                            return;
+                          setKeywordSettings({ scope: sourceScope });
+                        }
+                  }
+                  auth={{ authorization }}
+                  browserSession={false}
+                  desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
+                  openSingleDesktopVideo
+                  desktopExportAuthorization={authorization}
+                  localImport
+                  audioTranscriptRunner={audioTranscripts}
+                  canWrite={activeProject.currentUserRole !== "viewer"}
+                  viewer={activeProject.currentUserRole === "viewer"}
+                  canHide={
+                    activeProject.currentUserRole === "owner" ||
+                    activeProject.currentUserRole === "administrator"
+                  }
+                  tab={destination === "clips" ? "library" : "sources"}
+                  sourceId={activeResearchSource}
+                  notificationTarget={
+                    activeNotificationTarget?.kind === "mention" ||
+                    activeNotificationTarget?.kind === "logged_export"
+                      ? activeNotificationTarget
+                      : undefined
+                  }
+                  onNotificationHandled={clearNotification}
+                  sourceTarget={
+                    activeResearchSource ? researchSource?.target : undefined
+                  }
+                  onOpenSource={openResearchSource}
+                  onCloseSource={() => setResearchSource(undefined)}
+                  onOpenLibrary={() => {
+                    setResearchSource(undefined);
+                    setDestination("clips");
+                  }}
+                  onOpenSources={() => {
+                    setResearchSource(undefined);
+                    setDestination("videos");
+                  }}
+                  bulkPolicy={{
+                    transcriptionExecutionPolicy,
+                    ...(transcriptionConsent ? { transcriptionConsent } : {}),
+                    ...(translationConsent ? { translationConsent } : {}),
+                    providerSelector: (
+                      <BatchTranscriptionProviderPanel
+                        choices={languageChoices}
+                      />
+                    ),
+                  }}
+                />
+              </VeraAdministratorContext.Provider>
             )}
         </>
       }

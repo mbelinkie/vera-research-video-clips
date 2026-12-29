@@ -11,6 +11,11 @@ related: first-clip, invite
 Only people allowed to start projects see **New project**. The VERA administrator
 decides who can. Everyone else is added to a project by one of its Producers.
 
+VERA’s Administrator can open and manage any hosted project without joining it.
+Their projects appear first, with projects they have not joined under **Other projects**.
+Members lists the actual project members and tells everyone about Administrator access.
+Personal notices and importing research from a source project still require actual membership.
+
 When people can ask for an account, a line on the home page tells the VERA
 account owner that someone is waiting. They choose **Review**, tick the projects
 to add the person to, pick a role for each, and select **Approve**. The person
@@ -38,7 +43,7 @@ your role changed to Viewer, you can open sources and read the Library.
 
 Use the ⋯ menu at the right of a project row to mark a project as released, archive it or delete it, depending on your role. Producers can mark a project released with or without a YouTube video. Marking it released does not change its contents or permissions.
 
-Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner can delete an open or archived project permanently after typing its exact name. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.
+Archiving takes the project off the open projects list and makes it read-only for everyone. Use Undo immediately after archiving, or open Archived and choose Bring back as a Producer. The owner or VERA’s Administrator can delete an open or archived project permanently after typing its exact name. When the Administrator deletes someone else’s project, VERA names its owner first. Deleting removes access for everyone; existing Resolve timelines, rendered MP4s, uploads and research imported into other projects stay where they are.
 
 A translation that was waiting or running shows **Translation is paused**
 while its project is archived. You can still read the original transcript.

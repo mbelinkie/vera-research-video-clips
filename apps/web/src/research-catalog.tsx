@@ -64,6 +64,7 @@ import {
   type SourceKeywordHitsQuery,
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
+  type VeraAdministrator,
 } from "@research-video/contracts";
 import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
@@ -158,6 +159,10 @@ import {
   matchesKind,
 } from "./lifted/sources-list-values.ts";
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
+import {
+  VeraAdministratorContext,
+  resolveMemberName,
+} from "./video-rail-records.ts";
 import {
   readSourceProcessing,
   processingStatus,
@@ -281,6 +286,7 @@ export function ResearchCatalog({
   canHide = false,
   onOpenSources,
   userId,
+  personalMarkers = true,
   libraryTarget,
   onLibraryTargetHandled,
   notificationTarget,
@@ -307,6 +313,7 @@ export function ResearchCatalog({
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
   /** The signed-in member, whom Library rows call "you". */
   userId?: string | undefined;
+  personalMarkers?: boolean;
   canWrite?: boolean;
   /** The member's role is Viewer, not merely unconfirmed yet. */
   viewer?: boolean;
@@ -433,7 +440,7 @@ export function ResearchCatalog({
     );
   }, [visitScope]);
   useEffect(() => {
-    if (sources || !active || !visible) return;
+    if (!personalMarkers || sources || !active || !visible) return;
     let canceled = false;
     // StrictMode's throwaway effect must not advance the marker twice.
     const start = window.setTimeout(() => {
@@ -470,7 +477,15 @@ export function ResearchCatalog({
       canceled = true;
       window.clearTimeout(start);
     };
-  }, [visitScope, sources, active, visible, request, projectId]);
+  }, [
+    visitScope,
+    sources,
+    active,
+    visible,
+    request,
+    projectId,
+    personalMarkers,
+  ]);
   const updatedSince = currentVisit?.receipt ? filters.updatedSince : undefined;
   const emptyNew = !sources && updatedSince === null;
   const cutoff =
@@ -972,6 +987,7 @@ export function ResearchCatalog({
     useResearchRead(loadTopics, active, refresh + retry, true).data ?? [];
   const memberList = useResearchRead(loadMembers, active, refresh, true).data;
   const members = memberList ?? [];
+  const administrator = useContext(VeraAdministratorContext);
   // The Library count line (r14 shownLabel): every item, and the items the
   // filters match. A first page shorter than a page is its own count.
   const itemFilter: Record<string, string> = {};
@@ -2164,12 +2180,8 @@ export function ResearchCatalog({
   }
   function memberName(id: string) {
     if (id === userId) return "you";
-    // Until the member list has loaded (or when it cannot), name nobody.
-    if (!memberList) return "";
-    return (
-      memberList.find(({ user }) => user.id === id)?.user.displayName ??
-      "Former member"
-    );
+    // Until the member list has loaded (or when it cannot), this names nobody.
+    return resolveMemberName(memberList, id, administrator);
   }
 
   // Nothing has been added at all, which is not the same as nothing matching.
@@ -2456,6 +2468,7 @@ export function ResearchCatalog({
                             request={request}
                             userId={userId}
                             memberList={memberList}
+                            administrator={administrator}
                             enabled={active && visible && !error && !refused}
                             refresh={refresh + retry}
                             transcriptReady={
@@ -2513,6 +2526,12 @@ export function ResearchCatalog({
                 filters: { ...filters, updatedSince },
                 previousSeenAt,
                 onNewUnavailable: () => {
+                  if (!personalMarkers) {
+                    setItemNote(
+                      "New since last visit is available only to project members.",
+                    );
+                    return;
+                  }
                   if (!currentVisit?.error) pendingNew.current = visitScope;
                   setItemNote(
                     currentVisit?.error
@@ -3670,6 +3689,7 @@ type VisibleSourceRowProps = {
   request: ResearchRequest;
   userId: string | undefined;
   memberList: ProjectMemberSummary[] | undefined;
+  administrator?: VeraAdministrator | undefined;
   enabled: boolean;
   refresh: number;
   transcriptReady: boolean;
@@ -3778,6 +3798,7 @@ function renderSourceRow(
     request,
     userId,
     memberList,
+    administrator,
     enabled,
     transcriptReady,
     item,
@@ -3795,7 +3816,7 @@ function renderSourceRow(
     source,
     sourceTitle(source),
     source.loggedCounts,
-    sourceCreatorName(source, userId, memberList),
+    sourceCreatorName(source, userId, memberList, administrator),
     {
       transcriptReady:
         enabled && (transcriptReady || data?.transcriptReady === true),

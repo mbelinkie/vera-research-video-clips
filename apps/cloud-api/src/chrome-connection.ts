@@ -46,6 +46,27 @@ function fail(statusCode: number, message: string): never {
   });
 }
 
+// The credential determines the author. The claimed original account is only
+// a fail-closed assertion for a queued save, never an authority to impersonate.
+function captureEnvelope(body: unknown, actor: AuthenticatedActor) {
+  const { offlineSave, ...payload } = z
+    .looseObject({
+      offlineSave: z
+        .strictObject({
+          accountId: z.uuid(),
+          savedAt: z.iso.datetime(),
+        })
+        .optional(),
+    })
+    .parse(body);
+  if (offlineSave && offlineSave.accountId !== actor.userId)
+    fail(401, "Connect to the account that started this save.");
+  // A modest clock-skew allowance is safe, but arbitrary future dates are not.
+  if (offlineSave && Date.parse(offlineSave.savedAt) > Date.now() + 5 * minute)
+    fail(400, "The capture time is in the future.");
+  return { payload, savedAt: offlineSave?.savedAt };
+}
+
 export function registerChromeConnection(
   app: FastifyInstance,
   deps: CloudApiDependencies,
@@ -424,19 +445,21 @@ export function registerChromeConnection(
         { bodyLimit: 32 * 1024, onRequest: admit(pdfImporter.enterSlot) },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
+          const { payload, savedAt } = captureEnvelope(request.body, actor);
           const { url, requestId, topics } = z
             .strictObject({
               url: z.string(),
               requestId: z.uuid(),
               topics: TopicsSchema.optional(),
             })
-            .parse(request.body);
+            .parse(payload);
           const { source, disposition } = await pdfImporter.fromUrl(
             actor,
             projectId,
             { url, idempotencyKey: requestId },
             true,
             topics,
+            savedAt,
           );
           return reply
             .code(disposition === "reused" ? 200 : 201)
@@ -453,6 +476,7 @@ export function registerChromeConnection(
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
           const { captureId } = savedPageParams.parse(request.params);
+          const { payload } = captureEnvelope(request.body, actor);
           return reply
             .code(201)
             .send(
@@ -461,7 +485,7 @@ export function registerChromeConnection(
                 actor,
                 projectId,
                 captureId,
-                request.body,
+                payload,
               ),
             );
         },
@@ -474,7 +498,8 @@ export function registerChromeConnection(
         },
         async (request, reply) => {
           const { actor, projectId } = admitted.get(request)!;
-          const parsed = ExtensionDraftSchema.safeParse(request.body);
+          const { payload, savedAt } = captureEnvelope(request.body, actor);
+          const parsed = ExtensionDraftSchema.safeParse(payload);
           if (!parsed.success)
             fail(
               400,
@@ -497,6 +522,9 @@ export function registerChromeConnection(
               }),
               Buffer.from(draft.data, "base64"),
               { kind: "file", sourceUrl: draft.url, pageUrl: draft.pageUrl },
+              undefined,
+              undefined,
+              savedAt,
             );
             return reply
               .code(201)
@@ -537,6 +565,7 @@ export function registerChromeConnection(
               options: preflight.options,
               items: preflight.items,
               chromeRequestId: draft.requestId,
+              ...(savedAt && { captureSavedAt: savedAt }),
               ...(draft.timecodeMs !== undefined && {
                 timecodeMs: draft.timecodeMs,
               }),
@@ -572,6 +601,7 @@ export function registerChromeConnection(
                 projectId,
                 draft,
                 loadAudio,
+                savedAt,
               ),
             );
         },
