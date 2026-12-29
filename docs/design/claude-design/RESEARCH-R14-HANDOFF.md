@@ -83,6 +83,11 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 
 [Producer approval of Your settings, as recorded on the ticket](https://github.com/mbelinkie/vera-research-video-clips/issues/1170#issuecomment-8172024987). The approval names the content of Your settings; the build lead decided that it covers the menu entry that opens it. The revision starts from the #848 file and changes two places, each pinned by a test: the account menu gains the approved r7 "Your settings" row, and the script gives that row its two values. The r7 row's second line is left out because it names this computer and paid services, which the website's Your settings doesn't have. The Producer has not looked at this file separately. Every earlier file remains byte-for-byte locked. It governs only `research.frame.account-menu`.
 
+| Size     | Before                                                       | After                                                            |
+| -------- | ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| 1280×800 | ![Sign out only](screenshots/issue-1170/before-1280x800.png) | ![With Your settings](screenshots/issue-1170/after-1280x800.png) |
+| 1024×768 | ![Sign out only](screenshots/issue-1170/before-1024x768.png) | ![With Your settings](screenshots/issue-1170/after-1024x768.png) |
+
 | File                                                        | SHA-256                                                            |
 | ----------------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 1170 account menu.dc.html` | `a5c72165c871136b85b17045ecd9047e8a7eae8283d656778aee74bb7d53aa56` |
