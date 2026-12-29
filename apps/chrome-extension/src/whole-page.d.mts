@@ -46,6 +46,7 @@ export class WholePage {
     key: string;
     projectId: string;
     captureId?: string;
+    parentIntent?: { body: unknown; savedAt: string; projectName?: string };
   }): void;
   whenSaved(close: () => void): void;
   report(words: [string, string]): boolean;
