@@ -2134,11 +2134,11 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
-for (const viewport of [
-  { width: 1280, height: 800 },
-  { width: 1024, height: 768 },
+for (const { refusals, ...viewport } of [
+  { width: 1280, height: 800, refusals: 1 },
+  { width: 1024, height: 768, refusals: 2 },
 ]) {
-  test(`#1028 direct YouTube metadata refusal leaves no worklist batch and retry opens one at ${viewport.width}`, async ({
+  test(`#1028 #1181 direct YouTube add after ${refusals} metadata refusal(s) at ${viewport.width}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -2190,7 +2190,7 @@ for (const viewport of [
         });
         expect(route.request().postDataJSON().reviewId).toBeUndefined();
         posts++;
-        if (posts === 1)
+        if (posts <= refusals)
           return route.fulfill({
             status: 422,
             json: {
@@ -2201,7 +2201,7 @@ for (const viewport of [
               },
             },
           });
-        expect(posts).toBe(2);
+        expect(posts).toBe(refusals + 1);
         admitted = true;
         rows.push(source);
         return route.fulfill({ status: 201, json: receipt });
@@ -2258,24 +2258,26 @@ for (const viewport of [
     await link.fill(linkText);
     await why.fill(note);
     await submit.click();
-    await expect(add.getByRole("alert")).toBeVisible();
-    await expect(add.getByRole("alert")).toContainText(
-      "YouTube did not return this video. Try again.",
-    );
-    await expect(link).toHaveValue(linkText);
-    await expect(why).toHaveValue(note);
-    await expect(submit).toBeEnabled();
-    await expect(
-      page.getByRole("region", { name: "Source workspace" }),
-    ).toHaveCount(0);
-    await expect(listed).toHaveCount(0);
-    expect({ posts, preflights, reasonWrites, admitted }).toEqual({
-      posts: 1,
-      preflights: 0,
-      reasonWrites: 0,
-      admitted: false,
-    });
-    await submit.click();
+    if (refusals === 2) {
+      await expect(add.getByRole("alert")).toBeVisible();
+      await expect(add.getByRole("alert")).toContainText(
+        "YouTube did not return this video. Try again.",
+      );
+      await expect(link).toHaveValue(linkText);
+      await expect(why).toHaveValue(note);
+      await expect(submit).toBeEnabled();
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      await expect(listed).toHaveCount(0);
+      expect({ posts, preflights, reasonWrites, admitted }).toEqual({
+        posts: 2,
+        preflights: 0,
+        reasonWrites: 0,
+        admitted: false,
+      });
+      await submit.click();
+    }
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
     await expect(workspace).toHaveCount(0);
@@ -2303,7 +2305,7 @@ for (const viewport of [
     await expect.poll(() => listReads).toBeGreaterThan(beforeReload);
     await expect(listed).toHaveCount(1);
     expect({ posts, preflights, reasonWrites }).toEqual({
-      posts: 2,
+      posts: refusals + 1,
       preflights: 0,
       reasonWrites: 1,
     });

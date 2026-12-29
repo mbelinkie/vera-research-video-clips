@@ -10,6 +10,9 @@ related: log-clip, log-quote
 
 PLACEHOLDER. The approved text for this page comes from #841.
 
+If you sign in again in another tab with the same account, Research keeps
+the link you typed once it confirms you still have access to the project.
+
 If the Add a source window doesn’t open, choose **Try again**.
 
 On the website, choose **Bulk add** to pick how videos are transcribed and

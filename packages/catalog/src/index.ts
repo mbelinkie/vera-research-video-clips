@@ -17910,6 +17910,8 @@ export class SharedProjectCatalog {
     leaseSeconds: number,
     requireQueueDelivery = false,
     producerOnly = false,
+    /** #1179: which lane is asking. Left out, one lane takes everything. */
+    lane?: "captions" | "speech",
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
     const fair = producerOnly && Boolean(this.pilotAdmission);
@@ -17966,6 +17968,7 @@ export class SharedProjectCatalog {
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
            ${producerOnly ? submission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
+           ${lane ? `AND (j.payload->>'speechLane' IS ${lane === "speech" ? "NOT DISTINCT" : "DISTINCT"} FROM 'true')` : ""}
            AND EXISTS (
              SELECT 1
              FROM transcription_batch_items bi
@@ -18111,6 +18114,51 @@ export class SharedProjectCatalog {
           expiresAt: expiresAt.toISOString(),
         },
       });
+    });
+  }
+
+  /** #1179: a captions lane found that a job needs the video's audio. The job
+   * waits its turn again, kept for the speech lane, and has not failed. */
+  async sendTranscriptionJobToSpeechLane(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<void> {
+    const at = this.now().toISOString();
+    await this.transaction(async () => {
+      await this.database.query(
+        "SELECT id FROM jobs WHERE id = $1 FOR UPDATE",
+        [jobId],
+      );
+      await this.requireActiveWorkerLease(actor, jobId, attempt);
+      // Putting it back would strand a cancellation that expects running work.
+      // Its lease runs out instead, and the next claim settles both.
+      const canceling = await this.database.query(
+        `SELECT 1 FROM transcription_job_cancel_requests
+         WHERE job_id = $1 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [jobId],
+      );
+      if (canceling.rows[0])
+        throw new CatalogConflictError("The job is being canceled.");
+      await this.database.query(
+        `UPDATE jobs
+         SET state = 'queued', updated_at = $1,
+             payload = payload || '{"speechLane": true}'::jsonb
+         WHERE id = $2`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'queued', version = version + 1, updated_at = $1
+         WHERE job_id = $2 AND attempt = $3
+           AND state NOT IN ('ready_for_review', 'canceling', 'canceled')`,
+        [at, jobId, attempt],
+      );
+      await this.database.query(
+        `DELETE FROM worker_leases
+         WHERE job_id = $1 AND worker_id = $2 AND attempt = $3`,
+        [jobId, actor.userId, attempt],
+      );
     });
   }
 
