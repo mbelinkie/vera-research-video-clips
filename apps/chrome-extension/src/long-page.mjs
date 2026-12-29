@@ -38,6 +38,7 @@ export const TIMES = {
   page: 15_000,
   wake: 12_000,
   pictures: 2_500,
+  settle: 1_500,
   whole: 150_000,
 };
 
@@ -162,11 +163,14 @@ class Strips {
     }
     return source.convertToBlob({ type: "image/jpeg", quality });
   }
-  /** Rows above `row` are final. */
-  async settle(row) {
+  /** Rows above `row` are final. Their strips are encoded in the background. */
+  settle(row) {
     for (const index of [...this.open.keys()])
       if ((index + 1) * this.height <= row) {
-        this.done.set(index, await this.encode(index, this.height, 0.92));
+        const blob = this.encode(index, this.height, 0.92);
+        // A failure is reported by `finish`, if the save gets that far.
+        blob.catch(() => {});
+        this.done.set(index, blob);
         this.open.delete(index);
       }
   }
@@ -175,7 +179,7 @@ class Strips {
     for (let index = 0; index * this.height < rows; index++) {
       const top = index * this.height;
       const height = Math.min(this.height, rows - top);
-      let blob = this.done.get(index);
+      let blob = await this.done.get(index);
       if (!blob) blob = await this.encode(index, height, 0.92);
       else if (height < this.height) blob = await recode(blob, height, 0.92);
       strips.push({ top, height, blob });
@@ -219,8 +223,18 @@ async function base64(blob) {
 /**
  * @param page `call(name, input)` runs a step of page-agent.js in the page.
  * @param photograph resolves to an ImageBitmap of the window. It throws
- *   `LongPageStopped("switched")` when the page is no longer in front.
+ *   `LongPageStopped("switched")` when the page is no longer in front. It may
+ *   call its argument as soon as the picture is taken, before it is decoded.
  * @param onTimeLimit tells the save window that the deadline left a partial page.
+ * @param onQuoteMoved tells the save window that the quote was missed because it
+ *   moved down the page after the length to save was chosen.
+ * @param onRestored says the page is back with the reader; only encoding is left.
+ * @param timings is filled with how long each stage took, numbers only.
+ *   `screens` is made up of `read` (waiting for the page), `slot` (waiting for
+ *   Chrome's limit), `photo` (of which `capture` is Chrome's part), `check`,
+ *   `rest` (pauses before a retry) and `compare`, which is all that remains.
+ *   `pageBoxes`, `pagePictures` and `pageWords` are spent inside the page, and
+ *   can overlap the others. `early` counts the screens made ready in advance.
  */
 export async function captureLongPage({
   page,
@@ -228,10 +242,28 @@ export async function captureLongPage({
   quote = false,
   onProgress = () => {},
   onTimeLimit = () => {},
+  onQuoteMoved = () => {},
+  onRestored = () => {},
+  timings = {},
 }) {
   const deadline = Date.now() + TIMES.whole;
   const kept = [];
   const retaking = [];
+  Object.assign(timings, {
+    retries: 0,
+    recoveries: 0,
+    early: 0,
+    encoding: 0,
+  });
+  /** Adds the time `run` takes to one of the timings. */
+  async function timed(stage, run) {
+    const from = Date.now();
+    try {
+      return await run();
+    } finally {
+      timings[stage] = (timings[stage] ?? 0) + Date.now() - from;
+    }
+  }
   function remaining() {
     const ms = deadline - Date.now();
     if (ms <= 0)
@@ -256,15 +288,32 @@ export async function captureLongPage({
     step(() => page.call(name, input), ms);
   const pause = (ms) => step(() => sleep(ms), Infinity);
   let lastPhoto = 0;
+  /** What to do once the next photograph is taken, while it is decoded. */
+  let whenTaken;
 
   async function photo() {
+    const next = whenTaken;
+    whenTaken = undefined;
     const wait = lastPhoto + TIMES.betweenPhotos - Date.now();
-    if (wait > 0) await pause(wait);
-    lastPhoto = Date.now();
-    return step(photograph, TIMES.photo);
+    if (wait > 0) await timed("slot", () => pause(wait));
+    const from = Date.now();
+    lastPhoto = from;
+    let waiting = true;
+    const taken = () => {
+      if (!waiting) return;
+      timings.capture = (timings.capture ?? 0) + Date.now() - from;
+      next?.();
+    };
+    try {
+      return await timed("photo", () =>
+        step(() => photograph(taken), TIMES.photo),
+      );
+    } finally {
+      waiting = false;
+    }
   }
 
-  const start = await call("start", { quote });
+  const start = await timed("start", () => call("start", { quote }));
   const { scale, width: viewportWidth, key } = start;
   function sameWindow(now) {
     if (!now.visible) throw new LongPageStopped("switched");
@@ -289,10 +338,12 @@ export async function captureLongPage({
   onProgress(0);
   if (!start.panel)
     sameWindow(
-      await call(
-        "wake",
-        { until: wanted, limit: TIMES.wake },
-        TIMES.wake + TIMES.page,
+      await timed("scroll", () =>
+        call(
+          "wake",
+          { until: wanted, limit: TIMES.wake },
+          TIMES.wake + TIMES.page,
+        ),
       ),
     );
 
@@ -303,6 +354,81 @@ export async function captureLongPage({
   const photographs = [];
   let pageHeight = start.pageHeight;
 
+  /** Where the screen below starts, when `rows` of this one are used. */
+  function below(read, rows) {
+    const view = Math.floor(read.view * scale);
+    const from = Math.round(read.scrollY * scale);
+    const next = from + rows - Math.round(Math.min(view * OVERLAP, rows / 2));
+    const last = Math.ceil(read.pageHeight * scale) - view;
+    const nextRow = Math.min(next, last);
+    // Whole pixels at any zoom: a half-pixel scroll would blur every strip.
+    return nextRow <= from ? undefined : nextRow / scale;
+  }
+
+  /** The next screen, made ready by the page while this one is compared. */
+  let ahead;
+
+  /** Scrolls to `y` and reads the words there, unless that is done already. */
+  async function look(y, first) {
+    const early = ahead;
+    ahead = undefined;
+    const read = await timed("read", async () => {
+      if (early?.y === y && !first) {
+        timings.early++;
+        return early.read;
+      }
+      // The page does one thing at a time. Let it finish the unwanted screen.
+      await early?.read.catch(() => {});
+      return call("at", { y, first, wait: TIMES.pictures });
+    });
+    for (const [part, name] of [
+      ["boxes", "pageBoxes"],
+      ["pictures", "pagePictures"],
+      ["words", "pageWords"],
+    ])
+      timings[name] = Math.round(
+        (timings[name] ?? 0) + (read.took?.[part] ?? 0),
+      );
+    return read;
+  }
+
+  /**
+   * Whether the page still stands as it was read, now that it has been
+   * photographed. If so it goes on to the next screen at once: comparing this
+   * one needs only its picture and its words. If that comparison fails, the
+   * page is brought back here.
+   */
+  async function examine(read, requested, first) {
+    const after = await call("check", { first });
+    sameWindow(after);
+    const lowest = read.pageHeight - read.view;
+    const steady =
+      !after.late &&
+      Math.abs(after.scrollY - read.scrollY) <= 0.5 &&
+      after.moved.length <= Math.max(12, read.words.length * 0.25) &&
+      // Otherwise someone else scrolled: not where this screen should be.
+      Math.abs(read.scrollY - Math.min(requested, lowest)) <= 2;
+    if (steady) goOn(read);
+    return { after, steady };
+  }
+
+  function goOn(read) {
+    const above = kept.at(-1);
+    // The first screen, and one compared under fixed boxes, can need a second
+    // photograph of the same place.
+    if (!above || above.read.fixed.length || read.buried) return;
+    const rows = Math.floor(read.limit * scale + 0.01);
+    const shiftRows = Math.round(above.shift * scale);
+    const end = Math.round(read.scrollY * scale) - shiftRows + rows;
+    const bottom = Math.round(read.pageHeight * scale) - shiftRows;
+    if (end >= Math.min(rowsAllowed, bottom)) return;
+    const y = below(read, rows);
+    if (y === undefined) return;
+    const next = call("at", { y, first: false, wait: TIMES.pictures });
+    next.catch(() => {});
+    ahead = { y, read: next };
+  }
+
   /**
    * One screen whose picture shows its words, or why there isn't one. The
    * reasons: "covered", or "mismatch" after a few tries.
@@ -311,17 +437,27 @@ export async function captureLongPage({
     const previous = kept.at(-1);
     let differing;
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      if (attempt) await pause(250 * attempt);
-      const read = await call("at", {
-        y: requested,
-        first,
-        wait: TIMES.pictures,
-      });
+      if (attempt) {
+        timings.retries++;
+        // Come back first, so that the pause is spent on this screen.
+        if (ahead) sameWindow(await look(requested, first));
+        await timed("rest", () => pause(250 * attempt));
+      }
+      const read = await look(requested, first);
       sameWindow(read);
       if (read.covered && !first) return { stopped: "covered" };
+      let examined;
+      const examineOnce = () => {
+        if (!examined) {
+          examined = examine(read, requested, first);
+          // Awaited below, unless the photograph fails first.
+          examined.catch(() => {});
+        }
+        return examined;
+      };
+      whenTaken = examineOnce;
       const bitmap = await photo();
-      const after = await call("check", { first });
-      sameWindow(after);
+      const { after, steady } = await timed("check", examineOnce);
       if (
         Math.abs(bitmap.width - viewportWidth * scale) >= scale + 1 ||
         bitmap.width > LIMITS.stripSide
@@ -329,16 +465,8 @@ export async function captureLongPage({
         throw new LongPageStopped("failed");
       if (rasterWidth !== undefined && bitmap.width !== rasterWidth)
         throw new LongPageStopped("changed");
+      if (!steady) continue;
       const moved = new Set(after.moved);
-      if (
-        after.late ||
-        Math.abs(after.scrollY - read.scrollY) > 0.5 ||
-        moved.size > Math.max(12, read.words.length * 0.25)
-      )
-        continue;
-      // Someone else scrolled the page. Not where this screen should be.
-      const lowest = read.pageHeight - read.view;
-      if (Math.abs(read.scrollY - Math.min(requested, lowest)) > 2) continue;
 
       const image = readPixels(bitmap);
       // An earlier photograph again, though the page has scrolled since.
@@ -481,6 +609,14 @@ export async function captureLongPage({
     return differing ?? { stopped: "mismatch" };
   }
 
+  /** Back to the last screen that was checked, and time for the page to rest. */
+  async function settle() {
+    const last = kept.at(-1);
+    if (last) sameWindow(await look(last.requested, kept.length === 1));
+    await timed("rest", () => pause(TIMES.settle));
+  }
+
+  const screensFrom = Date.now();
   let requested = 0;
   let target = 0;
   let stopped;
@@ -489,6 +625,12 @@ export async function captureLongPage({
     let taken;
     try {
       taken = await takeScreen(requested, first);
+      // One more round, checked the same way, before giving up on a screen.
+      if (taken.stopped === "mismatch") {
+        timings.recoveries++;
+        await settle();
+        taken = await takeScreen(requested, first);
+      }
       remaining();
     } catch (error) {
       if (error?.reason === "timeout") {
@@ -568,7 +710,7 @@ export async function captureLongPage({
     // The last two can still be compared or taken again. Drop older pixels.
     if (kept.length > 2) {
       kept.at(-3).image = null;
-      await strips.settle(kept.at(-2).from);
+      strips.settle(kept.at(-2).from);
     }
     onProgress(Math.min(0.99, screen.end / target));
     if (first && (start.panel || screen.read.covered || screen.read.buried))
@@ -580,21 +722,26 @@ export async function captureLongPage({
     if (screen.end >= target) break;
     if (kept.reduce((sum, { words }) => sum + words.length, 0) > LIMITS.words)
       break;
-    const view = Math.floor(screen.read.view * scale);
-    const next =
-      Math.round(screen.scrollY * scale) +
-      (screen.end - screen.top) -
-      Math.round(Math.min(view * OVERLAP, (screen.end - screen.top) / 2));
-    const last = Math.ceil(pageHeight * scale) - view;
-    const nextRow = Math.min(next, last);
-    if (nextRow <= Math.round(screen.scrollY * scale)) break;
-    // Whole pixels at any zoom: a half-pixel scroll would blur every strip.
-    requested = nextRow / scale;
+    const next = below(screen.read, screen.end - screen.top);
+    if (next === undefined) break;
+    requested = next;
   }
 
+  timings.screens = Date.now() - screensFrom;
+  timings.screenCount = kept.length;
+  timings.compare = ["read", "slot", "photo", "check", "rest"].reduce(
+    (left, stage) => left - (timings[stage] ?? 0),
+    timings.screens,
+  );
+
   // Finalize the screens already checked, even after capture time runs out.
-  const { orders, quoteBottom } = await within(page.call("order"), TIMES.page);
-  await within(page.call("restore"), TIMES.page);
+  const { orders, quoteBottom } = await timed("restore", async () => {
+    const found = await within(page.call("order"), TIMES.page);
+    await within(page.call("restore"), TIMES.page);
+    return found;
+  });
+  onRestored();
+  const encodingFrom = Date.now();
 
   let rows = kept.at(-1).to;
   if (stopped === "covered") warn("page_covered", rows / scale);
@@ -617,9 +764,20 @@ export async function captureLongPage({
   );
   if (rows / scale < pageHeight - kept.at(-1).shift - 2 && !start.panel)
     warn("page_longer_than_capture", rows / scale);
-  if (quoteBottom !== null && quoteBottom > rows / scale + 1)
+  if (quoteBottom !== null && quoteBottom > rows / scale + 1) {
     warn("quote_below_capture");
+    if (quoteBottom > (start.quoteBottom ?? 0) + 1) onQuoteMoved();
+  }
   if (stopped === "timeout") onTimeLimit();
+
+  const encoded = await Promise.all(
+    pictures.map(async ({ top, height, blob }) => ({
+      top,
+      height,
+      data: await base64(blob),
+    })),
+  );
+  timings.encoding += Date.now() - encodingFrom;
 
   return {
     version: 1,
@@ -627,13 +785,7 @@ export async function captureLongPage({
     documentHeight: pageHeight,
     scale,
     raster: { width: rasterWidth, height: rows },
-    strips: await Promise.all(
-      pictures.map(async ({ top, height, blob }) => ({
-        top,
-        height,
-        data: await base64(blob),
-      })),
-    ),
+    strips: encoded,
     paragraphs,
     words,
     warnings,
