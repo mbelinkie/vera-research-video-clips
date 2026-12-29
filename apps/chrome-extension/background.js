@@ -1,6 +1,9 @@
 import {
   connection,
   captureBinding,
+  captureConnection,
+  captureProjects,
+  sameCaptureAccount,
   gateway,
   rememberedProject,
   rememberProject,
@@ -26,6 +29,12 @@ import {
   pngDimensions,
 } from "./src/highlight-geometry.mjs";
 import { sendHeldPages, sendPage } from "./src/held-page.mjs";
+import {
+  saves,
+  ensureRetryAlarm,
+  retryAlarm,
+  retryPendingSaves,
+} from "./src/offline-saves.mjs";
 import { stitchTallTop } from "./src/tall-top.mjs";
 
 const pending = new Map();
@@ -932,17 +941,16 @@ async function pdfDraft(tab, windowId) {
 
 async function boundToolbarConnection(binding) {
   const paired = await connection();
-  const current = await captureBinding(paired);
-  if (
-    !paired ||
-    !binding ||
-    current?.keyScope !== binding.keyScope ||
-    current.origin !== binding.origin
-  )
+  if (!paired || !binding || paired.origin !== binding.origin)
     throw new Error(
       "The connection changed. Reconnect to the original account.",
     );
-  return paired;
+  const verified = await captureConnection(paired);
+  if (!(await sameCaptureAccount(binding, verified)))
+    throw new Error(
+      "The connection changed. Reconnect to the original account.",
+    );
+  return verified;
 }
 
 const toolbarSaves = new ToolbarSaves({
@@ -1062,20 +1070,35 @@ const toolbarSaves = new ToolbarSaves({
         : undefined,
     };
   },
-  async upload(_paired, projectId, body) {
-    // Recheck the installation before every write, including retries.
-    const paired = _paired;
+  async upload(paired, projectId, body, job) {
     const current = await connection();
     if (paired.origin !== current?.origin || paired.key !== current?.key)
       throw new Error(
         "The connection changed. Reconnect to the original account.",
       );
-    return gateway(
-      paired.origin,
-      "projects/" + encodeURIComponent(projectId) + "/captures",
+    // Picture repair is a distinct server operation, not a new save intent.
+    if (body.repairCaptureId)
+      return gateway(
+        paired.origin,
+        "projects/" + encodeURIComponent(projectId) + "/captures",
+        body,
+        paired.key,
+      );
+    return saves.submit(
+      paired,
+      projectId,
+      job.projectName,
       body,
-      paired.key,
+      body.kind,
+      Boolean(job.longTarget),
+      job.id,
     );
+  },
+  queueStatus(job) {
+    return saves.toolbarStatus(job.binding, job.id);
+  },
+  async forgetQueue(job) {
+    await saves.forgetToolbar(job.binding, job.id);
   },
   async longPage(job, tab, progress) {
     // openPage and the image pipeline use extension worker APIs and
@@ -1139,8 +1162,15 @@ const toolbarSaves = new ToolbarSaves({
   async uploadLong(_paired, job, page) {
     const paired = await boundToolbarConnection(job.binding);
     return sendPage(
-      { ...paired, projectId: job.projectId, captureId: job.receipt.captureId },
+      {
+        ...paired,
+        projectId: job.projectId,
+        captureId: job.id,
+        parentIntent: job.parentIntent,
+        toolbarId: job.id,
+      },
       page,
+      { foreground: false },
     );
   },
   async annotate(_paired, job, body) {
@@ -1163,10 +1193,11 @@ async function toolbarTab(tab) {
 }
 
 async function beginToolbarSave(kind, tab, message, annotate) {
-  const paired = await connection();
-  if (!paired) throw new Error("Connect the extension to VERA in Settings.");
+  const connected = await connection();
+  if (!connected) throw new Error("Connect the extension to VERA in Settings.");
+  const paired = await captureConnection(connected);
   const binding = await captureBinding(paired);
-  const projects = await gateway(paired.origin, "projects", {}, paired.key);
+  const projects = await captureProjects(paired);
   const projectId =
     message?.projectId ||
     (annotate &&
@@ -1770,3 +1801,20 @@ chromeApi().tabs.onRemoved?.addListener((tabId) => {
     }
   }
 });
+
+// Alarms are recreated at startup and whenever the worker wakes (Chrome may
+// clear them on restart). Reconnection also wakes the queue from Settings.
+if (chromeApi().alarms) {
+  const retry = () => {
+    void ensureRetryAlarm().catch(() => {});
+    void retryPendingSaves()
+      .then(() => toolbarSaves.refreshQueued())
+      .catch(() => {});
+  };
+  chromeApi().alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === retryAlarm) retry();
+  });
+  chromeApi().runtime.onStartup?.addListener(retry);
+  chromeApi().runtime.onInstalled?.addListener(retry);
+  void ensureRetryAlarm().catch(() => {});
+}

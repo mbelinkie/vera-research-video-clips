@@ -48,6 +48,7 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "renew1054owner"
   | "live276owner"
   | "rights335owner"
   | "expiry622owner"
@@ -1811,14 +1812,6 @@ async function expiryPublicationFixture(page: Page, videoId: string) {
   await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
     route.fulfill({ json: publications[version - 1] }),
   );
-  await page.route(`**/transcripts/word-timing/${videoId}`, (route) =>
-    route.fulfill({
-      json: {
-        transcriptVersionId: publications[version - 1]!.transcriptVersionId,
-        state: version === 2 ? "ready" : "pending",
-      },
-    }),
-  );
   return (next: 2 | 3) => {
     version = next;
   };
@@ -3077,12 +3070,16 @@ test("signed-in project actions live in the title switcher", async ({
 test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  // This is the single-item menu regression. Alice is the fixture's host
+  // administrator and can also manage planned downtime (#1171); Bob owns
+  // his project without that host permission.
+  const page = await signIn(context, "bob");
   await createProjectInUi(page, "Account menu " + randomUUID());
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
   await button.press("Enter");
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await expect(signOut).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
   for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
@@ -3097,6 +3094,222 @@ test("the account menu closes when Tab leaves it, and arrows stay in it (#791)",
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(button).toBeFocused();
+});
+
+async function renewInAnotherTab(page: Page, code: FakeCode) {
+  const context = page.context();
+  const initial = await session(context);
+  await (await signIn(context, code)).close();
+  expect((await session(context)).csrfToken).not.toBe(initial.csrfToken);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+test("1054 same-account renewal keeps an unsaved clip note and tags", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Clip renewal " + randomUUID(),
+    }),
+  );
+  const { sourceId } = await json<{ sourceId: string }>(
+    await api(context, `/__fixture/projects/${id}/transcript`, "POST"),
+  );
+  await openCaptureSource(page, id, sourceId);
+  await selectCaptureRange(page);
+  const note = page.getByLabel("Context (optional)");
+  const tags = page.getByLabel("Topics", { exact: true });
+  await note.fill("Unsaved clip note");
+  await tags.fill("first, second");
+  const refreshed = page.waitForResponse(
+    `**/cloud-api/api/projects/${id}/my-membership`,
+  );
+  await renewInAnotherTab(page, "alice");
+  expect((await refreshed).ok()).toBe(true);
+  await expect(note).toHaveValue("Unsaved clip note");
+  await expect(tags).toHaveValue("first, second");
+
+  await renewInAnotherTab(page, "bob");
+  await expect(signedInAs(page, "bob")).toBeVisible();
+  await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  await expect(tags).toHaveCount(0);
+});
+
+for (const range of [
+  "In only",
+  "manual range",
+  "adjusted transcript range",
+  "manual range without a published transcript",
+]) {
+  test(`1054 same-account renewal keeps clip notes and tags with ${range}`, async ({
+    context,
+  }) => {
+    await context.route("https://www.youtube.com/**", (route) => route.abort());
+    const page = await signIn(context, "alice");
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Clip renewal " + randomUUID(),
+      }),
+    );
+    const withoutTranscript =
+      range === "manual range without a published transcript";
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        context,
+        `/__fixture/projects/${id}/transcript`,
+        "POST",
+        withoutTranscript ? { mode: "missing-english" } : undefined,
+      ),
+    );
+    if (withoutTranscript) {
+      await page.goto(`/?projectId=${id}&sourceId=${sourceId}`);
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText(
+        "This project has no published English transcript for this video yet.",
+      );
+    } else {
+      await openCaptureSource(page, id, sourceId);
+    }
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const inTime = rail.getByRole("textbox", { name: /^In time/ });
+    const outTime = rail.getByRole("textbox", { name: /^Out time/ });
+    if (range === "adjusted transcript range") {
+      await selectCaptureRange(page);
+    } else {
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    }
+    if (range !== "In only") {
+      await outTime.fill("0:05.0");
+      await outTime.press("Enter");
+    }
+    const expectedOut = range === "In only" ? "" : "0:05.0";
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+    const note = rail.getByLabel("Context (optional)");
+    const tags = rail.getByLabel("Topics", { exact: true });
+    await note.fill("Unsaved clip note");
+    await tags.fill("first, second");
+
+    const refreshed = page.waitForResponse(
+      `**/cloud-api/api/projects/${id}/my-membership`,
+    );
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(note).toHaveValue("Unsaved clip note");
+    await expect(tags).toHaveValue("first, second");
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+  });
+}
+
+for (const place of ["Home", "project header", "denied link"] as const) {
+  test(`1054 same-account renewal keeps the new project draft from ${place}`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    if (place === "project header") {
+      await createProjectInUi(page, "Header renewal " + randomUUID());
+      await page.getByLabel("Target project").selectOption("__new_project__");
+    } else {
+      if (place === "denied link") {
+        await page.goto("/?projectId=" + randomUUID());
+        await expect(
+          page.getByRole("heading", {
+            name: "You don’t have access to this project",
+          }),
+        ).toBeVisible();
+      }
+      await page.locator("[data-newp-btn]").click();
+    }
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const name = dialog.locator("[data-np-name]");
+    const description = dialog.locator("[data-np-desc]");
+    await name.fill("Unsaved project name");
+    await description.fill("Unsaved project description");
+    const refreshed = page.waitForResponse("**/cloud-api/api/projects");
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(name).toHaveValue("Unsaved project name");
+    await expect(description).toHaveValue("Unsaved project description");
+
+    await renewInAnotherTab(page, "bob");
+    await expect(signedInAs(page, "bob")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await page.locator("[data-newp-btn]").click();
+    await expect(name).toHaveValue("");
+    await expect(description).toHaveValue("");
+  });
+}
+
+test("1054 source link draft returns only after the same member is readmitted", async ({
+  browser,
+}) => {
+  const project = await sharedProject(browser, ["renew1054owner", "bob"]);
+  const [owner, editor] = project.actors;
+  const { page, context } = editor!;
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  const draft = "https://example.test/unsaved-source";
+  const membership = project.root + "/my-membership";
+  let release!: () => void;
+  const hold = () =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  let held = hold();
+  try {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await link.fill(draft);
+    const admission = page.waitForRequest("**" + membership);
+    await page.route("**" + membership, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await renewInAnotherTab(page, "bob");
+    await admission;
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    release();
+    await expect(link).toHaveValue(draft);
+
+    // Revoke after the refreshed list included the project, while its
+    // independent membership check still waits.
+    held = hold();
+    const recheck = page.waitForRequest("**" + membership);
+    await renewInAnotherTab(page, "bob");
+    await recheck;
+    const roster = await json<Member[]>(
+      await api(owner!.context, project.root + "/members"),
+    );
+    const member = roster.find(({ userId }) => userId === editor!.id)!;
+    expect(
+      (
+        await api(
+          owner!.context,
+          project.root + "/members/" + member.userId,
+          "DELETE",
+          {
+            expectedVersion: member.version,
+          },
+        )
+      ).status(),
+    ).toBe(204);
+    release();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.getByText(project.name, { exact: true })).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect((await api(context, membership)).status()).toBe(403);
+  } finally {
+    release();
+    await project.close();
+  }
 });
 
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
@@ -7608,38 +7821,176 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
   }
 });
 
-// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
-// header's account menu has no "Planned downtime notice…" item yet; an
-// admin's existing control stays below the header.
-test("an admin's planned downtime control stays below the VERA header", async ({
+// Run with the default fixture and VERA1047_BROWSER_DISCORD=1 to exercise
+// both real account menu branches, not a separate duplicate admin menu.
+test("1171 host admin opens downtime from the VERA account menu", async ({
   browser,
-}) => {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+}, testInfo) => {
+  const viewport = { width: 760, height: 768 };
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  const memberContext = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
   try {
     const page = await signIn(context, "alice");
+    const member = await signIn(memberContext, "bob");
     const project = await json<{ id: string }>(
       await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Downtime below the header",
+        name: "1171 synthetic account menu",
+      }),
+    );
+    // A project owner is not necessarily the host administrator.
+    const memberProject = await json<{ id: string }>(
+      await api(memberContext, "/cloud-api/api/projects", "POST", {
+        name: "1171 synthetic member-owned project",
       }),
     );
     await page.reload();
+    await member.reload();
+    const check = async (current: Page, canManage: boolean, view: string) => {
+      const trigger = current.locator("[data-acct-btn]");
+      const menu = current.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = current.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      const within = async (locator: Locator) => {
+        const rect = await locator.boundingBox();
+        const size = current.viewportSize()!;
+        expect(rect).not.toBeNull();
+        expect(rect!.x).toBeGreaterThanOrEqual(0);
+        expect(rect!.y).toBeGreaterThanOrEqual(0);
+        expect(rect!.x + rect!.width).toBeLessThanOrEqual(size.width);
+        expect(rect!.y + rect!.height).toBeLessThanOrEqual(size.height);
+      };
+      await expect(trigger).toHaveCount(1);
+      await expect(
+        current.getByRole("button", { name: "Account options" }),
+      ).toHaveCount(0);
+      await expect(
+        current.locator(".planned-downtime-account, .session-panel"),
+      ).toHaveCount(0);
+      await trigger.focus();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(1);
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeVisible();
+      await expect(
+        menu.getByRole("menuitem", { name: "Your settings" }),
+      ).toHaveCount(discordFixtureEnabled ? 1 : 0);
+      await within(menu);
+      expect(
+        await current.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(current.viewportSize()!.width);
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await current.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        return;
+      }
+      await expect(item).toBeVisible();
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(menu);
+        await expect(item).toBeVisible();
+        await testInfo.attach(
+          `1171-${view}-menu-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Sign out remains last; move up to the downtime item in either branch.
+      await current.keyboard.press("End");
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeFocused();
+      await current.keyboard.press("ArrowUp");
+      await expect(item).toBeFocused();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await within(dialog);
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        { width: 760, height: 400 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(dialog);
+        await dialog
+          .getByRole("button", { name: "Show notice" })
+          .scrollIntoViewIfNeeded();
+        await within(dialog.getByRole("button", { name: "Show notice" }));
+        await testInfo.attach(
+          `1171-${view}-dialog-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Reject the synthetic write at the browser boundary; the draft stays
+      // open and no actual host state is touched.
+      let writes = 0;
+      const routePattern = "**/cloud-api/api/planned-downtime";
+      await current.route(routePattern, async (route) => {
+        expect(route.request().method()).toBe("PUT");
+        writes++;
+        await route.fulfill({
+          status: 409,
+          json: { error: "fixture rejection" },
+        });
+      });
+      try {
+        await message.fill("1171 synthetic failure");
+        await dialog
+          .getByLabel("Show until")
+          .fill(new Date(Date.now() + 3600000).toISOString());
+        await dialog.getByRole("button", { name: "Show notice" }).click();
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Unable to update",
+        );
+        await expect(message).toHaveValue("1171 synthetic failure");
+        await expect(
+          dialog.getByRole("button", { name: "Show notice" }),
+        ).toBeEnabled();
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(writes).toBe(1);
+      } finally {
+        await current.unroute(routePattern);
+      }
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await current.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    };
+    await check(page, true, "projects");
+    await check(member, false, "member-projects");
     await openProjectInUi(page, project.id);
-    const header = page.locator("[data-product-nav]");
-    await expect(header).toBeVisible();
-    const options = page.getByRole("button", { name: "Account options" });
-    await expect(options).toBeVisible();
-    const headerBox = (await header.boundingBox())!;
-    const optionsBox = (await options.boundingBox())!;
-    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
-    await page.locator("[data-acct-btn]").click();
-    const menu = page.getByRole("menu", { name: "Account" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(1);
-    await expect(
-      menu.getByRole("menuitem", { name: /^Sign out/ }),
-    ).toBeFocused();
-    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+    await openProjectInUi(member, memberProject.id);
+    await check(page, true, "project");
+    await check(member, false, "member-project");
   } finally {
     await context.close();
+    await memberContext.close();
   }
 });
 
@@ -10142,9 +10493,20 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await expect(tools.getByLabel("Selected text")).toHaveText(
       "\u201CThis fixture\u201D",
     );
-    await page
-      .getByRole("textbox", { name: "Topics" })
-      .fill("Capture proof, Native English");
+    const panel = page.getByRole("group", {
+      name: "Log to Capture Frame acceptance",
+    });
+    const topics = panel.getByRole("textbox", { name: "Topics", exact: true });
+    const notes = panel.getByRole("textbox", { name: "Context (optional)" });
+    for (const field of [topics, notes]) {
+      await expect(field).toHaveCSS("font-size", "12.5px");
+      await expect(field).toHaveCSS("background-color", "rgb(12, 14, 18)");
+    }
+    const details = panel.getByRole("group", { name: "Optional clip details" });
+    await expect(details.getByRole("textbox")).toHaveCount(2);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
+    await topics.fill("Capture proof, Native English");
+    await notes.fill("Use this clip to introduce the fixture.");
     const post = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -10159,6 +10521,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       sourceId: source.id,
       clip: {
         tags: ["Capture proof", "Native English"],
+        notes: "Use this clip to introduce the fixture.",
         selection: { transcriptStartMs: 0, transcriptEndMs: 750 },
         languageEvidence: {
           native: { role: "native" },
@@ -10191,6 +10554,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     expect(items[0]).toMatchObject({
       sourceId: source.id,
       topics: ["Capture proof", "Native English"],
+      notes: "Use this clip to introduce the fixture.",
       content: { startMs: 0, endMs: 750 },
     });
     await page.reload();
@@ -10281,10 +10645,18 @@ for (const viewport of [
       await expect(
         bob.getByRole("button", { name: "Account options" }),
       ).toHaveCount(0);
+      await bob.locator("[data-acct-btn]").click();
+      await expect(
+        bob
+          .getByRole("menu", { name: "Account" })
+          .locator("[data-acct-downtime]"),
+      ).toHaveCount(0);
+      await bob.keyboard.press("Escape");
       const open = async () => {
-        await alice.getByRole("button", { name: "Account options" }).click();
+        await alice.locator("[data-acct-btn]").click();
         await alice
-          .getByRole("button", { name: /Planned downtime notice/ })
+          .getByRole("menu", { name: "Account" })
+          .getByRole("menuitem", { name: /^Planned downtime notice/ })
           .click();
       };
       await open();
@@ -10328,9 +10700,7 @@ for (const viewport of [
       expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
       await alice.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(
-        alice.getByRole("button", { name: "Account options" }),
-      ).toBeFocused();
+      await expect(alice.locator("[data-acct-btn]")).toBeFocused();
       await open();
       await alice.getByRole("button", { name: "Show notice" }).click();
       await expect(
@@ -10458,22 +10828,39 @@ for (const viewport of [
         alice.getByRole("button", { name: "Dismiss", exact: true }),
       ).toBeVisible();
       await open();
-      await alice.getByLabel("Message").fill("Updated downtime");
+      const longNotice = "x".repeat(300);
+      await alice.getByLabel("Message").fill(longNotice);
       await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(alice.getByText(longNotice, { exact: true })).toBeVisible();
+      const accountMenu = alice.getByRole("menu", { name: "Account" });
+      await alice.locator("[data-acct-btn]").click();
+      const downtimeItem = accountMenu.locator("[data-acct-downtime]");
+      await expect(downtimeItem).toContainText(longNotice);
+      const menuRect = await accountMenu.boundingBox();
+      expect(menuRect).not.toBeNull();
+      expect(menuRect!.x).toBeGreaterThanOrEqual(0);
+      expect(menuRect!.x + menuRect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(
+        await accountMenu.evaluate((el) => el.scrollWidth),
+      ).toBeLessThanOrEqual(await accountMenu.evaluate((el) => el.clientWidth));
+      await testInfo.attach(
+        `1171-long-notice-${viewport.width}x${viewport.height}`,
+        {
+          body: await alice.screenshot(),
+          contentType: "image/png",
+        },
+      );
+      await alice.keyboard.press("Escape");
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toBeVisible();
+      await expect(bob.getByText(longNotice, { exact: true })).toBeVisible();
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(1);
-      await expect(deniedStrip).toContainText("Updated downtime");
+      await expect(deniedStrip).toContainText(longNotice);
       await open();
       await alice.getByRole("button", { name: "Remove notice" }).click();
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toHaveCount(0);
+      await expect(bob.getByText(longNotice, { exact: true })).toHaveCount(0);
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(0);
@@ -13537,6 +13924,271 @@ for (const [state, preferred] of [
     });
   });
 }
+
+for (const [state, viewport] of [
+  ["normal", { width: 1280, height: 800 }],
+  ["narrow", { width: 390, height: 844 }],
+] as const)
+  test(`1169 website paid choices wait for an estimate and Create batch (${state} width)`, async ({
+    context,
+  }, testInfo) => {
+    const page = await signIn(context, "alice");
+    const [on, off] = await Promise.all(
+      ["Paid on", "Paid off"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, "/cloud-api/api/projects", "POST", {
+            name: `${name} ${state} 1169`,
+          }),
+        ),
+      ),
+    );
+    // Both providers are made up and the batch request is answered here, so no
+    // paid service can be reached.
+    const provider = (service: string, displayName: string) => ({
+      id: "fixture-" + service,
+      service,
+      displayName,
+      adapterContractVersion: 1,
+      configurationRevision: "cfg-1",
+      capabilityRevision: "cap-1",
+      supportedLanguages: [],
+      inputModes: [
+        service === "translation" ? "text_segments" : "direct_upload",
+      ],
+      disclosure: {
+        version: 1,
+        title: "What is sent",
+        summary: `${displayName} receives ${service === "translation" ? "the transcript text" : "the audio track"} and deletes it when the job ends.`,
+        dataCategories: [
+          service === "translation" ? "transcript_text" : "audio_media",
+        ],
+        publishedAt: "2026-08-26T00:00:00.000Z",
+      },
+      pricing: {
+        currency: "USD",
+        unit: service === "translation" ? "characters" : "audio_seconds",
+        amountMicros: 1,
+        quantity: 1,
+        effectiveAt: "2026-08-26T00:00:00.000Z",
+      },
+      state: "enabled",
+    });
+    const speech = provider("transcription", "Fixture Transcribe");
+    const words = provider("translation", "Fixture Translate");
+    await page.route("**/api/language-service-providers", (route) =>
+      route.fulfill({ json: [speech, words] }),
+    );
+    await page.route(
+      "**/api/account/cloud-provider-selection-preferences",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              service: "translation",
+              providerId: words.id,
+              version: 1,
+              updatedAt: "2026-08-26T00:00:00.000Z",
+            },
+          ],
+        }),
+    );
+    await page.route("**/api/projects/*/paid-services", (route) => {
+      const forYou = route.request().url().includes(on!.id) ? "allowed" : "off";
+      return route.fulfill({
+        json: {
+          canEdit: false,
+          services: [
+            ["transcription", speech],
+            ["translation", words],
+            ["narration", null],
+          ].map(([service, provider]) => ({
+            service,
+            policy: forYou === "off" ? "off" : "everyone_except_viewers",
+            version: 1,
+            provider,
+            forYou: provider ? forYou : "not_set_up",
+          })),
+        },
+      });
+    });
+    const starts: unknown[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    await page.route(
+      `**/api/projects/${on!.id}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({
+          status: 409,
+          json: { error: "Fixture stops here." },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${on!.id}/videos/preflight`,
+      async (route) => {
+        const { inputs, ...options } = route.request().postDataJSON();
+        preflights.push(options);
+        const paid = options.transcriptionConsent || options.translationConsent;
+        return route.fulfill({
+          json: {
+            projectId: on!.id,
+            reviewId: randomUUID(),
+            options: { sourcePolicy: "prefer-existing", ...options },
+            items: [
+              {
+                inputIndex: 0,
+                input: inputs[0],
+                status: "ready",
+                processingNeed: "transcription",
+                title: "Harbor interview",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+            ...(paid
+              ? {
+                  paidEstimate: {
+                    currency: "USD",
+                    estimateMicros: 920_000,
+                    fits: true,
+                  },
+                }
+              : {}),
+          },
+        });
+      },
+    );
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+    const create = bulk.getByRole("button", {
+      name: "Create batch",
+      exact: true,
+    });
+    const preflight = bulk.getByRole("button", {
+      name: "Preflight 1",
+      exact: true,
+    });
+    const paidSpeech = bulk.getByRole("radio", { name: /Fixture Transcribe/ });
+    const savedWords = bulk.getByRole("radio", { name: /Fixture Translate/ });
+    const accept = bulk.getByRole("checkbox", { name: /I accept disclosure/ });
+    const freeSpeech = bulk.getByRole("radio", { name: /Local Whisper/ });
+    const freeWords = bulk.getByRole("radio", { name: /Local Argos/ });
+    const open = async (project: string) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.reload();
+      await openProjectInUi(page, project);
+      await page.setViewportSize(viewport);
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill("Captions001");
+      await expect(freeSpeech).toBeVisible();
+    };
+    const picture = async (name: string) => {
+      await testInfo.attach(name, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      // Nothing is cut off sideways, and each choice sits beside its own words.
+      const panel = (await bulk.boundingBox())!;
+      expect(
+        await bulk.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      expect(panel.x).toBeGreaterThanOrEqual(0);
+      expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width);
+      const choices = bulk.locator(".cloud-translation-consent label");
+      for (const choice of await choices.all()) {
+        const label = (await choice.boundingBox())!;
+        const input = (await choice.locator("input").boundingBox())!;
+        expect(input.x - label.x).toBeLessThan(4);
+        expect(input.width).toBeLessThan(24);
+        expect(input.y - label.y).toBeLessThan(8);
+      }
+    };
+
+    await open(on!.id);
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(
+      bulk.getByText("Free translation is used until you accept this."),
+    ).toBeVisible();
+    await paidSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-choices`);
+
+    // The saved provider alone is not consent.
+    await preflight.click();
+    await expect(create).toBeEnabled();
+    expect(preflights.at(-1)).not.toHaveProperty("translationConsent");
+    await expect(bulk.getByText(/Estimated paid processing/)).toHaveCount(0);
+
+    // A paid choice throws that check away and needs its own estimate.
+    await paidSpeech.check();
+    await expect(create).toBeDisabled();
+    await preflight.click();
+    const estimate = bulk.getByText("Estimated paid processing: $0.92");
+    await estimate.scrollIntoViewIfNeeded();
+    await expect(estimate).toBeVisible();
+    await expect(create).toBeEnabled();
+    await picture(`${state}-estimate`);
+    expect(starts).toHaveLength(0);
+
+    // Another project keeps neither the choice nor the estimate.
+    await open(off!.id);
+    await expect(paidSpeech).toHaveCount(0);
+    await expect(savedWords).toHaveCount(0);
+    await expect(estimate).toHaveCount(0);
+    await expect(freeSpeech).toBeChecked();
+    await expect(freeWords).toBeChecked();
+    await freeSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-off`);
+
+    // The free route is a real batch on the fixture server.
+    const created = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/${off!.id}/transcription-batches`) &&
+        response.request().method() === "POST",
+    );
+    await preflight.click();
+    await create.click();
+    expect((await created).status()).toBe(201);
+    const free = (await created).request().postDataJSON();
+    expect(free).not.toHaveProperty("transcriptionConsent");
+    expect(free).not.toHaveProperty("translationConsent");
+    expect(free).not.toHaveProperty("acceptedEstimateMicros");
+
+    // Reopened, only the saved provider is selected and nothing has started.
+    await open(on!.id);
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(create).toBeDisabled();
+    expect(starts).toHaveLength(0);
+
+    await accept.press("Space");
+    await expect(savedWords).toBeFocused();
+    await preflight.click();
+    await expect(estimate).toBeVisible();
+    await create.click();
+    await expect.poll(() => starts.length).toBe(1);
+    expect(starts[0]).toMatchObject({
+      acceptedEstimateMicros: 920_000,
+      translationConsent: { provider: words.id, disclosureVersion: 1 },
+    });
+    expect(starts[0]).not.toHaveProperty("transcriptionConsent");
+  });
 
 async function captionsBulkForm(context: BrowserContext, name: string) {
   const page = await signIn(context, "alice");

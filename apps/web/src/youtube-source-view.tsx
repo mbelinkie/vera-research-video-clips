@@ -23,7 +23,6 @@ import {
   type YouTubeSourceDetails,
   type TranscriptSelection,
   type NormalizedTranscript,
-  type TranscriptWordTimingStatus,
   type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -130,8 +129,6 @@ type YouTubeSourceViewProps = Readonly<{
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
   captureTextLoad?: Extract<TranscriptLoad, { state: "ready" }> | undefined;
-  /** Whether that transcript's word times are still on their way. */
-  captureTiming?: TranscriptWordTimingStatus["state"] | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
   /** Research: open a clip logged here in Library. */
@@ -398,7 +395,6 @@ function ScopedYouTubeSourceView({
   transcript,
   captureTranscript: latestTranscript,
   captureTextLoad,
-  captureTiming,
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
@@ -646,10 +642,8 @@ function ScopedYouTubeSourceView({
     if (
       !details ||
       !videoId ||
-      !captureTranscript ||
-      !capturePublication ||
       actualDuration === undefined ||
-      !publication
+      targetTranscriptState === "loading"
     )
       return;
     if (
@@ -669,29 +663,34 @@ function ScopedYouTubeSourceView({
     });
     if (!recovery) return;
     const restored = recovery.draft;
-    const selection =
-      recovery.kind !== "metadata"
-        ? recoverExpirySelection(
-            recovery.draft,
-            publication,
-            captureTranscript,
-            capturePublication,
-          )
-        : undefined;
-    const restoredDraft = validatedExpiryDraft(selection, {
-      projectId,
-      sourceId,
-      canWrite: captureLog.canWrite,
-      userId: captureLog.userId,
-      providerMediaId: captureLog.providerMediaId,
-      details,
-      transcript: captureTranscript,
-      published: capturePublication,
-      desktopPreferredEvidence,
-      durationMs: actualDuration,
-      description: restored.description,
-      topics: restored.topics,
-    });
+    let restoredDraft =
+      recovery.kind === "metadata" ? recovery.draft.manual : undefined;
+    if (!restoredDraft) {
+      if (!captureTranscript || !capturePublication || !publication) return;
+      const selection =
+        recovery.kind === "metadata"
+          ? undefined
+          : recoverExpirySelection(
+              recovery.draft,
+              publication,
+              captureTranscript,
+              capturePublication,
+            );
+      restoredDraft = validatedExpiryDraft(selection, {
+        projectId,
+        sourceId,
+        canWrite: captureLog.canWrite,
+        userId: captureLog.userId,
+        providerMediaId: captureLog.providerMediaId,
+        details,
+        transcript: captureTranscript,
+        published: capturePublication,
+        desktopPreferredEvidence,
+        durationMs: actualDuration,
+        description: restored.description,
+        topics: restored.topics,
+      });
+    }
     setDraft(restoredDraft ?? emptyCaptureDraft);
     setRecoveredMetadata({
       description: restored.description,
@@ -711,6 +710,7 @@ function ScopedYouTubeSourceView({
     publication,
     captureRecovery,
     sourceTarget,
+    targetTranscriptState,
     handledTarget,
     targetMismatch,
     read.refused,
@@ -892,7 +892,7 @@ function ScopedYouTubeSourceView({
     (marks.inMs !== undefined && marks.outMs !== undefined && !range
       ? "Out must be after In, within the video."
       : "");
-  const approximate = approximateTimes(draft.selection, captureTiming);
+  const approximate = approximateTimes(draft.selection);
   const captureActions = {
     marks,
     selection: draft.selection,
@@ -964,14 +964,13 @@ function ScopedYouTubeSourceView({
           }
           requiresSelection={requiresSelection}
           onDraft={(metadata) => {
-            const identity = videoId &&
-              publication && {
-                projectId,
-                sourceId,
-                videoId,
-                publication,
-              };
-            const selection = draft.selection;
+            if (!captureRecovery) return;
+            if (!metadata || !videoId) {
+              captureRecovery.record(undefined);
+              return;
+            }
+            const identity = { projectId, sourceId, videoId, publication };
+            const { selection, ...manual } = draft;
             const timingPublication =
               selection && captureTranscript && capturePublication
                 ? expiryTimingSnapshot(
@@ -980,19 +979,21 @@ function ScopedYouTubeSourceView({
                     selection,
                   )
                 : undefined;
-            captureRecovery?.record(
-              metadata && identity
-                ? selection
+            captureRecovery.record(
+              selection
+                ? publication
                   ? {
                       ...identity,
                       ...metadata,
                       selection,
                       ...(timingPublication ? { timingPublication } : {}),
                     }
-                  : requiresSelection
-                    ? { ...identity, ...metadata }
-                    : undefined
-                : undefined,
+                  : undefined
+                : {
+                    ...identity,
+                    ...metadata,
+                    ...(requiresSelection ? {} : { manual }),
+                  },
             );
           }}
           input={captureInput}

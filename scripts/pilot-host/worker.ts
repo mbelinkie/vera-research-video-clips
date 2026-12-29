@@ -30,7 +30,9 @@ import {
   createTranscriptPipelineExecutor,
   type TranscriptPublicationClient,
 } from "../../apps/worker/src/pipeline.ts";
+import { createTranscriptStepLog } from "../../apps/worker/src/step-log.ts";
 import {
+  SpeechLaneRequiredError,
   WorkerControlPlaneError,
   ClaimingTranscriptionWorker,
   TranscriptionWorkerService,
@@ -41,6 +43,7 @@ import {
   ClaimingWordTimingWorker,
   type WordTimingControlPlane,
 } from "../../apps/worker/src/word-timing.ts";
+import { createClipTimingSchedule } from "../../apps/worker/src/word-timing-schedule.ts";
 import {
   ClaimingProjectKeywordScanWorker,
   ProjectKeywordScanWorkerError,
@@ -77,6 +80,7 @@ export function createPilotWorkerAdapter(
   actor: AuthenticatedActor,
   write: <T>(action: () => Promise<T>) => Promise<T>,
   leaseSeconds: number,
+  lane?: "captions" | "speech",
 ): TranscriptionWorkerControlPlane & TranscriptPublicationClient {
   let upload: { jobId: string; attempt: number; uploadId: string } | undefined;
   return {
@@ -88,6 +92,7 @@ export function createPilotWorkerAdapter(
           leaseSeconds,
           false,
           true,
+          lane,
         ),
       ),
     heartbeat: (id, attempt, stage, progress) =>
@@ -115,6 +120,14 @@ export function createPilotWorkerAdapter(
       write(() => catalog.observeWorkerLanguageEvidence(actor, id, request)),
     fail: (id, request) =>
       write(() => catalog.failTranscriptionJob(actor, id, request)),
+    ...(lane === "captions"
+      ? {
+          sendToSpeechLane: (id: string, attempt: number) =>
+            write(() =>
+              catalog.sendTranscriptionJobToSpeechLane(actor, id, attempt),
+            ),
+        }
+      : {}),
     async createUpload(jobId, input) {
       const grant = await write(() =>
         catalog.createClaimedTranscriptUpload(
@@ -163,7 +176,8 @@ export function createPilotWordTimingAdapter(
   leaseSeconds: number,
 ): WordTimingControlPlane {
   return {
-    claim: () => write(() => catalog.claimWordTimingJob(actor, leaseSeconds)),
+    claim: (savedBefore) =>
+      write(() => catalog.claimWordTimingJob(actor, leaseSeconds, savedBefore)),
     heartbeat: (id, attempt) =>
       write(() =>
         catalog.heartbeatWordTimingJob(actor, id, attempt, leaseSeconds),
@@ -354,12 +368,6 @@ export async function runPilotWorker(
       // catalog operations, so accepted work can finish after CLOSED.
       pool ? withPilotWorkerWrite(pool, root, action) : action(),
     );
-    const adapter = createPilotWorkerAdapter(
-      catalog,
-      actor,
-      write,
-      config.workerLeaseSeconds,
-    );
     const scratchRoot = join(home, "transcription-scratch");
     await sweepAbandonedTranscriptionScratch(scratchRoot);
     // yt-dlp locates ffmpeg and ffprobe by name when extracting audio.
@@ -386,10 +394,6 @@ export async function runPilotWorker(
           }),
       },
     );
-    const captions = createCaptionProvider({
-      mode: config.captionProvider,
-      ytDlpPath: config.ytDlpPath,
-    });
     const speechToText =
       config.speechToTextProvider === "whisper-cpp"
         ? createSpeechToTextProvider({
@@ -410,28 +414,59 @@ export async function runPilotWorker(
     const heartbeatIntervalMs = Math.floor(
       (config.workerLeaseSeconds * 1000) / 3,
     );
-    const worker = new ClaimingTranscriptionWorker(
-      {
-        ...adapter,
-        claim: async () => ((await ready()) ? adapter.claim() : undefined),
-      },
-      async (job, context) => {
-        await checkPilotTools(config);
-        const alignment = await createAlignment?.();
-        return createTranscriptPipelineExecutor({
-          ...(media ? { media } : {}),
-          ...(captions ? { captions } : {}),
-          ...(speechToText ? { speechToText } : {}),
-          speechTranslation,
-          ...(alignment ? { alignment } : {}),
-          publication: adapter,
-          scratchRoot,
-        })(job, context);
-      },
-      undefined,
-      { heartbeatIntervalMs },
-    );
-    const lanes: ClaimingWorkerRunner[] = [worker];
+    const transcriptionLane = (lane?: "captions" | "speech") => {
+      const adapter = createPilotWorkerAdapter(
+        catalog,
+        actor,
+        write,
+        config.workerLeaseSeconds,
+        lane,
+      );
+      const timing = createTranscriptStepLog(lane ?? "captions");
+      const captions = createCaptionProvider(
+        { mode: config.captionProvider, ytDlpPath: config.ytDlpPath },
+        undefined,
+        (durationMs) =>
+          timing({
+            stage: "caption-direct-download",
+            durationMs,
+            outcome: "error",
+          }),
+      );
+      const laneMedia =
+        lane === "captions"
+          ? {
+              acquireAuthorizedSource: () =>
+                Promise.reject(new SpeechLaneRequiredError()),
+            }
+          : media;
+      return new ClaimingTranscriptionWorker(
+        {
+          ...adapter,
+          claim: async () => ((await ready()) ? adapter.claim() : undefined),
+        },
+        async (job, context) => {
+          await checkPilotTools(config);
+          return createTranscriptPipelineExecutor({
+            ...(laneMedia ? { media: laneMedia } : {}),
+            ...(captions ? { captions } : {}),
+            ...(speechToText ? { speechToText } : {}),
+            speechTranslation,
+            publication: adapter,
+            scratchRoot,
+          })(job, context);
+        },
+        undefined,
+        { heartbeatIntervalMs, timing },
+      );
+    };
+    // Listening to one video can take an hour. Videos with captions go past it
+    // in their own lane (#1179). With no speech model nothing ever listens.
+    const lanes: ClaimingWorkerRunner[] =
+      media && (speechToText || speechTranslation)
+        ? [transcriptionLane("captions"), transcriptionLane("speech")]
+        : [transcriptionLane()];
+    let timingLane: ClaimingWorkerRunner | undefined;
     if (media && createAlignment) {
       const timing = createPilotWordTimingAdapter(
         catalog,
@@ -439,23 +474,24 @@ export async function runPilotWorker(
         write,
         config.workerLeaseSeconds,
       );
-      lanes.push(
-        new ClaimingWordTimingWorker({
-          controlPlane: {
-            ...timing,
-            claim: async () => ((await ready()) ? timing.claim() : undefined),
-          },
-          media,
-          alignment: async () => {
-            await checkPilotTools(config);
-            return createAlignment();
-          },
-          scratchRoot,
-          heartbeatIntervalMs,
-          signal: shutdown.signal,
-          logFailure: failureLog.report,
-        }),
-      );
+      timingLane = new ClaimingWordTimingWorker({
+        controlPlane: {
+          ...timing,
+          claim: async (savedBefore) =>
+            (await ready()) ? timing.claim(savedBefore) : undefined,
+        },
+        media,
+        alignment: async () => {
+          await checkPilotTools(config);
+          return createAlignment();
+        },
+        scratchRoot,
+        heartbeatIntervalMs,
+        signal: shutdown.signal,
+        logFailure: failureLog.report,
+        schedule: createClipTimingSchedule(),
+      });
+      lanes.push(timingLane);
     }
     // Keyword scans need no media tools, so this lane always runs.
     const scans = createPilotKeywordScanAdapter(
@@ -479,7 +515,9 @@ export async function runPilotWorker(
         new TranscriptionWorkerService(lane, {
           ...(shared ? { sharedAdmission: shared.lifetime } : {}),
           concurrency: 1,
-          idlePollMs: config.workerPollIntervalMs,
+          // Once a minute is often enough to notice that it is 4 am.
+          idlePollMs:
+            lane === timingLane ? 60_000 : config.workerPollIntervalMs,
           errorBackoffMs: config.workerErrorBackoffMs,
           onUnexpectedError: reportPollFailure,
         }).run(shutdown.signal),

@@ -18,6 +18,38 @@ vi.mock("../src/toolbar-saves.mjs", async (importOriginal) => {
   };
 });
 
+vi.mock("../src/offline-saves.mjs", async (importOriginal) => {
+  const actual = await importOriginal<any>();
+  const entries = new Map<string, any>();
+  const receipts = new Map<string, any>();
+  const store = {
+    all: async () =>
+      [...entries.values()].map((entry) => structuredClone(entry)),
+    put: async (entry: any) => {
+      entries.set(entry.id, structuredClone(entry));
+    },
+    remove: async (id: string) => {
+      entries.delete(id);
+    },
+  };
+  return {
+    ...actual,
+    saves: actual.pendingSaves({
+      store,
+      receipts: {
+        get: async (id: string) => structuredClone(receipts.get(id)),
+        put: async (entry: any) => {
+          receipts.set(entry.id, structuredClone(entry));
+        },
+        remove: async (id: string) => {
+          receipts.delete(id);
+        },
+      },
+      lock: (run: () => Promise<unknown>) => run(),
+    }),
+  };
+});
+
 type Tab = {
   id: number;
   windowId: number;
@@ -286,6 +318,14 @@ async function loadWorker(chrome: any) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/connection-info"))
+        return new Response(
+          JSON.stringify({
+            accountId: "44444444-4444-4444-8444-444444444444",
+            account: "Fixture account",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          }),
+        );
       if (url.endsWith("/projects"))
         return new Response(
           JSON.stringify([{ id: webProject, name: "Editorial" }]),

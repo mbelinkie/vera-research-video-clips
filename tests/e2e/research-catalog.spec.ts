@@ -2567,7 +2567,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .toBeGreaterThan(0);
 });
 
-test("a clip left with approximate times says to set In and Out by ear", async ({
+test("a clip with approximate times follows the night: waiting, tightening, then set In and Out by ear", async ({
   page,
 }) => {
   const { items } = await research(page);
@@ -2581,6 +2581,8 @@ test("a clip left with approximate times says to set In and Out by ear", async (
     trackVersion: 1,
     timingPrecision: "cue",
   };
+  const createdAt = new Date().toISOString();
+  let wordTiming: "waiting" | "running" | "settled" | undefined;
   await page.route(`**/api/projects/${projectId}/clips/${clip.id}`, (route) =>
     route.fulfill({
       json: ClipCandidateSchema.parse({
@@ -2617,31 +2619,43 @@ test("a clip left with approximate times says to set In and Out by ear", async (
         exportStatus: "not_requested",
         createdBy: userId,
         version: 1,
-        createdAt: now,
-        updatedAt: now,
+        ...(wordTiming ? { wordTiming } : {}),
+        createdAt,
+        updatedAt: createdAt,
       }),
     }),
   );
-  let state = "pending";
-  await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-    route.fulfill({ json: { transcriptVersionId: id(996), state } }),
-  );
-  await page
-    .getByRole("navigation", { name: "Research", exact: true })
-    .locator(LIBRARY_TAB)
-    .click();
-  await page.getByRole("option").filter({ hasText: "A clip excerpt" }).click();
+  const open = async () => {
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+  };
+  await open();
   const alert = page
     .getByRole("region", { name: "Library item detail" })
     .locator('[data-f="approximate-times"]');
-  await expect(alert).toHaveText(
-    "Approximate times. This clip will tighten when word timing is done.",
-  );
-  state = "unavailable";
-  await expect(alert).toHaveText(
-    "Approximate times: word timing didn't finish. Set In and Out by ear.",
-    { timeout: 12_000 },
-  );
+  const overnight =
+    "Approximate times. This clip tightens overnight, when the Mac isn’t busy.";
+  await expect(alert).toHaveText(overnight);
+  for (const [state, text] of [
+    ["running", "Approximate times. This clip is tightening now."],
+    ["waiting", overnight],
+    ["settled", "Approximate times. Set In and Out by ear."],
+  ] as const) {
+    wordTiming = state;
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await open();
+    await expect(alert).toHaveText(text);
+  }
 });
 
 test("retries the original once when the recheck confirms it is available at the same URL", async ({
@@ -3909,11 +3923,14 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
-      if (canManage)
-        await expect(
-          bar.getByRole("button", { name: "Account options" }),
-        ).toBeVisible();
-      else await expect(bar).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      await page.locator("[data-acct-btn]").click();
+      const account = page.getByRole("menu", { name: "Account" });
+      await expect(account.locator("[data-acct-downtime]")).toHaveCount(
+        canManage ? 1 : 0,
+      );
+      await page.keyboard.press("Escape");
+      await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
     for (const name of ["A fixture video", "A fixture article"]) {
@@ -15835,7 +15852,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       });
   });
 
-  test.describe("word timing that arrives after the captions (#716)", () => {
+  test.describe("captions and measured words (#716)", () => {
     const count = 60;
     const phrase = (i: number, pauses = true) => [
       "Line",
@@ -15899,14 +15916,14 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         original: english,
       };
     };
-    /** Open the video on its captions, with timing still being measured. */
+    /** Open the video on its captions, or on words measured already. */
     async function openCaptions(
       page: Page,
       desktop = false,
       pauses = true,
       clip?: { startMs: number; endMs: number },
+      timed = false,
     ) {
-      let timed = false;
       const column = await openVideo(
         page,
         true,
@@ -15935,14 +15952,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) => route.fulfill({ json: publish(timed, pauses) }),
           );
-          await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-            route.fulfill({
-              json: {
-                transcriptVersionId: publish(timed).transcriptVersionId,
-                state: timed ? "ready" : "pending",
-              },
-            }),
-          );
         },
       );
       const text = column.getByRole("document", { name: /^Transcript\./ });
@@ -15952,14 +15961,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         text,
         tools: page.locator('[data-f="tools"]'),
         rail: page.getByRole("complementary", { name: "Player" }),
-        /** Publish the measured times and wait for the reader to take them. */
-        async arrive() {
-          const reload = page.waitForResponse(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
-          );
-          timed = true;
-          await reload;
-        },
+        /** The next read finds the same words with measured times. */
         publishTiming() {
           timed = true;
         },
@@ -15969,18 +15971,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
       }, seconds);
-    /** The desktop player is an embedded page that reports by message. */
-    const embedAt = (page: Page, seconds: number) =>
-      page
-        .frames()
-        .find((frame) => frame.url().includes("youtube-nocookie.com/embed/"))!
-        .evaluate((currentTime) => {
-          const info = { playerState: 1, currentTime };
-          window.parent.postMessage(
-            JSON.stringify({ event: "infoDelivery", info }),
-            "*",
-          );
-        }, seconds);
     const highlighted = (page: Page) =>
       page
         .locator('.video-transcript [data-c][style*="#dfe3e8"]')
@@ -15996,10 +15986,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         [...(CSS.highlights.get("playing-line") ?? [])].map(String).join(""),
       );
 
-    test("the caption being spoken is shaded and followed until words are timed", async ({
+    test("the caption being spoken is shaded and followed", async ({
       page,
     }) => {
-      const { column, text, rail, arrive } = await openCaptions(page);
+      const { text, rail } = await openCaptions(page);
       expect(await playingLine(page)).toBe("");
       await rail.getByRole("button", { name: "Play", exact: true }).click();
       await at(page, 160.7);
@@ -16033,12 +16023,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         .poll(() => playingLine(page))
         .toBe("Line number42 shade cover");
       expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
-      const strip = column.locator('[data-f="word-timing"]');
-      await expect(strip).toBeVisible();
-      await arrive();
-      await expect(highlighted(page)).toHaveText("Line");
-      expect(await playingLine(page)).toBe("");
-      await expect(strip).toHaveCount(0);
     });
 
     /** Whether the whole shaded caption is inside the scrolling transcript. */
@@ -16102,47 +16086,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(await lineShown(page)).toBe(true);
     });
 
-    test("a strip says word timing waits, runs or did not finish", async ({
-      page,
-    }) => {
-      const { column } = await openCaptions(page);
-      const strip = column.locator('[data-f="word-timing"]');
-      const bar = strip.getByRole("progressbar");
-      await expect(strip).toHaveText("Word timing is waiting to start");
-      let status: object = { state: "pending", runningMs: 100_000 };
-      await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-        route.fulfill({
-          json: { transcriptVersionId: id(0x9101), ...status },
-        }),
-      );
-      await expect(strip).toContainText("Timing each word · about 2 min left", {
-        timeout: 12_000,
-      });
-      await expect(bar).toHaveAttribute("aria-valuenow", /^4\d$/);
-      const search = (await column
-        .getByRole("textbox", { name: "Search transcript" })
-        .boundingBox())!;
-      const box = (await strip.boundingBox())!;
-      const words = (await column
-        .getByText("Line number0 shade cover")
-        .first()
-        .boundingBox())!;
-      expect(box.y).toBeGreaterThan(search.y + search.height);
-      expect(box.y + box.height).toBeLessThan(words.y);
-      status = { state: "unavailable" };
-      await expect(strip).toHaveText(
-        "Word timing didn't finish. You can still select by line.",
-        { timeout: 12_000 },
-      );
-      await expect(bar).toHaveCount(0);
-    });
-
-    test("Find and its match reach the caption while word timing is pending", async ({
+    test("Find and its match reach the caption without word times", async ({
       page,
     }) => {
       const { column, text } = await openCaptions(page);
-      const strip = column.locator('[data-f="word-timing"]');
-      await expect(strip).toHaveText("Word timing is waiting to start");
       const find = column.getByRole("textbox", { name: "Search transcript" });
       await find.fill("line number45 canopy");
       await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
@@ -16154,82 +16101,19 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect.poll(() => seeks(page)).toEqual([180]);
       await expect(match).toBeInViewport();
       await expect(find).toHaveValue("line number45 canopy");
-      // None of it waited for the timing job, which is still held.
-      await expect(strip).toHaveText("Word timing is waiting to start");
       await expect(highlighted(page)).toHaveCount(0);
-    });
-
-    test("words begin to highlight without moving the reader or losing the draft", async ({
-      page,
-    }) => {
-      const { column, text, tools, rail, arrive } = await openCaptions(page);
-      await text.focus();
-      await text.press("ArrowRight");
-      await text.press("Shift+ArrowRight");
-      await text.press("Shift+ArrowRight");
-      await expect(tools.getByLabel("Selected text")).toHaveText(
-        "“number0 shade”",
-      );
-      const inTime = tools.getByRole("textbox", { name: /^In time/ });
-      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
-      await expect(inTime).toHaveValue("0:00.5");
-      const topics = rail.getByRole("textbox", { name: /Topics/ });
-      await topics.fill("Heat, Trees");
-      const find = column.getByRole("textbox", { name: "Search transcript" });
-      await find.fill("canopy");
-      await rail.getByRole("button", { name: "Play", exact: true }).click();
-      await at(page, 8.7);
-      await expect
-        .poll(() => playingLine(page))
-        .toBe("Line number2 shade cover");
-      const scroller = text.locator("xpath=..");
-      await scroller.evaluate((node) => {
-        node.scrollTop = 900;
-      });
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
-        300,
-      );
-      // Where a passage they are reading sits on screen.
-      const reading = async () =>
-        Math.round(
-          (await text
-            .getByText(/number50/)
-            .first()
-            .boundingBox())!.y,
-        );
-      const before = await reading();
-      await expect(highlighted(page)).toHaveCount(0);
-
-      await arrive();
-      await expect(highlighted(page)).toHaveText("number2");
-      expect(Math.abs((await reading()) - before)).toBeLessThanOrEqual(1);
-      await expect(find).toHaveValue("canopy");
-      await expect(tools.getByLabel("Selected text")).toHaveText(
-        "“number0 shade”",
-      );
-      await expect(inTime).toHaveValue("0:00.6");
-      await expect(outTime).toHaveValue("0:01.5");
-      await expect(topics).toHaveValue("Heat, Trees");
-      await expect(
-        rail.getByRole("button", { name: "Pause", exact: true }),
-      ).toBeVisible();
-      expect(
-        await page.evaluate(() => Reflect.get(window, "__veraPlayers").length),
-      ).toBe(1);
-
-      // Seeking is the reader asking to go there: following resumes.
-      await clickTranscriptWord(page, text, "number14");
-      await expect(highlighted(page)).toHaveText("number14");
-      await at(page, 160.7);
-      await expect(highlighted(page)).toHaveText("number40");
-      await expect(highlighted(page)).toBeInViewport();
     });
 
     test("scrolling away while timed words play is respected until playback catches up", async ({
       page,
     }) => {
-      const { text, rail, arrive } = await openCaptions(page);
-      await arrive();
+      const { text, rail } = await openCaptions(
+        page,
+        false,
+        true,
+        undefined,
+        true,
+      );
       await rail.getByRole("button", { name: "Play", exact: true }).click();
       await at(page, 160.7);
       await expect(highlighted(page)).toHaveText("number40");
@@ -16302,11 +16186,13 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("replaying a short clip shows its words after scrolling away (#694)", async ({
       page,
     }) => {
-      const { text, rail, arrive } = await openCaptions(page, false, true, {
-        startMs: 160_600,
-        endMs: 162_100,
-      });
-      await arrive();
+      const { text, rail } = await openCaptions(
+        page,
+        false,
+        true,
+        { startMs: 160_600, endMs: 162_100 },
+        true,
+      );
       const scroller = text.locator("xpath=..");
       const clip = rail.getByRole("button", {
         name: /^Clip 2:40\.6 to 2:42\.1/,
@@ -16384,7 +16270,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(log).toBeEnabled();
       const approximate = page.locator('[data-f="approximate-times"]');
       await expect(approximate).toHaveText(
-        "Approximate times. This clip will tighten when word timing is done.",
+        "Approximate times. Clips from English videos tighten overnight.",
       );
       publishTiming();
       await log.click();
@@ -16508,7 +16394,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("an uncertain save is retried on the captions it was made from", async ({
       page,
     }) => {
-      const { text, tools, rail, arrive } = await openCaptions(page, true);
+      const { text, tools, rail, publishTiming } = await openCaptions(
+        page,
+        true,
+      );
       await text.focus();
       await text.press("Shift+ArrowRight");
       const writes: unknown[] = [];
@@ -16542,10 +16431,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         "Retry the unchanged clip to reconcile the previous save.",
       );
       await expect(retry).toBeVisible();
-      await arrive();
-      await embedAt(page, 8.7);
-      await expect(highlighted(page)).toHaveText("number2");
-      await expect(retry).toBeVisible();
+      publishTiming();
       await log.click();
       await expect(
         rail.getByText("Logged to Research fixture. No export was requested."),
@@ -20283,6 +20169,119 @@ test("the header fits its longest role, name and Sync failed at every size (#791
     }
     await retry.click();
     await expect(page.locator("main[data-retried]")).toBeVisible();
+  }
+});
+
+// #1171: exercise the real header in both branches without a host-wide write.
+test("1171 fixture account menu uses only host authority and keeps the editor mounted", async ({
+  page,
+}) => {
+  const endsAt = new Date(Date.now() + 86_400_000).toISOString();
+  for (const discord of [false, true]) {
+    for (const canManage of [false, true]) {
+      await page.goto("/");
+      await page.evaluate(
+        async ({ discord, canManage }) => {
+          const path = "/src/test-support/frame-header-harness.tsx";
+          const { mountFrameHeader } = await import(path);
+          const main = document.createElement("main");
+          main.className = "shell";
+          document.body.replaceChildren(main);
+          const props = {
+            projectName: "Synthetic project",
+            role: canManage ? "viewer" : "owner",
+            sync: "synced",
+            discord,
+            downtime: {
+              scopeKey: "fixture-account",
+              projection: { canManage, notice: null },
+            },
+          } as const;
+          const fixture = mountFrameHeader(main, props);
+          // Change the account projection without replacing the header instance.
+          main.addEventListener("fixture-revoke", () =>
+            fixture.render({
+              ...props,
+              downtime: {
+                ...props.downtime,
+                projection: { canManage: false, notice: null },
+              },
+            }),
+          );
+          main.addEventListener("fixture-restore", () => fixture.render(props));
+          main.addEventListener("fixture-switch-account", () =>
+            fixture.render({
+              ...props,
+              downtime: { ...props.downtime, scopeKey: "different-account" },
+            }),
+          );
+        },
+        { discord, canManage },
+      );
+      const main = page.locator("main.shell");
+      const trigger = page.locator("[data-acct-btn]");
+      const menu = page.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = page.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await trigger.click();
+      await expect(
+        menu.getByRole("menuitem", { name: /Sign out/ }),
+      ).toBeVisible();
+      if (discord)
+        await expect(
+          menu.getByRole("menuitem", { name: "Your settings" }),
+        ).toBeVisible();
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        continue;
+      }
+      await expect(item).toContainText("Only you see this item.");
+      await item.click();
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await message.fill("Synthetic offline notice");
+      await dialog.getByLabel("Show until").fill(endsAt);
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "true";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Unable to update");
+      await expect(message).toHaveValue("Synthetic offline notice");
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "false";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(main).toHaveAttribute(
+        "data-downtime-saved",
+        JSON.stringify({ message: "Synthetic offline notice", endsAt }),
+      );
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await main.dispatchEvent("fixture-revoke");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await expect(item).toBeVisible();
+      await item.click();
+      await message.fill("Previous account draft");
+      await main.dispatchEvent("fixture-switch-account");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await item.click();
+      await expect(message).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    }
   }
 });
 

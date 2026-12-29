@@ -166,6 +166,8 @@ it.each([
         key: "fixture",
       }),
       gateway,
+      captureConnection: async (paired: unknown) => paired,
+      captureProjects: () => gateway("https://vera.example", "projects"),
       rememberedProject: async () => "",
       rememberProject: async () => {},
       Option: class {},

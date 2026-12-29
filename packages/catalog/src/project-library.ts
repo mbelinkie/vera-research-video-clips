@@ -307,6 +307,7 @@ type StillPublication = {
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
   pdfCropPage?: PreparedPdfCropPage;
+  savedAt?: string;
 };
 
 // Keep the pre-existing serialization order, including omitted optional fields.
@@ -1621,6 +1622,7 @@ export class ProjectLibrary {
     bytes: Uint8Array,
     reuseUrl = false,
     topics: readonly string[] = [],
+    savedAt?: string,
   ) {
     return this.publishPdfWithDisposition(
       actor,
@@ -1631,6 +1633,7 @@ export class ProjectLibrary {
       reuseUrl,
       url,
       topics,
+      savedAt,
     );
   }
 
@@ -1661,6 +1664,7 @@ export class ProjectLibrary {
     reuseUrl = false,
     submittedUrl?: string,
     topics: readonly string[] = [],
+    savedAt?: string,
   ) {
     if (
       input.kind !== "pdf" ||
@@ -1725,7 +1729,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
-          this.now().toISOString(),
+          savedAt ?? this.now().toISOString(),
           input,
           retry,
         ))
@@ -3074,7 +3078,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
-            this.now().toISOString(),
+            input.savedAt ?? this.now().toISOString(),
             input.source.create,
           ))
         ) {
@@ -3088,7 +3092,7 @@ export class ProjectLibrary {
         projectId,
         id,
         actor.userId,
-        this.now().toISOString(),
+        input.savedAt ?? this.now().toISOString(),
         { kind: "still", sourceId, content, notes: "", topics },
         retry,
       );
@@ -3110,6 +3114,7 @@ export class ProjectLibrary {
       analysis: Omit<AudioAssetManifest, "playbackSha256">;
       bytes: Uint8Array;
     }>,
+    savedAt?: string,
   ): Promise<ExtensionCaptureReceipt> {
     const input = ExtensionCaptureRequestSchema.parse(request);
     if (input.kind !== "audio" && input.repairCaptureId) {
@@ -3323,7 +3328,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
-            this.now().toISOString(),
+            savedAt ?? this.now().toISOString(),
             sourceRequest,
             retry,
           ))
@@ -3348,7 +3353,7 @@ export class ProjectLibrary {
           projectId,
           sourceId,
           input.topics,
-          this.now().toISOString(),
+          savedAt ?? this.now().toISOString(),
         );
       let itemId: string | undefined;
       if (input.kind === "quote") {
@@ -3369,7 +3374,7 @@ export class ProjectLibrary {
               projectId,
               itemId,
               actor.userId,
-              this.now().toISOString(),
+              savedAt ?? this.now().toISOString(),
               itemRequest,
               itemRetry,
             ))
@@ -3417,7 +3422,7 @@ export class ProjectLibrary {
             projectId,
             randomUUID(),
             actor.userId,
-            this.now().toISOString(),
+            savedAt ?? this.now().toISOString(),
             item,
             createRetry(item),
           ))
@@ -3426,7 +3431,7 @@ export class ProjectLibrary {
             "The audio item could not be saved. Try again.",
           );
       }
-      const now = this.now().toISOString();
+      const now = savedAt ?? this.now().toISOString();
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,

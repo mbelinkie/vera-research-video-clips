@@ -44,6 +44,7 @@ import {
   ClaimingWordTimingWorker,
   HttpWordTimingControlPlane,
 } from "./word-timing.ts";
+import { createClipTimingSchedule } from "./word-timing-schedule.ts";
 import {
   ClaimingTranscriptionWorker,
   HttpTranscriptionWorkerControlPlane,
@@ -201,7 +202,6 @@ if (!config.workerAuthorization) {
       ...(media ? { media } : {}),
       ...(speechToText ? { speechToText } : {}),
       speechTranslation,
-      ...(alignment ? { alignment } : {}),
       resolveCloudSpeechToText: createCloudSpeechToTextResolver({
         database: cloudOperationDatabase,
         operations: languageServiceOperations,
@@ -249,6 +249,10 @@ if (!config.workerAuthorization) {
         }),
         media,
         alignment: async () => alignment,
+        // A single run was asked for by name; a standing worker waits for night.
+        ...(config.workerMode === "once"
+          ? {}
+          : { schedule: createClipTimingSchedule() }),
         scratchRoot,
         heartbeatIntervalMs,
         signal: shutdown.signal,
@@ -284,7 +288,7 @@ if (!config.workerAuthorization) {
     );
     const wordTimingService = wordTimingWorker
       ? new TranscriptionWorkerService(wordTimingWorker, {
-          idlePollMs: config.workerPollIntervalMs,
+          idlePollMs: 60_000,
           errorBackoffMs: config.workerErrorBackoffMs,
           onUnexpectedError: () => {
             process.stderr.write("Word timing worker loop error; retrying.\n");

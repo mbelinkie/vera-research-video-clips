@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ToolbarSaves, saveFields } from "../src/toolbar-saves.mjs";
+import { pendingSaves } from "../src/offline-saves.mjs";
 
 const tab = { id: 7, windowId: 1, urlDigest: "digest" };
 const binding = { origin: "https://vera.example", keyScope: "paired" };
@@ -16,7 +17,7 @@ const receipt = {
   sourceId: "source",
   missingPictures: [],
 };
-function fixture(overrides = {}) {
+function fixture(overrides = {}, startBinding = binding) {
   const jobs = new Map();
   const uploads = [];
   let captures = 0;
@@ -46,7 +47,7 @@ function fixture(overrides = {}) {
   const start = () =>
     worker.start({
       tab,
-      binding,
+      binding: startBinding,
       kind: "quote",
       projectId: "project",
       projectName: "Editorial",
@@ -298,4 +299,213 @@ test("a mismatched annotation response keeps the pending note for retry", async 
   assert.equal(job.notes, "pending");
   assert.equal(job.annotationPending.note.value, "pending");
   assert.equal(job.confirmedNote, "my note");
+});
+
+function queuedFixture({ whole = false } = {}) {
+  const account = { ...binding, accountId: "alice", key: "test-key" };
+  let paired = { ...account, offline: true };
+  const entries = new Map();
+  const receipts = new Map();
+  const calls = [];
+  let refuseWhole = false;
+  const deps = {
+    store: {
+      all: async () =>
+        [...entries.values()].map((entry) => structuredClone(entry)),
+      put: async (entry) => {
+        entries.set(entry.id, structuredClone(entry));
+      },
+      remove: async (id) => {
+        entries.delete(id);
+      },
+      putMany: async (values) => {
+        for (const entry of values)
+          entries.set(entry.id, structuredClone(entry));
+      },
+    },
+    receipts: {
+      get: async (id) => structuredClone(receipts.get(id)),
+      put: async (entry) => {
+        receipts.set(entry.id, structuredClone(entry));
+      },
+      remove: async (id) => {
+        receipts.delete(id);
+      },
+    },
+    lock: (run) => run(),
+    current: async () => paired,
+    verify: async () => paired,
+    now: () => "2026-12-29T12:00:00.000Z",
+    send: async (origin, path, body) => {
+      calls.push({ origin, path, body });
+      if (path.endsWith("/saved-page")) {
+        if (refuseWhole)
+          throw Object.assign(new Error("project closed"), { status: 404 });
+        return {};
+      }
+      return {
+        ...receipt,
+        sourceId: path.includes("moved") ? "moved-source" : "source",
+      };
+    },
+  };
+  let queue = pendingSaves(deps);
+  const f = fixture(
+    {
+      connection: async () => paired,
+      upload: (verified, projectId, body, job) =>
+        queue.submit(
+          verified,
+          projectId,
+          job.projectName,
+          body,
+          body.kind,
+          whole,
+          job.id,
+        ),
+      queueStatus: (job) => queue.toolbarStatus(job.binding, job.id),
+      forgetQueue: (job) => queue.forgetToolbar(job.binding, job.id),
+      ...(whole && {
+        capture: async () => ({
+          payload,
+          navigationKey: "nav",
+          longTarget: { quote: true },
+        }),
+        longPage: async () => ({
+          page: { strips: ["pixels"] },
+          complete: true,
+        }),
+        uploadLong: (verified, job, page) =>
+          queue.submitWholePage(
+            { ...verified, toolbarId: job.id, parentIntent: job.parentIntent },
+            job.projectId,
+            job.id,
+            page,
+            false,
+          ),
+      }),
+    },
+    account,
+  );
+  return {
+    ...f,
+    account,
+    entries,
+    receipts,
+    calls,
+    deps,
+    get queue() {
+      return queue;
+    },
+    pair: (value) => {
+      paired = value;
+    },
+    restart: () => {
+      queue = pendingSaves(deps);
+      return new ToolbarSaves(f.tools);
+    },
+    refuse: (value) => {
+      refuseWhole = value;
+    },
+  };
+}
+
+test("offline quick save is queued before confirmation and replays once after restart for its original account", async () => {
+  const f = queuedFixture();
+  const id = await f.start();
+  await finish(f.worker, id);
+  const queued = f.jobs.get(id);
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.receipt, undefined);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.entries.size, 1);
+  const resumed = f.restart();
+  f.pair({ ...f.account, accountId: "bob", key: "other" });
+  await f.queue.replay();
+  await resumed.refreshQueued();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.jobs.get(id).state, "queued");
+  f.pair({ ...f.account, key: "new-key" });
+  await f.queue.replay();
+  await resumed.refreshQueued();
+  await f.queue.replay();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].body, {
+    ...payload,
+    requestId: id,
+    notes: "my note",
+    topics: ["History"],
+    offlineSave: { accountId: "alice", savedAt: "2026-12-29T12:00:00.000Z" },
+  });
+  assert.equal(f.entries.size, 0);
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(f.jobs.get(id).receipt.sourceId, "source");
+  assert.equal(f.jobs.get(id).payload, undefined);
+  assert.equal(f.receipts.size, 0);
+});
+
+test("queued whole page retains the original quick intent and confirms only after reassignment replay", async () => {
+  const f = queuedFixture({ whole: true });
+  const id = await f.start();
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "queued");
+  assert.equal(f.jobs.get(id).longSaved, undefined);
+  assert.equal(f.entries.size, 2);
+  const resumed = f.restart();
+  f.pair(f.account);
+  f.refuse(true);
+  await f.queue.replay();
+  await resumed.refreshQueued();
+  assert.equal(f.jobs.get(id).state, "queued");
+  assert.equal(f.jobs.get(id).receipt.sourceId, "source");
+  assert.equal(f.jobs.get(id).longSaved, undefined);
+  const child = [...f.entries.values()][0];
+  assert.equal(child.problem, "project");
+  assert.equal(child.parentIntent.body.notes, "my note");
+  await f.queue.move(child.id, "moved", "Moved project");
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.calls[2].body, f.calls[0].body);
+  await resumed.refreshQueued();
+  assert.equal(f.jobs.get(id).state, "queued");
+  f.refuse(false);
+  await f.queue.replay();
+  await resumed.refreshQueued();
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.calls[3].body, f.calls[1].body);
+  assert.equal(f.calls[3].path, "projects/moved/captures/request/saved-page");
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(f.jobs.get(id).projectName, "Moved project");
+  assert.equal(f.jobs.get(id).receipt.sourceId, "moved-source");
+  assert.equal(f.entries.size, 0);
+  await f.queue.replay();
+  assert.equal(f.calls.length, 4);
+});
+
+test("a committed queue receipt is reused if the toolbar worker stops before recording it", async () => {
+  const f = queuedFixture();
+  f.pair(f.account);
+  const body = { ...payload, requestId: "request", notes: "my note" };
+  const first = await f.queue.submit(
+    f.account,
+    "project",
+    "Editorial",
+    body,
+    "quote",
+    false,
+    "request",
+  );
+  assert.equal(first.sourceId, "source");
+  assert.equal(f.entries.size, 0);
+  f.restart();
+  const second = await f.queue.submit(
+    f.account,
+    "project",
+    "Editorial",
+    body,
+    "quote",
+    false,
+    "request",
+  );
+  assert.deepEqual(second, first);
+  assert.equal(f.calls.length, 1);
 });

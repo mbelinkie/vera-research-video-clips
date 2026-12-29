@@ -191,7 +191,7 @@ export function CaptureFrameTools({
       return error instanceof Error ? error.message : "Invalid clip.";
     }
   }, [canPreview, saveInput]);
-  // Retain verified, unsubmitted selections or text from authorized recovery.
+  // Retain verified selections and unsaved text, including manual ranges.
   // Never retain a possibly committed command under a new idempotency key.
   useLayoutEffect(() => {
     onDraft?.(
@@ -199,7 +199,7 @@ export function CaptureFrameTools({
         !saving &&
         !locked &&
         !submitting.current &&
-        (requiresSelection
+        (requiresSelection || (show && !input.selection)
           ? Boolean(description || topics)
           : show && range && input.selection && !data.fieldError && !refusal)
         ? { description, topics }
@@ -400,23 +400,29 @@ export function CaptureFrameTools({
               )}
             </>
           )}
-          <label>
-            Topics{" "}
-            <input
-              value={topics}
-              onChange={(event) => setTopics(event.currentTarget.value)}
-              placeholder="Separate topics with commas"
-            />
-          </label>
-          {!needsDescription && (
+          <fieldset className="capture-clip-details">
+            <legend>Optional clip details</legend>
             <label>
-              Context (optional)
-              <textarea
-                value={description}
-                onChange={(event) => setDescription(event.currentTarget.value)}
+              Topics
+              <input
+                value={topics}
+                onChange={(event) => setTopics(event.currentTarget.value)}
+                placeholder="Separate topics with commas"
               />
             </label>
-          )}
+            {!needsDescription && (
+              <label>
+                Context (optional)
+                <textarea
+                  value={description}
+                  onChange={(event) =>
+                    setDescription(event.currentTarget.value)
+                  }
+                  placeholder="Add a note about this clip"
+                />
+              </label>
+            )}
+          </fieldset>
           {requiresSelection && (
             <button
               type="button"

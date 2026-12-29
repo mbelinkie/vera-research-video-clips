@@ -490,16 +490,38 @@ Object.assign(pages, {
 export type PageServer = {
   url: (name: string) => string;
   /** What the extension sent, by path. */
-  sent: { path: string; body: unknown }[];
+  sent: {
+    path: string;
+    body: unknown;
+    offlineSave?: { accountId: string; savedAt: string };
+  }[];
   origin: string;
-  answer: { savedPage: number };
+  answer: {
+    savedPage: number;
+    unavailable: boolean;
+    captureUnavailable: boolean;
+    alternateProject: boolean;
+    /** What a waiting PDF gets: 504 is VERA saying its website was too slow. */
+    pdf: 201 | 504;
+    /** How long VERA takes to say who is connected. */
+    connectionMs: number;
+  };
   close: () => Promise<void>;
 };
 
 export async function servePages(): Promise<PageServer> {
   const sent: PageServer["sent"] = [];
-  const answer = { savedPage: 201 };
+  const answer: PageServer["answer"] = {
+    savedPage: 201,
+    unavailable: false,
+    captureUnavailable: false,
+    alternateProject: false,
+    pdf: 201,
+    connectionMs: 0,
+  };
   const project = "11111111-1111-4111-8111-111111111111";
+  const alternate = "55555555-5555-4555-8555-555555555555";
+  let alternateCapture: string | undefined;
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "POST") {
@@ -507,20 +529,55 @@ export async function servePages(): Promise<PageServer> {
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const path = url.pathname.replace("/extension/v1/", "");
-        const body = JSON.parse(Buffer.concat(chunks).toString());
-        sent.push({ path, body });
+        const { offlineSave, ...body } = JSON.parse(
+          Buffer.concat(chunks).toString(),
+        );
+        sent.push({ path, body, ...(offlineSave && { offlineSave }) });
         const reply = (status: number, value: unknown) => {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(value));
         };
-        if (path === "projects")
-          reply(200, [{ id: project, name: "Harbor Lights" }]);
+        if (
+          answer.unavailable ||
+          (answer.captureUnavailable && path.endsWith("/captures"))
+        )
+          reply(503, {});
+        else if (path === "projects")
+          reply(200, [
+            { id: project, name: "Harbor Lights" },
+            ...(answer.alternateProject
+              ? [{ id: alternate, name: "Other Project" }]
+              : []),
+          ]);
         else if (path === "connection-info")
-          reply(200, {
-            accountId: "44444444-4444-4444-8444-444444444444",
-            account: "Synthetic account",
-            expiresAt: "2099-01-01T00:00:00.000Z",
-          });
+          setTimeout(
+            () =>
+              reply(200, {
+                accountId:
+                  request.headers["x-vera-capture-key"] === "b".repeat(64)
+                    ? "88888888-8888-4888-8888-888888888888"
+                    : "44444444-4444-4444-8444-444444444444",
+                account: "Synthetic account",
+                expiresAt: "2099-01-01T00:00:00.000Z",
+              }),
+            answer.connectionMs,
+          );
+        else if (path === `projects/${project}/pdf`)
+          reply(
+            answer.pdf,
+            answer.pdf === 504
+              ? {
+                  error: {
+                    code: "pdf_request_failed",
+                    message: "The PDF download timed out.",
+                    retryable: true,
+                  },
+                }
+              : {
+                  sourceId: "33333333-3333-4333-8333-333333333333",
+                  sourceDisposition: "created",
+                },
+          );
         else if (path === `projects/${project}/capture-source`)
           reply(200, { sourceId: null, quoteCount: 0 });
         else if (path === `projects/${project}/capture-topics`) reply(200, []);
@@ -529,6 +586,24 @@ export async function servePages(): Promise<PageServer> {
           path.endsWith("/saved-page")
         )
           reply(answer.savedPage, {});
+        else if (
+          answer.alternateProject &&
+          path === `projects/${alternate}/captures`
+        ) {
+          alternateCapture = body.requestId;
+          reply(201, {
+            captureId: alternateCapture,
+            sourceId: "66666666-6666-4666-8666-666666666666",
+            sourceDisposition: "created",
+            missingPictures: [],
+          });
+        } else if (
+          answer.alternateProject &&
+          alternateCapture &&
+          path ===
+            `projects/${alternate}/captures/${alternateCapture}/saved-page`
+        )
+          reply(201, {});
         else if (path === `projects/${project}/captures`)
           reply(201, {
             captureId: body.requestId,

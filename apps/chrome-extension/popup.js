@@ -2,6 +2,8 @@ import {
   connection,
   showRegistrationLink,
   gateway,
+  captureProjects,
+  captureConnection,
   rememberedProject,
   rememberProject,
 } from "./connect.js";
@@ -251,9 +253,11 @@ async function refreshSource() {
   const projectId = project.value;
   const connectionAtStart = paired;
   savedSource = undefined;
-  sourceLookupPending = Boolean(projectId && paired && tabState?.url);
+  sourceLookupPending = Boolean(
+    projectId && paired && !paired.offline && tabState?.url,
+  );
   renderActions();
-  if (!projectId || !paired || !tabState?.url) return;
+  if (!projectId || !paired || paired.offline || !tabState?.url) return;
   try {
     const youtube = tabState.kind === "youtube";
     const result = await gateway(
@@ -339,7 +343,9 @@ function renderActions() {
           ? "✓ Saved"
           : save.state === "saving"
             ? "Saving…"
-            : "Couldn’t finish saving";
+            : save.state === "queued"
+              ? "Waiting to send"
+              : "Couldn’t finish saving";
       by("web-save-message").textContent = save.message;
       const href = sourceLink(save.sourceId, save.projectId);
       if (href && save.state === "saved" && !save.annotate) {
@@ -351,7 +357,7 @@ function renderActions() {
         save.state === "failed" ? save.message : "";
       by("retry-capture").hidden = save.state !== "failed";
       by("keep-part").hidden = !save.canKeepPart;
-      project.disabled = save.state === "saving" || save.state === "failed";
+      project.disabled = save.state !== "saved";
     } else project.disabled = false;
   }
 }
@@ -399,7 +405,12 @@ void (async () => {
       const home = document.querySelector("#open-vera");
       home.href = new URL("/", paired.origin).href;
       home.hidden = false;
-      writable = await gateway(paired.origin, "projects", {}, paired.key);
+      if (isWeb()) paired = await captureConnection(paired);
+      writable = await captureProjects(paired, (error) => {
+        paired.offline = true;
+        if (error.status === 401)
+          document.querySelector("#connect-link").hidden = false;
+      });
       if (!writable.length) {
         show("You don't have a project to save to yet");
         const { canStartProjects } = await gateway(

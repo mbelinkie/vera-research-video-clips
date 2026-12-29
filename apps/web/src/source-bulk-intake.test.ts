@@ -1045,7 +1045,7 @@ describe("ordinary single-link admission", () => {
     async (status, code, definite) => {
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValue(
+        .mockImplementation(async () =>
           Response.json(
             { error: { code, message: "Video unavailable", retryable: false } },
             { status },

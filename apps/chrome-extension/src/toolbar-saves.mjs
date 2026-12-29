@@ -82,7 +82,9 @@ function sameBinding(left, right) {
     left &&
     right &&
     left.origin === right.origin &&
-    left.keyScope === right.keyScope,
+    (left.accountId && right.accountId
+      ? left.accountId === right.accountId
+      : left.keyScope === right.keyScope),
   );
 }
 
@@ -120,12 +122,16 @@ export class ToolbarSaves {
         job.urlDigest === tab.urlDigest &&
         job.tabId === tab.id,
     );
-    const job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
+    let job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!job) return null;
     const running =
       this.running.has(job.id) ||
       this.edits.has(job.id) ||
       this.retrying.has(job.id);
+    if (!running && (job.quickQueued || job.longQueued)) {
+      await this.refreshJob(job.id);
+      job = await this.store.get(job.id);
+    }
     // A suspended worker cannot claim that a previous operation is ongoing.
     const interrupted =
       (job.state === "saving" || job.annotationPending) && !running;
@@ -143,7 +149,7 @@ export class ToolbarSaves {
       selection: job.selection,
       quickSaved: Boolean(job.receipt),
       canKeepPart: Boolean(
-        job.receipt &&
+        (job.receipt || job.quickQueued) &&
         job.longResult &&
         !job.longReady &&
         !running &&
@@ -218,10 +224,11 @@ export class ToolbarSaves {
       throw new Error("This save is still running.");
     this.retrying.add(id);
     try {
+      await this.mutations.get(id)?.catch(() => {});
       const job = await this.owned(id, tab, binding);
       if (
         keepPart &&
-        (!job.receipt ||
+        ((!job.receipt && !job.quickQueued) ||
           !job.longResult ||
           job.longReady ||
           job.annotationPending ||
@@ -257,7 +264,7 @@ export class ToolbarSaves {
     const awake = this.tools.keepAwake?.();
     try {
       const paired = await this.tools.connection(job.binding);
-      if (!job.receipt) {
+      if (!job.receipt && !job.quickQueued) {
         if (!job.quickReady) {
           const result = await this.tools.capture(job, tab, async (draft) => {
             job.payload = draft.payload;
@@ -276,17 +283,35 @@ export class ToolbarSaves {
           paired,
           job.projectId,
           captureBody(job),
+          job,
         );
-        if (receipt?.captureId !== job.id || !receipt.sourceId)
-          throw new Error("VERA did not confirm this save. Try again.");
-        job.receipt = receipt;
+        if (receipt?.projectId) {
+          job.projectId = receipt.projectId;
+          job.projectName = receipt.projectName;
+        }
+        job.parentIntent = receipt?.parentIntent;
+        if (receipt?.queued) {
+          job.quickQueued = true;
+          job.queueProblem = receipt.problem;
+        } else {
+          if (receipt?.captureId !== job.id || !receipt.sourceId)
+            throw new Error("VERA did not confirm this save. Try again.");
+          const { parentIntent, projectId, projectName, ...confirmed } =
+            receipt;
+          job.receipt = confirmed;
+        }
         await this.store.put(job);
-      } else if (job.receipt.missingPictures?.length) {
+      } else if (job.receipt?.missingPictures?.length) {
         const result = await this.tools.capture(job, tab, async () => {});
-        const receipt = await this.tools.upload(paired, job.projectId, {
-          ...result.payload,
-          repairCaptureId: job.receipt.captureId,
-        });
+        const receipt = await this.tools.upload(
+          paired,
+          job.projectId,
+          {
+            ...result.payload,
+            repairCaptureId: job.receipt.captureId,
+          },
+          job,
+        );
         if (
           receipt?.captureId !== job.receipt.captureId ||
           receipt.sourceId !== job.receipt.sourceId
@@ -297,7 +322,7 @@ export class ToolbarSaves {
         job.receipt = receipt;
         await this.store.put(job);
       }
-      if (job.longTarget && !job.longSaved) {
+      if (job.longTarget && !job.longSaved && !job.longQueued) {
         if (!job.longReady) {
           const result = await this.tools.longPage(job, tab, (progress) => {
             job.progress = Math.round(progress * 100);
@@ -306,36 +331,128 @@ export class ToolbarSaves {
           job.longResult = result.page;
           job.longReady = result.complete;
           job.longMessage = result.message;
+          if (!job.receipt && job.quickQueued)
+            job.longMessage = job.longMessage?.replace(
+              /Your quick picture is saved\./gu,
+              "Your quick picture is waiting to be sent.",
+            );
           await this.store.put(job);
           if (!result.complete) throw new Error(result.message);
         }
-        await this.tools.uploadLong(paired, job, job.longResult);
-        job.longSaved = true;
-        delete job.longResult;
+        const result = await this.tools.uploadLong(paired, job, job.longResult);
+        if (result?.queued) {
+          job.longQueued = true;
+          job.queueProblem = result.problem || job.queueProblem;
+        } else {
+          job.longSaved = true;
+          delete job.longResult;
+        }
         await this.store.put(job);
       }
-      if (job.receipt.missingPictures?.length)
-        throw new Error("Saved. Some pictures are missing; try again.");
-      job.state = "saved";
-      job.message =
-        "Saved to " +
-        job.projectName +
-        "." +
-        (job.longMessage ? " " + job.longMessage : "");
-      delete job.longMessage;
-      // Keep only the receipt and annotation fields after completion.
-      delete job.payload;
-      delete job.longTarget;
-      delete job.longResult;
-      delete job.navigationKey;
-      await this.put(job);
+      if (job.quickQueued || job.longQueued) {
+        this.waiting(job);
+        await this.put(job);
+      } else {
+        if (job.receipt?.missingPictures?.length)
+          throw new Error("Saved. Some pictures are missing; try again.");
+        await this.complete(job);
+      }
     } catch (error) {
       job.state = "failed";
       job.message = this.tools.error(error, job);
+      if (!job.receipt && job.quickQueued)
+        job.message = job.message.replace(
+          /Your quick picture is saved\./gu,
+          "Your quick picture is waiting to be sent.",
+        );
       await this.put(job);
     } finally {
       awake?.();
     }
+  }
+
+  waiting(job) {
+    job.state = "queued";
+    job.message = job.queueProblem
+      ? "Your capture is kept. Open Settings to review it."
+      : "Waiting for VERA to confirm your save.";
+  }
+
+  async complete(job) {
+    job.state = "saved";
+    job.message =
+      "Saved to " +
+      job.projectName +
+      "." +
+      (job.longMessage
+        ? " " +
+          job.longMessage.replace(
+            /Your quick picture is waiting to be sent\./gu,
+            "Your quick picture is saved.",
+          )
+        : "");
+    delete job.longMessage;
+    delete job.payload;
+    delete job.longTarget;
+    delete job.longResult;
+    delete job.navigationKey;
+    delete job.parentIntent;
+    delete job.queueProblem;
+    await this.put(job);
+    await this.tools.forgetQueue?.(job).catch(() => {});
+  }
+
+  async refreshJob(id) {
+    return this.mutate(id, async () => {
+      if (this.running.has(id) || this.retrying.has(id) || this.edits.has(id))
+        return;
+      const job = await this.store.get(id);
+      if (!job || (!job.quickQueued && !job.longQueued)) return;
+      const status = await this.tools.queueStatus?.(job);
+      if (!status) return;
+      if (status.projectId !== job.projectId) {
+        // Settings is the only authority to change the destination.
+        job.projectId = status.projectId;
+        job.projectName = status.projectName;
+        delete job.receipt;
+        job.quickQueued = true;
+      }
+      if (
+        status.quick?.receipt?.captureId === job.id &&
+        status.quick.receipt.sourceId
+      ) {
+        job.receipt = status.quick.receipt;
+        job.parentIntent = status.quick.parentIntent;
+        delete job.quickQueued;
+      }
+      if (
+        job.longQueued &&
+        status.whole &&
+        !status.whole.queued &&
+        status.whole.receipt
+      ) {
+        job.longSaved = true;
+        delete job.longQueued;
+        delete job.longResult;
+      }
+      job.queueProblem = status.quick?.problem || status.whole?.problem;
+      if (job.state === "queued") {
+        if (job.quickQueued || job.longQueued) this.waiting(job);
+        else if (job.receipt?.missingPictures?.length) {
+          job.state = "failed";
+          job.message = "Saved. Some pictures are missing; try again.";
+        } else if (job.receipt && (!job.longTarget || job.longSaved)) {
+          await this.complete(job);
+          return;
+        }
+      }
+      await this.put(job);
+    });
+  }
+
+  async refreshQueued() {
+    for (const job of await this.store.all())
+      if (job.quickQueued || job.longQueued) await this.refreshJob(job.id);
   }
 
   mutate(id, callback) {
