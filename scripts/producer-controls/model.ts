@@ -31,9 +31,9 @@ export type Snapshot = {
   settings: {
     publicOrigin?: string;
     cognitoDomain?: string;
-    accessTeamDomain?: string;
     /** Settings that can only be filled in after the Cognito/Cloudflare steps. */
     providerProblems?: string[];
+    /** Validated tunnel route and credentials, not public reachability. */
     tunnelConfigured: boolean;
     drillRoleConfigured: boolean;
     /** Both database URLs hold real credentials (not placeholders). */
@@ -53,6 +53,7 @@ export type Snapshot = {
   backupKey: { exists: boolean; private: boolean; fingerprint?: string };
   service: {
     apiRunning: boolean;
+    exactPilot?: boolean;
     apiSince?: string;
     databaseReachable: boolean;
     remoteLoaded: boolean;
@@ -89,8 +90,10 @@ export type Snapshot = {
   };
   edge: {
     checkedAt?: string;
-    access: EdgeResult;
-    accessDetail?: string;
+    publicSession: EdgeResult;
+    publicSessionDetail?: string;
+    origin?: string;
+    mode?: "vera";
     signIn: EdgeResult;
     signInDetail?: string;
     signOut: EdgeResult;
@@ -102,7 +105,7 @@ export type Snapshot = {
 
 export type ConfirmationId =
   | "domain-approved"
-  | "access-invite-list"
+  | "public-vera-boundary"
   | "cognito-admin-only"
   | "cache-bypass"
   | "backup-key-saved";
@@ -302,13 +305,13 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
 
   const siteChecked =
     Boolean(origin) &&
-    s.edge.access === "ok" &&
+    s.settings.tunnelConfigured &&
+    s.edge.mode === "vera" &&
+    s.edge.origin === origin &&
     s.edge.signIn === "ok" &&
     s.edge.signOut === "ok";
   const siteProblem =
-    s.edge.access === "problem" ||
-    s.edge.signIn === "problem" ||
-    s.edge.signOut === "problem";
+    s.edge.signIn === "problem" || s.edge.signOut === "problem";
   const providerProblems = s.settings.providerProblems ?? [];
   steps.push({
     id: "website-address",
@@ -327,27 +330,26 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
         ? "No website address chosen yet."
         : siteProblem
           ? [
-              s.edge.access === "problem" ? s.edge.accessDetail : undefined,
               s.edge.signIn === "problem" ? s.edge.signInDetail : undefined,
               s.edge.signOut === "problem" ? s.edge.signOutDetail : undefined,
             ]
               .filter(Boolean)
               .join(" ")
           : siteChecked
-            ? `${origin} is behind Cloudflare Access, and sign-in and sign-out return to it.`
+            ? `${origin}: tunnel settings and Cognito URLs checked. Public response is checked only after opening.`
             : `${origin} hasn't been checked yet.`,
-    vera: "Checks from this Mac that the address is behind Cloudflare Access and that Cognito sends sign-in and sign-out back to exactly this address.",
+    vera: "Checks local tunnel settings and Cognito sign-in and sign-out URLs. An actual public response is separate evidence.",
     producer: [
       "Choose one HTTPS address you own on Cloudflare, for example research.<your-domain>. Buying a domain costs money and needs your approval.",
-      "In Cloudflare Zero Trust, create a self-hosted Access application for exactly this address, and the tunnel route.",
+      "Configure the outbound tunnel for exactly this address. No Cloudflare Access email gate; VERA sign-in protects accounts and project data.",
       "In the Cognito app client, paste the sign-in and sign-out addresses below.",
-      "Open settings file and fill in BROWSER_PUBLIC_ORIGIN, the four COGNITO_ values, CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD and the two PILOT_TUNNEL_ values. Save, then press Check again.",
+      "Open settings file and fill in BROWSER_PUBLIC_ORIGIN, the four COGNITO_ values, PILOT_PUBLIC_AUTH_MODE=vera and the two PILOT_TUNNEL_ values. Save, then press Check again.",
     ],
     help: "Creating the Cloudflare tunnel credentials is a one-time technical step (runbook going-live step 5).",
     values: origin
       ? [
           { label: "Website address", value: origin },
-          { label: "Access application domain", value: new URL(origin).host },
+          { label: "Tunnel hostname", value: new URL(origin).host },
           { label: "Cognito allowed callback URL", value: callbackUrl(origin) },
           { label: "Cognito allowed sign-out URL", value: signOutUrl(origin) },
         ]
@@ -377,7 +379,7 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
   });
 
   const invitesConfirmed =
-    s.confirmations["access-invite-list"] &&
+    s.confirmations["public-vera-boundary"] &&
     s.confirmations["cognito-admin-only"] &&
     s.confirmations["cache-bypass"];
   steps.push({
@@ -386,10 +388,10 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
     state: invitesConfirmed ? "done" : "todo",
     summary: invitesConfirmed
       ? "Invitation and sharing rules are confirmed."
-      : "Confirm the invitation policy in Cloudflare and Cognito.",
+      : "Confirm the public VERA boundary and Cognito account policy.",
     vera: "Keeps project permissions on the server: Owners share projects with people who already have a VERA account. Revoking access takes effect on the next request.",
     producer: [
-      "Use the People tab to refresh the three layers and invite a person into a shared project. Confirm the email, role and exact deployment.",
+      "Use the People tab to refresh the account and membership and invite a person into a shared project. Confirm the email, role and exact deployment.",
       "Account: Producer Controls uses explicitly configured administrator credentials. Public sign-up stays off.",
       "Project sharing: the selected project owner grants Editor, Researcher or Viewer. Editor currently has Researcher permissions.",
     ],
@@ -397,9 +399,9 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
     actions: ["open-cloudflare", "open-cognito"],
     confirmations: [
       {
-        id: "access-invite-list",
+        id: "public-vera-boundary",
         label:
-          "Cloudflare Access allows only the invited testers' email addresses.",
+          "I approve the public VERA sign-in boundary for this address, with no email gate, after the independent security review (#278).",
       },
       {
         id: "cognito-admin-only",
@@ -491,18 +493,20 @@ export function setupSteps(s: Snapshot, now = new Date()): SetupStep[] {
   const servicesOk =
     s.tools.websiteBuilt === "yes" &&
     s.tools.servicesInstalled === "yes" &&
-    s.service.apiRunning;
+    s.service.apiRunning &&
+    s.service.databaseReachable &&
+    s.service.exactPilot === true;
   steps.push({
     id: "services",
     title: "Start Research on this Mac",
     state: servicesOk ? "done" : "todo",
     summary: servicesOk
-      ? "Research is running on this Mac only. Nobody outside can reach it yet."
+      ? "The exact VERA pilot API is running on this Mac. Public reachability is checked separately."
       : s.tools.websiteBuilt !== "yes"
         ? "The website hasn't been built."
         : s.tools.servicesInstalled !== "yes"
           ? "Background services aren't installed."
-          : "Research isn't running.",
+          : "The exact production VERA pilot API is not verified on this Mac.",
     vera: "Builds the website, installs the background services that restart Research after a crash or login, and schedules backups and recovery tests. Outside access stays off.",
     producer: ["Build website.", "Install services.", "Start Research."],
     actions:
@@ -589,7 +593,7 @@ export function overview(s: Snapshot, now = new Date()): Overview {
     s.service.expectedRemote === "open" || s.service.remoteLoaded;
   const monitor = s.service.monitoring;
   const proof = publicProofState(monitor);
-  const localReadyLive = proof === "passed" || proof === "not-configured";
+  const localReadyLive = proof === "passed";
   const monitorText = monitor
     ? [
         monitor.configuration === "configured"
@@ -727,7 +731,7 @@ export function overview(s: Snapshot, now = new Date()): Overview {
                 ? s.service.reachableByFriends
                   ? localReadyPublicSummary(proof)
                   : s.service.remoteConnected
-                    ? "Tunnel connected, but no recent protected public proof."
+                    ? "Tunnel connected, but no recent anonymous VERA public proof."
                     : "Access expected open, but Cloudflare isn't connected."
                 : s.service.expectedRemote === "unknown"
                   ? "Saved access intent unknown; restoration stays closed."
@@ -811,13 +815,9 @@ export function overview(s: Snapshot, now = new Date()): Overview {
     return {
       ...base,
       headline:
-        proof === "passed"
-          ? "Protected public check passed while this Mac is awake and online"
-          : "Tunnel connected while this Mac is awake and online",
+        "Anonymous VERA public check passed while this Mac is awake and online",
       detail:
-        (proof === "passed"
-          ? "Recent protected public response verified, not an individual tester's sign-in."
-          : "Research and the tunnel are up, but no external public probe is configured, so public reachability is not independently verified.") +
+        "Recent anonymous VERA public response verified, not an individual tester's sign-in." +
         uptime,
       tone: "live",
       primary: { action: "pause-access", label: "Pause access" },
@@ -831,7 +831,7 @@ export function overview(s: Snapshot, now = new Date()): Overview {
         ? "Tunnel connected, but public reachability is unverified"
         : "Remote access is on, but Cloudflare isn't connected",
       detail: s.service.remoteConnected
-        ? "Check monitor configuration and the protected public response. A connected tunnel alone is not proof."
+        ? "Check the anonymous VERA public response and monitor configuration. A connected tunnel alone is not proof."
         : "This Mac may be offline or asleep, or the tunnel settings may have changed. Testers may not be able to connect.",
       tone: "warn",
       primary: { action: "check-again", label: "Check again" },
@@ -914,7 +914,7 @@ export function diagnosticSummary(s: Snapshot, now = new Date()): string {
     ...setupSteps(s, now).map(
       (step) => `  ${step.state.padEnd(10)} ${step.title} — ${step.summary}`,
     ),
-    `Edge checks: access=${s.edge.access}, sign-in=${s.edge.signIn}, sign-out=${s.edge.signOut} (${s.edge.checkedAt ?? "not run"})`,
+    `Edge checks: public session=${s.edge.publicSession}, sign-in=${s.edge.signIn}, sign-out=${s.edge.signOut} (${s.edge.checkedAt ?? "not run"})`,
     `API starts (including intentional) in 24h: ${s.service.restartsLast24h}`,
     s.service.counts
       ? `Counters: ${Object.entries(s.service.counts)
