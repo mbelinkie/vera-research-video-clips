@@ -163,8 +163,8 @@ async function copyExtensionCaptures(
   for (const [captureId, roles] of rolesByCapture) {
     const capture = randomUUID();
     await tx.query(
-      `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at)
-      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,created_at FROM extension_captures WHERE project_id=$6 AND capture_id=$7`,
+      `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at,page_note)
+      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,created_at,page_note FROM extension_captures WHERE project_id=$6 AND capture_id=$7`,
       [target, capture, actorId, targetSource, targetItem, origin, captureId],
     );
     await tx.query(

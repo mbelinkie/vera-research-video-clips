@@ -1141,7 +1141,20 @@ const PageCapture = z.strictObject({
   kind: z.literal("page"),
   ...webCapture,
   topics: TopicsSchema.optional(),
+  notes: NotesSchema.optional(),
 });
+
+// A post-save edit is bound to an existing capture, not a new capture.
+export const CaptureAnnotationSchema = z.strictObject({
+  topics: TopicsSchema.optional(),
+  note: z
+    .strictObject({
+      expected: NotesSchema,
+      value: NotesSchema,
+    })
+    .optional(),
+});
+export type CaptureAnnotation = z.infer<typeof CaptureAnnotationSchema>;
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),
