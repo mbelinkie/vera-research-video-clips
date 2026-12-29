@@ -244,8 +244,15 @@ function fixtureFiles(manifest: object, files: Record<string, string> = {}) {
 it.each([
   [
     "content script",
-    { content_scripts: [{ js: ["fixture.js"] }] },
-    "fixture.js",
+    {
+      content_scripts: [
+        {
+          matches: ["https://example.invalid/*"],
+          js: ["fixture-content.js"],
+        },
+      ],
+    },
+    "fixture-content.js",
   ],
   [
     "content stylesheet",
@@ -286,6 +293,7 @@ it.each([
 });
 
 it.each([
+  [{ storage: { managed_schema: "schema.json" } }, "manifest.storage"],
   [{ future_page: "fixture.html" }, "manifest.future_page"],
   [{ action: { future_page: "fixture.html" } }, "manifest.action.future_page"],
   [

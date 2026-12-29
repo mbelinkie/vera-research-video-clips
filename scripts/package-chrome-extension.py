@@ -31,6 +31,7 @@ RUNTIME_FILES = (
     "src/held-page.mjs",
     "src/highlight-geometry.mjs",
     "src/long-page.mjs",
+    "src/offline-saves.mjs",
     "src/page-match.mjs",
     "src/tall-top.mjs",
     "src/whole-page.mjs",

@@ -11,16 +11,17 @@ Run `python3 scripts/package-chrome-extension.py` from the repository root with 
 | Manifest permission  | Why VERA uses it                                                                                                                                                                         |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `activeTab`          | Temporarily read the current tab and take pictures of it after the researcher opens the toolbar menu, uses a VERA shortcut, or chooses a VERA command from the right-click menu.         |
+| `alarms`             | Wake the extension periodically so it can send waiting captures when Research is reachable again.                                                                                        |
 | `contextMenus`       | Offer VERA commands for selected text, images, and direct audio or video links in Chrome's right-click menu.                                                                             |
 | `scripting`          | Run the capture code in the chosen tab to read selections and source details, measure quote highlights, check video playback time, and scroll and restore the page for pictures.         |
-| `storage`            | Keep the VERA server address and connection key, remember the last project for that connection, and keep short-lived capture state across extension window or worker reloads.            |
+| `storage`            | Keep the VERA server address and connection key, remember the last project, cache the paired account and project list for offline saves, and keep short-lived capture state.             |
 | `https://*/*`        | Optional. A team can use its own HTTPS Research address. Chrome asks for access to the specific host entered during connection so the extension can pair, list projects, and save there. |
 | `http://localhost/*` | Optional. Lets someone connect and save to Research running on their own computer when its address uses `localhost`.                                                                     |
 | `http://127.0.0.1/*` | Optional. Lets someone connect and save to Research running on their own computer when it uses the numeric loopback address, including the default `http://127.0.0.1:43112`.             |
 
 ## Reviewer steps
 
-For local review, run `npm ci` and `npx --no-install playwright install chromium` from the repository root. Start the disposable Research fixture and wait for its ready message. Keep it running during the review. It uses a fresh catalog and synthetic video metadata.
+For local review, run `npm ci` from the repository root with Node.js 22 or later. Start the disposable Research fixture and wait for its ready message. Keep it running during the review. It uses a fresh catalog and supplies synthetic YouTube metadata to Research.
 
 ```sh
 node --import tsx tests/e2e/extension-managed-fixture.ts
@@ -39,9 +40,10 @@ node --import tsx tests/e2e/extension-managed-fixture.ts
 
 ### Run the synthetic YouTube check
 
-With the Research fixture still running, run this command from the repository root in another terminal. Playwright serves the synthetic watch page inside its disposable profile and checks the saved whole-video source, playback times, and moment notes. This test uses a staged copy of the extension with the loopback permission already granted. Review the permission prompt in step 2 with the unpacked ZIP. [Synthetic YouTube test details](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse)
+With the Research fixture still running, install Playwright Chromium and run the two synthetic watch-page tests from the repository root in another terminal. Playwright supplies the page and synthetic media when its disposable browser navigates to the watch URL. The tests pair to the fixture, create test projects, and check whole-video and moment saves, including playback times and notes. They use a staged copy of the extension with loopback access already granted. Review the permission prompt in step 2 with the unpacked ZIP. [Synthetic YouTube test details](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse)
 
 ```sh
+npx --no-install playwright install chromium
 VERA_EXTENSION_DESTINATION_URL=http://127.0.0.1:43112 \
 VERA_EXTENSION_PROJECT_NAME='Synthetic store review' \
 VERA_EXTENSION_PAIR=1 VERA_EXTENSION_CREATE_PROJECT=1 \
@@ -60,10 +62,11 @@ The extension makes its pairing and project requests to the configured Research 
 - **Still saves.** Send the project and request IDs, image and source-page URLs, title, image bytes and format, and available alt text, credit, and chosen topics. To copy the image, the capture code first requests its URL from the host serving it. The browser can send cookies for a same-origin image request.
 - **Audio, PDF and YouTube saves.** Send the project and request IDs. Audio sends the direct media URL, source-page URL, an available title and selected topics. PDF sends the public PDF URL and selected topics. YouTube sends the normalized video URL and selected topics, plus either an edited Why and its version or a playback time and optional moment note. This is what the extension sends to Research. Research can fetch or process source media separately.
 - **Whole-page pictures.** If this feature is enabled, it can add picture strips, page dimensions and layout, visible words and paragraphs with their positions, and capture warnings to a saved page or quote. The upload identifies the earlier capture in the same project. If the save window closes with a partial picture held locally, the extension can send it then or retry when Chrome starts. Whole-page capture is off by default.
+- **Waiting saves.** The extension keeps pending capture data in Chrome on the researcher's computer. When sending or retrying one of these saves, it sends the retained capture data, the original account ID, and the time the save was recorded to the paired Research server.
 - **Account availability.** The welcome screen and disconnected toolbar can request `/cloud-api/auth/registration-capability` on Research. A fresh installation checks the default loopback address. The request asks for an enabled flag and sends no account credentials. If the visitor chooses the account-request link, Chrome opens the Research page where the visitor can enter their details.
 - **Opening a saved source or project.** When the researcher follows a link from the extension into Research, the link can include the project ID and, for a saved source, the source ID.
 
-Code references for the data list are [connection and registration](../apps/chrome-extension/connect.js), [settings](../apps/chrome-extension/options.js), [toolbar](../apps/chrome-extension/popup.js), [capture collection](../apps/chrome-extension/background.js), [image retrieval](../apps/chrome-extension/content.js), [save requests](../apps/chrome-extension/confirm.js), and [held page uploads](../apps/chrome-extension/src/held-page.mjs).
+Code references for the data list are [connection and registration](../apps/chrome-extension/connect.js), [settings](../apps/chrome-extension/options.js), [toolbar](../apps/chrome-extension/popup.js), [capture collection](../apps/chrome-extension/background.js), [image retrieval](../apps/chrome-extension/content.js), [save requests](../apps/chrome-extension/confirm.js), [held page uploads](../apps/chrome-extension/src/held-page.mjs), and [waiting saves](../apps/chrome-extension/src/offline-saves.mjs).
 
 ## Questions for Matthew
 
