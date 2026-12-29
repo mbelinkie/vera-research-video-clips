@@ -261,7 +261,11 @@ async function showWaiting() {
         .join(" · ");
       li.append(words);
     } else if (entry.problem === "review") {
-      li.append(" — VERA could not keep this save; it is still here.");
+      li.append(
+        entry.retryAt
+          ? " — VERA could not get this yet. It will try again."
+          : " — VERA could not keep this save; it is still here.",
+      );
       const words = document.createElement("p");
       words.textContent = [
         entry.body.youtubeDetails?.reason,

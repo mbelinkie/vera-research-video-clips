@@ -123,6 +123,28 @@ function withoutPictures(entry) {
   return { ...entry, body, picturesDropped: true };
 }
 
+// VERA answers 422 when it couldn't look up a video, or fetch a file, just now.
+// That often passes by itself, so a waiting save is tried again: after two
+// minutes at first, then less and less often, at least once an hour.
+function lookupRetry(entry, now) {
+  const lookups = (entry.lookups ?? 0) + 1;
+  const minutes = Math.min(60, 2 ** lookups);
+  return {
+    lookups,
+    retryAt: new Date(Date.parse(now) + minutes * 60_000).toISOString(),
+  };
+}
+
+// A Why's version belongs to one project. Sent to another, it could never
+// match. The server still refuses to replace a Why that is already there.
+function bodyForProject(body) {
+  if (!body.youtubeDetails?.expectedReasonVersion) return body;
+  return {
+    ...body,
+    youtubeDetails: { ...body.youtubeDetails, expectedReasonVersion: 0 },
+  };
+}
+
 // Dependency injection lets focused tests model storage failure, lost responses,
 // a worker restart, and account changes without relying on a live server.
 export function pendingSaves({
@@ -151,7 +173,9 @@ export function pendingSaves({
   async function deliver(entry, paired, foreground = false) {
     if (!belongsTo(entry, paired))
       return { queued: true, problem: "connection" };
-    if (entry.problem && !["connection"].includes(entry.problem))
+    const lookAgain =
+      entry.problem === "review" && entry.retryAt && entry.retryAt <= now();
+    if (entry.problem && entry.problem !== "connection" && !lookAgain)
       return { queued: true, problem: entry.problem };
     let receipt;
     try {
@@ -180,7 +204,12 @@ export function pendingSaves({
         if (error.status === 404) error.status = 403;
         throw error;
       }
-      await store.put({ ...entry, problem });
+      const { lookups, retryAt, ...kept } = entry;
+      await store.put({
+        ...kept,
+        problem,
+        ...(error.status === 422 && lookupRetry(entry, now())),
+      });
       return { queued: true, problem, captureId: entry.body.requestId };
     }
     // A failed local delete after a committed write must retain the same key.
@@ -199,28 +228,34 @@ export function pendingSaves({
     retainParent = false,
   ) {
     if (!paired?.accountId) throw new Error("Connect to VERA before saving.");
+    const id =
+      paired.origin +
+      ":" +
+      paired.accountId +
+      ":" +
+      projectId +
+      ":" +
+      body.requestId;
+    const stored = async () =>
+      (await store.all()).find((entry) => entry.id === id);
+    // Kept before waiting for the lock: older saves may still be on their way,
+    // and this window can close before its turn.
+    const kept =
+      (await stored()) ??
+      (await keep({
+        id,
+        origin: paired.origin,
+        accountId: paired.accountId,
+        projectId,
+        projectName,
+        kind,
+        body,
+        savedAt: now(),
+      }));
     return lock(async () => {
-      const id =
-        paired.origin +
-        ":" +
-        paired.accountId +
-        ":" +
-        projectId +
-        ":" +
-        body.requestId;
-      const existing = (await store.all()).find((entry) => entry.id === id);
-      const entry =
-        existing ??
-        (await keep({
-          id,
-          origin: paired.origin,
-          accountId: paired.accountId,
-          projectId,
-          projectName,
-          kind,
-          body,
-          savedAt: now(),
-        }));
+      // The background may have sent it meanwhile. Sending the same request
+      // again then only returns its receipt.
+      const entry = (await stored()) ?? kept;
       // A later whole-page save may outlive the quick capture's receipt.
       // Return only the original local intent (never the connection key).
       const finish = (receipt) =>
@@ -360,7 +395,13 @@ export function pendingSaves({
       }
       // The explicit destination change is a different intent. Preserve the
       // original request ID and timestamp; server idempotency is project scoped.
-      const moved = { ...entry, projectId, projectName, problem: undefined };
+      const moved = {
+        ...entry,
+        projectId,
+        projectName,
+        problem: undefined,
+        body: bodyForProject(entry.body),
+      };
       const children = entries
         .filter(
           (child) =>

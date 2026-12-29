@@ -39,6 +39,7 @@ function fixture() {
   return {
     store,
     entries,
+    deps,
     send,
     queue: pendingSaves(deps),
     restart: () => pendingSaves(deps),
@@ -357,6 +358,78 @@ describe("durable extension saves", () => {
     expect(f.send.mock.calls[1]?.[1]).toBe("projects/new/captures");
     expect(f.send.mock.calls[1]?.[2]).toEqual(f.send.mock.calls[0]?.[2]);
     expect(await f.queue.list()).toEqual([]);
+  });
+
+  // VERA answers 422 when YouTube, or the site a file is on, can't be reached
+  // just now. Nothing about the save is wrong, so it must still arrive alone.
+  it.each([
+    ["youtube", { kind: "youtube", youtubeDetails: { kind: "general" } }],
+    ["audio", { kind: "audio", url: "https://example.test/audio" }],
+    ["pdf", { url: "https://example.test/paper.pdf" }],
+  ])(
+    "sends a waiting %s by itself after VERA could not look it up at first",
+    async (kind, payload) => {
+      const f = fixture();
+      await f.queue.submit(
+        { ...original, offline: true },
+        "p",
+        "P",
+        { requestId: "stable", ...payload },
+        kind,
+      );
+      f.send.mockRejectedValueOnce({ status: 422 });
+      await f.restart().replay();
+      expect(await f.queue.list()).toHaveLength(1);
+      // Not again at once: a lookup that keeps failing isn't asked every minute.
+      await f.restart().replay();
+      expect(f.send).toHaveBeenCalledTimes(1);
+      f.time("2026-12-01T11:00:00.000Z");
+      await f.restart().replay();
+      expect(f.send).toHaveBeenCalledTimes(2);
+      expect(f.send.mock.calls[1]).toEqual(f.send.mock.calls[0]);
+      expect(await f.queue.list()).toEqual([]);
+    },
+  );
+
+  it("keeps a new save before waiting for older ones that are still being sent", async () => {
+    const f = fixture();
+    // Another context holds the lock, and this window closes before its turn.
+    const queue = pendingSaves({
+      ...f.deps,
+      lock: () => new Promise(() => {}),
+    });
+    const body = { kind: "page", requestId: "stable", notes: "note" };
+    void queue.submit(original, "p", "P", body);
+    await vi.waitFor(async () =>
+      expect(await f.queue.list()).toEqual([
+        expect.objectContaining({ body, savedAt }),
+      ]),
+    );
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await f.queue.list()).toEqual([]);
+  });
+
+  it("does not carry one project's Why version into the project chosen instead", async () => {
+    const f = fixture();
+    const youtubeDetails = {
+      kind: "author-reason",
+      reason: "My why",
+      expectedReasonVersion: 2,
+    };
+    await f.queue.submit({ ...original, offline: true }, "p", "P", {
+      kind: "youtube",
+      requestId: "stable",
+      youtubeDetails,
+    });
+    f.send.mockRejectedValueOnce({ status: 403 });
+    await f.restart().replay();
+    const [entry] = await f.queue.list();
+    await f.queue.move(entry.id, "new", "New");
+    expect(f.send.mock.calls[1]?.[2]).toMatchObject({
+      requestId: "stable",
+      youtubeDetails: { ...youtubeDetails, expectedReasonVersion: 0 },
+    });
   });
 
   it("replays an identical request after a remote commit and local deletion failure", async () => {
