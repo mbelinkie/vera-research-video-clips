@@ -45,7 +45,8 @@ export async function gateway(origin, path, body, key) {
         typeof message === "string" &&
         (message === "Your Why changed; reload to see it before saving." ||
           message.startsWith("Why changed by ") ||
-          message === "Reload the saved Why before editing it.")
+          message === "Reload the saved Why before editing it." ||
+          message === "The saved note changed. Reload it before editing.")
       )
         throw new Error(message);
       // An archived project is closed to this save, as a lost one is.

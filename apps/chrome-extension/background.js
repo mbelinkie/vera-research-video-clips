@@ -1,4 +1,17 @@
-import { connection, captureBinding } from "./connect.js";
+import {
+  connection,
+  captureBinding,
+  gateway,
+  rememberedProject,
+  rememberProject,
+} from "./connect.js";
+import {
+  ToolbarSaves,
+  toolbarSaveStore,
+  isWebSave,
+} from "./src/toolbar-saves.mjs";
+import { openPage, WORDS, PARTS } from "./src/whole-page.mjs";
+import { captureLongPage, LongPageStopped } from "./src/long-page.mjs";
 import {
   PENDING_CAPTURE_TTL_MS,
   base64Payload,
@@ -12,7 +25,7 @@ import {
   highlightFromVisibleRects,
   pngDimensions,
 } from "./src/highlight-geometry.mjs";
-import { sendHeldPages } from "./src/held-page.mjs";
+import { sendHeldPages, sendPage } from "./src/held-page.mjs";
 import { stitchTallTop } from "./src/tall-top.mjs";
 
 const pending = new Map();
@@ -114,7 +127,7 @@ function statusError(error) {
   )
     return message;
   if (
-    /^(Select|This page|Keep the full|The linked resource|Choose a direct|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
+    /^(Select|This page|Keep the full|The linked resource|Choose a direct|Choose a project|Connect the extension|Return to the original|The original page|The connection changed|The saved note changed|Check the note|Finish or retry|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
       message,
     )
   ) {
@@ -176,8 +189,10 @@ function sameSourceUrl(contextUrl, currentUrl, youtube) {
   return safePageUrl(currentUrl) === contextUrl;
 }
 
-async function captureContext(tabId, requireActive) {
-  const tab = requireActive ? await activeTab(tabId) : await sourceTab(tabId);
+async function captureContext(tabId, requireActive, windowId) {
+  const tab = requireActive
+    ? await activeTab(tabId, false, windowId)
+    : await sourceTab(tabId);
   const url = safePageUrl(tab.url ?? "");
   if (!url || tab.windowId === undefined)
     throw new Error("The capture page has no safe URL");
@@ -200,7 +215,7 @@ async function assertContext(
 ) {
   const tab = await chromeApi().tabs.get(context.tabId);
   const current = requireActive
-    ? await activeTab(context.tabId)
+    ? await activeTab(context.tabId, false, context.windowId)
     : await sourceTab(context.tabId);
   if (
     tab.windowId !== context.windowId ||
@@ -549,7 +564,7 @@ async function restoreYouTubeRecord(requestIdValue) {
   return record;
 }
 
-async function captureQuote(context) {
+async function captureQuote(context, keep = async () => {}) {
   await injectContent(context.tabId);
   const prepared = await sendContent(context.tabId, {
     type: "vera.capture.prepare-quote",
@@ -562,10 +577,12 @@ async function captureQuote(context) {
   let geometry;
   try {
     await assertContext(context);
+    await keep(quotePayload(context.requestId, core), context);
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.scroll-top",
     });
     if (scrolled.value.atTop) top = await captureTallTop(context);
+    if (top) await keep(quotePayload(context.requestId, core, top), context);
     await sendContent(context.tabId, { type: "vera.capture.scroll-selection" });
     const beforeCapture = await sendContent(context.tabId, {
       type: "vera.capture.quote-data",
@@ -598,6 +615,14 @@ async function captureQuote(context) {
         "The capture viewport changed; no screenshot was attached",
       );
     }
+    await assertContext(context);
+    await keep(
+      quotePayload(context.requestId, core, top, {
+        capture: passage,
+        geometry,
+      }),
+      context,
+    );
   } finally {
     try {
       await assertContext(context);
@@ -617,7 +642,7 @@ async function captureQuote(context) {
   });
 }
 
-async function capturePage(context) {
+async function capturePage(context, keep = async () => {}) {
   await injectContent(context.tabId);
   const page = await sendContent(context.tabId, { type: "vera.capture.page" });
   const core = page.value;
@@ -625,14 +650,27 @@ async function capturePage(context) {
   context.viewport = core.viewport;
   let passage;
   let top;
+  const payload = () => ({
+    kind: "page",
+    requestId: context.requestId,
+    url: core.url,
+    metadata: core.metadata,
+    ...(core.articleText ? { articleText: core.articleText } : {}),
+    ...(passage ? { passage: imagePayload(passage) } : {}),
+    ...(top ? { top: imagePayload(top) } : {}),
+  });
   try {
     await assertContext(context);
+    await keep(payload(), context);
     passage = await capturePng(context);
     await assertContext(context);
+    if (passage) await keep(payload(), context);
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.page-top",
     });
     if (scrolled.value.atTop) top = await captureTallTop(context);
+    await assertContext(context);
+    if (top) await keep(payload(), context);
   } finally {
     try {
       await assertContext(context);
@@ -646,15 +684,7 @@ async function capturePage(context) {
       }).catch(() => undefined);
     }
   }
-  return {
-    kind: "page",
-    requestId: context.requestId,
-    url: core.url,
-    metadata: core.metadata,
-    ...(core.articleText ? { articleText: core.articleText } : {}),
-    ...(passage ? { passage: imagePayload(passage) } : {}),
-    ...(top ? { top: imagePayload(top) } : {}),
-  };
+  return payload();
 }
 
 async function captureStill(context, sourceUrl) {
@@ -845,14 +875,28 @@ async function toolbarState(windowId) {
     const selection = youtube
       ? ""
       : textField(main.result.selection, 500) || "";
-    return {
+    const state = {
       kind: youtube ? "youtube" : selection ? "quote" : "page",
+      tabId: tab.id,
+      urlDigest: await exactUrlDigest(tab.url),
       title:
         textField(main.result.title, 500) || textField(tab.title, 500) || "",
       selection,
       url: safePageUrl(tab.url),
       adPlaying: youtube && main.result.adPlaying === true,
     };
+    if (!youtube) {
+      try {
+        const binding = await captureBinding(await connection());
+        state.save = await toolbarSaves.status(
+          { ...tab, urlDigest: state.urlDigest },
+          binding,
+        );
+      } catch {
+        // A failed status lookup must not misclassify the current page.
+      }
+    }
+    return state;
   } catch {
     return { kind: "restricted" };
   }
@@ -884,6 +928,273 @@ async function pdfDraft(tab, windowId) {
   if (current.url !== tab.url)
     throw new CaptureSafetyError("The capture page changed");
   return { kind: "pdf", requestId: requestId(), url, title };
+}
+
+async function boundToolbarConnection(binding) {
+  const paired = await connection();
+  const current = await captureBinding(paired);
+  if (
+    !paired ||
+    !binding ||
+    current?.keyScope !== binding.keyScope ||
+    current.origin !== binding.origin
+  )
+    throw new Error(
+      "The connection changed. Reconnect to the original account.",
+    );
+  return paired;
+}
+
+const toolbarSaves = new ToolbarSaves({
+  store: toolbarSaveStore(),
+  id: requestId,
+  connection: boundToolbarConnection,
+  keepAwake() {
+    const timer = setInterval(
+      () => void chromeApi().runtime.getPlatformInfo?.(),
+      20_000,
+    );
+    return () => clearInterval(timer);
+  },
+  async badge(job) {
+    const text =
+      job.state === "saved"
+        ? "✓"
+        : job.state === "failed"
+          ? "!"
+          : job.progress
+            ? job.progress + "%"
+            : "…";
+    const color =
+      job.state === "saved"
+        ? "#3f9d6b"
+        : job.state === "failed"
+          ? "#e0a23c"
+          : "#c49b50";
+    await chromeApi().action?.setBadgeText?.({ tabId: job.tabId, text });
+    await chromeApi().action?.setBadgeBackgroundColor?.({
+      tabId: job.tabId,
+      color,
+    });
+  },
+  error(error, job) {
+    if (error instanceof LongPageStopped) {
+      const [title, detail] = WORDS[error.reason] ?? WORDS.failed;
+      return title + ". " + detail;
+    }
+    if (
+      typeof error?.message === "string" &&
+      !/[\u0000-\u001f\u007f]/u.test(error.message) &&
+      error.message.length <= 512
+    ) {
+      // Only display known gateway and capture messages; never leak a raw URL.
+      if (
+        error.status ||
+        /^(The connection|Choose a project|The original|Return to|Saved\.|Part of|Top of|First screen|The whole page|VERA can’t)/u.test(
+          error.message,
+        )
+      )
+        return error.message;
+    }
+    return (
+      statusError(error) + (job.receipt ? " Your quick picture is saved." : "")
+    );
+  },
+  async capture(job, tab, keep) {
+    await releaseLongPage(tab.id);
+    const active = await activeTab(tab.id, false, tab.windowId);
+    if ((await exactUrlDigest(active.url)) !== job.urlDigest)
+      throw new CaptureSafetyError(
+        "The capture page changed. Return to the original page.",
+      );
+    const context = await captureContext(tab.id, true, tab.windowId);
+    context.requestId = job.id;
+    const original = job.payload;
+    const validate = async (payload, captured) => {
+      const navigationKey = await exactUrlDigest(captured.navigationKey);
+      if (
+        (job.navigationKey && job.navigationKey !== navigationKey) ||
+        (original && payload.url !== original.url) ||
+        (original?.quote && payload.quote?.text !== original.quote.text) ||
+        (job.selection &&
+          payload.quote?.text.trim().slice(0, 500) !== job.selection)
+      )
+        throw new Error(
+          "The original page or selected passage changed. The kept capture and note are unchanged.",
+        );
+      // Only publish a new durable snapshot after the exact original source is
+      // verified. A failed retry must not discard already validated images.
+      const merged = original
+        ? {
+            ...payload,
+            ...(payload.top ? {} : original.top ? { top: original.top } : {}),
+            ...(payload.passage
+              ? {}
+              : original.passage
+                ? {
+                    passage: original.passage,
+                    ...(original.quote?.highlight
+                      ? {
+                          quote: {
+                            ...payload.quote,
+                            highlight: original.quote.highlight,
+                          },
+                        }
+                      : {}),
+                  }
+                : {}),
+          }
+        : payload;
+      await keep({ payload: merged, navigationKey });
+      return merged;
+    };
+    const payload = await (job.kind === "quote" ? captureQuote : capturePage)(
+      context,
+      validate,
+    );
+    const merged = await validate(payload, context);
+    const target = await longPageTarget(context, job.kind);
+    return {
+      payload: merged,
+      navigationKey: await exactUrlDigest(context.navigationKey),
+      longTarget: target.longPage
+        ? { quote: target.longPage.quote }
+        : undefined,
+    };
+  },
+  async upload(_paired, projectId, body) {
+    // Recheck the installation before every write, including retries.
+    const paired = _paired;
+    const current = await connection();
+    if (paired.origin !== current?.origin || paired.key !== current?.key)
+      throw new Error(
+        "The connection changed. Reconnect to the original account.",
+      );
+    return gateway(
+      paired.origin,
+      "projects/" + encodeURIComponent(projectId) + "/captures",
+      body,
+      paired.key,
+    );
+  },
+  async longPage(job, tab, progress) {
+    // openPage and the image pipeline use extension worker APIs and
+    // OffscreenCanvas; there is no document or second visible window.
+    const active = await activeTab(tab.id, false, tab.windowId);
+    if ((await exactUrlDigest(active.url)) !== job.urlDigest)
+      throw new LongPageStopped("changed");
+    const identity = await sendContent(tab.id, {
+      type: "vera.capture.identity",
+    });
+    const navigationKey = identity?.value?.navigationKey;
+    if (
+      !identity?.ok ||
+      !navigationKey ||
+      (await exactUrlDigest(navigationKey)) !== job.navigationKey
+    )
+      throw new LongPageStopped("changed");
+    const opened = await openPage({
+      ...job.longTarget,
+      tabId: tab.id,
+      windowId: tab.windowId,
+      navigationKey,
+    });
+    let timed = false,
+      moved = false;
+    try {
+      const page = await captureLongPage({
+        page: opened.page,
+        photograph: (taken) => opened.photograph(taken),
+        quote: job.kind === "quote",
+        onProgress: progress,
+        onTimeLimit: () => {
+          timed = true;
+        },
+        onQuoteMoved: () => {
+          moved = true;
+        },
+      });
+      const codes = new Set(page.warnings.map(({ code }) => code));
+      const retry =
+        timed ||
+        moved ||
+        [...codes].some(
+          (code) =>
+            !["page_longer_than_capture", "quote_below_capture"].includes(code),
+        );
+      const part = PARTS.find(([code]) => codes.has(code));
+      return {
+        page,
+        complete: !retry,
+        message:
+          (part ? part[1] + ". " + part[2] : "The whole page wasn’t saved.") +
+          " Your quick picture is saved.",
+      };
+    } finally {
+      opened.close();
+    }
+  },
+  async uploadLong(_paired, job, page) {
+    const paired = await boundToolbarConnection(job.binding);
+    return sendPage(
+      { ...paired, projectId: job.projectId, captureId: job.receipt.captureId },
+      page,
+    );
+  },
+  async annotate(_paired, job, body) {
+    const paired = await boundToolbarConnection(job.binding);
+    return gateway(
+      paired.origin,
+      "projects/" +
+        encodeURIComponent(job.projectId) +
+        "/captures/" +
+        encodeURIComponent(job.receipt.captureId) +
+        "/annotation",
+      body,
+      paired.key,
+    );
+  },
+});
+
+async function toolbarTab(tab) {
+  return { ...tab, urlDigest: await exactUrlDigest(tab.url) };
+}
+
+async function beginToolbarSave(kind, tab, message, annotate) {
+  const paired = await connection();
+  if (!paired) throw new Error("Connect the extension to VERA in Settings.");
+  const binding = await captureBinding(paired);
+  const projects = await gateway(paired.origin, "projects", {}, paired.key);
+  const projectId =
+    message?.projectId ||
+    (annotate &&
+      ((await rememberedProject(paired, projects)) ||
+        (projects.length === 1 ? projects[0].id : "")));
+  const project = projects.find((entry) => entry.id === projectId);
+  if (!project) throw new Error("Choose a project in the VERA menu.");
+  // Fetching projects may have taken time. Never capture the next tab or a
+  // newly navigated document under the old toolbar's intent.
+  const current = await activeTab(tab.id, true, tab.windowId);
+  if (
+    current.url !== tab.url ||
+    (message &&
+      (message.tabId !== tab.id ||
+        message.urlDigest !== (await exactUrlDigest(tab.url))))
+  )
+    throw new CaptureSafetyError("The capture page changed. Reopen the menu.");
+  await boundToolbarConnection(binding);
+  const id = await toolbarSaves.start({
+    tab: await toolbarTab(tab),
+    binding,
+    kind,
+    projectId: project.id,
+    projectName: project.name,
+    fields: message,
+    annotate,
+    selection: message?.selection,
+  });
+  await rememberProject(paired, project.id);
+  return id;
 }
 
 async function startCapture({ kind, tabId, sourceUrl, title, binding }) {
@@ -941,6 +1252,17 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
     .catch(() => null);
   const binding = await captureBinding(await connection());
   try {
+    if (
+      isWebSave(kind) &&
+      original &&
+      supportedPage(original) &&
+      !(await isPdfTab(original)) &&
+      !normalizeYouTubeUrl(original.url)
+    ) {
+      const result = await beginToolbarSave(kind, original, undefined, true);
+      await rememberFailedAction(undefined);
+      return result;
+    }
     const result = await startCapture({
       kind,
       tabId,
@@ -1226,6 +1548,13 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     void (async () => {
       const tab = await activeTab(undefined, true, message.windowId);
       const selectedKind = kind ?? (await actionKindForTab(tab));
+      if (
+        isWebSave(selectedKind) &&
+        supportedPage(tab) &&
+        !(await isPdfTab(tab)) &&
+        !normalizeYouTubeUrl(tab.url)
+      )
+        return beginToolbarSave(selectedKind, tab, message, false);
       return invokeCapture(selectedKind, tab.id, undefined, tab.title);
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),
@@ -1239,6 +1568,14 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
+      if (message.saveId) {
+        const tab = await activeTab(undefined, true, message.windowId);
+        return toolbarSaves.retry(
+          message.saveId,
+          await toolbarTab(tab),
+          await captureBinding(await connection()),
+        );
+      }
       const action = await lastFailedAction();
       if (!action) throw new Error("Return to the source and save again.");
       const currentBinding = await captureBinding(await connection());
@@ -1260,6 +1597,28 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),
       (error) => sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.annotation") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      const tab = await activeTab(undefined, true, message.windowId);
+      await toolbarSaves.annotate(
+        message.saveId,
+        await toolbarTab(tab),
+        await captureBinding(await connection()),
+        message,
+      );
+      return { ok: true };
+    })().then(sendResponse, (error) =>
+      sendResponse({
+        ok: false,
+        error: error.status ? error.message : statusError(error),
+      }),
     );
     return true;
   }

@@ -1,0 +1,181 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ToolbarSaves, saveFields } from "../src/toolbar-saves.mjs";
+
+const tab = { id: 7, windowId: 1, urlDigest: "digest" };
+const binding = { origin: "https://vera.example", keyScope: "paired" };
+const payload = {
+  kind: "quote",
+  url: "https://example.test/article",
+  quote: { text: "Selected words" },
+  top: { data: "top" },
+  passage: { data: "passage" },
+};
+const receipt = {
+  captureId: "request",
+  sourceId: "source",
+  missingPictures: [],
+};
+function fixture(overrides = {}) {
+  const jobs = new Map();
+  const uploads = [];
+  let captures = 0;
+  const tools = {
+    store: {
+      put: async (job) => {
+        jobs.set(job.id, structuredClone(job));
+      },
+      get: async (id) => structuredClone(jobs.get(id)),
+      all: async () => [...jobs.values()].map((job) => structuredClone(job)),
+    },
+    id: () => "request",
+    badge: async () => {},
+    connection: async () => binding,
+    capture: async () => {
+      captures++;
+      return { payload, navigationKey: "nav" };
+    },
+    upload: async (_paired, projectId, body) => {
+      uploads.push({ projectId, body });
+      return receipt;
+    },
+    error: (error) => error.message,
+    ...overrides,
+  };
+  const worker = new ToolbarSaves(tools);
+  const start = () =>
+    worker.start({
+      tab,
+      binding,
+      kind: "quote",
+      projectId: "project",
+      projectName: "Editorial",
+      fields: { notes: "my note", topics: ["History"] },
+      annotate: true,
+    });
+  return { worker, start, jobs, tools, uploads, captures: () => captures };
+}
+async function finish(worker, id) {
+  await worker.running.get(id);
+}
+test("accepts durable intent and uploads without a window; retains only receipt", async () => {
+  const f = fixture();
+  const id = await f.start();
+  assert.equal(id, "request");
+  assert.equal(f.jobs.get(id).notes, "my note");
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(f.jobs.get(id).payload, undefined);
+  assert.deepEqual(f.uploads[0], {
+    projectId: "project",
+    body: { ...payload, requestId: id, notes: "my note", topics: ["History"] },
+  });
+  assert.equal(
+    (await f.worker.status(tab, binding)).selection,
+    "Selected words",
+  );
+  assert.equal(
+    await f.worker.status(tab, { ...binding, keyScope: "other" }),
+    null,
+  );
+});
+test("lost upload response is retried with same request and pixels after worker restart", async () => {
+  const bodies = [];
+  const f = fixture({
+    upload: async (_paired, _project, body) => {
+      bodies.push(body);
+      if (bodies.length === 1) throw new Error("offline");
+      return receipt;
+    },
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "failed");
+  assert.deepEqual(f.jobs.get(id).payload, payload);
+  const resumed = new ToolbarSaves(f.tools);
+  await assert.rejects(
+    resumed.retry(id, { ...tab, urlDigest: "different" }, binding),
+  );
+  await assert.rejects(resumed.retry(id, { ...tab, id: 8 }, binding));
+  await assert.rejects(
+    resumed.retry(id, tab, { ...binding, keyScope: "other" }),
+  );
+  await resumed.retry(id, tab, binding);
+  await finish(resumed, id);
+  assert.deepEqual(bodies[0], bodies[1]);
+  assert.equal(f.captures(), 1);
+  assert.equal(f.jobs.get(id).state, "saved");
+});
+test("failed long capture preserves quick receipt and retries only long capture", async () => {
+  let runs = 0;
+  let longUploads = 0;
+  const f = fixture({
+    capture: async () => ({
+      payload,
+      navigationKey: "nav",
+      longTarget: { quote: true },
+    }),
+    longPage: async () =>
+      ++runs === 1
+        ? { page: { strips: [] }, complete: false, message: "Switched tabs" }
+        : { page: { strips: [1] }, complete: true },
+    uploadLong: async () => {
+      longUploads++;
+    },
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "failed");
+  assert.equal(f.jobs.get(id).receipt.captureId, id);
+  assert.equal(f.jobs.get(id).message, "Switched tabs");
+  await f.worker.retry(id, tab, binding);
+  await finish(f.worker, id);
+  assert.equal(f.uploads.length, 1);
+  assert.equal(longUploads, 1);
+  assert.equal(f.jobs.get(id).state, "saved");
+});
+test("post-save edits durably queue newer text and use compare-and-set", async () => {
+  let release;
+  const barrier = new Promise((resolve) => {
+    release = resolve;
+  });
+  const edits = [];
+  const f = fixture({
+    annotate: async (_paired, _job, body) => {
+      edits.push(body);
+      if (edits.length === 1) await barrier;
+      return { notes: body.note.value };
+    },
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  await f.worker.annotate(id, tab, binding, {
+    notes: "first",
+    topics: ["New"],
+  });
+  await f.worker.annotate(id, tab, binding, {
+    notes: "latest",
+    topics: ["Another"],
+  });
+  assert.equal(f.jobs.get(id).notes, "latest");
+  assert.equal(f.jobs.get(id).annotationDesired.notes, "latest");
+  release();
+  await f.worker.edits.get(id);
+  assert.deepEqual(
+    edits.map((edit) => edit.note),
+    [
+      { expected: "my note", value: "first" },
+      { expected: "first", value: "latest" },
+    ],
+  );
+  assert.deepEqual(f.jobs.get(id).topics, ["History", "New", "Another"]);
+  assert.equal(f.jobs.get(id).annotationPending, undefined);
+});
+test("validates bounded input and canonicalizes duplicate topics", () => {
+  assert.deepEqual(
+    saveFields({ topics: [" History ", "history"], notes: "" }).topics,
+    ["history"],
+  );
+  assert.throws(() => saveFields({ notes: "x".repeat(20001) }));
+  assert.throws(() => saveFields({ topics: ["bad\nname"] }));
+});

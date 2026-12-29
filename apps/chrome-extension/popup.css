@@ -400,3 +400,183 @@ figcaption {
   border-color: var(--gold);
   color: var(--gold-text);
 }
+
+/* #1175: the approved 340px menu, only for page and quote saves. */
+.web-toolbar {
+  width: 340px;
+}
+.web-toolbar .toolbar-header {
+  min-height: 50px;
+}
+.web-toolbar .toolbar-header h1 {
+  font-size: 15px;
+  letter-spacing: normal;
+  font-weight: 600;
+}
+.web-toolbar .toolbar-header select {
+  height: 30px;
+  font-size: 13px;
+  background: var(--control);
+  border-color: var(--border);
+}
+.web-toolbar main {
+  gap: 14px;
+}
+.web-toolbar #source-title {
+  font-size: 15px;
+  color: var(--bright);
+}
+.web-toolbar #source-host {
+  font-size: 13px;
+  margin-top: -11px;
+}
+.web-toolbar #selected-words {
+  font-size: 15px;
+  padding: 11px 13px;
+  background: #2b2413;
+  border-radius: 8px;
+}
+.web-toolbar:has(#selected-words:not([hidden])):not(
+    :has(#web-save-status:not([hidden]))
+  )
+  #source-title,
+.web-toolbar:has(#selected-words:not([hidden])):not(
+    :has(#web-save-status:not([hidden]))
+  )
+  #source-host {
+  display: none;
+}
+.web-toolbar #shortcuts {
+  display: none;
+}
+.web-toolbar #open-source {
+  background: var(--control);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-weight: 400;
+  height: 36px;
+  font-size: 14px;
+}
+.web-toolbar button[data-kind="page"],
+.web-toolbar button[data-kind="quote"] {
+  height: 40px;
+  font-size: 14px;
+  text-align: center;
+}
+#web-save-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.topic-label,
+.toolbar-note {
+  font-size: 13px;
+  font-weight: 600;
+  color: #c3c8d0;
+}
+.topic-label {
+  margin-bottom: 8px;
+}
+.toolbar-note {
+  display: block;
+  margin: 0;
+}
+.toolbar-note span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.toolbar-note textarea {
+  display: block;
+  width: 100%;
+  height: 58px;
+  margin-top: 6px;
+  resize: none;
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.toolbar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.toolbar-chips button {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  color: #d9dce2;
+}
+.toolbar-chips button[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: #3a3016;
+  color: #f4e1b9;
+}
+.toolbar-chips button.more-topics,
+.toolbar-chips button.new-topic {
+  background: transparent;
+}
+.toolbar-chips button.new-topic {
+  border: 1px dashed #565f6d;
+}
+.toolbar-chips button[aria-expanded="true"] {
+  background: #2a303b;
+}
+#toolbar-topic-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 11px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#toolbar-topic-panel input {
+  height: 36px;
+  border-color: var(--gold);
+  font-size: 14px;
+}
+#toolbar-new-topic-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+#toolbar-topic-add {
+  border-color: var(--gold);
+  color: #f4e1b9;
+}
+#toolbar-topic-status:empty {
+  display: none;
+}
+#toolbar-topic-status,
+#quote-page-hint,
+#annotation-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+#web-save-status {
+  padding: 12px 14px;
+  border: 1px solid #2c4a3a;
+  border-radius: 8px;
+  background: #111b16;
+  color: #b9cfc2;
+}
+#web-save-status strong {
+  font-size: 14px;
+  color: #9ed6b4;
+}
+#web-save-status p {
+  margin: 3px 0 0;
+  font-size: 13px;
+}
+#web-save-status[data-state="failed"] {
+  border-color: #4b4330;
+  background: #1a1710;
+  color: #d7c9aa;
+}
+#web-save-status[data-state="failed"] strong {
+  color: #f0d39b;
+}
+.web-toolbar footer {
+  font-size: 13px;
+  background: var(--frame);
+}

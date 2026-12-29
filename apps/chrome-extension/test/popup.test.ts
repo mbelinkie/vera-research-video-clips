@@ -112,6 +112,9 @@ it.each([
         value: string;
         href?: string;
         replaceChildren: () => void;
+        append: (...children: unknown[]) => void;
+        setAttribute: (name: string, value: string) => void;
+        dataset: Record<string, string>;
         add: () => void;
       }
     >();
@@ -122,6 +125,9 @@ it.each([
           hidden: true,
           value: "",
           replaceChildren() {},
+          append() {},
+          setAttribute() {},
+          dataset: {},
           add() {},
         });
       return nodes.get(id)!;
@@ -146,11 +152,13 @@ it.each([
     const gateway = vi.fn(async (_origin: string, path: string) =>
       path === "projects"
         ? (projects ?? [{ id: projectId, name: "Editorial" }])
-        : path === "connection-info"
-          ? { canStartProjects }
-          : lookup
-            ? lookupPromise
-            : { sourceId: null, quoteCount: 0 },
+        : path.endsWith("/capture-topics")
+          ? []
+          : path === "connection-info"
+            ? { canStartProjects }
+            : lookup
+              ? lookupPromise
+              : { sourceId: null, quoteCount: 0 },
     );
     runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
       connection: async () => ({
@@ -163,7 +171,11 @@ it.each([
       Option: class {},
       URL,
       URLSearchParams,
-      document: { querySelector: node, querySelectorAll: () => buttons },
+      document: {
+        querySelector: node,
+        querySelectorAll: () => buttons,
+        createElement: () => ({ setAttribute() {} }),
+      },
       chrome: {
         runtime: { sendMessage },
         windows: { getCurrent: async () => ({ id: 7 }) },

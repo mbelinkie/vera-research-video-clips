@@ -19,8 +19,44 @@
       <p id="source-host"></p>
       <p id="selected-words" hidden></p>
       <p id="saved-source" role="status" hidden></p>
+      <section id="web-save-status" role="status" hidden>
+        <strong id="web-save-heading"></strong>
+        <p id="web-save-message"></p>
+      </section>
+      <section id="web-save-fields" hidden>
+        <div role="group" aria-label="Topics">
+          <div class="topic-label">Topics</div>
+          <div id="toolbar-topics" class="toolbar-chips"></div>
+          <div id="toolbar-topic-panel" hidden>
+            <input
+              id="toolbar-topic-search"
+              aria-label="Find a topic"
+              placeholder="Find a topic"
+              maxlength="80"
+            />
+            <div id="toolbar-topic-results" class="toolbar-chips"></div>
+            <div id="toolbar-new-topic-actions" hidden>
+              <button type="button" id="toolbar-topic-cancel">
+                Never mind
+              </button>
+              <button type="button" id="toolbar-topic-add">Add topic</button>
+            </div>
+          </div>
+          <p id="toolbar-topic-status" role="status"></p>
+        </div>
+        <label class="toolbar-note"
+          >Note <span>(optional)</span>
+          <textarea
+            id="toolbar-note"
+            maxlength="20000"
+            placeholder="Why are you saving this?"
+          ></textarea>
+        </label>
+      </section>
       <button type="button" data-kind="quote" hidden disabled>Log quote</button>
       <button type="button" data-kind="page" hidden disabled>Save page</button>
+      <p id="quote-page-hint" hidden>Also saves the whole page.</p>
+      <p id="annotation-hint" hidden>Added as you pick or type.</p>
       <button type="button" data-kind="youtube-moment" hidden disabled>
         Save this moment
       </button>

@@ -19,6 +19,225 @@ let tabState;
 let lookupGeneration = 0;
 let savedSource;
 let sourceLookupPending = false;
+const by = (id) => document.querySelector("#" + id);
+const isWeb = () => ["page", "quote"].includes(tabState?.kind);
+const topicKey = (value) =>
+  value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+let topics = [],
+  selected = [],
+  topicGeneration = 0,
+  panelMode = "";
+let annotationGeneration = 0;
+const drafts = new Map();
+let activeDraftProject = "";
+function saveState() {
+  const save = tabState?.save;
+  if (!save || save.projectId !== project.value) return null;
+  // A new selection is a new quote, not the last one saved on this page.
+  if (
+    save.state === "saved" &&
+    tabState.kind === "quote" &&
+    (save.kind !== "quote" ||
+      (save.selection && save.selection !== tabState.selection))
+  )
+    return null;
+  return save;
+}
+function canAnnotate() {
+  const save = saveState();
+  return save?.state === "saved" && save.annotate;
+}
+function currentFields() {
+  return { topics: [...selected], notes: by("toolbar-note").value };
+}
+function renderTopics() {
+  const root = by("toolbar-topics");
+  const results = by("toolbar-topic-results");
+  const field = by("toolbar-topic-search");
+  root.replaceChildren();
+  results.replaceChildren();
+  const recent = topics.slice(0, 4);
+  const used = new Set(recent.map(topicKey));
+  const chip = (name) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    const chosen = selected.some((value) => topicKey(value) === topicKey(name));
+    button.setAttribute("aria-pressed", String(chosen));
+    button.disabled = Boolean(canAnnotate() && chosen);
+    button.onclick = () => {
+      if (chosen)
+        selected = selected.filter(
+          (value) => topicKey(value) !== topicKey(name),
+        );
+      else if (selected.length < 50) selected.push(name);
+      renderTopics();
+      void annotate();
+    };
+    return button;
+  };
+  for (const name of [
+    ...recent,
+    ...selected.filter((name) => !used.has(topicKey(name))),
+  ])
+    root.append(chip(name));
+  const control = (label, mode) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.className = mode === "new" ? "new-topic" : "more-topics";
+    button.setAttribute("aria-expanded", String(panelMode === mode));
+    button.onclick = () => {
+      panelMode = panelMode === mode ? "" : mode;
+      field.value = "";
+      renderTopics();
+      if (panelMode) field.focus();
+    };
+    root.append(button);
+  };
+  if (topics.length > 4) control("More topics…", "more");
+  control("+ New topic", "new");
+  by("toolbar-topic-panel").hidden = !panelMode;
+  by("toolbar-new-topic-actions").hidden = panelMode !== "new";
+  field.placeholder =
+    panelMode === "new" ? "Name the new topic" : "Find a topic";
+  field.setAttribute("aria-label", field.placeholder);
+  const search = topicKey(field.value);
+  if (panelMode === "more")
+    for (const name of topics.filter(
+      (name) => !used.has(topicKey(name)) && topicKey(name).includes(search),
+    ))
+      results.append(chip(name));
+  by("toolbar-topic-add").disabled =
+    !search ||
+    selected.length >= 50 ||
+    /[\u0000-\u001f\u007f]/u.test(field.value);
+}
+async function refreshTopics() {
+  if (!isWeb() || !project.value || !paired) return;
+  const generation = ++topicGeneration;
+  const projectId = project.value;
+  const account = paired;
+  try {
+    const names = await gateway(
+      paired.origin,
+      "projects/" + encodeURIComponent(projectId) + "/capture-topics",
+      { search: "", expanded: true },
+      paired.key,
+    );
+    if (
+      generation !== topicGeneration ||
+      project.value !== projectId ||
+      account !== paired
+    )
+      return;
+    if (
+      !Array.isArray(names) ||
+      !names.every((name) => typeof name === "string")
+    )
+      throw new Error("Topics unavailable");
+    topics = names;
+    by("toolbar-topic-status").textContent = "";
+    renderTopics();
+  } catch {
+    if (generation === topicGeneration)
+      by("toolbar-topic-status").textContent =
+        "Could not load topics. Reopen the menu to try again.";
+  }
+}
+function resetFields() {
+  if (!isWeb()) return;
+  if (activeDraftProject) drafts.set(activeDraftProject, currentFields());
+  activeDraftProject = project.value;
+  const saved = saveState();
+  const draft = saved?.annotate ? saved : drafts.get(project.value);
+  selected = [...(draft?.topics ?? [])];
+  by("toolbar-note").value = draft?.notes ?? "";
+  topics = [];
+  panelMode = "";
+  by("toolbar-topic-search").value = "";
+  renderTopics();
+  void refreshTopics();
+}
+async function annotate() {
+  if (!canAnnotate()) return;
+  const generation = ++annotationGeneration;
+  const save = saveState();
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "vera.capture.annotation",
+      saveId: save.id,
+      windowId: await windowId,
+      ...currentFields(),
+    });
+    if (!response?.ok)
+      throw new Error(response?.error || "Could not update the save.");
+    if (generation === annotationGeneration)
+      by("annotation-hint").textContent = "Added as you pick or type.";
+  } catch (error) {
+    if (generation === annotationGeneration)
+      by("annotation-hint").textContent =
+        error.message + " Reopen the menu to try again.";
+  }
+}
+by("toolbar-topic-search").oninput = () => {
+  renderTopics();
+  if (panelMode !== "more") return;
+  const generation = ++topicGeneration;
+  const id = project.value;
+  const search = by("toolbar-topic-search").value.trim();
+  if (!search) {
+    void refreshTopics();
+    return;
+  }
+  void gateway(
+    paired.origin,
+    "projects/" + encodeURIComponent(id) + "/capture-topics",
+    { search },
+    paired.key,
+  ).then(
+    (names) => {
+      if (
+        generation !== topicGeneration ||
+        id !== project.value ||
+        panelMode !== "more" ||
+        !Array.isArray(names)
+      )
+        return;
+      const recent = topics.slice(0, 4);
+      topics = [
+        ...new Map(
+          [...recent, ...topics, ...names].map((name) => [
+            topicKey(name),
+            name,
+          ]),
+        ).values(),
+      ];
+      renderTopics();
+    },
+    () => {},
+  );
+};
+by("toolbar-topic-cancel").onclick = () => {
+  panelMode = "";
+  renderTopics();
+};
+by("toolbar-topic-add").onclick = () => {
+  const name = by("toolbar-topic-search").value.trim();
+  if (
+    !name ||
+    name.length > 80 ||
+    /[\u0000-\u001f\u007f]/u.test(name) ||
+    selected.length >= 50
+  )
+    return;
+  if (!selected.some((value) => topicKey(value) === topicKey(name)))
+    selected.push(name);
+  panelMode = "";
+  renderTopics();
+  void annotate();
+};
+by("toolbar-note").oninput = () => void annotate();
 function sourceLink(sourceId, projectId) {
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
   if (!uuid.test(sourceId ?? "") || !uuid.test(projectId)) return;
@@ -71,10 +290,12 @@ async function refreshSource() {
   }
 }
 function renderActions() {
+  const save = saveState();
   for (const button of buttons) {
     button.hidden =
       !project.value ||
       !applicable.includes(button.dataset.kind) ||
+      Boolean(save && isWeb()) ||
       Boolean(
         (sourceLookupPending || savedSource) &&
         ["page", "pdf"].includes(button.dataset.kind),
@@ -98,6 +319,39 @@ function renderActions() {
         ? " — " + count + (count === 1 ? " quote" : " quotes")
         : "");
   }
+  if (isWeb()) {
+    const fields = by("web-save-fields");
+    const statusBox = by("web-save-status");
+    fields.hidden =
+      !project.value ||
+      Boolean(save && !canAnnotate()) ||
+      (tabState.kind === "page" && Boolean(savedSource) && !canAnnotate());
+    statusBox.hidden = !save;
+    by("quote-page-hint").hidden =
+      tabState.kind !== "quote" || Boolean(save) || !project.value;
+    by("annotation-hint").hidden = !canAnnotate();
+    if (save) {
+      saved.hidden = true;
+      statusBox.dataset.state = save.state;
+      by("web-save-heading").textContent =
+        save.state === "saved"
+          ? "✓ Saved"
+          : save.state === "saving"
+            ? "Saving…"
+            : "Couldn’t finish saving";
+      by("web-save-message").textContent = save.message;
+      const href = sourceLink(save.sourceId, save.projectId);
+      if (href && save.state === "saved" && !save.annotate) {
+        open.href = href;
+        open.hidden = false;
+      } else open.hidden = true;
+      by("last-failure").hidden = save.state !== "failed";
+      by("failure-message").textContent =
+        save.state === "failed" ? save.message : "";
+      by("retry-capture").hidden = save.state !== "failed";
+      project.disabled = save.state === "saving" || save.state === "failed";
+    } else project.disabled = false;
+  }
 }
 // The page the menu belongs to, even if another window was last in front.
 const windowId = chrome.windows.getCurrent().then(
@@ -113,6 +367,7 @@ void (async () => {
     });
     if (!result?.ok) throw new Error("The current tab could not be read.");
     tabState = result;
+    document.body?.classList.toggle("web-toolbar", isWeb());
     if (result.url)
       document.querySelector("#source-host").textContent = new URL(
         result.url,
@@ -163,6 +418,8 @@ void (async () => {
         for (const entry of writable)
           project.add(new Option(entry.name, entry.id));
         project.value =
+          (writable.some((entry) => entry.id === result.save?.projectId) &&
+            result.save.projectId) ||
           (await rememberedProject(paired, writable)) ||
           (writable.length === 1 ? writable[0].id : "");
         document.querySelector("#project-field").hidden = false;
@@ -173,6 +430,7 @@ void (async () => {
               : ""
             : "Choose a project.",
         );
+        resetFields();
         void refreshSource();
       }
     }
@@ -189,7 +447,7 @@ void (async () => {
     const failure = await chrome.runtime.sendMessage({
       type: "vera.capture.status",
     });
-    if (failure?.status?.ok === false) {
+    if (!saveState() && failure?.status?.ok === false) {
       document.querySelector("#last-failure").hidden = false;
       document.querySelector("#failure-message").textContent =
         failure.status.message;
@@ -215,6 +473,7 @@ void (async () => {
 })();
 
 project.onchange = async () => {
+  resetFields();
   void refreshSource();
   if (paired && writable.some((entry) => entry.id === project.value))
     await rememberProject(paired, project.value);
@@ -246,11 +505,23 @@ for (const button of buttons) {
         type: "vera.capture.start",
         kind: button.dataset.kind,
         windowId: await windowId,
+        ...(isWeb()
+          ? {
+              tabId: tabState.tabId,
+              urlDigest: tabState.urlDigest,
+              selection: tabState.selection,
+              projectId: project.value,
+              ...currentFields(),
+            }
+          : {}),
       });
       if (!response?.ok)
         throw new Error(response?.error || "The capture could not be prepared");
-      show("The VERA confirmation window is open.");
-      setTimeout(() => window.close(), 250);
+      if (isWeb()) window.close();
+      else {
+        show("The VERA confirmation window is open.");
+        setTimeout(() => window.close(), 250);
+      }
     } catch (error) {
       show(
         error instanceof Error
@@ -267,6 +538,7 @@ document.querySelector("#retry-capture").onclick = async () => {
   const result = await chrome.runtime.sendMessage({
     type: "vera.capture.retry",
     windowId: await windowId,
+    ...(saveState() ? { saveId: saveState().id } : {}),
   });
   if (result?.ok) window.close();
   else

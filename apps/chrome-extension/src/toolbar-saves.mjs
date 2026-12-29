@@ -1,0 +1,408 @@
+// Only extension-origin contexts can open this database. Do not persist a
+// connection credential, an unsanitized URL, or arbitrary page HTML.
+const DB = "vera.toolbar-saves";
+const STORE = "saves";
+const done = (request) =>
+  new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+export function toolbarSaveStore() {
+  async function use(mode, action) {
+    const request = indexedDB.open(DB, 1);
+    request.onupgradeneeded = () =>
+      request.result.createObjectStore(STORE, { keyPath: "id" });
+    const db = await done(request);
+    try {
+      const tx = db.transaction(STORE, mode);
+      const committed = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error);
+      });
+      const [value] = await Promise.all([
+        done(action(tx.objectStore(STORE))),
+        committed,
+      ]);
+      return value;
+    } finally {
+      db.close();
+    }
+  }
+  return {
+    put: (job) => use("readwrite", (store) => store.put(job)),
+    get: (id) => use("readonly", (store) => store.get(id)),
+    all: () => use("readonly", (store) => store.getAll()),
+  };
+}
+
+export const isWebSave = (kind) => kind === "page" || kind === "quote";
+const key = (topic) =>
+  topic.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+
+export function saveFields(value = {}) {
+  const notes = value.notes ?? "";
+  const topics = value.topics ?? [];
+  if (
+    typeof notes !== "string" ||
+    notes.length > 20_000 ||
+    notes.includes("\0") ||
+    !Array.isArray(topics) ||
+    topics.length > 50 ||
+    topics.some(
+      (name) =>
+        typeof name !== "string" ||
+        !name.trim() ||
+        name.trim().length > 80 ||
+        /[\u0000-\u001f\u007f]/u.test(name),
+    )
+  )
+    throw new Error("Check the note and topics.");
+  return {
+    notes,
+    topics: [
+      ...new Map(topics.map((name) => [key(name), name.trim()])).values(),
+    ],
+  };
+}
+
+export function captureBody(job) {
+  const { longPage, ...payload } = job.payload;
+  return {
+    ...payload,
+    requestId: job.id,
+    topics: job.topics,
+    ...(job.kind === "quote" || job.notes ? { notes: job.notes } : {}),
+  };
+}
+
+function sameBinding(left, right) {
+  return Boolean(
+    left &&
+    right &&
+    left.origin === right.origin &&
+    left.keyScope === right.keyScope,
+  );
+}
+
+/** A durable job is accepted before the toolbar closes. The worker, not the
+ * popup, owns its capture, upload, and retries. Inject adapters for focused
+ * deterministic tests without Chrome, a database, or a real service. */
+export class ToolbarSaves {
+  constructor(tools) {
+    this.tools = tools;
+    this.store = tools.store;
+    this.running = new Map();
+    this.starting = new Set();
+    this.edits = new Map();
+    this.mutations = new Map();
+  }
+
+  async badge(job) {
+    try {
+      await this.tools.badge(job);
+    } catch {
+      // Status is also available in the toolbar if the source tab is gone.
+    }
+  }
+
+  async put(job) {
+    await this.store.put(job);
+    await this.badge(job);
+  }
+
+  async status(tab, binding) {
+    const jobs = (await this.store.all()).filter(
+      (job) =>
+        sameBinding(job.binding, binding) &&
+        job.urlDigest === tab.urlDigest &&
+        (job.tabId === tab.id || job.state !== "saved"),
+    );
+    const job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (!job) return null;
+    const running = this.running.has(job.id) || this.edits.has(job.id);
+    // A suspended worker cannot claim that a previous operation is ongoing.
+    const interrupted = job.state === "saving" && !running;
+    return {
+      id: job.id,
+      kind: job.kind,
+      state: interrupted ? "failed" : job.state,
+      message: interrupted
+        ? "The save was interrupted. Try again."
+        : job.message,
+      projectId: job.projectId,
+      projectName: job.projectName,
+      notes: job.notes,
+      topics: job.topics,
+      selection: job.selection,
+      quickSaved: Boolean(job.receipt),
+      sourceId: job.receipt?.sourceId,
+      annotate: job.annotate === true,
+      annotationPending: Boolean(job.annotationPending),
+    };
+  }
+
+  async start({
+    tab,
+    binding,
+    kind,
+    projectId,
+    projectName,
+    fields,
+    annotate,
+    selection,
+  }) {
+    if (!isWebSave(kind) || !binding || !projectId)
+      throw new Error("Choose a project.");
+    if (this.starting.has(tab.id))
+      throw new Error("A save is already starting.");
+    this.starting.add(tab.id);
+    try {
+      const previous = await this.status(tab, binding);
+      if (previous && previous.state !== "saved")
+        throw new Error("Finish or retry the previous save first.");
+      const job = {
+        id: this.tools.id(),
+        tabId: tab.id,
+        windowId: tab.windowId,
+        urlDigest: tab.urlDigest,
+        binding,
+        kind,
+        projectId,
+        projectName,
+        ...saveFields(fields),
+        selection,
+        annotate,
+        createdAt: Date.now(),
+        state: "saving",
+        message: "Saving…",
+        progress: 0,
+      };
+      await this.put(job);
+      this.launch(job, tab);
+      return job.id;
+    } finally {
+      this.starting.delete(tab.id);
+    }
+  }
+
+  async owned(id, tab, binding) {
+    const job = await this.store.get(id);
+    if (
+      !job ||
+      !sameBinding(job.binding, binding) ||
+      job.urlDigest !== tab.urlDigest ||
+      job.tabId !== tab.id
+    )
+      throw new Error("Return to the original page and connection.");
+    return job;
+  }
+
+  async retry(id, tab, binding) {
+    const job = await this.owned(id, tab, binding);
+    if (this.running.has(id) || this.edits.has(id))
+      throw new Error("This save is still running.");
+    if (job.annotationPending) {
+      this.edit(job);
+    } else {
+      if (job.state === "saved") throw new Error("Already saved.");
+      job.state = "saving";
+      job.message = "Trying again…";
+      job.tabId = tab.id;
+      job.windowId = tab.windowId;
+      await this.put(job);
+      this.launch(job, tab);
+    }
+    return id;
+  }
+
+  launch(job, tab) {
+    const operation = this.run(job, tab);
+    this.running.set(job.id, operation);
+    void operation.finally(() => this.running.delete(job.id)).catch(() => {});
+  }
+
+  async run(job, tab) {
+    const awake = this.tools.keepAwake?.();
+    try {
+      const paired = await this.tools.connection(job.binding);
+      if (!job.receipt) {
+        if (!job.quickReady) {
+          const result = await this.tools.capture(job, tab, async (draft) => {
+            job.payload = draft.payload;
+            job.navigationKey = draft.navigationKey;
+            await this.store.put(job);
+          });
+          job.payload = result.payload;
+          if (job.kind === "quote")
+            job.selection = result.payload.quote.text.trim().slice(0, 500);
+          job.navigationKey = result.navigationKey;
+          job.longTarget = result.longTarget;
+          job.quickReady = true;
+          await this.store.put(job);
+        }
+        const receipt = await this.tools.upload(
+          paired,
+          job.projectId,
+          captureBody(job),
+        );
+        if (receipt?.captureId !== job.id || !receipt.sourceId)
+          throw new Error("VERA did not confirm this save. Try again.");
+        job.receipt = receipt;
+        await this.store.put(job);
+      } else if (job.receipt.missingPictures?.length) {
+        const result = await this.tools.capture(job, tab, async () => {});
+        const receipt = await this.tools.upload(paired, job.projectId, {
+          ...result.payload,
+          repairCaptureId: job.receipt.captureId,
+        });
+        if (
+          receipt?.captureId !== job.receipt.captureId ||
+          receipt.sourceId !== job.receipt.sourceId
+        )
+          throw new Error(
+            "VERA did not confirm the picture repair. Try again.",
+          );
+        job.receipt = receipt;
+        await this.store.put(job);
+      }
+      if (job.longTarget && !job.longSaved) {
+        if (!job.longReady) {
+          const result = await this.tools.longPage(job, tab, (progress) => {
+            job.progress = Math.round(progress * 100);
+            void this.badge(job);
+          });
+          job.longResult = result.page;
+          job.longReady = result.complete;
+          await this.store.put(job);
+          if (!result.complete) throw new Error(result.message);
+        }
+        await this.tools.uploadLong(paired, job, job.longResult);
+        job.longSaved = true;
+        delete job.longResult;
+        await this.store.put(job);
+      }
+      if (job.receipt.missingPictures?.length)
+        throw new Error("Saved. Some pictures are missing; try again.");
+      job.state = "saved";
+      job.message = "Saved to " + job.projectName + ".";
+      // Keep only the receipt and annotation fields after completion.
+      delete job.payload;
+      delete job.longTarget;
+      delete job.longResult;
+      delete job.navigationKey;
+      await this.put(job);
+    } catch (error) {
+      job.state = "failed";
+      job.message = this.tools.error(error, job);
+      await this.put(job);
+    } finally {
+      awake?.();
+    }
+  }
+
+  mutate(id, callback) {
+    const previous = this.mutations.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(callback);
+    this.mutations.set(id, next);
+    void next
+      .finally(() => {
+        if (this.mutations.get(id) === next) this.mutations.delete(id);
+      })
+      .catch(() => {});
+    return next;
+  }
+
+  async annotate(id, tab, binding, fields) {
+    await this.mutate(id, async () => {
+      const job = await this.owned(id, tab, binding);
+      if (!job.annotate || !job.receipt || this.running.has(id))
+        throw new Error("Wait for the save to finish.");
+      const values = saveFields(fields);
+      job.topics = saveFields({
+        topics: [
+          ...new Map(
+            [...job.topics, ...values.topics].map((name) => [key(name), name]),
+          ).values(),
+        ],
+      }).topics;
+      job.confirmedNote ??= job.notes;
+      job.notes = values.notes;
+      job.annotationDesired = { topics: job.topics, notes: job.notes };
+      job.annotationPending ??= {
+        topics: job.topics,
+        note: { expected: job.confirmedNote, value: job.notes },
+      };
+      await this.store.put(job);
+      this.edit(job);
+    });
+  }
+
+  edit(job) {
+    if (this.edits.has(job.id)) return;
+    const operation = this.sendAnnotation(job.id);
+    this.edits.set(job.id, operation);
+    void operation
+      .finally(() => {
+        if (this.edits.get(job.id) === operation) this.edits.delete(job.id);
+      })
+      .catch(() => {});
+  }
+
+  async sendAnnotation(id) {
+    const awake = this.tools.keepAwake?.();
+    try {
+      while (true) {
+        const job = await this.store.get(id);
+        if (!job.annotationPending) return;
+        try {
+          const paired = await this.tools.connection(job.binding);
+          const response = await this.tools.annotate(
+            paired,
+            job,
+            job.annotationPending,
+          );
+          if (response?.notes !== job.annotationPending.note.value)
+            throw new Error("VERA did not confirm the note. Try again.");
+          const more = await this.mutate(id, async () => {
+            const latest = await this.store.get(id);
+            latest.confirmedNote = response.notes;
+            const desired = latest.annotationDesired;
+            const pending = latest.annotationPending;
+            if (
+              desired &&
+              (desired.notes !== response.notes ||
+                JSON.stringify(desired.topics) !==
+                  JSON.stringify(pending.topics))
+            ) {
+              latest.annotationPending = {
+                topics: desired.topics,
+                note: { expected: response.notes, value: desired.notes },
+              };
+              await this.store.put(latest);
+              return true;
+            }
+            delete latest.annotationPending;
+            delete latest.annotationDesired;
+            latest.state = "saved";
+            latest.message = "Saved to " + latest.projectName + ".";
+            await this.put(latest);
+            return false;
+          });
+          if (!more) return;
+        } catch (error) {
+          await this.mutate(id, async () => {
+            const latest = await this.store.get(id);
+            latest.state = "failed";
+            latest.message = this.tools.error(error, latest);
+            await this.put(latest);
+          });
+          return;
+        }
+      }
+    } finally {
+      awake?.();
+    }
+  }
+}
