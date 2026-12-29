@@ -13,12 +13,14 @@ import {
   createTranscriptPipelineExecutor,
   type TranscriptAlignmentProvider,
 } from "../../apps/worker/src/pipeline.ts";
+import { ClaimingProjectKeywordScanWorker } from "../../apps/worker/src/keyword-scan.ts";
 import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
 import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import * as maintenance from "../../packages/db-cloud/src/maintenance.ts";
 import {
+  createPilotKeywordScanAdapter,
   createPilotWordTimingAdapter,
   createPilotWorkerAdapter,
   checkPilotTools,
@@ -42,10 +44,24 @@ it.each(["readiness probe", "unexpected poll"] as const)(
       workerErrorBackoffMs: 23,
     };
     const existingListeners = process.listeners("SIGTERM");
-    const stopWorker = () =>
+    // The keyword lane would interleave its own polls with the ones counted
+    // here; hold it until the worker is told to stop.
+    let releaseScanLane = () => {};
+    vi.spyOn(
+      ClaimingProjectKeywordScanWorker.prototype,
+      "runOnce",
+    ).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseScanLane = () => resolve("idle");
+        }),
+    );
+    const stopWorker = () => {
       process
         .listeners("SIGTERM")
         .find((listener) => !existingListeners.includes(listener))?.("SIGTERM");
+      releaseScanLane();
+    };
     const error = new TypeError("Fixture fetch failed", {
       cause: Object.assign(new Error("Fixture connection refused"), {
         code: "ECONNREFUSED",
@@ -142,10 +158,8 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
   const root = await mkdtemp(join(tmpdir(), "vera-270-worker-"));
   const database = await createMigratedCloudTestDatabase();
   try {
-    const catalog = new SharedProjectCatalog(
-      database,
-      new LocalTranscriptObjectStore(join(root, "objects")),
-    );
+    const store = new LocalTranscriptObjectStore(join(root, "objects"));
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
     const other = { userId: randomUUID(), externalSubject: "fixture:other" };
     await catalog.registerUser(owner, "Pilot Owner", "pilot_owner");
@@ -339,6 +353,29 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     );
     expect(timed.transcriptVersionId).not.toBe(captions.transcriptVersionId);
     expect(timed.transcript.track.timingPrecision).toBe("word");
+
+    // Queued scans are claimed and finished without any HTTP object URL.
+    await catalog.createProjectKeyword(owner, project.id, {
+      label: "closely",
+      idempotencyKey: "pilot-scan",
+    });
+    const scanWorker = new ClaimingProjectKeywordScanWorker(
+      createPilotKeywordScanAdapter(
+        catalog,
+        store,
+        owner,
+        async (action) => action(),
+        120,
+      ),
+    );
+    const scanResults: string[] = [];
+    do scanResults.push(await scanWorker.runOnce());
+    while (scanResults.at(-1) === "processed");
+    expect(scanResults.at(-1)).toBe("idle");
+    expect(scanResults.length).toBeGreaterThan(1);
+    expect(
+      await catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+    ).toMatchObject({ status: "current", occurrenceCount: 1 });
     await submit(owner, "ToolsGone01");
     const missing = new ClaimingTranscriptionWorker(adapter, async () =>
       checkPilotTools({

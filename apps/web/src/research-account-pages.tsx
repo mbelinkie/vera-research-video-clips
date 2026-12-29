@@ -143,6 +143,7 @@ export function FirstProjectPage({
   accountNotice,
   accountControls,
   plannedDowntime,
+  renderInstead,
   discordSettings,
   canStartProjects = true,
 }: {
@@ -165,6 +166,8 @@ export function FirstProjectPage({
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
   plannedDowntime?: PlannedDowntimeSource | undefined;
+  /** A page that takes the place of the project list, under the same header. */
+  renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
@@ -518,7 +521,7 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{
           onNew: openNew,
-          canStartProjects,
+          canStartProjects: canStartProjects && !renderInstead,
           newProjectUnavailableReason:
             status === "failed"
               ? "Your projects didn’t load. Choose Try again."
@@ -527,93 +530,97 @@ export function FirstProjectPage({
       />
       {accountControls}
       {accountNotice}
-      <LiftedVeraHome
-        {...veraHomeValues({
-          projects,
-          status,
-          compact,
-          query,
-          sort,
-          ...(rosters ? { rosters } : {}),
-          own,
-          activityPending,
-          userId,
-          tooltip,
-          renderMenu: (project) => (
-            <ProjectReleaseMenu
-              project={project}
-              open={menuId === project.id}
-              onToggle={(next) => {
-                setTooltip(null);
-                setMenuId((current) =>
-                  next ? project.id : current === project.id ? null : current,
-                );
-              }}
-              onAction={(action, trigger) =>
-                void handleReleaseAction(project, action, trigger)
-              }
-            />
-          ),
-          onOpen,
-          onQuery: setQuery,
-          onSort: setSort,
-          onTooltip: setTooltip,
-          onRetry: () => void onRefresh(),
-        })}
-        firstProject={
-          hasArchived === undefined ? (
-            <div role="status">{loadingProjects}</div>
-          ) : (
-            // Preserve the archived-project empty state and account permission.
-            <LiftedVeraFirstProject
-              emptyTitle={
-                hasArchived
-                  ? "You have no open projects"
-                  : "You haven’t been added to a project yet"
-              }
-              emptyBody={
-                canStartProjects
-                  ? "When a Producer adds you to a project, it appears here. You can also start your own."
-                  : "Ask the VERA administrator to add you to a project."
-              }
-              canStartProjects={canStartProjects}
-              openNew={openNew}
-            />
-          )
-        }
-        seenLegend={
-          <span style={{ color: "#8d949e", fontSize: 11.5 }}>
-            New since you last opened that mode
-          </span>
-        }
-        accessPanel={
-          status === "ready" ? (
-            <>
-              <ArchivedProjects
-                request={request}
-                onRestored={onRefresh}
-                revision={archivedRevision}
-                menuId={menuId}
-                onMenuToggle={(id, next) => {
+      {renderInstead ? (
+        renderInstead({ openNew })
+      ) : (
+        <LiftedVeraHome
+          {...veraHomeValues({
+            projects,
+            status,
+            compact,
+            query,
+            sort,
+            ...(rosters ? { rosters } : {}),
+            own,
+            activityPending,
+            userId,
+            tooltip,
+            renderMenu: (project) => (
+              <ProjectReleaseMenu
+                project={project}
+                open={menuId === project.id}
+                onToggle={(next) => {
                   setTooltip(null);
                   setMenuId((current) =>
-                    next ? id : current === id ? null : current,
+                    next ? project.id : current === project.id ? null : current,
                   );
                 }}
-                onMenuAction={(project, action, trigger) =>
+                onAction={(action, trigger) =>
                   void handleReleaseAction(project, action, trigger)
                 }
               />
-              <CollaborationAccessPanel
-                request={request}
-                onProjectsChanged={onRefresh}
+            ),
+            onOpen,
+            onQuery: setQuery,
+            onSort: setSort,
+            onTooltip: setTooltip,
+            onRetry: () => void onRefresh(),
+          })}
+          firstProject={
+            hasArchived === undefined ? (
+              <div role="status">{loadingProjects}</div>
+            ) : (
+              // Preserve the archived-project empty state and account permission.
+              <LiftedVeraFirstProject
+                emptyTitle={
+                  hasArchived
+                    ? "You have no open projects"
+                    : "You haven’t been added to a project yet"
+                }
+                emptyBody={
+                  canStartProjects
+                    ? "When a Producer adds you to a project, it appears here. You can also start your own."
+                    : "Ask the VERA administrator to add you to a project."
+                }
+                canStartProjects={canStartProjects}
+                openNew={openNew}
               />
-            </>
-          ) : status === "loading" ? (
-            <div role="status">{loadingProjects}</div>
-          ) : null
-        }
-      />
+            )
+          }
+          seenLegend={
+            <span style={{ color: "#8d949e", fontSize: 11.5 }}>
+              New since you last opened that mode
+            </span>
+          }
+          accessPanel={
+            status === "ready" ? (
+              <>
+                <ArchivedProjects
+                  request={request}
+                  onRestored={onRefresh}
+                  revision={archivedRevision}
+                  menuId={menuId}
+                  onMenuToggle={(id, next) => {
+                    setTooltip(null);
+                    setMenuId((current) =>
+                      next ? id : current === id ? null : current,
+                    );
+                  }}
+                  onMenuAction={(project, action, trigger) =>
+                    void handleReleaseAction(project, action, trigger)
+                  }
+                />
+                <CollaborationAccessPanel
+                  request={request}
+                  onProjectsChanged={onRefresh}
+                />
+              </>
+            ) : status === "loading" ? (
+              <div role="status">{loadingProjects}</div>
+            ) : null
+          }
+        />
+      )}
       {closure && rowDialogs && status === "ready" && (
         <rowDialogs.ProjectClosureDialog
           key={closure.project.id + closure.kind}

@@ -13,6 +13,12 @@ Authoring sends a distinct `issuedAt` for each credential exchange
 (script-to-timeline #2055): Research refuses a repeated proof, so two reads
 started in the same millisecond would otherwise lose one.
 
+Through this listener, any member can read, but only someone who can edit the
+project can start a clip cut. Two cuts run at once; a third is told to try again
+(`503`, `clip_cuts_busy`). A cut stops, and its files are removed, when everyone
+waiting for it has gone or the service closes. The port must differ from every
+other one, `PILOT_OWNER_PORT` included, or Research refuses to start and says why.
+
 ## What each operation promises
 
 All four stop and drain both services first, under one fence. They live in
