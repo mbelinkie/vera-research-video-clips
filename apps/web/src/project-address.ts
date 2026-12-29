@@ -9,6 +9,8 @@ import {
   sourceReceiptReturnTo,
 } from "./youtube-source-view.tsx";
 
+import { accountReviewInAddress } from "./account-registration-address.ts";
+
 type Address = Pick<Location, "pathname" | "search">;
 const projectPath =
   /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/research$/iu;
@@ -30,6 +32,8 @@ export const projectAddress = (projectId: string, sourceId?: string) =>
 
 /** Where sign-in should bring this browser back to. */
 export function signInReturnTo(address: Address): string {
+  const review = accountReviewInAddress(address);
+  if (review) return "/?account-review=" + review;
   const project = projectInAddress(address);
   return project
     ? projectAddress(project, sourceInAddress(address)?.sourceId)

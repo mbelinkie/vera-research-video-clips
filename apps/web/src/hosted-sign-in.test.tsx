@@ -251,3 +251,21 @@ describe("1045 capability, callback and return state", () => {
     );
   });
 });
+
+it("shows Ask for an account only after the capability explicitly enables registration", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: true, json: async () => ({ enabled: true }) })),
+  );
+  const ui = await renderPanel(
+    <HostedSignIn values={signInValues("welcome", vi.fn())} />,
+  );
+  try {
+    await act(async () => vi.dynamicImportSettled());
+    expect(ui.host.textContent).toContain("Ask for an account");
+    expect(ui.host.querySelector('a[href="/?account-request"]')).not.toBeNull();
+  } finally {
+    await ui.unmount();
+    vi.unstubAllGlobals();
+  }
+});

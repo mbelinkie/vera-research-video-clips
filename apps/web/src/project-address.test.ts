@@ -8,6 +8,8 @@ import {
   sourceInAddress,
 } from "./project-address.ts";
 
+import { accountReviewInAddress } from "./account-registration-address.ts";
+
 const project = "11111111-1111-4111-8111-111111111111";
 const source = "22222222-2222-4222-8222-222222222222";
 const at = (pathname: string, search = "") => ({ pathname, search });
@@ -33,6 +35,23 @@ describe("Research addresses", () => {
       `/p/${project}/research/more`,
     ])
       expect(projectInAddress(at(path)), path).toBeUndefined();
+  });
+
+  it("preserves only a canonical review target through sign-in", () => {
+    const address = at("/", "?account-review=" + project + "&returnTo=//evil");
+    expect(accountReviewInAddress(address)).toBe(project);
+    expect(signInReturnTo(address)).toBe("/?account-review=" + project);
+    expect(
+      accountReviewInAddress(
+        at("/", "?account-review=" + project + "&account-review=" + source),
+      ),
+    ).toBeUndefined();
+    expect(signInReturnTo(at("/", "?account-review=//evil"))).toBe("/");
+    expect(
+      accountReviewInAddress(
+        at("/p/" + project + "/research", "?account-review=" + source),
+      ),
+    ).toBeUndefined();
   });
 
   it("still reads the old address", () => {

@@ -383,6 +383,9 @@ export function createRouteModel(
       path.startsWith("/assets/")
     )
       return { kind: "asset" };
+    // Match the default, unactivated registration capability in production.
+    if (path === "/cloud-api/auth/registration-capability" && !url.search)
+      return reply({ enabled: false });
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
