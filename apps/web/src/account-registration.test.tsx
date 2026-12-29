@@ -33,10 +33,13 @@ const button = (host: Element, name: string) => {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-it("875 keeps the form away while registration is off", async () => {
+it("875 keeps the form away while only mail review is available", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({ ok: true, json: async () => ({ enabled: false }) })),
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ enabled: false, reviewEnabled: true }),
+    })),
   );
   const ui = await renderPanel(<AccountRegistrationPage />);
   try {
@@ -184,6 +187,71 @@ it("refreshes a queued approval until its failed delivery is visible", async () 
     vi.useRealTimers();
   }
 });
+
+it.each(["reconnects", 401, 403, 404] as const)(
+  "reviews approval mail after the response and first refresh are lost (%s)",
+  async (outcome) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const response = (requests: object[]) => ({
+      ok: true,
+      json: async () => ({ requests, projects: [] }),
+    });
+    const approved = {
+      ...request,
+      state: "approved",
+      approvalMailProblem: "retrying",
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response([request]))
+      .mockRejectedValueOnce(new Error("Approval response lost"))
+      .mockRejectedValueOnce(new Error("First refresh lost"))
+      .mockResolvedValueOnce(
+        outcome === "reconnects"
+          ? response([approved])
+          : { ok: false, status: outcome },
+      )
+      .mockResolvedValue(response([]));
+    vi.stubGlobal("fetch", fetcher);
+    function OwnerReview() {
+      const review = useAccountRequests(true, "token", request.id);
+      return (
+        <AccountRequestsReview
+          requests={review.requests}
+          projects={review.projects}
+          csrf="token"
+          onRefresh={review.refresh}
+          onClose={review.close}
+        />
+      );
+    }
+    const ui = await renderPanel(<OwnerReview />);
+    try {
+      const box = ui.find<HTMLInputElement>("input[type=checkbox]");
+      await act(async () => {
+        box.checked = true;
+        ui.click(box);
+      });
+      await act(async () => ui.click(button(ui.host, "Approve")));
+      expect(ui.find("[role=alert]").textContent).toContain("Try again");
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      if (outcome === "reconnects") {
+        expect(ui.find("[role=alert]").textContent).toContain(
+          "try again automatically",
+        );
+        await act(async () => vi.advanceTimersByTimeAsync(5_000));
+        expect(ui.host.querySelector("[role=alert]")).toBeNull();
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(fetcher).toHaveBeenCalledTimes(outcome === "reconnects" ? 5 : 4);
+    } finally {
+      await ui.unmount();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("875 first visit offers a new project only to people who can start one", async () => {
   const project = {

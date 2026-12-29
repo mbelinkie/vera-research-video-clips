@@ -19,9 +19,12 @@ Personal notices and importing research from a source project still require actu
 When people can ask for an account, a line on the home page tells the VERA
 account owner that someone is waiting. They choose **Review**, tick the projects
 to add the person to, pick a role for each, and select **Approve**. The person
-gets an email with a link to choose a password. If VERA can’t send the email,
-**Review** shows whether VERA will try again or needs you to check if it
-arrived. **Decline** sends nothing. Only the account owner sees these requests.
+gets an email with a link to choose a password. **Decline** sends nothing.
+Only the account owner sees these requests.
+
+If VERA can’t send an approval email, a notice on Home opens **Review**.
+It shows whether VERA will try again or needs you to check if the email
+arrived. This notice also works when new account requests are turned off.
 
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.

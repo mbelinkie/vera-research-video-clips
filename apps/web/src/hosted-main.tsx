@@ -65,7 +65,7 @@ import {
   AccountRegistrationPage,
   ChooseRegistrationPasswordPage,
   RegistrationWelcome,
-  useAccountRegistrationEnabled,
+  useAccountRegistrationCapability,
   useRegistrationFirstVisit,
 } from "./account-registration.tsx";
 import {
@@ -3346,15 +3346,15 @@ function App() {
     atHome && session?.authenticated && session.registered
       ? session.csrfToken
       : undefined;
-  const registrationEnabled = useAccountRegistrationEnabled(
+  const registration = useAccountRegistrationCapability(
     homeSession !== undefined,
   );
   const registrationVisit = useRegistrationFirstVisit(
-    registrationEnabled,
+    registration?.enabled,
     homeSession,
   );
   const accountRequests = useAccountRequests(
-    registrationEnabled,
+    registration?.reviewEnabled,
     homeSession,
     reviewRequestId,
   );

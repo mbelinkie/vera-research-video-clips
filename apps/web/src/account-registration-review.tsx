@@ -82,7 +82,9 @@ export function useAccountRequests(
           timer = setTimeout(() => void read(true), 5_000);
       }
     };
-    void read();
+    // An approval response can be lost after the server commits it. Keep
+    // reading after a refresh until we get the new list or access is refused.
+    void read(revision > 0);
     return () => {
       controller.abort();
       clearTimeout(timer);

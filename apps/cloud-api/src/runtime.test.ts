@@ -20,7 +20,10 @@ import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { expect, it, vi } from "vitest";
 import { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { startSharedCloudApi, startStandaloneCloudApi } from "./runtime.ts";
-import type { RegistrationMail } from "./registration-mail.ts";
+import {
+  RegistrationMailFailure,
+  type RegistrationMail,
+} from "./registration-mail.ts";
 
 const { send, startSharedResearchProcess } = vi.hoisted(() => ({
   send: vi.fn<RegistrationMail["send"]>(async () => {}),
@@ -41,6 +44,19 @@ vi.mock("./registration-smtp.ts", async (importOriginal) => {
 vi.mock("./front-door/web-app.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./front-door/web-app.ts")>()),
   registerWebApp: async () => {},
+}));
+vi.mock("./browser-auth/provider.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser-auth/provider.ts")>()),
+  createCognitoProvider: ({ issuer }: { issuer: string }) => ({
+    authorizeUrl: ({ state }: { state: string }) =>
+      `https://idp.example.test/?state=${state}`,
+    exchange: async (code: string) => ({
+      subject: `cognito:${issuer}#${code}`,
+      accessToken: randomUUID(),
+      refreshToken: randomUUID(),
+      expiresAtMs: Date.now() + 300_000,
+    }),
+  }),
 }));
 
 async function availablePort() {
@@ -207,17 +223,27 @@ it("brings an older database up to date before it answers a clip read (#1180)", 
 }, 30_000);
 
 it.each([false, true])(
-  "drains queued mail only with private SMTP settings (%s) while registration stays off",
+  "checks mail queued after startup only with private SMTP settings (%s) while registration stays off",
   async (configured) => {
     const root = await mkdtemp(join(await realpath(tmpdir()), "pilot-mail-"));
     const database = asCloudDatabase(new PGlite());
     const listen = vi.spyOn(Server.prototype, "listen");
+    const pendingMail = vi.spyOn(
+      AccountRegistrationRequests.prototype,
+      "pendingMail",
+    );
     let running: Awaited<ReturnType<typeof startSharedCloudApi>> | undefined;
+    send.mockImplementation(async ({ subject }) => {
+      if (subject === "Your VERA account is ready")
+        throw new RegistrationMailFailure(true);
+    });
     send.mockClear();
     try {
       const issuer =
         "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
-      const subject = `cognito:${issuer}#${randomUUID()}`;
+      const ownerCode = randomUUID();
+      const otherCode = randomUUID();
+      const subject = `cognito:${issuer}#${ownerCode}`;
       const privateFile = join(root, "pilot.env");
       await writeFile(
         privateFile,
@@ -266,20 +292,13 @@ it.each([false, true])(
       await runCloudMigrations(database);
       const ownerId = randomUUID();
       await database.query(
-        "INSERT INTO users(id, external_subject, handle, normalized_handle, display_name) VALUES ($1,$2,'owner','owner','Owner')",
-        [ownerId, subject],
+        `INSERT INTO users(id, external_subject, handle, normalized_handle, display_name)
+         VALUES ($1,$2,'owner','owner','Owner'), ($3,$4,'other','other','Other')`,
+        [ownerId, subject, randomUUID(), `cognito:${issuer}#${otherCode}`],
       );
       await database.query(
         "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES ($1,$2,now())",
         [ownerId, "owner@example.test"],
-      );
-      await new AccountRegistrationRequests(
-        database,
-        subject,
-        () => new Date(),
-      ).submit(
-        { displayName: "Example Applicant", email: "applicant@example.test" },
-        "example-source",
       );
       const lifetime = await SharedProcessAdmission.start(
         { admit: async () => ({ id: randomUUID(), release: async () => {} }) },
@@ -294,35 +313,127 @@ it.each([false, true])(
       const address = (listen.mock.contexts as Server[])[0]!.address();
       if (!address || typeof address === "string")
         throw new Error("No API port.");
-      const capability = await new Promise<IncomingMessage>((resolve, reject) =>
-        get(
-          `http://127.0.0.1:${address.port}/auth/registration-capability`,
-          { headers: { host: "research.example" } },
-          resolve,
-        ).once("error", reject),
-      );
+      const read = (path: string, cookie?: string) =>
+        new Promise<IncomingMessage>((resolve, reject) =>
+          get(
+            `http://127.0.0.1:${address.port}${path}`,
+            {
+              headers: { host: "research.example", ...(cookie && { cookie }) },
+            },
+            resolve,
+          ).once("error", reject),
+        );
+      const signIn = async (code: string) => {
+        const login = await read("/auth/login");
+        login.resume();
+        expect(login.statusCode).toBe(303);
+        const state = new URL(login.headers.location!).searchParams.get(
+          "state",
+        )!;
+        const callback = await read(
+          `/auth/callback?${new URLSearchParams({ code, state })}`,
+          login.headers["set-cookie"]![0]!.split(";")[0],
+        );
+        callback.resume();
+        expect(callback.statusCode).toBe(303);
+        return callback.headers["set-cookie"]![0]!.split(";")[0]!;
+      };
+      const capability = await read("/auth/registration-capability");
       expect(capability.statusCode).toBe(200);
-      expect(await json(capability)).toEqual({ enabled: false });
+      expect(await json(capability)).toEqual({
+        enabled: false,
+        ...(configured && { reviewEnabled: true }),
+      });
       if (configured) {
-        await vi.waitFor(async () => {
-          const sent = await database.query(
-            "SELECT id FROM account_registration_mail WHERE sent_at IS NOT NULL",
-          );
-          expect(sent.rows).toHaveLength(2);
+        // Let the startup drain read the empty queue before new mail is queued.
+        await vi.waitFor(() => expect(pendingMail).toHaveBeenCalled());
+        expect(await pendingMail.mock.results[0]!.value).toEqual([]);
+      }
+      const requests = new AccountRegistrationRequests(
+        database,
+        subject,
+        () => new Date(),
+      );
+      const submitted = await requests.submit(
+        { displayName: "Example Applicant", email: "applicant@example.test" },
+        "example-source",
+      );
+      if (submitted.kind !== "new")
+        throw new Error("Fixture request wasn't queued.");
+      const owner = { userId: ownerId, externalSubject: subject };
+      await requests.prepareApproval(owner, submitted.id, {
+        projects: [],
+        canStartProjects: true,
+      });
+      await requests.finishApproval(
+        owner,
+        submitted.id,
+        `cognito:${issuer}#${randomUUID()}`,
+        async () => {},
+      );
+      if (configured) {
+        await vi.waitFor(
+          async () => {
+            const sent = await database.query(
+              "SELECT id FROM account_registration_mail WHERE sent_at IS NOT NULL",
+            );
+            expect(sent.rows).toHaveLength(2);
+            const retry = await database.query(
+              "SELECT id FROM account_registration_mail WHERE kind = 'approval' AND next_attempt_at IS NOT NULL",
+            );
+            expect(retry.rows).toHaveLength(1);
+          },
+          { timeout: 12_000, interval: 100 },
+        );
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: "applicant@example.test",
+            subject: "Your VERA account request",
+          }),
+        );
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({ to: "owner@example.test" }),
+        );
+
+        const ownerReview = await read(
+          "/api/account-requests",
+          await signIn(ownerCode),
+        );
+        expect(ownerReview.statusCode).toBe(200);
+        expect(ownerReview.headers["cache-control"]).toBe("no-store");
+        expect(await json(ownerReview)).toEqual({
+          requests: [
+            expect.objectContaining({
+              id: submitted.id,
+              state: "approved",
+              approvalMailProblem: "retrying",
+            }),
+          ],
+          projects: [],
         });
-        expect(send.mock.calls.map(([{ to }]) => to).sort()).toEqual([
-          "applicant@example.test",
-          "owner@example.test",
-        ]);
+        const otherReview = await read(
+          "/api/account-requests",
+          await signIn(otherCode),
+        );
+        expect(otherReview.statusCode).toBe(403);
+        otherReview.resume();
+        const signedOut = await read("/api/account-requests");
+        expect(signedOut.statusCode).toBe(401);
+        signedOut.resume();
       } else {
+        const absent = await read("/api/account-requests");
+        expect(absent.statusCode).toBe(404);
+        absent.resume();
         const attempted = await database.query(
           "SELECT id FROM account_registration_mail WHERE attempted_at IS NOT NULL",
         );
         expect(attempted.rows).toHaveLength(0);
+        expect(pendingMail).not.toHaveBeenCalled();
         expect(send).not.toHaveBeenCalled();
       }
     } finally {
       listen.mockRestore();
+      pendingMail.mockRestore();
       vi.unstubAllEnvs();
       if (running) await running.stop();
       else await database.close();
