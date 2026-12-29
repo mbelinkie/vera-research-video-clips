@@ -779,6 +779,33 @@ describe("YouTubeOEmbedMetadataProvider", () => {
     });
     expect(String(fetcher.mock.calls[0]?.[0])).toContain("format=json");
   });
+
+  it("retains the terminal transport error after retrying", async () => {
+    const cause = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+    });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockRejectedValueOnce(cause);
+    const provider = new YouTubeOEmbedMetadataProvider(fetcher, undefined, 0);
+    await expect(provider.resolve("M7lc1UVf-VE")).rejects.toMatchObject({
+      reason: "network",
+      cause,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["private broken payload", "invalid-json"],
+    ["null", "missing-title"],
+  ])("classifies malformed oEmbed data (%s)", async (body, reason) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(body));
+    const provider = new YouTubeOEmbedMetadataProvider(fetcher);
+    await expect(provider.resolve("M7lc1UVf-VE")).rejects.toMatchObject({
+      reason,
+      upstreamStatus: 200,
+    });
+  });
 });
 
 describe("YouTubeDataApiDurationMetadataProvider", () => {

@@ -249,6 +249,7 @@ import {
   type SourceSearchProvider,
   type TranslationProvider,
   type VideoMetadata,
+  VideoMetadataLookupError,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -5155,7 +5156,22 @@ export async function preflightTranscriptionBatch(
             ? { catalogVideoId: projectState.catalogVideoId }
             : {}),
         };
-      } catch {
+      } catch (error) {
+        const failure = error instanceof Error ? error : undefined;
+        const lookupError =
+          error instanceof VideoMetadataLookupError ? error : undefined;
+        const cause = failure?.cause;
+        const rootCause = cause instanceof Error ? (cause.cause ?? cause) : cause;
+        console.warn(
+          JSON.stringify({
+            event: "youtube_metadata_lookup_failed",
+            reason: lookupError?.reason ?? "unexpected",
+            upstreamStatus: lookupError?.upstreamStatus,
+            error: failure ? serverErrorDiagnostic(failure) : undefined,
+            cause:
+              rootCause instanceof Error ? serverErrorDiagnostic(rootCause) : undefined,
+          }),
+        );
         items[entry.inputIndex] = {
           inputIndex: entry.inputIndex,
           input: entry.input,

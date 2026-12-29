@@ -964,22 +964,15 @@ describe("direct Link admission and recovery", () => {
       retryable: false,
     },
   };
-  it("lets a typed atomic metadata refusal retry with the original Why", async () => {
+  it("automatically retries a typed metadata refusal with the original Why", async () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json(typedRefusal, { status: 422 }))
-      .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json(receipt))
       .mockResolvedValueOnce(Response.json(video))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }));
     const input = { ...direct(request), why: "Keep this draft" };
-    await expect(openSingleYouTube(input)).rejects.toThrow(
-      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
-    );
-    expect(input.singleAdmission.current).toBeUndefined();
-    expect(input.onBatchCreated).not.toHaveBeenCalled();
-    expect(request).toHaveBeenCalledTimes(2);
     await expect(openSingleYouTube(input)).resolves.toMatchObject({
       kind: "source",
       identity: { sourceId },
@@ -997,6 +990,23 @@ describe("direct Link admission and recovery", () => {
     expect(request.mock.calls.at(-1)?.[0]).toBe(
       `/api/projects/${projectId}/sources/${sourceId}/reason`,
     );
+  });
+  it("shows the YouTube error after two typed metadata refusals", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockImplementation(async () => Response.json(typedRefusal, { status: 422 }));
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow(
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    );
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+      undefined,
+      "POST",
+      "POST",
+    ]);
   });
   it("does not retry a legacy successful receipt containing a failed item", async () => {
     const { catalogVideoId: _none, ...item } = receipt.items[0]!;

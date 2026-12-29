@@ -21,7 +21,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AuthorizationError } from "@research-video/auth";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
-import { SourceSearchProviderError } from "@research-video/providers";
+import {
+  SourceSearchProviderError,
+  VideoMetadataLookupError,
+} from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -6854,7 +6857,7 @@ exec sleep 100
         async resolve(id) {
           resolved.push(id);
           if (!available || id === "FailedVid01")
-            throw new Error("fixture metadata failure");
+            throw new VideoMetadataLookupError("http", "private-provider-response", 503);
           return {
             videoId: id,
             title: "Synthetic video",
@@ -6938,7 +6941,19 @@ exec sleep 100
       sources: 0,
       jobs: 0,
     });
-    const refused = await submit(body);
+    const warnings: string[] = [];
+    const warning = vi.spyOn(console, "warn").mockImplementation((entry) => {
+      warnings.push(String(entry));
+    });
+    const refused = await submit(body).finally(() => warning.mockRestore());
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: "youtube_metadata_lookup_failed",
+      reason: "http",
+      upstreamStatus: 503,
+    });
+    expect(warnings[0]).not.toContain("private-provider-response");
+    expect(warnings[0]).not.toContain(canonicalUrl);
     // Assert DB state independently of the HTTP status; a 422 sent after
     // insert is still a defect.
     expect(

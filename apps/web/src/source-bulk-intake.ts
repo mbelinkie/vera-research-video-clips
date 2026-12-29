@@ -381,24 +381,31 @@ export async function submitOrdinaryYouTube(
     inputs: [canonicalUrl],
     directAdd: true,
   });
-  let response: CreateTranscriptionBatchResponse;
-  try {
-    response = await readResearch(
-      request,
-      projectPath(projectId) + "/transcription-batches",
-      CreateTranscriptionBatchResponseSchema,
-      { ...jsonWrite("POST", body), signal },
-    );
-  } catch (cause) {
+  async function postOnce() {
     signal.throwIfAborted();
-    if (
-      cause instanceof ResearchRequestError &&
-      cause.status === 422 &&
-      cause.code === "direct_youtube_metadata_unavailable"
-    )
-      throw new VideoNotFoundError();
-    throw cause;
+    try {
+      return await readResearch(
+        request,
+        projectPath(projectId) + "/transcription-batches",
+        CreateTranscriptionBatchResponseSchema,
+        { ...jsonWrite("POST", body), signal },
+      );
+    } catch (cause) {
+      signal.throwIfAborted();
+      if (
+        cause instanceof ResearchRequestError &&
+        cause.status === 422 &&
+        cause.code === "direct_youtube_metadata_unavailable"
+      )
+        throw new VideoNotFoundError();
+      throw cause;
+    }
   }
+  // This refusal proves the first POST stopped before admitting any work.
+  const response = await postOnce().catch((cause: unknown) => {
+    if (!(cause instanceof VideoNotFoundError)) throw cause;
+    return postOnce();
+  });
   signal.throwIfAborted();
   if (
     response.batch.name !== body.name ||

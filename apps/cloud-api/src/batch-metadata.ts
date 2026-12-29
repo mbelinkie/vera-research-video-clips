@@ -1,6 +1,7 @@
-import type {
-  VideoMetadata,
-  VideoMetadataProvider,
+import {
+  VideoMetadataLookupError,
+  type VideoMetadata,
+  type VideoMetadataProvider,
 } from "@research-video/providers";
 
 type PendingLookup = {
@@ -30,7 +31,9 @@ export class BatchMetadataScheduler {
       this.active >= this.concurrency &&
       this.pending.length >= this.queueCapacity
     ) {
-      return Promise.reject(new Error("Metadata lookup queue is full."));
+      return Promise.reject(
+        new VideoMetadataLookupError("queue-full", "Metadata lookup queue is full."),
+      );
     }
     return new Promise((resolve, reject) => {
       const entry: PendingLookup = {
@@ -39,7 +42,7 @@ export class BatchMetadataScheduler {
           this.active++;
           const controller = new AbortController();
           const timer = setTimeout(() => {
-            const error = new Error("Metadata lookup timed out.");
+            const error = new VideoMetadataLookupError("lookup-timeout", "Metadata lookup timed out.");
             reject(error);
             controller.abort(error);
           }, this.resolveDeadlineMs);
@@ -58,7 +61,7 @@ export class BatchMetadataScheduler {
           const index = this.pending.indexOf(entry);
           if (index === -1) return;
           this.pending.splice(index, 1);
-          reject(new Error("Metadata lookup queue timed out."));
+          reject(new VideoMetadataLookupError("queue-timeout", "Metadata lookup queue timed out."));
         },
       };
       const queueTimer = setTimeout(entry.expire, this.queueDeadlineMs);

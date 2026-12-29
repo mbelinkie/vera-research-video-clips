@@ -1045,7 +1045,7 @@ describe("ordinary single-link admission", () => {
     async (status, code, definite) => {
       const request = vi
         .fn<ResearchRequest>()
-        .mockResolvedValue(
+        .mockImplementation(async () =>
           Response.json(
             { error: { code, message: "Video unavailable", retryable: false } },
             { status },
@@ -1061,7 +1061,7 @@ describe("ordinary single-link admission", () => {
       await expect(attempt).rejects.toBeInstanceOf(
         definite ? VideoNotFoundError : ResearchRequestError,
       );
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(definite ? 2 : 1);
     },
   );
   it("requires explicit review for cloud execution or translation consent", async () => {
