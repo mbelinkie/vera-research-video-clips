@@ -1,6 +1,3 @@
-{
-  youtubeComments.overlay;
-}
 import {
   EnrollmentNotice,
   EnrollmentReview,
@@ -13,7 +10,13 @@ import {
   DiscordEnrollmentPage,
   enrollmentDiscordResult,
 } from "./project-enrollment.tsx";
-import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
+import { createAccountReadingClient } from "./account-reading-settings.ts";
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
+import {
+  FallbackAccountSettings,
+  type DiscordSettingsSource,
+} from "./discord-settings.tsx";
 import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
