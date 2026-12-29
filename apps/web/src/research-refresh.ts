@@ -52,7 +52,12 @@ export function researchReadFailure<T>(
 }
 
 type ReadPolling<T> =
-  boolean | { intervalMs: number; while: (data: T) => boolean };
+  | boolean
+  | {
+      intervalMs: number;
+      while: (data: T) => boolean;
+      quickFirstRetry?: boolean;
+    };
 
 type ReadEnvironment = {
   document: Pick<
@@ -94,9 +99,17 @@ export function startResearchRead<T>(
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
-    const gapMs = failures
-      ? Math.max(intervalMs, researchRefreshMs)
-      : intervalMs;
+    // A failed initial transcript read gets one quick retry. Keep the
+    // existing backoff for dropped status polls and repeated failures.
+    const quickRetry =
+      typeof poll !== "boolean" &&
+      poll.quickFirstRetry &&
+      !waiting &&
+      failures === 1;
+    const gapMs =
+      failures && !quickRetry
+        ? Math.max(intervalMs, researchRefreshMs)
+        : intervalMs;
     if (!force && env.now() - lastStarted < gapMs) return;
     const controller = new AbortController();
     current = controller;

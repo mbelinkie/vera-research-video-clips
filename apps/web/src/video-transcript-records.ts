@@ -44,6 +44,7 @@ import {
 // Only a verified in-progress worklist receipt starts this short completion cadence.
 const completionPolling = {
   intervalMs: 1_000,
+  quickFirstRetry: true,
   while: (load: TranscriptLoad) => load.state === "pending",
 };
 
