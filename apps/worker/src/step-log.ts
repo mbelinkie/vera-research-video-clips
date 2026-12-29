@@ -4,7 +4,9 @@ import type {
 } from "./transcript-timing.ts";
 
 /** One line per finished job saying how long each step took (#1179). A lane
- * runs one job at a time, so everything since its last claim is that job's.
+ * runs one job at a time, so its last claim and everything since are that job's.
+ * On the pilot the claim includes its health check. Claims that found nothing
+ * are dropped. The total starts after the claim.
  * The samples hold no IDs, text, paths or addresses, and neither does this. */
 export function createTranscriptStepLog(
   lane: "captions" | "speech",
@@ -13,7 +15,7 @@ export function createTranscriptStepLog(
   let steps: TranscriptTimingSample[] = [];
   return (sample) => {
     if (sample.stage === "claim") {
-      steps = [];
+      steps = [sample];
       return;
     }
     if (sample.stage !== "attempt") {

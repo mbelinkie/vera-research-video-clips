@@ -28,6 +28,8 @@ it("writes one line of step times per finished job", () => {
       outcome: "ok",
       totalMs: 9000,
       steps: [
+        // The claim that found this job, not the empty one before it.
+        { stage: "claim", ms: 5 },
         { stage: "first-claim-age", ms: 1200 },
         { stage: "caption-discovery", ms: 6801 },
         { stage: "caption-direct-download", ms: 90, outcome: "error" },
@@ -38,7 +40,7 @@ it("writes one line of step times per finished job", () => {
       lane: "captions",
       outcome: "error",
       totalMs: 10,
-      steps: [],
+      steps: [{ stage: "claim", ms: 3 }],
     },
   ]);
 });
