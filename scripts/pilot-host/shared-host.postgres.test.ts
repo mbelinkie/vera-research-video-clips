@@ -1,7 +1,7 @@
 // #287: shared mode as the Mac runs it. The generated LaunchAgents start the real
 // commands of real release folders on a real PostgreSQL. launchd itself is a small
 // stand-in (testing/fake-launchd.mjs), so macOS keeps its own short checklist.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -110,23 +110,84 @@ run("both services from their own LaunchAgents", () => {
     }
   });
 
-  it("files one problem report through the front door and shows whether reports are set up", async () => {
-    const me = await mac.signIn();
-    const report = (session: typeof me, headers = {}) =>
-      session.call(
-        "POST",
-        "/api/problem-reports",
-        {
-          projectId: mac.projectId,
-          description: "The timeline froze\nI had just added a row.",
-          context: {
-            mode: "authoring",
-            page: `/p/${mac.projectId}/authoring`,
-            appVersion: "authoring-next",
-          },
+  const description = "The timeline froze\nI had just added a row.";
+  const report = (
+    session: Awaited<ReturnType<SyntheticMac["signIn"]>>,
+    submissionId: string,
+    headers = {},
+  ) =>
+    session.call(
+      "POST",
+      "/api/problem-reports",
+      {
+        projectId: mac.projectId,
+        submissionId,
+        description,
+        context: {
+          mode: "authoring",
+          page: `/p/${mac.projectId}/authoring`,
+          appVersion: "authoring-next",
         },
-        headers,
-      );
+      },
+      headers,
+    );
+
+  it("files exactly one issue through the front door even when GitHub loses its reply", async () => {
+    const me = await mac.signIn();
+    const submissionId = randomUUID();
+    expect(
+      (await report(me, submissionId, { "x-vera-csrf": "forged" })).status,
+    ).toBe(403);
+    expect(await report(me, submissionId)).toMatchObject({
+      status: 502,
+      text: expect.stringContaining("problem_report_not_sent"),
+    });
+    expect(await report(me, submissionId)).toMatchObject({
+      status: 201,
+      text: '{"status":"sent"}',
+    });
+
+    const token = (
+      await readFile(mac.at("secrets/intake.token"), "utf8")
+    ).trim();
+    const filed = await readFile(mac.at("reports.jsonl"), "utf8");
+    expect(
+      filed.includes(token),
+      "the fake GitHub recorded the intake token",
+    ).toBe(false);
+    const issues = filed
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(issues).toEqual([
+      {
+        url: "https://api.github.com/repos/mbelinkie/vera-intake/issues",
+        method: "POST",
+        key: createHash("sha256").update(token).digest("hex"),
+        issue: {
+          title: "The timeline froze",
+          labels: ["source:in-app-report", "mode:authoring"],
+          body: expect.stringContaining(
+            [
+              "```text",
+              description,
+              "```",
+              "",
+              "---",
+              "```text",
+              "mode: authoring",
+              `page: /p/${mac.projectId}/authoring`,
+              "app version: authoring-next",
+              "role: producer",
+              `project ID: ${mac.projectId}`,
+            ].join("\n") + "\n",
+          ),
+        },
+      },
+    ]);
+  });
+
+  it("reports the running Authoring intake setup before and after restart", async () => {
     const tokenFile = mac.at("secrets/intake.token");
     const token = (await readFile(tokenFile, "utf8")).trim();
     const status = async () => {
@@ -136,63 +197,39 @@ run("both services from their own LaunchAgents", () => {
       );
       return output;
     };
-    expect(await status()).toContain("Report a problem: set up");
-    expect(await report(me)).toMatchObject({
-      status: 201,
-      text: '{"status":"sent"}',
-    });
-    expect((await report(me, { "x-vera-csrf": "forged" })).status).toBe(403);
-
-    const capture = mac.at("reports.jsonl");
-    const filed = await readFile(capture, "utf8");
-    expect(
-      filed.includes(token),
-      "the fake GitHub recorded the intake token",
-    ).toBe(false);
-    expect(
-      filed
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-    ).toEqual([
-      {
-        url: "https://api.github.com/repos/mbelinkie/vera-intake/issues",
-        method: "POST",
-        key: createHash("sha256").update(token).digest("hex"),
-        issue: {
-          title: "The timeline froze",
-          labels: ["source:in-app-report", "mode:authoring"],
-          body: expect.stringContaining(`project ID: ${mac.projectId}`),
-        },
-      },
-    ]);
-
-    const parked = tokenFile + ".parked";
-    await rename(tokenFile, parked);
-    try {
-      expect((await mac.pilot("stop")).code).toBe(0);
-      expect((await mac.pilot("start")).code).toBe(0);
-      await vi.waitFor(
+    const waitForSetup = (line: string) =>
+      vi.waitFor(
         async () => {
           const output = await status();
           expect(output).toContain("answers Research: ok");
-          expect(output).toContain("Report a problem: needs setup");
+          expect(output).toContain(line);
         },
         { timeout: 60_000, interval: 1_000 },
       );
-      const refused = await report(await mac.signIn());
-      expect(refused.status).toBe(503);
-      expect(refused.text).toContain("aren't set up on this server");
-      expect((await readFile(capture, "utf8")) === filed).toBe(true);
+    const restart = async () => {
+      expect((await mac.pilot("stop")).code).toBe(0);
+      expect((await mac.pilot("start")).code).toBe(0);
+    };
+    await waitForSetup("Report a problem: set up");
+    const parked = tokenFile + ".parked";
+    await rename(tokenFile, parked);
+    try {
+      await restart();
+      await waitForSetup("Report a problem: needs setup");
     } finally {
       await rename(parked, tokenFile);
-      await mac.pilot("stop");
-      expect((await mac.pilot("start")).code).toBe(0);
     }
-    await vi.waitFor(
-      async () => expect(await status()).toContain("answers Research: ok"),
-      { timeout: 60_000, interval: 1_000 },
-    );
+    try {
+      expect(await status()).toContain("Report a problem: needs setup");
+      const refused = await report(await mac.signIn(), randomUUID());
+      expect(refused).toMatchObject({
+        status: 503,
+        text: expect.stringContaining("problem_reports_unavailable"),
+      });
+    } finally {
+      await restart();
+      await waitForSetup("Report a problem: set up");
+    }
   });
 
   it("backs up both while someone types, and loses nothing that was accepted", async () => {

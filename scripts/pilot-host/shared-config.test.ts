@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthorityJournal,
   initializeAuthorityJournal,
@@ -113,17 +113,35 @@ it("shows the report setup in pilot status without disclosing the intake token",
   };
   const config = { shared, settings: host };
   await addSharedStatus(status, config, stopped);
-  expect(formatStatus(status)).toContain("Report a problem: needs setup");
+  expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  status.api.running = true;
 
   const token = "synthetic_" + randomBytes(24).toString("hex");
   const file = join(root, "secrets/intake.token");
-  await writeFile(file, token + "\n", { mode: 0o600 });
-  await addSharedStatus(status, config, stopped);
-  expect(formatStatus(status)).toContain("Report a problem: set up");
-  expect(JSON.stringify(status).includes(token)).toBe(false);
-  await chmod(file, 0o644);
-  await addSharedStatus(status, config, stopped);
-  expect(formatStatus(status)).toContain("Report a problem: needs setup");
+  let configured: boolean | undefined = false;
+  const probe = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ authoring: "ok", problemReportsConfigured: configured }),
+    );
+  try {
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+    await writeFile(file, token + "\n", { mode: 0o600 });
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+
+    configured = true;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: set up");
+    expect(JSON.stringify(status).includes(token)).toBe(false);
+
+    configured = undefined;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  } finally {
+    probe.mockRestore();
+  }
 });
 
 describe("the one switch", () => {
