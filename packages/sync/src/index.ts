@@ -1371,21 +1371,34 @@ export class HttpActiveTranscriptCatalogClient implements ActiveTranscriptCatalo
     private readonly fetcher: typeof fetch = fetch,
   ) {}
 
-  async getActiveTranscript(
+  getActiveTranscript(
     projectId: string,
     catalogVideoId: string,
   ): Promise<ActiveTranscriptBundle> {
+    return this.read(
+      `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(catalogVideoId)}/transcripts/active`,
+    );
+  }
+
+  /** The version a logged clip names, current or not. */
+  getClipTranscript(
+    projectId: string,
+    clipId: string,
+  ): Promise<ActiveTranscriptBundle> {
+    return this.read(
+      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/transcript`,
+    );
+  }
+
+  private async read(path: string): Promise<ActiveTranscriptBundle> {
     let response: Response;
     try {
-      response = await this.fetcher(
-        `${this.baseUrl}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(catalogVideoId)}/transcripts/active`,
-        {
-          headers: {
-            accept: "application/json",
-            authorization: this.authorization,
-          },
+      response = await this.fetcher(`${this.baseUrl}${path}`, {
+        headers: {
+          accept: "application/json",
+          authorization: this.authorization,
         },
-      );
+      });
     } catch {
       throw new TranscriptCatalogError(502, "transcript_catalog_unavailable");
     }

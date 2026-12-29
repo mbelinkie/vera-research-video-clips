@@ -17,10 +17,7 @@ import {
   createMediaAcquisitionProvider,
   SpawnMediaCommandRunner,
 } from "@research-video/media";
-import {
-  createLocalAlignmentProvider,
-  localAlignmentSupports,
-} from "@research-video/providers/alignment-local";
+import { createLocalAlignmentProvider } from "@research-video/providers/alignment-local";
 import { createCaptionProvider } from "@research-video/providers/captions-local";
 import {
   createSpeechToTextProvider,
@@ -31,7 +28,6 @@ import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import {
   createTranscriptPipelineExecutor,
-  type TranscriptAlignmentProvider,
   type TranscriptPublicationClient,
 } from "../../apps/worker/src/pipeline.ts";
 import { createTranscriptStepLog } from "../../apps/worker/src/step-log.ts";
@@ -47,6 +43,7 @@ import {
   ClaimingWordTimingWorker,
   type WordTimingControlPlane,
 } from "../../apps/worker/src/word-timing.ts";
+import { createClipTimingSchedule } from "../../apps/worker/src/word-timing-schedule.ts";
 import {
   ClaimingProjectKeywordScanWorker,
   ProjectKeywordScanWorkerError,
@@ -179,7 +176,8 @@ export function createPilotWordTimingAdapter(
   leaseSeconds: number,
 ): WordTimingControlPlane {
   return {
-    claim: () => write(() => catalog.claimWordTimingJob(actor, leaseSeconds)),
+    claim: (savedBefore) =>
+      write(() => catalog.claimWordTimingJob(actor, leaseSeconds, savedBefore)),
     heartbeat: (id, attempt) =>
       write(() =>
         catalog.heartbeatWordTimingJob(actor, id, attempt, leaseSeconds),
@@ -416,12 +414,6 @@ export async function runPilotWorker(
     const heartbeatIntervalMs = Math.floor(
       (config.workerLeaseSeconds * 1000) / 3,
     );
-    // Starting the aligner takes seconds, so only work that aligns pays it.
-    const alignment: TranscriptAlignmentProvider | undefined =
-      createAlignment && {
-        supports: localAlignmentSupports,
-        align: async (input) => (await createAlignment()).align(input),
-      };
     const transcriptionLane = (lane?: "captions" | "speech") => {
       const adapter = createPilotWorkerAdapter(
         catalog,
@@ -460,7 +452,6 @@ export async function runPilotWorker(
             ...(captions ? { captions } : {}),
             ...(speechToText ? { speechToText } : {}),
             speechTranslation,
-            ...(alignment ? { alignment } : {}),
             publication: adapter,
             scratchRoot,
           })(job, context);
@@ -475,6 +466,7 @@ export async function runPilotWorker(
       media && (speechToText || speechTranslation)
         ? [transcriptionLane("captions"), transcriptionLane("speech")]
         : [transcriptionLane()];
+    let timingLane: ClaimingWorkerRunner | undefined;
     if (media && createAlignment) {
       const timing = createPilotWordTimingAdapter(
         catalog,
@@ -482,23 +474,24 @@ export async function runPilotWorker(
         write,
         config.workerLeaseSeconds,
       );
-      lanes.push(
-        new ClaimingWordTimingWorker({
-          controlPlane: {
-            ...timing,
-            claim: async () => ((await ready()) ? timing.claim() : undefined),
-          },
-          media,
-          alignment: async () => {
-            await checkPilotTools(config);
-            return createAlignment();
-          },
-          scratchRoot,
-          heartbeatIntervalMs,
-          signal: shutdown.signal,
-          logFailure: failureLog.report,
-        }),
-      );
+      timingLane = new ClaimingWordTimingWorker({
+        controlPlane: {
+          ...timing,
+          claim: async (savedBefore) =>
+            (await ready()) ? timing.claim(savedBefore) : undefined,
+        },
+        media,
+        alignment: async () => {
+          await checkPilotTools(config);
+          return createAlignment();
+        },
+        scratchRoot,
+        heartbeatIntervalMs,
+        signal: shutdown.signal,
+        logFailure: failureLog.report,
+        schedule: createClipTimingSchedule(),
+      });
+      lanes.push(timingLane);
     }
     // Keyword scans need no media tools, so this lane always runs.
     const scans = createPilotKeywordScanAdapter(
@@ -522,7 +515,9 @@ export async function runPilotWorker(
         new TranscriptionWorkerService(lane, {
           ...(shared ? { sharedAdmission: shared.lifetime } : {}),
           concurrency: 1,
-          idlePollMs: config.workerPollIntervalMs,
+          // Once a minute is often enough to notice that it is 4 am.
+          idlePollMs:
+            lane === timingLane ? 60_000 : config.workerPollIntervalMs,
           errorBackoffMs: config.workerErrorBackoffMs,
           onUnexpectedError: reportPollFailure,
         }).run(shutdown.signal),

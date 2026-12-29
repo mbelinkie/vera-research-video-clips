@@ -10,6 +10,9 @@ import { describe, expect, it } from "vitest";
 import {
   alignEnglishCaptions,
   alignLocalRecognition,
+  excerptTranscript,
+  passagesToAlign,
+  tokensOnRecording,
 } from "./alignment-local.ts";
 import type { CommandRunner } from "./captions-local.ts";
 
@@ -295,5 +298,95 @@ describe("local caption word alignment", () => {
     ).rejects.toThrow("invalid or mismatched artifact");
     expect(cli.calls).toEqual(["recognise"]);
     await cli.assertCleaned();
+  });
+});
+
+describe("aligning only the lines a clip uses (#1180)", () => {
+  // Lines a second long, starting at these seconds.
+  const lines = async (...starts: number[]) =>
+    normalizeGeneratedTranscript({
+      videoId: "fixture0001",
+      language: "en",
+      provider: "fixture",
+      model: "fixture",
+      segments: starts.map((start, i) => ({
+        startMs: start * 1_000,
+        endMs: start * 1_000 + 1_000,
+        text: `Line ${i}`,
+      })),
+    });
+
+  it("hears each wanted line with its close neighbours, joined into one excerpt", async () => {
+    const transcript = await lines(0, 10, 11, 12, 30, 40);
+    const ids = transcript.segments.map(({ id }) => id);
+    const passages = passagesToAlign(transcript, [ids[2]!, ids[5]!], 40_900);
+    expect(passages).toEqual([
+      {
+        startMs: 9_750,
+        endMs: 13_250,
+        offsetMs: 0,
+        segmentIds: new Set(ids.slice(1, 4)),
+      },
+      // Clamped to the end of the recording.
+      {
+        startMs: 39_750,
+        endMs: 40_900,
+        offsetMs: 3_500,
+        segmentIds: new Set([ids[5]]),
+      },
+    ]);
+    const excerpt = excerptTranscript(transcript, passages);
+    expect(
+      excerpt.segments.map(({ startMs, endMs }) => [startMs, endMs]),
+    ).toEqual([
+      [250, 1_250],
+      [1_250, 2_250],
+      [2_250, 3_250],
+      [3_750, 4_650],
+    ]);
+  });
+
+  it("puts measured words back on the recording, and drops one heard in another passage", async () => {
+    const transcript = await lines(10, 40);
+    const [first, second] = transcript.segments;
+    const passages = passagesToAlign(
+      transcript,
+      [first!.id, second!.id],
+      60_000,
+    );
+    const word = (segmentId: string) =>
+      transcript.tokens.find((token) => token.segmentId === segmentId)!.id;
+    const heard = (tokenId: string, startMs: number) => ({
+      tokenId,
+      status: "acoustic" as const,
+      startMs,
+      endMs: startMs + 100,
+    });
+    expect(
+      tokensOnRecording(transcript, passages, [
+        heard(word(first!.id), 300),
+        heard(word(second!.id), 1_800),
+      ]),
+    ).toEqual([
+      heard(word(first!.id), 10_050),
+      heard(word(second!.id), 40_050),
+    ]);
+    expect(
+      tokensOnRecording(transcript, passages, [heard(word(second!.id), 300)]),
+    ).toEqual([
+      {
+        tokenId: word(second!.id),
+        status: "unaligned",
+        startMs: null,
+        endMs: null,
+      },
+    ]);
+  });
+
+  it("refuses a recording that ends before the wanted lines", async () => {
+    const transcript = await lines(0, 40);
+    expect(() =>
+      passagesToAlign(transcript, [transcript.segments[1]!.id], 20_000),
+    ).toThrow("The recording ends before the words to align.");
   });
 });

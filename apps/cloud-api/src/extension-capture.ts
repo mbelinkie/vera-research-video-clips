@@ -147,6 +147,7 @@ export async function ingestChromeCapture(
   projectId: string,
   parsed: ExtensionCaptureRequest,
   loadAudio?: ReturnType<typeof extensionAudioLoader>,
+  savedAt?: string,
 ) {
   const rasters = await decodeExtensionCaptureRasters(parsed);
   return catalog.library.createExtensionCapture(
@@ -157,6 +158,7 @@ export async function ingestChromeCapture(
     parsed.kind === "audio" && loadAudio
       ? () => loadAudio(parsed.url, actor.userId)
       : undefined,
+    savedAt,
   );
 }
 

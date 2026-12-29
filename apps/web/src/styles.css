@@ -1600,8 +1600,17 @@ h1 {
   background: #242117;
 }
 
+/* The element name outranks the project page's own label rule. */
+fieldset.cloud-translation-consent label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+}
+
 .cloud-translation-consent input {
   flex: 0 0 auto;
+  width: auto;
   margin: 3px 0 0;
 }
 
@@ -4920,10 +4929,16 @@ h1 {
 .research-bulk-panel fieldset {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .research-bulk-panel textarea {
   width: 100%;
+}
+/* The file button must not widen the panel past a narrow window. */
+.research-bulk-panel input[type="file"] {
+  min-width: 0;
+  max-width: 100%;
 }
 /* A menu's longest choice must not push it past its third of the row. */
 .research-bulk-panel .option-grid label {

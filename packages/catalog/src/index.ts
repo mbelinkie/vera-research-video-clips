@@ -276,13 +276,13 @@ import {
   ReviewInboxItemSchema,
   ReviewInboxResponseSchema,
   ClaimedWordTimingJobSchema,
+  ClipWordTimingSchema,
   TranscriptManifestSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   VideoTranslationStatusSchema,
   SpeechProgressSchema,
   type SpeechProgress,
-  TranscriptWordTimingStatusSchema,
   FinalizedObjectSchema,
   TranscriptionJobPayloadSchema,
   TranscriptionBatchItemSchema,
@@ -542,13 +542,13 @@ import {
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerTranslateTranscriptResponse,
   type ClaimedWordTimingJob,
+  type ClipWordTiming,
   type CompleteWordTimingRequest,
   type FailWordTimingRequest,
   type TranscriptManifest,
   type AddEnglishSubtitlesRequest,
   type KeepOriginalTranscriptRequest,
   type VideoTranslationStatus,
-  type TranscriptWordTimingStatus,
   type WordTimingOutcome,
   type WorkerFailureRequest,
   type WorkerProgressStage,
@@ -734,6 +734,7 @@ export interface CreateClaimedTranscriptUploadInput {
 export interface CreateTranscriptionBatchInput {
   submission?: { id: string; fingerprint: string };
   chromeRequestId?: string;
+  captureSavedAt?: string;
   youtubeDetails?: YouTubeCaptureDetails;
   submissionComment?: string;
   timecodeMs?: number;
@@ -1237,6 +1238,20 @@ const dispatchable = (job: "j" | "jobs") =>
 
 /** #286: work that spans projects skips the ones that are archived or closed.
  * Without this, the database guard on one of them would stop it for all. */
+/** Who may time a project's clips: a member who can edit it, where local work
+ * runs by itself. Needs `pm` and `p` in scope. */
+const timingWorkerMay = `(pm.role IN ('owner', 'administrator', 'editor', 'researcher')
+  AND p.local_processing_state = 'automatic' AND p.state = 'active')`;
+/** An export under way must finish on the range it was asked for, a failed batch
+ * item is recovered first, and a third language has no timed text to move to. */
+const clipCanBeRetimed = `(c.export_status NOT IN ('queued', 'processing')
+  AND NOT EXISTS (
+    SELECT 1 FROM export_requests er JOIN jobs export ON export.id = er.job_id
+    WHERE er.clip_id = c.id
+      AND (export.state NOT IN ('complete', 'failed', 'canceled')
+           OR (c.export_status = 'failed' AND er.batch_item_id IS NOT NULL)))
+  AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
+                  WHERE e.clip_id = c.id AND e.role = 'preferred'))`;
 const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
@@ -5586,15 +5601,14 @@ export class SharedProjectCatalog {
         persistedCandidateId = String(prior.id);
         return;
       }
-      const timedSince = hostedPin
-        ? await this.assertHostedClipPublication(
-            actor,
-            projectId,
-            input,
-            hostedPin,
-            Boolean(expectedSourceId),
-          )
-        : undefined;
+      if (hostedPin)
+        await this.assertHostedClipPublication(
+          actor,
+          projectId,
+          input,
+          hostedPin,
+          Boolean(expectedSourceId),
+        );
       const user = await this.getCurrentUser(actor);
       if (
         input.firstComment?.sourceTimeMs !== undefined &&
@@ -5936,19 +5950,6 @@ export class SharedProjectCatalog {
           ],
         );
       }
-      if (timedSince && legacySelection)
-        await this.tightenClips(
-          actor,
-          projectId,
-          catalogVideoId,
-          {
-            trackId: legacySelection.trackId,
-            version: legacySelection.transcriptVersion,
-          },
-          timedSince,
-          now,
-          candidateId,
-        );
     });
 
     const [clip, initialComment] = await Promise.all([
@@ -6625,6 +6626,36 @@ export class SharedProjectCatalog {
     );
   }
 
+  /** Where timing this clip's words stands, or nothing before the first try. */
+  async getClipWordTiming(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipWordTiming | undefined> {
+    await this.authorize(actor, projectId, "read");
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT CASE
+           WHEN j.state IN ('complete', 'failed') THEN 'settled'
+           WHEN j.state = 'claimed' AND EXISTS (
+             SELECT 1 FROM worker_leases lease
+             WHERE lease.job_id = j.id AND lease.expires_at > $3)
+             THEN 'running'
+           ELSE 'waiting' END AS word_timing
+       FROM clip_candidates c
+       JOIN jobs j ON j.project_id = c.project_id AND j.kind = 'word_timing'
+         AND j.state IN ('queued', 'claimed', 'complete', 'failed')
+         AND j.payload->'clips' @> jsonb_build_array(
+               jsonb_build_object('id', c.id::text,
+                                  'rangeRevision', c.range_revision))
+       WHERE c.project_id = $1 AND c.id = $2
+       ORDER BY j.created_at DESC, j.id LIMIT 1`,
+      [projectId, clipId, this.now().toISOString()],
+    );
+    return rows[0]
+      ? ClipWordTimingSchema.parse(rows[0].word_timing)
+      : undefined;
+  }
+
   async updateClipCandidate(
     actor: AuthenticatedActor,
     projectId: string,
@@ -7118,76 +7149,47 @@ export class SharedProjectCatalog {
     );
   }
 
-  /**
-   * Gives clips logged on the captions their words' measured times (#783).
-   * Only a clip still exactly as it was picked qualifies: a range someone set,
-   * an export, or an end word that could not be measured leaves it alone. A
-   * clip that cannot be tightened keeps its caption times and never stops the
-   * caller. Call inside a transaction.
-   */
-  private async tightenClips(
+  /** Moves a locked clip onto its measured words. Its wording stays, an edge
+   * someone set stays, and a clip that cannot move is left as it was. */
+  private async retimeClip(
     actor: AuthenticatedActor,
     projectId: string,
-    videoId: string,
-    captions: { trackId: string; version: number },
+    row: DbRow,
     timed: NormalizedTranscript,
     now: string,
-    clipId?: string,
-  ): Promise<void> {
-    const clips = await this.database.query<DbRow>(
-      `${clipCandidateSelect}
-       WHERE c.project_id = $1 AND c.video_id = $2
-         AND ($5::uuid IS NULL OR c.id = $5)
-         AND c.selection_kind = 'transcript_range'
-         AND c.transcript_track_id = $3 AND c.transcript_version = $4
-         AND c.first_token_id IS NOT NULL AND c.last_token_id IS NOT NULL
-         AND c.timing_precision <> 'word'
-         AND c.export_start_ms = c.transcript_start_ms
-         AND c.export_end_ms = c.transcript_end_ms
-         AND c.export_status = 'not_requested'
-         AND NOT EXISTS (SELECT 1 FROM export_requests er WHERE er.clip_id = c.id)
-         AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
-                         WHERE e.clip_id = c.id AND e.role = 'preferred')
-       ORDER BY c.id FOR UPDATE OF c`,
-      [projectId, videoId, captions.trackId, captions.version, clipId ?? null],
-    );
-    for (const row of clips.rows) {
-      await this.database.query("SAVEPOINT tighten_clip");
-      try {
-        const selection = deriveTranscriptSelection({
-          transcript: timed,
-          anchor: {
-            segmentId: String(row.first_segment_id),
-            tokenId: String(row.first_token_id),
+  ): Promise<boolean> {
+    await this.database.query("SAVEPOINT retime_clip");
+    let moved = false;
+    try {
+      const [clip] = await this.snapshotClipRows([row]);
+      const next = retimedSelection(clip!.selection, timed);
+      if (next) {
+        const { selection, evidence } = next;
+        await this.saveClipRange(
+          actor,
+          projectId,
+          row,
+          selection,
+          {
+            selection: evidence,
+            evidence: buildClipLanguageEvidence({
+              original: timed,
+              english: timed,
+              startMs: evidence.transcriptStartMs,
+              endMs: evidence.transcriptEndMs,
+            }),
           },
-          focus: {
-            segmentId: String(row.last_segment_id),
-            tokenId: String(row.last_token_id),
-          },
-        });
-        if (selection.timingPrecision === "word")
-          await this.saveClipRange(
-            actor,
-            projectId,
-            row,
-            { ...selection, selectionType: "transcript_range" },
-            {
-              selection,
-              evidence: buildClipLanguageEvidence({
-                original: timed,
-                english: timed,
-                startMs: selection.transcriptStartMs,
-                endMs: selection.transcriptEndMs,
-              }),
-            },
-            now,
-            "word_timing",
-          );
-      } catch {
-        await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
+          now,
+          "word_timing",
+        );
+        moved = true;
       }
-      await this.database.query("RELEASE SAVEPOINT tighten_clip");
+    } catch {
+      moved = false;
+      await this.database.query("ROLLBACK TO SAVEPOINT retime_clip");
     }
+    await this.database.query("RELEASE SAVEPOINT retime_clip");
+    return moved;
   }
 
   /**
@@ -16061,6 +16063,11 @@ export class SharedProjectCatalog {
     await this.authorize(actor, input.projectId, "write");
     let batchId: string = randomUUID();
     const createdAt = this.now().toISOString();
+    // Only replayed offline saves override the database clock used by
+    // ordinary submissions, moments and author reasons.
+    const captureSavedAt = input.chromeRequestId
+      ? input.captureSavedAt
+      : undefined;
     const details = input.youtubeDetails;
     let captureReceipt: CreateTranscriptionBatchResponse["captureReceipt"];
     if (
@@ -16099,8 +16106,8 @@ export class SharedProjectCatalog {
       const id = randomUUID();
       await tx.query(
         `INSERT INTO chrome_video_submissions(
-          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          id,project_id,source_id,created_by,request_id,batch_id,comment,timecode_ms,source_details_fingerprint,source_disposition,created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11::timestamptz,clock_timestamp()))`,
         [
           id,
           input.projectId,
@@ -16112,6 +16119,7 @@ export class SharedProjectCatalog {
           input.timecodeMs ?? null,
           detailsFingerprint,
           sourceDisposition,
+          captureSavedAt ?? null,
         ],
       );
       if (details?.kind === "general" && details.reason !== undefined) {
@@ -16138,15 +16146,16 @@ export class SharedProjectCatalog {
           sourceId,
           actor.userId,
           details.reason || null,
+          captureSavedAt ?? null,
         ];
         const changed =
           details.expectedReasonVersion === 0
             ? await tx.query(
-                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING version",
+                "INSERT INTO youtube_source_author_reasons(project_id,source_id,author_id,note,version,updated_at) VALUES($1,$2,$3,$4,1,COALESCE($5::timestamptz,clock_timestamp())) ON CONFLICT DO NOTHING RETURNING version",
                 args,
               )
             : await tx.query(
-                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=clock_timestamp() WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$5 RETURNING version",
+                "UPDATE youtube_source_author_reasons SET note=$4,version=version+1,updated_at=COALESCE($5::timestamptz,clock_timestamp()) WHERE project_id=$1 AND source_id=$2 AND author_id=$3 AND version=$6 RETURNING version",
                 [...args, details.expectedReasonVersion],
               );
         if (!changed.rows.length)
@@ -16156,7 +16165,7 @@ export class SharedProjectCatalog {
       } else if (details?.kind === "moment") {
         await tx.query(
           `INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,note,created_by,created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())`,
+           VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7::timestamptz,clock_timestamp()))`,
           [
             id,
             input.projectId,
@@ -16164,6 +16173,7 @@ export class SharedProjectCatalog {
             details.timecodeMs,
             details.note || null,
             actor.userId,
+            captureSavedAt ?? null,
           ],
         );
       }
@@ -16435,6 +16445,7 @@ export class SharedProjectCatalog {
           Boolean(input.chromeRequestId),
           input.paidStart?.requestId,
           input.sourcePolicyInherited,
+          input.chromeRequestId ? captureSavedAt : undefined,
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -20365,11 +20376,6 @@ export class SharedProjectCatalog {
            WHERE job_id = $2 AND revoked_at IS NULL AND completed_at IS NULL`,
           [this.now().toISOString(), claim.jobId],
         );
-        if (
-          request.wordTiming &&
-          languagesEquivalent(manifest.sourceLanguage, manifest.targetLanguage)
-        )
-          await this.enqueueWordTiming(actor, manifest);
         const completedBatches = await this.database.query<DbRow>(
           "SELECT DISTINCT batch_id FROM transcription_batch_items WHERE job_id = $1",
           [claim.jobId],
@@ -20404,60 +20410,32 @@ export class SharedProjectCatalog {
     );
   }
 
-  private async enqueueWordTiming(
-    actor: AuthenticatedActor,
-    manifest: TranscriptManifest,
-  ): Promise<void> {
-    const now = this.now().toISOString();
-    await this.database.query(
-      `INSERT INTO jobs
-         (id, project_id, kind, state, idempotency_key, attempt, payload,
-          created_at, updated_at)
-       VALUES ($1, $2, 'word_timing', 'queued', $3, 0, $4, $5, $5)
-       ON CONFLICT (idempotency_key) DO NOTHING`,
-      [
-        randomUUID(),
-        manifest.projectId,
-        `word-timing:${manifest.id}`,
-        JSON.stringify({
-          transcriptVersionId: manifest.id,
-          catalogVideoId: manifest.catalogVideoId,
-          youtubeVideoId: manifest.videoId,
-          workerId: actor.userId,
-        }),
-        now,
-      ],
-    );
-  }
-
-  /** Newest first: the video someone just opened is the one being watched.
-   * Only the worker that published the transcript may time it, so this lane
-   * reaches nothing that worker was not already allowed to process. */
+  /** The next video with logged clips whose words have not been measured.
+   * Only clips last saved by `savedBefore` count, which is how the worker keeps
+   * this to the night. A failed attempt waits for the next `savedBefore` too,
+   * so one bad night does not use up every try. */
   async claimWordTimingJob(
     actor: AuthenticatedActor,
     leaseSeconds: number,
+    savedBefore: Date = this.now(),
   ): Promise<ClaimedWordTimingJob | undefined> {
     await this.requireRegistered(actor);
-    const claimed = await this.transaction(async () => {
-      const now = this.now();
-      const at = now.toISOString();
+    const cutoff = savedBefore.toISOString();
+    const resumed = await this.transaction(async () => {
+      const at = this.now().toISOString();
+      const unleased = `NOT EXISTS (
+        SELECT 1 FROM worker_leases lease
+        WHERE lease.job_id = j.id AND lease.expires_at > $2)`;
+      // Whole videos are no longer timed (#1180): drop what was still waiting.
       await this.database.query(
         `UPDATE jobs j
-         SET state = CASE WHEN pv.active_transcript_version_id::text =
-                                 j.payload->>'transcriptVersionId'
-                          THEN 'failed' ELSE 'canceled' END,
+         SET state = CASE WHEN j.payload->'clips' IS NULL
+                          THEN 'canceled' ELSE 'failed' END,
              updated_at = $2
-         FROM project_videos pv
          WHERE j.kind = 'word_timing' AND j.payload->>'workerId' = $1
            AND j.state IN ('queued', 'claimed')
-           AND ${inActiveProject("j")}
-           AND pv.project_id = j.project_id
-           AND pv.video_id::text = j.payload->>'catalogVideoId'
-           AND NOT EXISTS (
-             SELECT 1 FROM worker_leases lease
-             WHERE lease.job_id = j.id AND lease.expires_at > $2)
-           AND (j.attempt >= $3 OR pv.active_transcript_version_id::text
-                  IS DISTINCT FROM j.payload->>'transcriptVersionId')`,
+           AND ${inActiveProject("j")} AND ${unleased}
+           AND (j.payload->'clips' IS NULL OR j.attempt >= $3)`,
         [actor.userId, at, maximumWordTimingAttempts],
       );
       const candidate = await this.database.query<DbRow>(
@@ -20466,15 +20444,12 @@ export class SharedProjectCatalog {
          JOIN project_members pm
            ON pm.project_id = j.project_id AND pm.user_id::text = $1
          WHERE j.kind = 'word_timing' AND j.payload->>'workerId' = $1
-           AND j.state IN ('queued', 'claimed') AND j.attempt < $3
-           AND pm.role IN ('owner', 'administrator', 'editor', 'researcher')
-           AND p.local_processing_state = 'automatic' AND p.state = 'active'
-           AND NOT EXISTS (
-             SELECT 1 FROM worker_leases lease
-             WHERE lease.job_id = j.id AND lease.expires_at > $2)
+           AND (j.state = 'claimed'
+                OR (j.state = 'queued' AND j.updated_at <= $3))
+           AND ${timingWorkerMay} AND ${unleased}
          ORDER BY j.attempt, j.created_at DESC, j.id
          LIMIT 1 FOR UPDATE OF j SKIP LOCKED`,
-        [actor.userId, at, maximumWordTimingAttempts],
+        [actor.userId, at, cutoff],
       );
       const row = candidate.rows[0];
       if (!row) return undefined;
@@ -20483,33 +20458,156 @@ export class SharedProjectCatalog {
         "UPDATE jobs SET state = 'claimed', attempt = $1, updated_at = $2 WHERE id = $3",
         [attempt, at, row.id],
       );
-      await this.database.query(
-        `INSERT INTO worker_leases
-           (job_id, worker_id, attempt, claimed_at, heartbeat_at, expires_at)
-         VALUES ($1, $2, $3, $4, $4, $5)
-         ON CONFLICT (job_id) DO UPDATE
-         SET worker_id = EXCLUDED.worker_id, attempt = EXCLUDED.attempt,
-             claimed_at = EXCLUDED.claimed_at,
-             heartbeat_at = EXCLUDED.heartbeat_at,
-             expires_at = EXCLUDED.expires_at`,
-        [
-          row.id,
-          actor.userId,
-          attempt,
-          at,
-          new Date(now.getTime() + leaseSeconds * 1_000).toISOString(),
-        ],
-      );
+      await this.leaseWordTiming(actor, String(row.id), attempt, leaseSeconds);
       return { row, attempt };
     });
-    if (!claimed) return undefined;
-    const { base, payload } = await this.loadWordTimingBase(claimed.row);
-    return ClaimedWordTimingJobSchema.parse({
-      jobId: claimed.row.id,
-      attempt: claimed.attempt,
-      providerMediaId: payload.youtubeVideoId,
-      transcript: base.transcript,
-    });
+    if (resumed) {
+      const { base, payload } = await this.loadWordTimingBase(resumed.row);
+      return ClaimedWordTimingJobSchema.parse({
+        jobId: resumed.row.id,
+        attempt: resumed.attempt,
+        providerMediaId: payload.youtubeVideoId,
+        transcript: base.transcript,
+        segmentIds: payload.segmentIds,
+      });
+    }
+    for (;;) {
+      const due = await this.nextUntimedClips(actor, cutoff);
+      const first = due[0];
+      if (!first) return undefined;
+      const projectId = String(first.project_id);
+      const found = await this.findTrackVersion(
+        projectId,
+        String(first.video_id),
+        String(first.youtube_video_id),
+        String(first.track_id),
+        Number(first.track_version),
+      );
+      const segmentIds =
+        found?.role === "english"
+          ? segmentsToTime(found.transcript, due)
+          : undefined;
+      const jobId = randomUUID();
+      const at = this.now().toISOString();
+      await this.transaction(async () => {
+        await this.database.query(
+          `INSERT INTO jobs
+             (id, project_id, kind, state, idempotency_key, attempt, payload,
+              created_at, updated_at)
+           VALUES ($1, $2, 'word_timing', $3, $4, 1, $5, $6, $6)`,
+          [
+            jobId,
+            projectId,
+            // Recorded as settled, so clips that can't be timed are not
+            // looked at again every night.
+            segmentIds ? "claimed" : "failed",
+            `clip-timing:${jobId}`,
+            JSON.stringify({
+              ...(found
+                ? { transcriptVersionId: found.bundle.transcriptVersionId }
+                : {}),
+              catalogVideoId: first.video_id,
+              youtubeVideoId: first.youtube_video_id,
+              workerId: actor.userId,
+              ...(segmentIds ? { segmentIds } : {}),
+              clips: due.map((clip) => ({
+                id: String(clip.id),
+                rangeRevision: Number(clip.range_revision),
+              })),
+            }),
+            at,
+          ],
+        );
+        if (segmentIds)
+          await this.leaseWordTiming(actor, jobId, 1, leaseSeconds);
+      });
+      if (found && segmentIds)
+        return ClaimedWordTimingJobSchema.parse({
+          jobId,
+          attempt: 1,
+          providerMediaId: first.youtube_video_id,
+          transcript: found.transcript,
+          segmentIds,
+        });
+    }
+  }
+
+  /** Every clip due on one transcript version, starting from the newest clip.
+   * A clip that already went through a job at its current range is not due. */
+  private async nextUntimedClips(
+    actor: AuthenticatedActor,
+    savedBefore: string,
+  ): Promise<DbRow[]> {
+    const { rows } = await this.database.query<DbRow>(
+      `WITH due AS (
+         SELECT c.id, c.project_id, c.video_id, c.youtube_video_id,
+                c.range_revision, words.selection,
+                words.selection->>'trackId' AS track_id,
+                (words.selection->>'transcriptVersion')::integer AS track_version,
+                COALESCE(c.range_revised_at, c.created_at) AS saved_at
+         FROM clip_candidates c
+         CROSS JOIN LATERAL (
+           SELECT CASE WHEN c.selection_kind = 'player_time_range'
+                       THEN c.selection_snapshot->'transcriptAttachment'
+                       ELSE c.selection_snapshot END AS selection
+         ) words
+         JOIN projects p ON p.id = c.project_id
+         JOIN project_members pm
+           ON pm.project_id = c.project_id AND pm.user_id = $1
+         WHERE ${timingWorkerMay} AND c.source_provider = 'youtube'
+           AND words.selection IS NOT NULL
+           AND COALESCE(c.range_revised_at, c.created_at) <= $2
+           AND ${clipCanBeRetimed}
+           AND EXISTS (
+             SELECT 1 FROM transcript_versions tv
+             WHERE tv.project_id = c.project_id AND tv.video_id = c.video_id
+               AND tv.version = (words.selection->>'transcriptVersion')::integer
+               AND lower(split_part(tv.source_language, '-', 1)) =
+                   lower(split_part(tv.target_language, '-', 1)))
+           AND NOT EXISTS (
+             SELECT 1 FROM jobs timing
+             WHERE timing.kind = 'word_timing'
+               AND timing.project_id = c.project_id
+               AND timing.state IN ('queued', 'claimed', 'complete', 'failed')
+               AND timing.payload->'clips' @> jsonb_build_array(
+                     jsonb_build_object('id', c.id::text,
+                                        'rangeRevision', c.range_revision)))
+       ), newest AS (
+         SELECT project_id, video_id, track_id, track_version FROM due
+         ORDER BY saved_at DESC, id LIMIT 1
+       )
+       SELECT due.* FROM due
+       JOIN newest USING (project_id, video_id, track_id, track_version)
+       ORDER BY due.id`,
+      [actor.userId, savedBefore],
+    );
+    return rows;
+  }
+
+  private async leaseWordTiming(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+    leaseSeconds: number,
+  ): Promise<void> {
+    const now = this.now();
+    await this.database.query(
+      `INSERT INTO worker_leases
+         (job_id, worker_id, attempt, claimed_at, heartbeat_at, expires_at)
+       VALUES ($1, $2, $3, $4, $4, $5)
+       ON CONFLICT (job_id) DO UPDATE
+       SET worker_id = EXCLUDED.worker_id, attempt = EXCLUDED.attempt,
+           claimed_at = EXCLUDED.claimed_at,
+           heartbeat_at = EXCLUDED.heartbeat_at,
+           expires_at = EXCLUDED.expires_at`,
+      [
+        jobId,
+        actor.userId,
+        attempt,
+        now.toISOString(),
+        new Date(now.getTime() + leaseSeconds * 1_000).toISOString(),
+      ],
+    );
   }
 
   async heartbeatWordTimingJob(
@@ -20561,9 +20659,9 @@ export class SharedProjectCatalog {
     });
   }
 
-  /** Publishes a new immutable version whose words are this catalog's own copy
-   * with measured times applied. It takes over only from the exact version the
-   * times were measured for. */
+  /** Saves the measured times as a new immutable version and moves the job's
+   * clips onto it. The video's current transcript stays the current one: other
+   * clips, readers, translations and keyword scans are not disturbed. */
   async completeWordTiming(
     actor: AuthenticatedActor,
     jobId: string,
@@ -20581,7 +20679,7 @@ export class SharedProjectCatalog {
     await this.requireActiveWorkerLease(actor, jobId, result.attempt);
     await this.authorize(actor, String(job.project_id), "write");
 
-    const { base } = await this.loadWordTimingBase(job);
+    const { base, payload } = await this.loadWordTimingBase(job);
     const aligned = await applyAcousticAlignment(base.transcript, {
       artifactId: result.artifactId,
       tokens: result.tokens,
@@ -20656,63 +20754,58 @@ export class SharedProjectCatalog {
       const replay = settledWordTiming(locked.rows[0]!, actor, result.attempt);
       if (replay) return replay;
       await this.requireActiveWorkerLease(actor, jobId, result.attempt);
-      const current = await this.database.query<DbRow>(
-        `SELECT active_transcript_version_id FROM project_videos
-         WHERE project_id = $1 AND video_id = $2 FOR UPDATE`,
-        [manifest.projectId, manifest.catalogVideoId],
+      // One being exported, or saved again since, is looked at another night.
+      const clips = await this.database.query<DbRow>(
+        `${clipCandidateSelect}
+         WHERE c.project_id = $1 AND c.video_id = $2
+           AND $3::jsonb @> jsonb_build_array(
+                 jsonb_build_object('id', c.id::text,
+                                    'rangeRevision', c.range_revision))
+           AND ${clipCanBeRetimed}
+         ORDER BY c.id FOR UPDATE OF c`,
+        [
+          manifest.projectId,
+          manifest.catalogVideoId,
+          JSON.stringify(payload.clips),
+        ],
       );
-      // A translation belongs to the exact version it was made from; moving on
-      // would hide it and make someone pay for or wait on it again.
-      const translated = await this.database.query(
-        `SELECT 1 FROM transcript_translation_lineages
-         WHERE base_transcript_version_id = $1 LIMIT 1`,
-        [base.transcriptVersionId],
-      );
-      const published =
-        translated.rows.length === 0 &&
-        String(current.rows[0]?.active_transcript_version_id) ===
-          base.transcriptVersionId;
-      if (published) {
-        await this.activateTranscriptVersion(
+      const settledClips = [];
+      let moved = false;
+      for (const row of clips.rows) {
+        const id = String(row.id);
+        const rangeRevision = Number(row.range_revision);
+        settledClips.push({ id, rangeRevision });
+        if (
+          await this.retimeClip(actor, manifest.projectId, row, transcript, at)
+        ) {
+          moved = true;
+          settledClips.push({ id, rangeRevision: rangeRevision + 1 });
+        }
+      }
+      if (moved)
+        await this.insertTranscriptVersion(
           manifest,
           manifestObject,
           `word-timing:${jobId}`,
           at,
         );
-        // Readers opened from a batch ask for the version its item names.
-        await this.database.query(
-          `UPDATE transcription_batch_items i
-           SET active_transcript_version_id = $1, version = i.version + 1,
-               updated_at = $2
-           FROM transcription_batches b
-           WHERE b.id = i.batch_id AND b.project_id = $3
-             AND i.active_transcript_version_id = $4`,
-          [id, at, manifest.projectId, base.transcriptVersionId],
-        );
-        await this.tightenClips(
-          actor,
-          manifest.projectId,
-          manifest.catalogVideoId,
-          { trackId: base.transcript.track.id, version: base.manifest.version },
-          transcript,
-          at,
-        );
-      }
       await this.database.query(
-        `UPDATE jobs SET state = $1, updated_at = $2,
-                payload = payload || $3::jsonb
-         WHERE id = $4`,
+        `UPDATE jobs SET state = 'complete', updated_at = $1,
+                payload = payload || $2::jsonb
+         WHERE id = $3`,
         [
-          published ? "complete" : "canceled",
           at,
-          JSON.stringify(published ? { resultVersionId: id } : {}),
+          JSON.stringify({
+            ...(moved ? { resultVersionId: id } : {}),
+            clips: settledClips,
+          }),
           jobId,
         ],
       );
       await this.database.query("DELETE FROM worker_leases WHERE job_id = $1", [
         jobId,
       ]);
-      return { outcome: published ? "published" : "superseded" };
+      return { outcome: "published" };
     });
   }
 
@@ -21229,8 +21322,8 @@ export class SharedProjectCatalog {
     };
   }
 
-  /** Records a stored transcript version and makes it the one people see. */
-  private async activateTranscriptVersion(
+  /** Records a stored transcript version without making it the current one. */
+  private async insertTranscriptVersion(
     manifest: TranscriptManifest,
     manifestObject: FinalizedObject,
     idempotencyKey: string,
@@ -21275,6 +21368,21 @@ export class SharedProjectCatalog {
           artifact.sha256,
         ],
       );
+  }
+
+  /** Records a stored transcript version and makes it the one people see. */
+  private async activateTranscriptVersion(
+    manifest: TranscriptManifest,
+    manifestObject: FinalizedObject,
+    idempotencyKey: string,
+    at: string,
+  ): Promise<void> {
+    await this.insertTranscriptVersion(
+      manifest,
+      manifestObject,
+      idempotencyKey,
+      at,
+    );
     await this.database.query(
       `UPDATE project_videos
        SET active_transcript_version_id = $1, version = version + 1,
@@ -21298,52 +21406,6 @@ export class SharedProjectCatalog {
         JSON.stringify({ videoId: manifest.catalogVideoId }),
       ],
     );
-  }
-
-  async getTranscriptWordTimingStatus(
-    actor: AuthenticatedActor,
-    projectId: string,
-    youtubeVideoId: string,
-  ): Promise<TranscriptWordTimingStatus> {
-    const states = await this.findProjectVideoTranscriptStates(
-      actor,
-      projectId,
-      [youtubeVideoId],
-    );
-    const active = states.get(youtubeVideoId)?.activeTranscriptVersionId;
-    if (!active) throw new CatalogNotFoundError("No active transcript found.");
-    const jobs = await this.database.query<DbRow>(
-      `SELECT j.state, j.payload->>'resultVersionId' = $2 AS produced,
-              lease.claimed_at
-       FROM jobs j
-       LEFT JOIN worker_leases lease
-         ON lease.job_id = j.id AND lease.expires_at > $3
-       WHERE j.kind = 'word_timing' AND j.project_id = $1
-         AND (j.payload->>'transcriptVersionId' = $2
-              OR j.payload->>'resultVersionId' = $2)
-       ORDER BY j.created_at DESC LIMIT 1`,
-      [projectId, active, this.now().toISOString()],
-    );
-    const job = jobs.rows[0];
-    const state = !job
-      ? "none"
-      : job.produced
-        ? "ready"
-        : ["queued", "claimed"].includes(String(job.state))
-          ? "pending"
-          : "unavailable";
-    return TranscriptWordTimingStatusSchema.parse({
-      transcriptVersionId: active,
-      state,
-      ...(state === "pending" && job?.claimed_at
-        ? {
-            runningMs: Math.max(
-              0,
-              this.now().getTime() - Date.parse(iso(job.claimed_at)),
-            ),
-          }
-        : {}),
-    });
   }
 
   private async requireWordTimingLease(
@@ -21379,10 +21441,82 @@ export class SharedProjectCatalog {
     return { payload, base: { manifest, transcript, transcriptVersionId } };
   }
 
+  /** The transcript a clip was cut from: its own version, which is not the
+   * current one once the clip's words have been timed (#1180). */
+  async getClipTranscript(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ActiveTranscriptBundle> {
+    const clip = await this.getClipCandidate(actor, projectId, clipId);
+    const selection =
+      clip.selection.selectionType === "player_time_range"
+        ? clip.selection.transcriptAttachment
+        : clip.selection;
+    const found =
+      selection &&
+      (await this.findTrackVersion(
+        projectId,
+        clip.catalogVideoId,
+        clip.video.youtubeVideoId,
+        selection.trackId,
+        selection.transcriptVersion,
+      ));
+    if (!found)
+      throw new CatalogNotFoundError("This clip's transcript was not found.");
+    return found.bundle;
+  }
+
+  /** Version numbers repeat across lineages, so the track decides. */
+  private async findTrackVersion(
+    projectId: string,
+    catalogVideoId: string,
+    youtubeVideoId: string,
+    trackId: string,
+    version: number,
+  ) {
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT id FROM transcript_versions
+       WHERE project_id = $1 AND video_id = $2 AND version = $3
+         AND finalized_at IS NOT NULL
+       ORDER BY created_at DESC, id`,
+      [projectId, catalogVideoId, version],
+    );
+    for (const { id } of rows)
+      for (const role of ["english", "original"] as const)
+        try {
+          const bundle = await this.loadTranscriptBundleByVersion(
+            projectId,
+            catalogVideoId,
+            String(id),
+          );
+          const transcript = await this.readPublishedNormalizedTrack(
+            bundle.manifest,
+            youtubeVideoId,
+            role,
+          );
+          if (transcript.track.id === trackId)
+            return { bundle, transcript, role };
+        } catch (error) {
+          // English videos have no separate original, and a damaged version
+          // must not hide a readable one.
+          if (
+            !(error instanceof CatalogNotFoundError) &&
+            !(error instanceof TranscriptIntegrityError) &&
+            !(error instanceof SyntaxError) &&
+            !(error instanceof ZodError)
+          )
+            throw error;
+        }
+    return undefined;
+  }
+
   async getActiveTranscript(
     actor: AuthenticatedActor,
     projectId: string,
     catalogVideoId: string,
+    /** One exact published version instead of the current one. */
+    transcriptVersionId?: string,
   ): Promise<ActiveTranscriptBundle> {
     await this.authorize(actor, projectId, "read");
     const result = await this.database.query<DbRow>(
@@ -21399,9 +21533,11 @@ export class SharedProjectCatalog {
       return await this.loadTranscriptBundleByVersion(
         projectId,
         catalogVideoId,
-        String(row.active_transcript_version_id),
+        transcriptVersionId ?? String(row.active_transcript_version_id),
       );
     } catch (error) {
+      if (error instanceof CatalogNotFoundError && transcriptVersionId)
+        throw error;
       if (
         error instanceof CatalogNotFoundError ||
         error instanceof TranscriptIntegrityError ||
@@ -21487,15 +21623,13 @@ export class SharedProjectCatalog {
     return transcript;
   }
 
-  /** Returns the timed transcript when the captions the clip was picked on have
-   * been replaced by their own word times since. */
   private async assertHostedClipPublication(
     actor: AuthenticatedActor,
     projectId: string,
     input: CreateClipCandidateRequest,
     pin: Omit<CreateHostedClipCandidateRequest, "clip">,
     allowPlayerAttachment: boolean,
-  ): Promise<NormalizedTranscript | undefined> {
+  ): Promise<void> {
     const stale = () =>
       new CatalogConflictError(
         "Published clip evidence changed or is unavailable. Reload the transcript and reselect before logging.",
@@ -21528,18 +21662,7 @@ export class SharedProjectCatalog {
       [projectId, input.video.youtubeVideoId],
     );
     const active = locked.rows[0]?.active_transcript_version_id;
-    if (
-      active !== pin.transcriptVersionId &&
-      !(
-        active &&
-        (await this.isTimedVersionOf(
-          projectId,
-          String(active),
-          pin.transcriptVersionId,
-        ))
-      )
-    )
-      throw stale();
+    if (active !== pin.transcriptVersionId) throw stale();
     const tracks = await this.readClipEvidenceTracks(
       actor,
       projectId,
@@ -21605,41 +21728,21 @@ export class SharedProjectCatalog {
     } catch {
       throw stale();
     }
-    return active === pin.transcriptVersionId
-      ? undefined
-      : (
-          await this.readClipEvidenceTracks(
-            actor,
-            projectId,
-            input.video.youtubeVideoId,
-          )
-        ).english;
-  }
-
-  /** Whether one version is the other with only its word times measured. Its
-   * words are the same, so a clip chosen on the captions while they were being
-   * timed is still good, and is tightened as it is logged. */
-  private async isTimedVersionOf(
-    projectId: string,
-    timedVersionId: string,
-    captionsVersionId: string,
-  ): Promise<boolean> {
-    const jobs = await this.database.query(
-      `SELECT 1 FROM jobs
-       WHERE kind = 'word_timing' AND state = 'complete' AND project_id = $1
-         AND payload->>'transcriptVersionId' = $2
-         AND payload->>'resultVersionId' = $3 LIMIT 1`,
-      [projectId, captionsVersionId, timedVersionId],
-    );
-    return jobs.rows.length > 0;
   }
 
   async readPublishedClipEvidenceTracks(
     actor: AuthenticatedActor,
     projectId: string,
     youtubeVideoId: string,
+    /** A clip's own version; the current one when omitted. */
+    transcriptVersionId?: string,
   ): Promise<PublishedClipEvidenceTracks> {
-    return this.readClipEvidenceTracks(actor, projectId, youtubeVideoId);
+    return this.readClipEvidenceTracks(
+      actor,
+      projectId,
+      youtubeVideoId,
+      transcriptVersionId,
+    );
   }
 
   /** Identifies what readPublishedClipEvidenceTracks would publish now, under
@@ -21842,10 +21945,8 @@ export class SharedProjectCatalog {
       actor,
       projectId,
       catalogVideoId,
+      transcriptVersionId,
     );
-    if (bundle.transcriptVersionId !== transcriptVersionId) {
-      throw new CatalogNotFoundError("Transcript version is not active.");
-    }
     const descriptor = bundle.downloads.find(
       (candidate) => candidate.type === artifactType,
     );
@@ -24056,6 +24157,7 @@ export class SharedProjectCatalog {
     isChromeIntake = false,
     paidRequestId?: string,
     sourcePolicyInherited = false,
+    captureSavedAt?: string,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -24075,6 +24177,7 @@ export class SharedProjectCatalog {
           sourceDisposition = value;
           onSourceDisposition?.(value);
         },
+        captureSavedAt,
       );
     }
 
@@ -24503,6 +24606,7 @@ export class SharedProjectCatalog {
     },
     now: string,
     onSourceDisposition?: (value: "created" | "reused") => void,
+    captureSavedAt?: string,
   ): Promise<string> {
     if (!item.youtubeVideoId || !item.canonicalUrl || !item.title) {
       throw new CatalogInvalidRequestError(
@@ -24563,9 +24667,9 @@ export class SharedProjectCatalog {
     await this.database.query(
       `INSERT INTO project_videos
          (project_id, video_id, version, created_at, updated_at, added_by)
-       VALUES ($1, $2, 1, $3, $3, $4)
+       VALUES ($1, $2, 1, $3, $5, $4)
        ON CONFLICT (project_id, video_id) DO NOTHING`,
-      [projectId, id, now, actorId],
+      [projectId, id, captureSavedAt ?? now, actorId, now],
     );
     await this.database.query(
       `INSERT INTO project_video_review_cycles
@@ -26213,7 +26317,105 @@ const WordTimingJobPayloadSchema = z.object({
   catalogVideoId: z.uuid(),
   youtubeVideoId: z.string().min(1).max(64),
   workerId: z.uuid(),
+  segmentIds: z.array(z.uuid()).min(1),
+  clips: z.array(
+    z.object({ id: z.uuid(), rangeRevision: z.number().int().positive() }),
+  ),
 });
+
+/** The lines the clips touch, or nothing when they can't be timed. */
+function segmentsToTime(
+  transcript: NormalizedTranscript,
+  clips: readonly DbRow[],
+): string[] | undefined {
+  const { track } = transcript;
+  if (
+    track.alignment ||
+    (track.source === "generated" && !track.model) ||
+    !languagesEquivalent(track.language, "en") ||
+    !["generated", "youtube-auto", "youtube-manual"].includes(track.source)
+  )
+    return undefined;
+  const segments = transcript.segments.toSorted(
+    (a, b) => a.ordinal - b.ordinal,
+  );
+  const position = new Map(segments.map(({ id }, index) => [id, index]));
+  const wanted = new Set<string>();
+  for (const { selection } of clips) {
+    const range = jsonRecord(selection);
+    const first = position.get(String(range?.firstSegmentId));
+    const last = position.get(String(range?.lastSegmentId));
+    if (first === undefined || last === undefined) continue;
+    for (const { id } of segments.slice(first, last + 1)) wanted.add(id);
+  }
+  return wanted.size ? [...wanted] : undefined;
+}
+
+/** The same passage on measured words. An edge that sits on the passage's own
+ * boundary follows its word; one set anywhere else is somebody's, and stays.
+ * Undefined when nothing was measured or a kept edge would cut into the words. */
+function retimedSelection(
+  current: ClipSelection,
+  timed: NormalizedTranscript,
+): { selection: ClipSelection; evidence: TranscriptSelection } | undefined {
+  if (current.selectionType === "player_time_range") {
+    const evidence = derivePlayerRangeTranscriptAttachment({
+      transcript: timed,
+      sourceStartMs: current.sourceStartMs,
+      sourceEndMs: current.sourceEndMs,
+      exportStartMs: current.exportStartMs,
+      exportEndMs: current.exportEndMs,
+    });
+    return evidence?.timingPrecision === "word"
+      ? { selection: { ...current, transcriptAttachment: evidence }, evidence }
+      : undefined;
+  }
+  const wordsOf = (segmentId: string) =>
+    timed.tokens
+      .filter((token) => token.segmentId === segmentId)
+      .toSorted((a, b) => a.ordinal - b.ordinal);
+  const firstTokenId =
+    current.firstTokenId ?? wordsOf(current.firstSegmentId)[0]?.id;
+  const lastTokenId =
+    current.lastTokenId ?? wordsOf(current.lastSegmentId).at(-1)?.id;
+  if (!firstTokenId || !lastTokenId) return undefined;
+  const passage = {
+    transcript: timed,
+    anchor: { segmentId: current.firstSegmentId, tokenId: firstTokenId },
+    focus: { segmentId: current.lastSegmentId, tokenId: lastTokenId },
+  };
+  const words = deriveTranscriptSelection(passage);
+  const measured = words.timingPrecision === "word";
+  if (!measured) {
+    const from = timed.tokens.findIndex(({ id }) => id === firstTokenId);
+    const to = timed.tokens.findIndex(({ id }) => id === lastTokenId);
+    if (
+      !timed.tokens
+        .slice(from, to + 1)
+        .some(({ alignmentStatus }) => alignmentStatus === "acoustic")
+    )
+      return undefined;
+  }
+  const startMs =
+    measured && current.exportStartMs === current.transcriptStartMs
+      ? words.transcriptStartMs
+      : current.exportStartMs;
+  const endMs =
+    measured && current.exportEndMs === current.transcriptEndMs
+      ? words.transcriptEndMs
+      : current.exportEndMs;
+  if (startMs > words.transcriptStartMs || endMs < words.transcriptEndMs)
+    return undefined;
+  const evidence = deriveTranscriptSelection({
+    ...passage,
+    paddingBeforeMs: words.transcriptStartMs - startMs,
+    paddingAfterMs: endMs - words.transcriptEndMs,
+  });
+  return {
+    selection: { ...evidence, selectionType: "transcript_range" },
+    evidence,
+  };
+}
 
 /** A repeated completion after a lost response gets its first answer. */
 function settledWordTiming(

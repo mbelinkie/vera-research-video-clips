@@ -1812,14 +1812,6 @@ async function expiryPublicationFixture(page: Page, videoId: string) {
   await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
     route.fulfill({ json: publications[version - 1] }),
   );
-  await page.route(`**/transcripts/word-timing/${videoId}`, (route) =>
-    route.fulfill({
-      json: {
-        transcriptVersionId: publications[version - 1]!.transcriptVersionId,
-        state: version === 2 ? "ready" : "pending",
-      },
-    }),
-  );
   return (next: 2 | 3) => {
     version = next;
   };
@@ -13932,6 +13924,271 @@ for (const [state, preferred] of [
     });
   });
 }
+
+for (const [state, viewport] of [
+  ["normal", { width: 1280, height: 800 }],
+  ["narrow", { width: 390, height: 844 }],
+] as const)
+  test(`1169 website paid choices wait for an estimate and Create batch (${state} width)`, async ({
+    context,
+  }, testInfo) => {
+    const page = await signIn(context, "alice");
+    const [on, off] = await Promise.all(
+      ["Paid on", "Paid off"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, "/cloud-api/api/projects", "POST", {
+            name: `${name} ${state} 1169`,
+          }),
+        ),
+      ),
+    );
+    // Both providers are made up and the batch request is answered here, so no
+    // paid service can be reached.
+    const provider = (service: string, displayName: string) => ({
+      id: "fixture-" + service,
+      service,
+      displayName,
+      adapterContractVersion: 1,
+      configurationRevision: "cfg-1",
+      capabilityRevision: "cap-1",
+      supportedLanguages: [],
+      inputModes: [
+        service === "translation" ? "text_segments" : "direct_upload",
+      ],
+      disclosure: {
+        version: 1,
+        title: "What is sent",
+        summary: `${displayName} receives ${service === "translation" ? "the transcript text" : "the audio track"} and deletes it when the job ends.`,
+        dataCategories: [
+          service === "translation" ? "transcript_text" : "audio_media",
+        ],
+        publishedAt: "2026-08-26T00:00:00.000Z",
+      },
+      pricing: {
+        currency: "USD",
+        unit: service === "translation" ? "characters" : "audio_seconds",
+        amountMicros: 1,
+        quantity: 1,
+        effectiveAt: "2026-08-26T00:00:00.000Z",
+      },
+      state: "enabled",
+    });
+    const speech = provider("transcription", "Fixture Transcribe");
+    const words = provider("translation", "Fixture Translate");
+    await page.route("**/api/language-service-providers", (route) =>
+      route.fulfill({ json: [speech, words] }),
+    );
+    await page.route(
+      "**/api/account/cloud-provider-selection-preferences",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              service: "translation",
+              providerId: words.id,
+              version: 1,
+              updatedAt: "2026-08-26T00:00:00.000Z",
+            },
+          ],
+        }),
+    );
+    await page.route("**/api/projects/*/paid-services", (route) => {
+      const forYou = route.request().url().includes(on!.id) ? "allowed" : "off";
+      return route.fulfill({
+        json: {
+          canEdit: false,
+          services: [
+            ["transcription", speech],
+            ["translation", words],
+            ["narration", null],
+          ].map(([service, provider]) => ({
+            service,
+            policy: forYou === "off" ? "off" : "everyone_except_viewers",
+            version: 1,
+            provider,
+            forYou: provider ? forYou : "not_set_up",
+          })),
+        },
+      });
+    });
+    const starts: unknown[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    await page.route(
+      `**/api/projects/${on!.id}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({
+          status: 409,
+          json: { error: "Fixture stops here." },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${on!.id}/videos/preflight`,
+      async (route) => {
+        const { inputs, ...options } = route.request().postDataJSON();
+        preflights.push(options);
+        const paid = options.transcriptionConsent || options.translationConsent;
+        return route.fulfill({
+          json: {
+            projectId: on!.id,
+            reviewId: randomUUID(),
+            options: { sourcePolicy: "prefer-existing", ...options },
+            items: [
+              {
+                inputIndex: 0,
+                input: inputs[0],
+                status: "ready",
+                processingNeed: "transcription",
+                title: "Harbor interview",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+            ...(paid
+              ? {
+                  paidEstimate: {
+                    currency: "USD",
+                    estimateMicros: 920_000,
+                    fits: true,
+                  },
+                }
+              : {}),
+          },
+        });
+      },
+    );
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+    const create = bulk.getByRole("button", {
+      name: "Create batch",
+      exact: true,
+    });
+    const preflight = bulk.getByRole("button", {
+      name: "Preflight 1",
+      exact: true,
+    });
+    const paidSpeech = bulk.getByRole("radio", { name: /Fixture Transcribe/ });
+    const savedWords = bulk.getByRole("radio", { name: /Fixture Translate/ });
+    const accept = bulk.getByRole("checkbox", { name: /I accept disclosure/ });
+    const freeSpeech = bulk.getByRole("radio", { name: /Local Whisper/ });
+    const freeWords = bulk.getByRole("radio", { name: /Local Argos/ });
+    const open = async (project: string) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.reload();
+      await openProjectInUi(page, project);
+      await page.setViewportSize(viewport);
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill("Captions001");
+      await expect(freeSpeech).toBeVisible();
+    };
+    const picture = async (name: string) => {
+      await testInfo.attach(name, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      // Nothing is cut off sideways, and each choice sits beside its own words.
+      const panel = (await bulk.boundingBox())!;
+      expect(
+        await bulk.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      expect(panel.x).toBeGreaterThanOrEqual(0);
+      expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width);
+      const choices = bulk.locator(".cloud-translation-consent label");
+      for (const choice of await choices.all()) {
+        const label = (await choice.boundingBox())!;
+        const input = (await choice.locator("input").boundingBox())!;
+        expect(input.x - label.x).toBeLessThan(4);
+        expect(input.width).toBeLessThan(24);
+        expect(input.y - label.y).toBeLessThan(8);
+      }
+    };
+
+    await open(on!.id);
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(
+      bulk.getByText("Free translation is used until you accept this."),
+    ).toBeVisible();
+    await paidSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-choices`);
+
+    // The saved provider alone is not consent.
+    await preflight.click();
+    await expect(create).toBeEnabled();
+    expect(preflights.at(-1)).not.toHaveProperty("translationConsent");
+    await expect(bulk.getByText(/Estimated paid processing/)).toHaveCount(0);
+
+    // A paid choice throws that check away and needs its own estimate.
+    await paidSpeech.check();
+    await expect(create).toBeDisabled();
+    await preflight.click();
+    const estimate = bulk.getByText("Estimated paid processing: $0.92");
+    await estimate.scrollIntoViewIfNeeded();
+    await expect(estimate).toBeVisible();
+    await expect(create).toBeEnabled();
+    await picture(`${state}-estimate`);
+    expect(starts).toHaveLength(0);
+
+    // Another project keeps neither the choice nor the estimate.
+    await open(off!.id);
+    await expect(paidSpeech).toHaveCount(0);
+    await expect(savedWords).toHaveCount(0);
+    await expect(estimate).toHaveCount(0);
+    await expect(freeSpeech).toBeChecked();
+    await expect(freeWords).toBeChecked();
+    await freeSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-off`);
+
+    // The free route is a real batch on the fixture server.
+    const created = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/${off!.id}/transcription-batches`) &&
+        response.request().method() === "POST",
+    );
+    await preflight.click();
+    await create.click();
+    expect((await created).status()).toBe(201);
+    const free = (await created).request().postDataJSON();
+    expect(free).not.toHaveProperty("transcriptionConsent");
+    expect(free).not.toHaveProperty("translationConsent");
+    expect(free).not.toHaveProperty("acceptedEstimateMicros");
+
+    // Reopened, only the saved provider is selected and nothing has started.
+    await open(on!.id);
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(create).toBeDisabled();
+    expect(starts).toHaveLength(0);
+
+    await accept.press("Space");
+    await expect(savedWords).toBeFocused();
+    await preflight.click();
+    await expect(estimate).toBeVisible();
+    await create.click();
+    await expect.poll(() => starts.length).toBe(1);
+    expect(starts[0]).toMatchObject({
+      acceptedEstimateMicros: 920_000,
+      translationConsent: { provider: words.id, disclosureVersion: 1 },
+    });
+    expect(starts[0]).not.toHaveProperty("transcriptionConsent");
+  });
 
 async function captionsBulkForm(context: BrowserContext, name: string) {
   const page = await signIn(context, "alice");
