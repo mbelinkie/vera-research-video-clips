@@ -4196,7 +4196,7 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           desktopCatalogRead(
             request,
             liveProject,
-            [],
+            batchReceipt ? [source] : [],
             [],
             batchReceipt ? [batchReceipt.batch] : [],
           ) ?? desktopCatalogRead(request, secondProject, [], []);
@@ -4270,6 +4270,9 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
   });
   await direct.getByLabel("Link", { exact: true }).fill(url);
   await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(direct).toHaveCount(0);
+  // Opening the new row starts the detail read that finishes late.
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect.poll(() => detailStarted).toBe(true);
   const projectPicker = page.getByLabel("Target project", { exact: true });
   await projectPicker.selectOption(secondProject, { force: true });
