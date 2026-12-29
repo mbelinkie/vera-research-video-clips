@@ -221,6 +221,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0124_export_target_worker",
       "0125_capture_topics",
       "0126_source_keyword_text_hits",
+      "0127_account_registration_requests",
       "0128_youtube_comments",
     ]);
     expect(await snapshot()).toEqual(before);

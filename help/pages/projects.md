@@ -11,6 +11,12 @@ related: first-clip, invite
 Only people allowed to start projects see **New project**. The VERA administrator
 decides who can. Everyone else is added to a project by one of its Producers.
 
+When people can ask for an account, a line on the home page tells the VERA
+account owner that someone is waiting. They choose **Review**, tick the projects
+to add the person to, pick a role for each, and select **Approve**. The person
+gets an email with a link to choose a password. **Decline** sends nothing. Only
+the account owner sees these requests.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 
@@ -40,6 +46,9 @@ After a Producer brings the project back, translation progress returns when
 the work resumes.
 
 In Archived, you can tab to a project’s ⋯ button and press Enter to open its menu.
+
+If you sign in again in another tab with the same account, Research keeps
+the name and description you were typing in New project.
 
 ## Confirm a project’s rights basis
 

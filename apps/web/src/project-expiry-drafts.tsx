@@ -20,6 +20,8 @@ type DraftValue =
   | { [key: string]: DraftValue };
 type Entry = { value: DraftValue; label?: string };
 export type ProjectDraftSnapshot = ReadonlyMap<string, Entry>;
+export const SOURCE_ADD_OPEN_DRAFT = "catalog:sources:add-open";
+export const SOURCE_BULK_DRAFT = "add:bulk";
 export const DESCRIPTION_SAVE_DRAFT = "settings:description-save";
 
 function copy(value: unknown): DraftValue {

@@ -89,6 +89,14 @@ function commandTimeoutCause(error: unknown) {
     : undefined;
 }
 
+/** Languages the installed aligner handles. Answering starts nothing. */
+export function localAlignmentSupports({ track }: NormalizedTranscript) {
+  return track.source === "generated"
+    ? !!track.model && /^(?:en|de|fr|sv)(?:-|$)/iu.test(track.language)
+    : (track.source === "youtube-auto" || track.source === "youtube-manual") &&
+        /^en(?:-|$)/iu.test(track.language);
+}
+
 export async function createLocalAlignmentProvider(options: {
   python: string;
   ffmpeg: string;
@@ -114,13 +122,7 @@ export async function createLocalAlignmentProvider(options: {
     throw missingCancellationSupport();
   }
   return {
-    supports({ track }: NormalizedTranscript) {
-      return track.source === "generated"
-        ? !!track.model && /^(?:en|de|fr|sv)(?:-|$)/iu.test(track.language)
-        : (track.source === "youtube-auto" ||
-            track.source === "youtube-manual") &&
-            /^en(?:-|$)/iu.test(track.language);
-    },
+    supports: localAlignmentSupports,
     async align(
       input: WorkerAlignmentContext & {
         transcript: NormalizedTranscript;

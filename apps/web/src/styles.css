@@ -3682,6 +3682,54 @@ h1 {
   padding: 8px 16px;
 }
 
+.capture-clip-details {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.capture-clip-details > legend,
+.capture-clip-details > label {
+  color: #c3c8d0;
+  font:
+    600 11.5px/1.2 Inter,
+    sans-serif;
+}
+
+.capture-clip-details > legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.capture-clip-details > label {
+  display: grid;
+  gap: 6px;
+}
+
+/* Capture Frame r13's text fields. */
+.capture-tools .capture-clip-details :is(input, textarea) {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  font:
+    400 12.5px/1.4 Inter,
+    sans-serif;
+}
+
+.capture-clip-details textarea {
+  resize: vertical;
+}
+
+.capture-clip-details :is(input, textarea):focus-visible {
+  outline-offset: 1px;
+}
+
 /* A clip's tag ("Your clip") shows over the real player while it plays. */
 .video-rail [data-f="player"] > span:not(:first-child) {
   z-index: 2;
@@ -3947,43 +3995,34 @@ h1 {
     sans-serif;
   cursor: pointer;
 }
-.planned-downtime-account {
-  display: inline-block;
-  position: relative;
-  margin-left: 8px;
+/* Both real account menus share the lifted downtime item's typography.
+   Bound the grid even for an unbroken maximum-length notice. */
+.research-frame-header [data-pop="acct"]:has([data-acct-downtime]) {
+  max-width: calc(100vw - 48px);
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
 }
-.planned-downtime-menu {
-  position: absolute;
-  top: 38px;
-  right: 0;
-  z-index: 90;
-  width: min(300px, 85vw);
-  padding: 6px;
-  border: 1px solid #2a2f38;
-  border-radius: 8px;
-  background: #171a20;
-  color: #f2efe8;
-  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
-}
-.planned-downtime-menu button {
-  width: 100%;
+.research-frame-header [data-pop="acct"] [data-acct-downtime] {
   display: grid;
   gap: 2px;
-  padding: 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.research-frame-header .native-frame-account-menu [data-acct-downtime] {
   color: #f2efe8;
-  text-align: left;
+}
+.research-frame-header .native-frame-account-menu [data-acct-downtime] strong {
   font:
     600 13px/1.3 Inter,
     sans-serif;
-  overflow-wrap: anywhere;
 }
-.planned-downtime-menu button:hover {
-  background: #232833;
+.research-frame-header .native-frame-account-menu [data-acct-downtime] span {
+  color: #9aa1ab;
+  font:
+    400 11.5px/1.4 Inter,
+    sans-serif;
 }
-.planned-downtime-menu span,
 .planned-downtime-dialog p,
 #dt-time-help {
   color: #9aa1ab;
@@ -3994,9 +4033,12 @@ h1 {
 .planned-downtime-dialog {
   box-sizing: border-box;
   position: fixed;
-  top: 96px;
+  top: min(96px, 20dvh);
+  bottom: auto;
   margin: 0 auto;
   width: min(480px, calc(100% - 48px));
+  max-height: calc(100dvh - min(96px, 20dvh) - 16px);
+  overflow-y: auto;
   padding: 16px 18px;
   border: 1px solid #2a2f38;
   border-radius: 10px;
@@ -4029,6 +4071,8 @@ h1 {
     sans-serif;
 }
 .planned-downtime-dialog input {
+  box-sizing: border-box;
+  min-width: 0;
   height: 30px;
   width: 100%;
   padding: 0 8px;
@@ -4105,7 +4149,8 @@ h1 {
   box-sizing: border-box;
 }
 
-.research-frame-header :is(button, input, select, textarea) {
+.research-frame-header
+  :is(button, input, select, textarea):where(:not(.planned-downtime-dialog *)) {
   all: revert;
   box-sizing: border-box;
   font: inherit;
@@ -4393,7 +4438,7 @@ h1 {
 /* :where keeps the old specificity so :focus-visible below still wins. */
 .research-frame-page
   :is(button, input, select, textarea):where(
-    :not(.planned-downtime-banner *, .planned-downtime-account *)
+    :not(.planned-downtime-banner *, .planned-downtime-dialog *)
   ) {
   all: revert;
   box-sizing: border-box;

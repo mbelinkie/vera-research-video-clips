@@ -1,5 +1,6 @@
 import {
   connection,
+  showRegistrationLink,
   gateway,
   rememberedProject,
   rememberProject,
@@ -133,6 +134,7 @@ void (async () => {
     } else {
       paired = await connection();
       if (!paired) {
+        void showRegistrationLink(document.querySelector("#ask-account"));
         document.querySelector("#connect-link").hidden = false;
         throw new Error(
           "Connect Chrome to VERA. You do this once. It lasts 30 days.",

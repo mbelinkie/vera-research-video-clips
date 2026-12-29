@@ -1,13 +1,14 @@
 module.exports = {
   packagerConfig: {
-    name: "Research Video Clips",
+    name: "VERA",
+    icon: "dist/desktop/vera.icns",
     executableName: "research-video-clips",
     appBundleId: "com.researchvideoclips.desktop",
     appCategoryType: "public.app-category.productivity",
     asar: true,
     osxSign: false,
     extendInfo: {
-      CFBundleDisplayName: "Research Video Clips",
+      CFBundleDisplayName: "VERA",
       NSAppTransportSecurity: {
         NSAllowsArbitraryLoads: false,
         NSAllowsLocalNetworking: true,

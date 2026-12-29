@@ -1,5 +1,6 @@
 import {
   connection,
+  showRegistrationLink,
   verifiedConnection,
   gateway,
   rememberedProject,
@@ -20,4 +21,12 @@ if (new URLSearchParams(location.search).has("connected")) {
   } catch {
     // If disconnected, the ordinary welcome remains available.
   }
+}
+
+if (!document.querySelector("#welcome").hidden) {
+  const saved = await connection().catch(() => undefined);
+  void showRegistrationLink(
+    document.querySelector("#ask-account"),
+    saved?.origin,
+  );
 }
