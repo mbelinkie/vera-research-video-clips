@@ -1811,14 +1811,6 @@ async function expiryPublicationFixture(page: Page, videoId: string) {
   await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
     route.fulfill({ json: publications[version - 1] }),
   );
-  await page.route(`**/transcripts/word-timing/${videoId}`, (route) =>
-    route.fulfill({
-      json: {
-        transcriptVersionId: publications[version - 1]!.transcriptVersionId,
-        state: version === 2 ? "ready" : "pending",
-      },
-    }),
-  );
   return (next: 2 | 3) => {
     version = next;
   };

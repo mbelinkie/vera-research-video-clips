@@ -5919,8 +5919,6 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
-  /** This worker can measure word timing for the transcript once it is live. */
-  wordTiming: z.boolean().optional(),
 });
 
 const WordTimingTokenSchema = z.discriminatedUnion("status", [
@@ -5953,33 +5951,31 @@ export const FailWordTimingRequestSchema = z.strictObject({
   retryable: z.boolean(),
 });
 
+const WordTimingLeaseSecondsSchema = z.number().int().min(15).max(900);
+
 export const ClaimWordTimingRequestSchema = z.strictObject({
-  leaseSeconds: z.number().int().min(15).max(900),
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  /** Only clips last saved by then: the worker times yesterday's at night. */
+  savedBefore: UtcTimestampSchema.optional(),
 });
 
-export const HeartbeatWordTimingRequestSchema =
-  ClaimWordTimingRequestSchema.extend({
-    attempt: z.number().int().positive(),
-  });
+export const HeartbeatWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  attempt: z.number().int().positive(),
+});
 
 export const ClaimedWordTimingJobSchema = z.strictObject({
   jobId: IdSchema,
   attempt: z.number().int().positive(),
   providerMediaId: z.string().min(1).max(64),
   transcript: NormalizedTranscriptSchema,
+  /** The lines logged clips use. Only their words are measured. */
+  segmentIds: z.array(IdSchema).min(1),
 });
 
 export const WordTimingOutcomeSchema = z.strictObject({
-  /** `superseded`: another transcript became active first and was left alone. */
+  /** `superseded`: the job was dropped before its result came in. */
   outcome: z.enum(["published", "superseded"]),
-});
-
-/** Cheap enough to poll: it never carries the transcript itself. */
-export const TranscriptWordTimingStatusSchema = z.strictObject({
-  transcriptVersionId: IdSchema,
-  state: z.enum(["none", "pending", "ready", "unavailable"]),
-  /** How long the current attempt has run; absent while a job waits. */
-  runningMs: z.number().int().nonnegative().optional(),
 });
 
 /** A foreign video's own transcript, saved before anyone asks for English. */
@@ -11303,9 +11299,6 @@ export type VideoTranslationStatus = z.infer<
 >;
 export type AddEnglishSubtitlesRequest = z.infer<
   typeof AddEnglishSubtitlesRequestSchema
->;
-export type TranscriptWordTimingStatus = z.infer<
-  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema

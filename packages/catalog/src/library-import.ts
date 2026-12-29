@@ -261,6 +261,35 @@ async function copyActiveTranscript(
     (row) => row.project_id === origin,
   )?.active_transcript_version_id;
   if (!original) return;
+  const id = await copyTranscriptVersion(
+    tx,
+    origin,
+    target,
+    video,
+    original,
+    now,
+  );
+  await tx.query(
+    `UPDATE project_videos SET active_transcript_version_id=$1,version=version+1,updated_at=$2
+     WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
+    [id, now, target, video],
+  );
+  await scanKeywords(target, video, id);
+  await tx.query(
+    `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
+     VALUES($1,'transcript.activated',$2,1,$3,$4)`,
+    [target, id, JSON.stringify({ videoId: video }), now],
+  );
+}
+
+async function copyTranscriptVersion(
+  tx: Session,
+  origin: string,
+  target: string,
+  video: string,
+  original: string,
+  now: string,
+): Promise<string> {
   const version = await tx.query<{ id: string }>(
     `SELECT id FROM transcript_versions WHERE project_id=$1 AND video_id=$2 AND id=$3 AND finalized_at IS NOT NULL FOR SHARE`,
     [origin, video, original],
@@ -309,17 +338,34 @@ async function copyActiveTranscript(
     throw new CatalogConflictError(
       "The active transcript has no retained manifest.",
     );
-  await tx.query(
-    `UPDATE project_videos SET active_transcript_version_id=$1,version=version+1,updated_at=$2
-     WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
-    [id, now, target, video],
+  return id;
+}
+
+/** A clip whose words were timed names its own transcript version, which is
+ * never the current one, so it has to come along for the clip to be cut. */
+async function copyClipTranscript(
+  tx: Session,
+  origin: string,
+  target: string,
+  clipId: string,
+  now: string,
+) {
+  const timed = await tx.query<{ id: string; video_id: string }>(
+    `SELECT tv.id, tv.video_id FROM clip_candidates c
+     JOIN transcript_versions tv ON tv.project_id=c.project_id AND tv.video_id=c.video_id
+       AND tv.version=COALESCE(c.transcript_version,
+         (c.selection_snapshot->'transcriptAttachment'->>'transcriptVersion')::integer)
+     JOIN project_videos pv ON pv.project_id=tv.project_id AND pv.video_id=tv.video_id
+     WHERE c.project_id=$1 AND c.id=$2
+       AND tv.id IS DISTINCT FROM pv.active_transcript_version_id
+       -- The target may have used this number for its own timing already.
+       AND NOT EXISTS (SELECT 1 FROM transcript_versions own
+         WHERE own.project_id=$3 AND own.video_id=tv.video_id
+           AND own.lineage_id=tv.lineage_id AND own.version=tv.version)`,
+    [origin, clipId, target],
   );
-  await scanKeywords(target, video, id);
-  await tx.query(
-    `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
-     VALUES($1,'transcript.activated',$2,1,$3,$4)`,
-    [target, id, JSON.stringify({ videoId: video }), now],
-  );
+  for (const { id, video_id } of timed.rows)
+    await copyTranscriptVersion(tx, origin, target, video_id, id, now);
 }
 
 async function copyRecord(
@@ -369,6 +415,7 @@ async function copyRecord(
       FROM clip_language_evidence WHERE clip_id=$2`,
       [targetId, item.id],
     );
+    await copyClipTranscript(tx, origin, target, item.id, now);
     await tx.query(
       `INSERT INTO clip_follows(project_id,clip_id,user_id,following,version,updated_at)
       VALUES($1,$2,$3,true,1,$4)`,

@@ -228,6 +228,7 @@ import {
   StartLoggedExportExecutionRequestSchema,
   HeartbeatLoggedExportExecutionRequestSchema,
   RevokeExportWorkerRequestSchema,
+  type ActiveTranscriptBundle,
   type AuthenticatedActor,
   type BatchOptions,
   type BatchPreflightItem,
@@ -4110,10 +4111,13 @@ export function createCloudApi(
   app.post(
     "/api/transcription-jobs/word-timing/claim",
     async (request, reply) => {
-      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const { leaseSeconds, savedBefore } = ClaimWordTimingRequestSchema.parse(
+        request.body,
+      );
       const claimed = await catalog.claimWordTimingJob(
         await authenticate(request),
         leaseSeconds,
+        ...(savedBefore ? [new Date(savedBefore)] : []),
       );
       return claimed === undefined
         ? reply.status(204).send()
@@ -4501,7 +4505,6 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
-        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
       {
         jobId,
@@ -4627,6 +4630,26 @@ export function createCloudApi(
     ),
   );
 
+  const withArtifactUrls = (
+    projectId: string,
+    videoId: string,
+    bundle: ActiveTranscriptBundle,
+  ) => {
+    if (!dependencies?.publicApiOrigin) return bundle;
+    const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
+    return {
+      ...bundle,
+      downloads: bundle.downloads.map((artifact) =>
+        artifact.downloadUrl.startsWith("memory-download:")
+          ? {
+              ...artifact,
+              downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
+            }
+          : artifact,
+      ),
+    };
+  };
+
   app.get(
     "/api/projects/:projectId/videos/:videoId/transcripts/active",
     async (request, reply) => {
@@ -4634,24 +4657,36 @@ export function createCloudApi(
       const { projectId, videoId } = ProjectVideoParamsSchema.parse(
         request.params,
       );
-      const bundle = await catalog.getActiveTranscript(
-        await authenticate(request),
+      return withArtifactUrls(
         projectId,
         videoId,
-      );
-      if (!dependencies?.publicApiOrigin) return bundle;
-      const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
-      return {
-        ...bundle,
-        downloads: bundle.downloads.map((artifact) =>
-          artifact.downloadUrl.startsWith("memory-download:")
-            ? {
-                ...artifact,
-                downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
-              }
-            : artifact,
+        await catalog.getActiveTranscript(
+          await authenticate(request),
+          projectId,
+          videoId,
         ),
-      };
+      );
+    },
+  );
+
+  // A clip whose words were timed overnight has its own transcript version.
+  app.get(
+    "/api/projects/:projectId/clips/:clipId/transcript",
+    async (request, reply) => {
+      if (browserAuth) reply.header("cache-control", "no-store");
+      const { projectId, clipId } = z
+        .object({ projectId: z.uuid(), clipId: z.uuid() })
+        .parse(request.params);
+      const bundle = await catalog.getClipTranscript(
+        await authenticate(request),
+        projectId,
+        clipId,
+      );
+      return withArtifactUrls(
+        projectId,
+        bundle.manifest.catalogVideoId,
+        bundle,
+      );
     },
   );
 
@@ -4692,20 +4727,6 @@ export function createCloudApi(
           projectId,
           youtubeVideoId,
         ),
-      );
-    },
-  );
-
-  app.get(
-    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
-    async (request, reply) => {
-      reply.header("cache-control", "no-store");
-      const { projectId, youtubeVideoId } =
-        PublishedTranscriptParamsSchema.parse(request.params);
-      return catalog.getTranscriptWordTimingStatus(
-        await authenticate(request),
-        projectId,
-        youtubeVideoId,
       );
     },
   );

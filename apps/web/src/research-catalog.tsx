@@ -3513,7 +3513,6 @@ function LibraryDetail({
                   key={`${item.id}:${item.version}`}
                   request={request}
                   item={item}
-                  videoId={videoId}
                 />
               )}
               {openNotice && <p role="status">{openNotice}</p>}

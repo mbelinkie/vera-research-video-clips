@@ -66,7 +66,6 @@ import {
   type TranslationProvider,
 } from "@research-video/providers";
 import { normalizeAcquiredCaption } from "@research-video/providers/captions-local";
-import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import { transcriptToSrt } from "@research-video/transcript";
 
 import {
@@ -77,8 +76,6 @@ import {
 } from "./worker.ts";
 
 type UploadArtifactType = Exclude<TranscriptArtifact["type"], "manifest">;
-
-import { alignExclusively } from "./word-timing.ts";
 
 export interface TranscriptPublicationClient {
   createUpload(
@@ -102,7 +99,6 @@ export interface TranscriptPublicationClient {
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
-      wordTiming?: boolean;
       paidTranslationMissed?: PaidTranslationMissed;
     },
   ): Promise<ActiveTranscriptBundle>;
@@ -124,7 +120,6 @@ export type TranscriptPipelineOptions = {
   captions?: CaptionProvider;
   media?: MediaAcquisitionProvider;
   speechToText?: SpeechToTextProvider;
-  alignment?: TranscriptAlignmentProvider;
   resolveCloudSpeechToText?: (
     providerId: string,
     context: {
@@ -163,16 +158,6 @@ export type TranscriptPipelineOptions = {
   scratchRoot: string;
   now?: () => Date;
 };
-
-export interface TranscriptAlignmentProvider {
-  supports(transcript: NormalizedTranscript): boolean;
-  align(input: {
-    transcript: NormalizedTranscript;
-    inputPath: string;
-    scratchDirectory: string;
-    signal: AbortSignal;
-  }): Promise<NormalizedTranscript>;
-}
 
 export interface ClaimedTranslationClient {
   translate(input: {
@@ -361,7 +346,6 @@ export function createTranscriptPipelineExecutor(
       join(options.scratchRoot, `${claimed.job.id}-a${claimed.lease.attempt}-`),
     );
     let cleaned = false;
-    let retainScratch = false;
     try {
       const translating =
         payload.translateToEnglish === true && offersTranslation(options);
@@ -378,7 +362,6 @@ export function createTranscriptPipelineExecutor(
             payload,
             scratch,
             context,
-            join(options.scratchRoot, `.alignment-${claimed.job.id}`),
             now,
           );
       const source = resolved.transcript;
@@ -575,21 +558,13 @@ export function createTranscriptPipelineExecutor(
           uploadId: grant.uploadId,
           idempotencyKey: `finalize:${transcriptVersionId}`,
           manifest: { ...manifestObject, type: "manifest" },
-          // The text is readable now; its word times follow as their own job.
-          wordTiming:
-            !requiresTranslation &&
-            options.media !== undefined &&
-            options.alignment?.supports(source) === true,
           ...(resolvedEnglish.paidTranslationMissed
             ? { paidTranslationMissed: resolvedEnglish.paidTranslationMissed }
             : {}),
         }),
       );
-    } catch (error) {
-      retainScratch = error instanceof AlignmentShutdownUnconfirmedError;
-      throw error;
     } finally {
-      if (!cleaned && !retainScratch) await cleanupScratch(scratch);
+      if (!cleaned) await cleanupScratch(scratch);
     }
   };
 }
@@ -710,7 +685,6 @@ async function resolveSourceTranscript(
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   scratch: string,
   context: TranscriptionExecutionContext,
-  attemptMarker: string,
   now: () => Date,
 ): Promise<{
   transcript: NormalizedTranscript;
@@ -1089,21 +1063,7 @@ async function resolveSourceTranscript(
     throw new ActionableLanguageGateError();
   }
   return {
-    // English is published first and timed afterwards. A translation is built
-    // from its source, so a foreign source still has to be timed here.
-    transcript:
-      options.alignment?.supports(transcript) &&
-      primaryLanguage(transcript.track.language) !==
-        primaryLanguage(payload.targetLanguage)
-        ? await alignForTranslation(
-            options.alignment,
-            transcript,
-            audio.scratchPath,
-            scratch,
-            context,
-            attemptMarker,
-          )
-        : transcript,
+    transcript,
     ...uploadedEnglish,
   };
 }
@@ -1148,27 +1108,6 @@ async function speechToTextForPolicy(
     );
   }
   return provider;
-}
-
-async function alignForTranslation(
-  alignment: TranscriptAlignmentProvider,
-  transcript: NormalizedTranscript,
-  inputPath: string,
-  scratchDirectory: string,
-  context: TranscriptionExecutionContext,
-  attemptMarker: string,
-) {
-  context.signal.throwIfAborted();
-  await context.setStage("aligning");
-  return alignExclusively({
-    alignment,
-    transcript,
-    inputPath,
-    scratchDirectory,
-    attemptMarker,
-    signal: context.signal,
-    timing: context.timing,
-  });
 }
 
 async function resolveEnglishTranscript(
@@ -1596,7 +1535,6 @@ export class HttpTranscriptPublicationClient implements TranscriptPublicationCli
       uploadId: string;
       idempotencyKey: string;
       manifest: FinalizedObject & { type: "manifest" };
-      wordTiming?: boolean;
       paidTranslationMissed?: PaidTranslationMissed;
     },
   ) {

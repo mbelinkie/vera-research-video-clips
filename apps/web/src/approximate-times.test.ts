@@ -17,33 +17,62 @@ const picked = {
   text: "canopy cover",
   timingPrecision: "cue" as const,
 };
-const { firstTokenId: _first, lastTokenId: _last, ...line } = picked;
+const track = {
+  language: "en",
+  text: "canopy cover",
+  trackId: picked.trackId,
+  trackVersion: 1,
+  timingPrecision: "cue" as const,
+};
+const logged = {
+  createdAt: "2026-12-28T15:00:00.000Z",
+  exportStatus: "not_requested" as const,
+  rangeRevision: 1,
+  languageEvidence: {
+    schemaVersion: 2 as const,
+    native: { ...track, role: "native" as const },
+    english: { ...track, role: "english" as const },
+  },
+};
+const that = (day: number) => Date.parse(`2026-12-${day}T16:00:00.000Z`);
 
 describe("approximate clip times", () => {
-  it("says a clip will tighten only while its words are being timed", () => {
-    expect(approximateTimes(picked, "pending")).toBe(
-      "Approximate times. This clip will tighten when word timing is done.",
+  it("says a clip tightens overnight", () => {
+    expect(approximateTimes(picked, logged, that(28))).toBe(
+      "Approximate times. This clip tightens overnight.",
     );
-    // A whole caption, or one already sent for export, stays as it is.
-    expect(approximateTimes(line, "pending")).toMatch(/by ear/);
-    expect(approximateTimes(picked, "pending", false)).toMatch(/by ear/);
+    expect(approximateTimes(picked)).toBe(
+      "Approximate times. Clips from English videos tighten overnight.",
+    );
   });
 
-  it("says to set In and Out by ear when word times are not coming", () => {
-    expect(approximateTimes(picked, "unavailable")).toBe(
-      "Approximate times: word timing didn't finish. Set In and Out by ear.",
-    );
-    for (const state of ["none", "ready", undefined] as const)
-      expect(approximateTimes(picked, state)).toBe(
+  it("says to set In and Out by ear when it will not tighten", () => {
+    for (const clip of [
+      // Timed already, and an end word was not found.
+      { ...logged, rangeRevision: 2 },
+      { ...logged, exportStatus: "queued" as const },
+      {
+        ...logged,
+        languageEvidence: {
+          ...logged.languageEvidence,
+          native: {
+            ...logged.languageEvidence.native,
+            trackId: "00000000-0000-4000-8000-000000000009",
+          },
+        },
+      },
+    ])
+      expect(approximateTimes(picked, clip, that(28))).toBe(
         "Approximate times. Set In and Out by ear.",
       );
+    expect(approximateTimes(picked, logged, that(31))).toMatch(/by ear/);
   });
 
   it("says nothing about exact times or a range someone set", () => {
     for (const selection of [
       undefined,
       { ...picked, timingPrecision: "word" as const },
-      { ...picked, exportEndMs: 4_200 },
+      { ...picked, exportEndMs: 5_200 },
       {
         selectionType: "player_time_range" as const,
         sourceStartMs: 1_000,
@@ -54,6 +83,6 @@ describe("approximate clip times", () => {
         speechStatus: "speech" as const,
       },
     ])
-      expect(approximateTimes(selection, "unavailable")).toBeUndefined();
+      expect(approximateTimes(selection, logged, that(28))).toBeUndefined();
   });
 });

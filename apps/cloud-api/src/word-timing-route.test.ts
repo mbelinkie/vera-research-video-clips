@@ -9,19 +9,13 @@ const actor: AuthenticatedActor = {
   externalSubject: "cognito:fixture:worker",
 };
 
-it("serves the word-timing worker and the reader's status poll", async () => {
+it("serves the word-timing worker", async () => {
   const jobId = randomUUID();
-  const projectId = randomUUID();
-  const transcriptVersionId = randomUUID();
   const catalog = {
     claimWordTimingJob: vi.fn(async () => undefined),
     heartbeatWordTimingJob: vi.fn(async () => undefined),
     failWordTimingJob: vi.fn(async () => undefined),
     completeWordTiming: vi.fn(async () => ({ outcome: "published" as const })),
-    getTranscriptWordTimingStatus: vi.fn(async () => ({
-      transcriptVersionId,
-      state: "pending" as const,
-    })),
   };
   const app = createCloudApi({
     catalog: catalog as unknown as SharedProjectCatalog,
@@ -35,6 +29,13 @@ it("serves the word-timing worker and the reader's status poll", async () => {
     });
   expect((await post("claim", { leaseSeconds: 120 })).statusCode).toBe(204);
   expect(catalog.claimWordTimingJob).toHaveBeenCalledWith(actor, 120);
+  const savedBefore = "2026-12-29T09:00:00.000Z";
+  await post("claim", { leaseSeconds: 120, savedBefore });
+  expect(catalog.claimWordTimingJob).toHaveBeenLastCalledWith(
+    actor,
+    120,
+    new Date(savedBefore),
+  );
   expect(
     (await post(`${jobId}/heartbeat`, { attempt: 1, leaseSeconds: 120 }))
       .statusCode,
@@ -57,10 +58,5 @@ it("serves the word-timing worker and the reader's status poll", async () => {
   expect(completed.json()).toEqual({ outcome: "published" });
   expect(catalog.completeWordTiming).toHaveBeenCalledWith(actor, jobId, result);
 
-  const status = await app.inject({
-    url: `/api/projects/${projectId}/transcripts/word-timing/M7lc1UVf-VE`,
-  });
-  expect(status.json()).toEqual({ transcriptVersionId, state: "pending" });
-  expect(status.headers["cache-control"]).toBe("no-store");
   await app.close();
 });
