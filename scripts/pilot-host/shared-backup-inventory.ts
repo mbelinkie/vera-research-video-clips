@@ -97,6 +97,12 @@ export function retainedPictures(value: unknown): RetainedPicture[] {
     .map(([, pin]) => pin);
 }
 
+export async function checkPictureFolder(path: string) {
+  const info = await lstat(path);
+  if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o077) !== 0)
+    throw refuse();
+}
+
 export async function readRetainedPicture(
   root: string,
   pin: RetainedPicture,
@@ -114,15 +120,8 @@ export async function readRetainedPicture(
     root,
     join(root, pin.project),
     join(root, pin.project, pin.revision),
-  ]) {
-    const info = await lstat(path);
-    if (
-      !info.isDirectory() ||
-      info.isSymbolicLink() ||
-      (info.mode & 0o077) !== 0
-    )
-      throw refuse();
-  }
+  ])
+    await checkPictureFolder(path);
   const handle = await open(
     join(root, pin.project, pin.revision, pin.sha256),
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

@@ -2,7 +2,7 @@
 // takes. Recovery finishes it or leaves everything as it was, and until then
 // nobody gets in. Starts its own throwaway PostgreSQL with invented people.
 import { randomBytes, randomUUID } from "node:crypto";
-import { access, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi, type TestContext } from "vitest";
@@ -12,7 +12,7 @@ import { sharedReleaseDigests } from "./shared-backup-inventory.ts";
 import { readClosedInventory } from "./shared-promotion.ts";
 import { restoreLost } from "./shared-lost.ts";
 import { activateShared } from "./shared-opening.ts";
-import { canRehearse } from "./shared-rehearsal-fixture.ts";
+import { canRehearse, sha } from "./shared-rehearsal-fixture.ts";
 import { prepareStart } from "./shared-start.ts";
 import {
   beginOperation,
@@ -197,6 +197,61 @@ describe
             expect(await fixture.everything(), step).toEqual(before);
           }
         });
+    });
+
+    it("refuses a wrong pictures folder while closed and opens with the verified pictures", async ({
+      onTestFinished,
+    }) => {
+      const fixture = await start(onTestFinished);
+      const { config } = fixture;
+      const bytes = Buffer.from("a retained picture");
+      const project = randomUUID();
+      const revision = randomUUID();
+      const picture = {
+        researchProjectId: project,
+        revisionId: revision,
+        original: { sha256: sha(bytes), byteCount: bytes.length },
+      };
+      await fixture.query(
+        "ALTER TABLE stt_authoring.scripts ADD COLUMN document_json text",
+      );
+      await fixture.query(
+        "UPDATE stt_authoring.scripts SET document_json=$1 WHERE id=1",
+        [JSON.stringify({ researchQuotePicture: picture })],
+      );
+      const db = await connectOperator(config.shared, config.database);
+      try {
+        config.approved = sharedReleaseDigests(await readClosedInventory(db));
+      } finally {
+        db.release();
+      }
+      const dir = join(config.pictures, project, revision);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const file = join(dir, picture.original.sha256);
+      await writeFile(file, Buffer.alloc(bytes.length), { mode: 0o600 });
+      const before = await fixture.everything();
+      for (const pictures of [config.shared.assetsRoot, config.pictures]) {
+        await expect(activate(fixture, { pictures })).rejects.toThrow(
+          /Nothing was opened.*pictures folder/u,
+        );
+        await isClosed(fixture, "wrong pictures");
+        expect(await fixture.everything()).toEqual(before);
+      }
+      await writeFile(file, bytes);
+      await activate(fixture);
+      await isOpen(fixture, "right pictures");
+    });
+
+    it("refuses a missing pictures folder even before a script uses one", async ({
+      onTestFinished,
+    }) => {
+      const fixture = await start(onTestFinished);
+      await expect(
+        activate(fixture, {
+          pictures: join(fixture.config.pictures, "missing"),
+        }),
+      ).rejects.toThrow(/Nothing was opened.*pictures folder/u);
+      await isClosed(fixture, "missing folder");
     });
 
     it("does not begin while people outside could come in with it", async ({

@@ -22,6 +22,10 @@ import type {
   SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
 import {
+  checkPictureFolder,
+  readRetainedPicture,
+} from "./shared-backup-inventory.ts";
+import {
   openSharedDatabase,
   type DatabaseFenceConnection,
 } from "./shared-database-fence.ts";
@@ -572,6 +576,7 @@ export class SharedUpdateRolledBack extends Error {
  * people; nothing issued before this point is a shared credential. */
 export async function activateSharedCatalog(input: {
   gate: SharedAdmissionGate;
+  retainedPicturesRoot: string;
   journal: { initialize(ceiling: number): Promise<AuthorityJournal> };
   deployment: string;
   /** Names the gate, so recovery can tell whose opening it was. */
@@ -592,7 +597,17 @@ export async function activateSharedCatalog(input: {
     );
     const clock = rows[0];
     if (rows.length !== 1 || !clock || clock.enabled) throw refuse();
-    await verifySharedRelease(db, input.approved);
+    const inventory = await verifySharedRelease(db, input.approved);
+    try {
+      // Backups require a private folder even before the first picture is saved.
+      await checkPictureFolder(input.retainedPicturesRoot);
+      for (const pin of inventory.pictures)
+        await readRetainedPicture(input.retainedPicturesRoot, pin);
+    } catch {
+      throw new Error(
+        "Nothing was opened. Check that the pictures folder is private and contains every saved picture, then run `shared-activate` again.",
+      );
+    }
     const journal = await input.journal.initialize(
       clock.generation + generationBlock,
     );

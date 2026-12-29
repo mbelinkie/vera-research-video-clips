@@ -200,6 +200,7 @@ export async function activateShared(
     const gate = new SharedAdmissionGate(shared.gateRoot);
     await activateSharedCatalog({
       gate,
+      retainedPicturesRoot: input.pictures,
       operation: own,
       deployment: opening.deployment,
       database: opening.database,
