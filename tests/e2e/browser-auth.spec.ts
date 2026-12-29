@@ -15036,11 +15036,19 @@ for (const [width, height] of [
       );
       await a.page.goto(address(target.id, copy));
       await expect(a.page.getByLabel("Target project")).toHaveValue(target.id);
-      await expect(row).toBeVisible();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toBeVisible();
       await expect(block).toContainText(p.name);
       await expect(block).toContainText("you no longer have access to it");
       await expect(block.getByRole("link")).toHaveCount(0);
       await expect(block).not.toContainText(renamed);
+      // At the narrow approved viewport, the open detail replaces the list.
+      // Check the exact selected identity above and the actual card after Back.
+      if (width === 1024) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+      }
+      await expect(row).toBeVisible();
+      await expect(row).toContainText("From " + p.name);
     } finally {
       await p.close();
     }
