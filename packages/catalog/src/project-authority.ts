@@ -18,6 +18,19 @@ function configuredAdministrator(
   );
 }
 
+/** How a write first locks its project. Many commands lock the project again,
+ * exclusively, later on. A member holds only their membership row until then.
+ * The Administrator holds the project itself, so two of their changes sharing
+ * it would each wait for the other to finish: they take turns instead. */
+export function projectWriteLock(
+  actor: Pick<AuthenticatedActor, "externalSubject">,
+  policy: HostedProjectAuthority | undefined,
+): "FOR NO KEY UPDATE" | "FOR KEY SHARE" {
+  return configuredAdministrator(actor, policy)
+    ? "FOR NO KEY UPDATE"
+    : "FOR KEY SHARE";
+}
+
 /** The account-level Administrator is not the stored `administrator` role
  * (Producer). Only server configuration and the live, registered account can
  * establish this authority. Never use this result to create a membership row. */
@@ -75,7 +88,7 @@ export async function readEffectiveProjectRole(
   if (configuredAdministrator(actor, policy)) {
     // On a write, hold the project before the account, as governance does.
     const project = await db.query(
-      `SELECT id FROM projects WHERE id=$1 AND state <> 'closed'${lock ? " FOR KEY SHARE" : ""}`,
+      `SELECT id FROM projects WHERE id=$1 AND state <> 'closed'${lock ? ` ${projectWriteLock(actor, policy)}` : ""}`,
       [projectId],
     );
     if (project.rows.length !== 1) return undefined;

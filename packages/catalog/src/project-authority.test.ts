@@ -99,7 +99,7 @@ describe("configured VERA Administrator project authority", () => {
     expect(
       await readEffectiveProjectRole(db, actor, projectId, policy, true),
     ).toBe("owner");
-    expect(query.mock.calls[0]?.[0]).toContain("FOR KEY SHARE");
+    expect(query.mock.calls[0]?.[0]).toContain("FOR NO KEY UPDATE");
     expect(query.mock.calls[1]?.[0]).toContain("FOR SHARE");
     const ordinary = database({ role: "viewer" });
     expect(

@@ -619,6 +619,7 @@ import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import {
   effectiveProjectRole,
   isVeraAdministrator,
+  projectWriteLock,
   readResearchProjectAccess,
   readEffectiveProjectRole,
   readVeraAdministrator,
@@ -5511,7 +5512,7 @@ export class SharedProjectCatalog {
       // Scope the lock to the existing project-wide command identity.
       if (hostedPin) {
         await this.database.query(
-          "SELECT id FROM projects WHERE id=$1 FOR KEY SHARE",
+          `SELECT id FROM projects WHERE id=$1 ${projectWriteLock(actor, this.hostedProjectCreation)}`,
           [projectId],
         );
         // Serialize this actor's hosted commands and preference changes.
