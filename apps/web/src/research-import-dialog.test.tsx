@@ -300,52 +300,66 @@ test("a pending write freezes inputs and duplicate clicks, and Check again can c
   }
 });
 
-test("a definitive refusal keeps ticks and allows a fresh operation", async () => {
-  const posts: string[] = [];
-  const request = vi.fn(async (_path: string, init?: RequestInit) => {
-    if (init?.method === "POST") {
-      posts.push(String(init.body));
-      if (posts.length === 1)
-        return Response.json(
-          {
-            error: {
-              code: "invalid_request",
-              message: "Refused",
-              retryable: false,
+test.each([
+  { status: 400, code: "invalid_request", message: "Refused" },
+  {
+    status: 429,
+    code: "project_write_limit",
+    message: "Project quota reached. Try again shortly.",
+  },
+])(
+  "a definitive $status refusal keeps ticks and allows a fresh operation",
+  async ({ status, code, message }) => {
+    const posts: string[] = [];
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(String(init.body));
+        if (posts.length === 1)
+          return Response.json(
+            {
+              error: {
+                code,
+                message,
+                retryable: false,
+              },
             },
-          },
-          { status: 400 },
-        );
-      return Response.json(makeReceipt(JSON.parse(posts[1]!)));
+            { status },
+          );
+        return Response.json(makeReceipt(JSON.parse(posts[1]!)));
+      }
+      return Response.json(makePage());
+    });
+    const onImported = vi.fn();
+    const panel = await renderPanel(
+      <ResearchImportDialog
+        {...base}
+        request={request}
+        onImported={onImported}
+      />,
+    );
+    try {
+      await act(async () =>
+        panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+      );
+      await act(async () => panel.click(panel.button("Tick for import")));
+      await act(async () => panel.click(panel.button("Import 1 item")));
+      expect(document.body.textContent).toContain("Nothing was imported");
+      expect(document.body.textContent).toContain(message);
+      expect(document.body.textContent).not.toContain(
+        "The import may have finished",
+      );
+      expect(onImported).not.toHaveBeenCalled();
+      await act(async () => panel.click(panel.button("Try again")));
+      expect(JSON.parse(posts[0]!).items).toEqual(JSON.parse(posts[1]!).items);
+      expect(JSON.parse(posts[0]!).operationId).not.toBe(
+        JSON.parse(posts[1]!).operationId,
+      );
+      expect(onImported).toHaveBeenCalledTimes(1);
+    } finally {
+      await panel.unmount();
     }
-    return Response.json(makePage());
-  });
-  const onImported = vi.fn();
-  const panel = await renderPanel(
-    <ResearchImportDialog
-      {...base}
-      request={request}
-      onImported={onImported}
-    />,
-  );
-  try {
-    await act(async () =>
-      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
-    );
-    await act(async () => panel.click(panel.button("Tick for import")));
-    await act(async () => panel.click(panel.button("Import 1 item")));
-    expect(document.body.textContent).toContain("Nothing was imported");
-    expect(onImported).not.toHaveBeenCalled();
-    await act(async () => panel.click(panel.button("Try again")));
-    expect(JSON.parse(posts[0]!).items).toEqual(JSON.parse(posts[1]!).items);
-    expect(JSON.parse(posts[0]!).operationId).not.toBe(
-      JSON.parse(posts[1]!).operationId,
-    );
-    expect(onImported).toHaveBeenCalledTimes(1);
-  } finally {
-    await panel.unmount();
-  }
-});
+  },
+);
 
 test("refresh keeps the authorized preview, and paging deduplicates overlapping results", async () => {
   const request = vi.fn(async (path: string) => {
@@ -387,6 +401,85 @@ test("refresh keeps the authorized preview, and paging deduplicates overlapping 
         new URL(p, "https://fixture.test").searchParams.get("offset"),
       ),
     ).toEqual(["0", "100", "0", "100"]);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("debounces changed search text without leaving the previous results actionable", async () => {
+  const request = vi.fn(async (_path: string) => Response.json(makePage()));
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    expect(request).toHaveBeenCalledTimes(1);
+    const renderSearch = (q: string) =>
+      panel.rerender(
+        <ResearchImportDialog
+          {...base}
+          request={request}
+          onImported={onImported}
+          filters={{ ...initialImportFilters, q }}
+        />,
+      );
+    await renderSearch("a");
+    expect(document.querySelector("[data-res-open]")).toBeNull();
+    await renderSearch("ab");
+    expect(request).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(
+      new URL(
+        request.mock.calls[1]![0],
+        "https://fixture.test",
+      ).searchParams.get("q"),
+    ).toBe("ab");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("a quiet refresh preserves an authorized selection until the response arrives", async () => {
+  const refresh = deferredResponse();
+  let refreshing = false;
+  const request = vi.fn(async (_path: string) =>
+    refreshing ? refresh.promise : Response.json(makePage()),
+  );
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    refreshing = true;
+    await panel.rerender(
+      <ResearchImportDialog
+        {...base}
+        request={request}
+        onImported={onImported}
+        refreshRevision={1}
+      />,
+    );
+    expect(document.querySelector("[data-imp-shown]")?.textContent).toContain(
+      "1 results",
+    );
+    expect(panel.button("Import 1 item").hasAttribute("disabled")).toBe(false);
+    await act(async () => refresh.resolve(Response.json(makePage())));
+    expect(panel.button("Import 1 item").hasAttribute("disabled")).toBe(false);
   } finally {
     await panel.unmount();
   }

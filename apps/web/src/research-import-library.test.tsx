@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import {
   importedLibraryReader,
   importedTargetIds,
+  importSessionInterrupted,
   ImportReceiptToast,
 } from "./research-import-library.tsx";
 import { renderPanel } from "./test-support/render-panel.ts";
@@ -116,4 +117,28 @@ test("toast presents actual counts and a dismiss control", async () => {
   } finally {
     await panel.unmount();
   }
+});
+
+test("session interruption warns only the same actor in the same project on transport change", () => {
+  const request = vi.fn();
+  const fresh = vi.fn();
+  const prior = { open: true, request, projectId: targetProjectId, actorId };
+  expect(importSessionInterrupted(prior, fresh, targetProjectId, actorId)).toBe(
+    true,
+  );
+  expect(
+    importSessionInterrupted(prior, request, targetProjectId, actorId),
+  ).toBe(false);
+  expect(importSessionInterrupted(prior, fresh, originId, actorId)).toBe(false);
+  expect(importSessionInterrupted(prior, fresh, targetProjectId, id(88))).toBe(
+    false,
+  );
+  expect(
+    importSessionInterrupted(
+      { ...prior, open: false },
+      fresh,
+      targetProjectId,
+      actorId,
+    ),
+  ).toBe(false);
 });

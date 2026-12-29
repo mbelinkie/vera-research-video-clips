@@ -195,6 +195,7 @@ import {
 import {
   importedLibraryReader,
   importedTargetIds,
+  importSessionInterrupted,
   ImportReceiptToast,
 } from "./research-import-library.tsx";
 import type { DialogImportReceipt } from "@research-video/contracts";
@@ -435,6 +436,9 @@ export function ResearchCatalog({
     scope: object;
     filters: ImportFilters;
     open: boolean;
+    request: ResearchRequest;
+    projectId: string;
+    actorId: string;
   }>();
   const currentImport =
     importSession?.scope === visitScope ? importSession : undefined;
@@ -2306,6 +2310,18 @@ export function ResearchCatalog({
     !refused &&
     !snapshotRead.refused;
   useLayoutEffect(() => {
+    if (
+      sources ||
+      !active ||
+      !visible ||
+      (importSession &&
+        (importSession.projectId !== projectId ||
+          importSession.actorId !== userId))
+    ) {
+      setImportSession(undefined);
+    }
+  }, [sources, active, visible, importSession, projectId, userId]);
+  useLayoutEffect(() => {
     if (refused || snapshotRead.refused) {
       setImportSession(undefined);
       setImportToast(undefined);
@@ -2313,11 +2329,14 @@ export function ResearchCatalog({
     }
   }, [refused, snapshotRead.refused]);
   const openImport = (event: MouseEvent<HTMLButtonElement>, seed?: string) => {
-    if (!canOpenImport) return;
+    if (!canOpenImport || !userId) return;
     importFocus.current = event.currentTarget;
     setImportSession({
       scope: visitScope,
       open: true,
+      request,
+      projectId,
+      actorId: userId,
       filters:
         seed === undefined
           ? (currentImport?.filters ?? initialImportFilters)
@@ -3058,6 +3077,28 @@ export function ResearchCatalog({
               }
             />
           )}
+          {canOpenImport &&
+            importSessionInterrupted(
+              importSession,
+              request,
+              projectId,
+              userId,
+            ) && (
+              <div className="ri-receipt-toast">
+                <span role="status">
+                  The import dialog closed when your session changed. If an
+                  import was in progress, check this Library before importing
+                  again.
+                </span>
+                <button
+                  type="button"
+                  aria-label="Dismiss import notice"
+                  onClick={() => setImportSession(undefined)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
           {currentImport?.open && canOpenImport && userId && (
             <ResearchImportDialog
               request={request}

@@ -12,6 +12,29 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 
+/** A new transport cannot safely accept the old dialog's receipt. Notify only
+ * the same actor in the same Library, without carrying over private selections. */
+export function importSessionInterrupted(
+  prior:
+    | {
+        open: boolean;
+        request: ResearchRequest;
+        projectId: string;
+        actorId: string;
+      }
+    | undefined,
+  request: ResearchRequest,
+  projectId: string,
+  actorId: string | undefined,
+) {
+  return (
+    !!prior?.open &&
+    prior.request !== request &&
+    prior.projectId === projectId &&
+    prior.actorId === actorId
+  );
+}
+
 export function importedTargetIds(
   receipt: DialogImportReceipt,
   projectId: string,

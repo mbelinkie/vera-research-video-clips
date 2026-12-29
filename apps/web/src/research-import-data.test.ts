@@ -93,4 +93,13 @@ test("frozen operation and strict receipt scope/coverage; status unknown never m
       new ResearchRequestError(500, "lost", "internal_error"),
     ),
   ).toBe(false);
+  expect(
+    definitiveImportRefusal(
+      new ResearchRequestError(429, "Quota refused", "project_write_limit"),
+    ),
+  ).toBe(true);
+  // Do not infer a definitive refusal from an unstructured proxy response.
+  expect(definitiveImportRefusal(new ResearchRequestError(429, "busy"))).toBe(
+    false,
+  );
 });

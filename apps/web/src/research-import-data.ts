@@ -159,13 +159,23 @@ export function definitiveImportRefusal(error: unknown) {
   return (
     error instanceof ResearchRequestError &&
     !!error.code &&
-    [
+    (([
       "invalid_request",
       "not_found",
       "project_archived",
       "conflict",
       "invalid_language_evidence",
     ].includes(error.code) &&
-    [400, 404, 409, 422].includes(error.status)
+      [400, 404, 409, 422].includes(error.status)) ||
+      (error.status === 429 &&
+        [
+          "person_write_limit",
+          "project_write_limit",
+          "person_storage_limit",
+          "project_storage_limit",
+          "person_busy",
+          "project_busy",
+          "library_import_lookup_limit",
+        ].includes(error.code)))
   );
 }

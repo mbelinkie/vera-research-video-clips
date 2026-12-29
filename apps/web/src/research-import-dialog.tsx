@@ -208,10 +208,12 @@ function ImportDialog({
   const active = useRef(false);
   const currentScope = useRef(scope);
   const readController = useRef<AbortController | undefined>(undefined);
+  const searchInFlight = useRef<AbortController | undefined>(undefined);
   const operation = useRef<DialogImportRequest | undefined>(undefined);
   const running = useRef(false);
   const currentPage = useRef<DialogImportSearchPage | undefined>(undefined);
   const lastQuery = useRef<string | undefined>(undefined);
+  const lastSearchText = useRef<string | undefined>(undefined);
   const frozen = phase === "unknown" || phase === "retry-unknown";
   const busy = phase === "importing" || phase === "checking";
   const locked = busy || frozen;
@@ -251,6 +253,7 @@ function ImportDialog({
     running.current = false;
     currentPage.current = undefined;
     lastQuery.current = undefined;
+    lastSearchText.current = undefined;
     setPage(undefined);
     setRows([]);
     setTicks(new Map());
@@ -326,10 +329,9 @@ function ImportDialog({
     if (locked || running.current) return;
     const controller = new AbortController();
     readController.current = controller;
+    searchInFlight.current = controller;
     const valid = () =>
       scopeIsCurrent() && !controller.signal.aborted && !running.current;
-    setLoading(true);
-    setSearchError("");
     const query = { ...filters, q: filters.q?.trim() || undefined, limit: 100 };
     const queryKey = JSON.stringify([
       query.originProjectId,
@@ -339,13 +341,19 @@ function ImportDialog({
       query.q,
     ]);
     const refreshing = lastQuery.current === queryKey;
-    lastQuery.current = queryKey;
+    // Polling a completed query should not announce a fresh search or disable
+    // a valid selection. The submit path still rechecks current access.
+    const quiet = refreshing && ready && !loading && !searchError;
+    if (!quiet) setLoading(true);
+    setSearchError("");
     if (!refreshing) {
       setRows([]);
       setPreviewKey(undefined);
       anchor.current = undefined;
     }
-    void (async () => {
+    const runSearch = async () => {
+      if (!valid()) return;
+      lastSearchText.current = query.q ?? "";
       try {
         let offset = 0,
           loggerOffset = 0,
@@ -405,6 +413,7 @@ function ImportDialog({
           if (offset > 100000 || loggerOffset > 100000)
             throw new Error("Too many results. Narrow your search.");
         }
+        if (valid()) lastQuery.current = queryKey;
       } catch (error) {
         if (!valid()) return;
         // Failed authorization/read cannot leave stale cards or preview visible.
@@ -420,10 +429,26 @@ function ImportDialog({
         }
         setSearchError("Could not search other projects. Try again.");
       } finally {
+        if (searchInFlight.current === controller)
+          searchInFlight.current = undefined;
         if (valid()) setLoading(false);
       }
-    })();
-    return () => controller.abort();
+    };
+    // Match the ordinary Library search debounce. A changed query clears old
+    // results immediately, but only the settled text starts network paging.
+    const debounce =
+      lastSearchText.current !== undefined &&
+      lastSearchText.current !== (query.q ?? "");
+    const timer = debounce
+      ? window.setTimeout(() => void runSearch(), 220)
+      : undefined;
+    if (!debounce) void runSearch();
+    return () => {
+      controller.abort();
+      if (searchInFlight.current === controller)
+        searchInFlight.current = undefined;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [
     scope,
     filters.originProjectId,
@@ -439,7 +464,8 @@ function ImportDialog({
   useEffect(() => {
     if (busy) return;
     const timer = window.setInterval(() => {
-      if (!running.current && (!loading || frozen)) setRevision((r) => r + 1);
+      if (!running.current && !searchInFlight.current && (!loading || frozen))
+        setRevision((r) => r + 1);
     }, 30000);
     return () => window.clearInterval(timer);
   }, [busy, frozen, loading]);
@@ -618,7 +644,10 @@ function ImportDialog({
         operation.current = undefined;
         setPhase("failed");
         setBanner(
-          "Nothing was imported. VERA couldn’t complete the import. Your ticks are kept.",
+          error instanceof ResearchRequestError &&
+            definitiveImportRefusal(error)
+            ? `Nothing was imported. ${error.message} Your ticks are kept.`
+            : "Nothing was imported. VERA couldn’t complete the import. Your ticks are kept.",
         );
       } else {
         setPhase("unknown");

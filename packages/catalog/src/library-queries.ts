@@ -611,7 +611,7 @@ export async function searchDialogImport(
     AND NOT ${itemIsHidden} AND record.hidden_at IS NULL`;
   const { rows: loggers } = await db.query(
     `SELECT id, name FROM (
-       SELECT DISTINCT u.id, u.display_name AS name
+       SELECT DISTINCT u.id, COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS name
        ${visible} WHERE ${eligible} AND p.id <> $2
      ) choices ORDER BY lower(name) COLLATE "C", id LIMIT 101 OFFSET $3`,
     [userId, targetProjectId, query.loggerOffset],
@@ -636,7 +636,7 @@ export async function searchDialogImport(
   const { rows } = await db.query(
     `WITH page AS MATERIALIZED (
        SELECT i.*, p.name AS project_name, pm.role AS project_role,
-         u.display_name AS logger_name
+         COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS logger_name
        ${visible} WHERE ${eligible} AND p.id <> $5
          AND ($2::uuid IS NULL OR p.id = $2)
          AND ($3::text IS NULL OR i.kind = $3)

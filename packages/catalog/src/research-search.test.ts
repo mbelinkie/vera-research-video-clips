@@ -381,6 +381,22 @@ it("RS#292 scopes dialog search to an active readable target and visible other-p
     expect(
       (await search({ q: other.id })).results.map((x) => x.item.id),
     ).toEqual([other.id]);
+    // Legacy/provisioned users may have blank display names; neither filter
+    // choices nor result rows may invalidate the entire dialog.
+    for (const displayName of ["", "   "]) {
+      await db.query("UPDATE users SET display_name=$1 WHERE id=$2", [
+        displayName,
+        reader.userId,
+      ]);
+      const blank = await search({ logger: reader.userId });
+      expect(blank.loggers).toContainEqual({
+        id: reader.userId,
+        name: "Registered member",
+      });
+      expect(blank.results).toMatchObject([
+        { item: { id: other.id }, loggerName: "Registered member" },
+      ]);
+    }
     expect((await search({ loggerOffset: 100 })).loggers).toEqual([]);
     const bMember = (await catalog.listMembers(owner, b.id)).find(
       (x) => x.userId === reader.userId,
