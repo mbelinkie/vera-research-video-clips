@@ -4,10 +4,12 @@ export function DiscordSignInScreen({
   values,
   onDiscord,
   notice,
+  registrationEnabled,
 }: {
   values: LiftedVeraSigninProps;
   onDiscord: () => void;
   notice?: string | undefined;
+  registrationEnabled?: boolean;
 }) {
   return (
     <main data-signin="1" className="discord-signin">
@@ -49,7 +51,13 @@ export function DiscordSignInScreen({
         </div>
         {values.siFootOn ? (
           <span className="discord-signin-foot">
-            Accounts are by invitation.
+            {registrationEnabled ? (
+              <span className="registration-ask">
+                New to VERA? <a href="/?account-request">Ask for an account</a>
+              </span>
+            ) : (
+              "Accounts are by invitation."
+            )}
           </span>
         ) : null}
       </div>

@@ -1,3 +1,4 @@
+import type { PlannedDowntimeSource } from "./planned-downtime.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import {
   useEffect,
@@ -21,7 +22,14 @@ import {
 } from "./lifted/vera-home-values.ts";
 import { VeraLogo } from "./vera-logo.tsx";
 import { useCompact } from "./video-source-head.tsx";
-import { NewProjectDialog } from "./research-project-actions.tsx";
+import {
+  NEW_PROJECT_DRAFT,
+  NewProjectDialog,
+} from "./research-project-actions.tsx";
+import {
+  ProjectDraftContext,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
@@ -125,6 +133,7 @@ let rowDialogs: RowDialogs | undefined;
 const noProjects: readonly HomeProject[] = [];
 
 export function FirstProjectPage({
+  drafts,
   name,
   userId,
   busy,
@@ -142,9 +151,12 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  plannedDowntime,
+  renderInstead,
   discordSettings,
   canStartProjects = true,
 }: {
+  drafts?: ProjectDraftRegistry | undefined;
   name: string;
   userId?: string | undefined;
   busy: boolean;
@@ -163,6 +175,9 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
+  /** A page that takes the place of the project list, under the same header. */
+  renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
@@ -171,9 +186,12 @@ export function FirstProjectPage({
   const [sort, setSort] = useState<HomeSort>("updated");
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() =>
+    Boolean(drafts?.peek(NEW_PROJECT_DRAFT)),
+  );
   // A press remembered from while the list loaded ends if the list fails.
-  if (open && status === "failed") setOpen(false);
+  if (open && status === "failed" && !drafts?.peek(NEW_PROJECT_DRAFT))
+    setOpen(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,
@@ -542,6 +560,7 @@ export function FirstProjectPage({
         role="viewer"
         account={{ name }}
         discordSettings={discordSettings}
+        plannedDowntime={plannedDowntime}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -551,7 +570,7 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{
           onNew: openNew,
-          canStartProjects,
+          canStartProjects: canStartProjects && !renderInstead,
           newProjectUnavailableReason:
             status === "failed"
               ? "Your projects didn’t load. Choose Try again."
@@ -560,249 +579,255 @@ export function FirstProjectPage({
       />
       {accountControls}
       {accountNotice}
-      <LiftedVeraHome
-        {...homeValues}
-        rows={homeValues.rows.filter((row) => !otherIds.has(String(row.id)))}
-        firstProject={
-          hasArchived === undefined ? (
-            <div role="status">{loadingProjects}</div>
-          ) : (
-            // Preserve the archived-project empty state and account permission.
-            <LiftedVeraFirstProject
-              emptyTitle={
-                hasArchived
-                  ? "You have no open projects"
-                  : "You haven’t been added to a project yet"
-              }
-              emptyBody={
-                canStartProjects
-                  ? "When a Producer adds you to a project, it appears here. You can also start your own."
-                  : "Ask the VERA administrator to add you to a project."
-              }
-              canStartProjects={canStartProjects}
-              openNew={openNew}
-            />
-          )
-        }
-        seenLegend={
-          <span style={{ color: "#8d949e", fontSize: 11.5 }}>
-            New since you last opened that mode
-          </span>
-        }
-        accessPanel={
-          status === "ready" ? (
-            <>
-              {otherRows.length > 0 && (
-                <section
-                  aria-label="Other projects"
-                  style={{ display: "grid", gap: 8 }}
-                >
-                  <div style={{ display: "grid", gap: 3 }}>
-                    <h2
-                      style={css(
-                        "margin:0;font:700 14px/1.3 Inter,sans-serif;color:#f2efe8",
-                      )}
-                    >
-                      Other projects
-                    </h2>
-                    <span
-                      style={css(
-                        "font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab",
-                      )}
-                    >
-                      You’re not a member of these. You can open and change them
-                      as VERA’s administrator.
-                    </span>
-                  </div>
-                  {/* Same look as the lifted "Your projects" rows above. */}
-                  <div
-                    role="table"
+      {renderInstead ? (
+        renderInstead({ openNew })
+      ) : (
+        <LiftedVeraHome
+          {...homeValues}
+          rows={homeValues.rows.filter((row) => !otherIds.has(String(row.id)))}
+          firstProject={
+            hasArchived === undefined ? (
+              <div role="status">{loadingProjects}</div>
+            ) : (
+              // Preserve the archived-project empty state and account permission.
+              <LiftedVeraFirstProject
+                emptyTitle={
+                  hasArchived
+                    ? "You have no open projects"
+                    : "You haven’t been added to a project yet"
+                }
+                emptyBody={
+                  canStartProjects
+                    ? "When a Producer adds you to a project, it appears here. You can also start your own."
+                    : "Ask the VERA administrator to add you to a project."
+                }
+                canStartProjects={canStartProjects}
+                openNew={openNew}
+              />
+            )
+          }
+          seenLegend={
+            <span style={{ color: "#8d949e", fontSize: 11.5 }}>
+              New since you last opened that mode
+            </span>
+          }
+          accessPanel={
+            status === "ready" ? (
+              <>
+                {otherRows.length > 0 && (
+                  <section
                     aria-label="Other projects"
-                    style={css(
-                      "display:grid;border:1px solid #262b33;border-radius:8px",
-                    )}
+                    style={{ display: "grid", gap: 8 }}
                   >
-                    <div role="row" style={css(homeValues.headRowStyle)}>
-                      <span role="columnheader">Project</span>
-                      <span role="columnheader">Your role</span>
-                      <span role="columnheader">Research · last update</span>
-                      <span role="columnheader">Authoring · last update</span>
-                      <span role="columnheader">Members · writers first</span>
-                      <span role="columnheader" aria-label="Actions" />
-                    </div>
-                    {otherRows.map((row) => (
-                      <div
-                        role="row"
-                        key={row.id}
-                        data-prow={row.id}
-                        style={css(row.rowStyle)}
-                        className="lift-vera-home-0 lift-vera-home-1"
+                    <div style={{ display: "grid", gap: 3 }}>
+                      <h2
+                        style={css(
+                          "margin:0;font:700 14px/1.3 Inter,sans-serif;color:#f2efe8",
+                        )}
                       >
-                        <a
-                          href={row.href}
-                          data-popen={row.id}
-                          aria-label={row.aria}
-                          onClick={row.open}
-                          style={css(
-                            "position:absolute;inset:0;z-index:1;outline-offset:-2px",
-                          )}
-                        />
+                        Other projects
+                      </h2>
+                      <span
+                        style={css(
+                          "font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab",
+                        )}
+                      >
+                        You’re not a member of these. You can open and change
+                        them as VERA’s administrator.
+                      </span>
+                    </div>
+                    {/* Same look as the lifted "Your projects" rows above. */}
+                    <div
+                      role="table"
+                      aria-label="Other projects"
+                      style={css(
+                        "display:grid;border:1px solid #262b33;border-radius:8px",
+                      )}
+                    >
+                      <div role="row" style={css(homeValues.headRowStyle)}>
+                        <span role="columnheader">Project</span>
+                        <span role="columnheader">Your role</span>
+                        <span role="columnheader">Research · last update</span>
+                        <span role="columnheader">Authoring · last update</span>
+                        <span role="columnheader">Members · writers first</span>
+                        <span role="columnheader" aria-label="Actions" />
+                      </div>
+                      {otherRows.map((row) => (
                         <div
-                          role="cell"
-                          style={{ display: "grid", gap: 3, minWidth: 0 }}
+                          role="row"
+                          key={row.id}
+                          data-prow={row.id}
+                          style={css(row.rowStyle)}
+                          className="lift-vera-home-0 lift-vera-home-1"
                         >
-                          <span
-                            title={row.name}
+                          <a
+                            href={row.href}
+                            data-popen={row.id}
+                            aria-label={row.aria}
+                            onClick={row.open}
                             style={css(
-                              "font:600 13.5px/1.3 Inter,sans-serif;color:#f2efe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
+                              "position:absolute;inset:0;z-index:1;outline-offset:-2px",
                             )}
+                          />
+                          <div
+                            role="cell"
+                            style={{ display: "grid", gap: 3, minWidth: 0 }}
                           >
-                            {row.name}
-                          </span>
-                          {row.released ? (
                             <span
+                              title={row.name}
                               style={css(
-                                "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
+                                "font:600 13.5px/1.3 Inter,sans-serif;color:#f2efe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
                               )}
                             >
-                              <span aria-hidden="true">✓</span>
-                              {row.releaseLabel}
+                              {row.name}
                             </span>
-                          ) : null}
-                          <span
-                            title={row.desc}
-                            style={css(
-                              "font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
-                            )}
-                          >
-                            <span style={css("font-weight:600;color:#c3c8d0")}>
-                              {row.opensLabel}
-                            </span>
-                            {" · "}
-                            {row.desc}
-                          </span>
-                        </div>
-                        <span
-                          role="cell"
-                          style={css(
-                            "font:400 12px/1.3 Inter,sans-serif;color:#9aa1ab",
-                          )}
-                        >
-                          {row.role}
-                        </span>
-                        {[
-                          row.rLine,
-                          row.aNA ? "Not available yet" : row.aLine,
-                        ].map((line, i) => (
-                          <span
-                            key={i}
-                            role="cell"
-                            style={css(
-                              "min-width:0;padding-left:14px;font:400 12px/1.3 Inter,sans-serif;color:#8d949e",
-                            )}
-                          >
-                            {line}
-                          </span>
-                        ))}
-                        <div
-                          role="cell"
-                          style={css(row.memCellStyle)}
-                          onMouseEnter={row.memIn}
-                          onMouseLeave={row.memOut}
-                        >
-                          <button
-                            type="button"
-                            aria-label={row.memAria}
-                            aria-describedby={row.tipId}
-                            onFocus={row.memIn}
-                            onBlur={row.memOut}
-                            onClick={row.memClick}
-                            onKeyDown={row.memKey}
-                            style={css(
-                              "min-width:0;display:flex;align-items:center;gap:3px;padding:2px;border:none;border-radius:4px;background:transparent;cursor:default",
-                            )}
-                          >
-                            {row.writers.map((writer, i) => (
+                            {row.released ? (
                               <span
-                                key={i}
-                                aria-hidden="true"
                                 style={css(
-                                  "flex:0 0 auto;width:22px;height:22px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4b63;color:#e8eef7;font:700 9px/1 Inter,sans-serif",
+                                  "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
                                 )}
                               >
-                                {writer.i}
-                              </span>
-                            ))}
-                            {row.hasReaders ? (
-                              <span
-                                aria-hidden="true"
-                                title={row.readers}
-                                style={css(
-                                  "flex:0 1 auto;min-width:0;margin-left:6px;padding-left:8px;border-left:1px solid #2f353e;overflow:hidden;text-overflow:ellipsis;font:500 11.5px/1.2 Inter,sans-serif;color:#8d949e;white-space:nowrap",
-                                )}
-                              >
-                                {row.readers}
+                                <span aria-hidden="true">✓</span>
+                                {row.releaseLabel}
                               </span>
                             ) : null}
-                          </button>
-                          {row.tipOn ? (
-                            <div
-                              role="tooltip"
-                              id={row.tipId}
+                            <span
+                              title={row.desc}
                               style={css(
-                                "position:absolute;top:100%;right:0;z-index:95;width:max-content;max-width:320px;display:grid;gap:8px;padding:10px 12px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;color:#f2efe8;white-space:normal;box-shadow:0 18px 44px rgb(0 0 0 / 55%);font:400 12px/1.45 Inter,sans-serif",
+                                "font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
                               )}
                             >
-                              {row.tipGroups.map((group, i) => (
-                                <div key={i}>
-                                  <strong>{group.k}</strong>
-                                  <div>{group.names}</div>
-                                </div>
+                              <span
+                                style={css("font-weight:600;color:#c3c8d0")}
+                              >
+                                {row.opensLabel}
+                              </span>
+                              {" · "}
+                              {row.desc}
+                            </span>
+                          </div>
+                          <span
+                            role="cell"
+                            style={css(
+                              "font:400 12px/1.3 Inter,sans-serif;color:#9aa1ab",
+                            )}
+                          >
+                            {row.role}
+                          </span>
+                          {[
+                            row.rLine,
+                            row.aNA ? "Not available yet" : row.aLine,
+                          ].map((line, i) => (
+                            <span
+                              key={i}
+                              role="cell"
+                              style={css(
+                                "min-width:0;padding-left:14px;font:400 12px/1.3 Inter,sans-serif;color:#8d949e",
+                              )}
+                            >
+                              {line}
+                            </span>
+                          ))}
+                          <div
+                            role="cell"
+                            style={css(row.memCellStyle)}
+                            onMouseEnter={row.memIn}
+                            onMouseLeave={row.memOut}
+                          >
+                            <button
+                              type="button"
+                              aria-label={row.memAria}
+                              aria-describedby={row.tipId}
+                              onFocus={row.memIn}
+                              onBlur={row.memOut}
+                              onClick={row.memClick}
+                              onKeyDown={row.memKey}
+                              style={css(
+                                "min-width:0;display:flex;align-items:center;gap:3px;padding:2px;border:none;border-radius:4px;background:transparent;cursor:default",
+                              )}
+                            >
+                              {row.writers.map((writer, i) => (
+                                <span
+                                  key={i}
+                                  aria-hidden="true"
+                                  style={css(
+                                    "flex:0 0 auto;width:22px;height:22px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4b63;color:#e8eef7;font:700 9px/1 Inter,sans-serif",
+                                  )}
+                                >
+                                  {writer.i}
+                                </span>
                               ))}
-                            </div>
-                          ) : null}
+                              {row.hasReaders ? (
+                                <span
+                                  aria-hidden="true"
+                                  title={row.readers}
+                                  style={css(
+                                    "flex:0 1 auto;min-width:0;margin-left:6px;padding-left:8px;border-left:1px solid #2f353e;overflow:hidden;text-overflow:ellipsis;font:500 11.5px/1.2 Inter,sans-serif;color:#8d949e;white-space:nowrap",
+                                  )}
+                                >
+                                  {row.readers}
+                                </span>
+                              ) : null}
+                            </button>
+                            {row.tipOn ? (
+                              <div
+                                role="tooltip"
+                                id={row.tipId}
+                                style={css(
+                                  "position:absolute;top:100%;right:0;z-index:95;width:max-content;max-width:320px;display:grid;gap:8px;padding:10px 12px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;color:#f2efe8;white-space:normal;box-shadow:0 18px 44px rgb(0 0 0 / 55%);font:400 12px/1.45 Inter,sans-serif",
+                                )}
+                              >
+                                {row.tipGroups.map((group, i) => (
+                                  <div key={i}>
+                                    <strong>{group.k}</strong>
+                                    <div>{group.names}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                          <div
+                            role="cell"
+                            className="release-row-cell"
+                            style={{
+                              position: "relative",
+                              display: "flex",
+                              justifyContent: "flex-end",
+                            }}
+                          >
+                            {row.menu}
+                          </div>
                         </div>
-                        <div
-                          role="cell"
-                          className="release-row-cell"
-                          style={{
-                            position: "relative",
-                            display: "flex",
-                            justifyContent: "flex-end",
-                          }}
-                        >
-                          {row.menu}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-              <ArchivedProjects
-                request={request}
-                onRestored={onRefresh}
-                revision={archivedRevision}
-                menuId={menuId}
-                onMenuToggle={(id, next) => {
-                  setTooltip(null);
-                  setMenuId((current) =>
-                    next ? id : current === id ? null : current,
-                  );
-                }}
-                onMenuAction={(project, action, trigger) =>
-                  void handleReleaseAction(project, action, trigger)
-                }
-              />
-              <CollaborationAccessPanel
-                request={request}
-                onProjectsChanged={onRefresh}
-              />
-            </>
-          ) : status === "loading" ? (
-            <div role="status">{loadingProjects}</div>
-          ) : null
-        }
-      />
+                      ))}
+                    </div>
+                  </section>
+                )}
+                <ArchivedProjects
+                  request={request}
+                  onRestored={onRefresh}
+                  revision={archivedRevision}
+                  menuId={menuId}
+                  onMenuToggle={(id, next) => {
+                    setTooltip(null);
+                    setMenuId((current) =>
+                      next ? id : current === id ? null : current,
+                    );
+                  }}
+                  onMenuAction={(project, action, trigger) =>
+                    void handleReleaseAction(project, action, trigger)
+                  }
+                />
+                <CollaborationAccessPanel
+                  request={request}
+                  onProjectsChanged={onRefresh}
+                />
+              </>
+            ) : status === "loading" ? (
+              <div role="status">{loadingProjects}</div>
+            ) : null
+          }
+        />
+      )}
       {closure && rowDialogs && status === "ready" && (
         <rowDialogs.ProjectClosureDialog
           key={closure.project.id + closure.kind}
@@ -914,11 +939,13 @@ export function FirstProjectPage({
         </div>
       )}
       {open && canStartProjects && status === "ready" && (
-        <NewProjectDialog
-          onCreate={onCreate}
-          ownProjectNames={ownProjectNames}
-          onClose={close}
-        />
+        <ProjectDraftContext.Provider value={drafts}>
+          <NewProjectDialog
+            onCreate={onCreate}
+            ownProjectNames={ownProjectNames}
+            onClose={close}
+          />
+        </ProjectDraftContext.Provider>
       )}
     </div>
   );

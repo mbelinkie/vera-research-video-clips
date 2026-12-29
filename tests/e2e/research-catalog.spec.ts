@@ -1773,6 +1773,9 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   await activate(submit);
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(sources.locator(`[data-srow="${id(951)}"] [data-f="stitle"]`));
   await expect(workspace.getByRole("heading").first()).toContainText(url);
   expect(addedSources).toEqual([
     expect.objectContaining({
@@ -2104,6 +2107,7 @@ for (const viewport of [
               target: "cloud" | "local";
               path: string;
               method: string;
+              body?: string;
             }) {
               if (
                 input.target === "local" &&
@@ -2119,7 +2123,11 @@ for (const viewport of [
               if (input.target !== "cloud") return { status: 404, body: "{}" };
               const response = await fetch("/cloud-api" + input.path, {
                 method: input.method,
-                headers: { authorization: `Bearer ${userId}|fixture:research` },
+                headers: {
+                  authorization: `Bearer ${userId}|fixture:research`,
+                  "content-type": "application/json",
+                },
+                body: input.body ?? null,
               });
               const contentType =
                 response.headers.get("content-type") ?? "application/json";
@@ -2237,6 +2245,10 @@ for (const viewport of [
       { projectId, token: id(501) },
       { projectId, token: id(501) },
     ]);
+    await expect(dialog).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${localVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await expect(
       page.getByLabel("Shared video preview", { exact: true }),
@@ -3897,11 +3909,14 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
-      if (canManage)
-        await expect(
-          bar.getByRole("button", { name: "Account options" }),
-        ).toBeVisible();
-      else await expect(bar).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      await page.locator("[data-acct-btn]").click();
+      const account = page.getByRole("menu", { name: "Account" });
+      await expect(account.locator("[data-acct-downtime]")).toHaveCount(
+        canManage ? 1 : 0,
+      );
+      await page.keyboard.press("Escape");
+      await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
     for (const name of ["A fixture video", "A fixture article"]) {
@@ -6130,6 +6145,12 @@ for (const fixture of [
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .locator(
+        `[data-srow="${web ? id(951) : id(fixture.source!)}"] [data-f="stitle"]`,
+      )
+      .click();
     await expect(workspace.getByRole("heading").first()).toContainText(
       web
         ? expected
@@ -6231,6 +6252,9 @@ for (const viewport of [
       .fill("A newly typed quotation.");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(dialog).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await row("New print article").locator('[data-f="stitle"]').click();
     await expect(
       workspace.getByRole("heading", { name: "New print article" }),
     ).toBeVisible();
@@ -7351,6 +7375,15 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await page.getByRole("button", { name: "Confirm title" }).click();
   await page.getByRole("button", { name: "Save citation" }).click();
   await expect(page.getByText("Citation saved.")).toBeVisible();
+  // Saving switches the pressed button off, which drops focus. Escape still
+  // closes the panel (#795).
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Source details" }),
+  ).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Source details", exact: true }),
+  ).toBeFocused();
   await page.locator('[data-f="back"]').click();
   await expect(title).toBeFocused();
   await page
@@ -9212,10 +9245,12 @@ for (const desktop of [false, true]) {
     await fill(secondBox);
     await page.keyboard.press("Escape");
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     await tool.press("Enter");
     await fill(secondBox);
     await panel.locator('[data-f="cancel"]').click();
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     expect(writes).toHaveLength(3);
     await page.reload();
     if (!desktop) {
@@ -10973,6 +11008,52 @@ test("1006 every Sound control works: handles, keys, sentences, zoom, playing an
   await expect(from).toHaveValue("0:05.0");
   await expect(to).toHaveValue("0:05.5");
   expect(sent).toHaveLength(1);
+});
+
+test("#795 a transcript word on the Sound screen stays readable under the mouse and in keyboard focus", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const words = page
+    .getByRole("region", { name: "Audio workspace" })
+    .locator(".transcript-token");
+  await expect(words.nth(1)).toBeVisible();
+  const contrast = (word: Locator) =>
+    word.evaluate((element) => {
+      const clear = "rgba(0, 0, 0, 0)";
+      let sheet = element;
+      while (getComputedStyle(sheet).backgroundColor === clear)
+        sheet = sheet.parentElement!;
+      const luminance = (color: string) => {
+        const [r, g, b] = color
+          .match(/[\d.]+/gu)!
+          .slice(0, 3)
+          .map((part) => {
+            const c = Number(part) / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const [light, dark] = [
+        luminance(getComputedStyle(sheet).backgroundColor),
+        luminance(getComputedStyle(element).color),
+      ];
+      return (light + 0.05) / (dark + 0.05);
+    });
+  await page.mouse.move(0, 0);
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await words.first().hover();
+  await expect(words.first()).toHaveCSS("text-decoration-line", "underline");
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await page.mouse.move(0, 0);
+  await words.first().focus();
+  await page.keyboard.press("Tab");
+  const focused = page.locator(".transcript-token:focus-visible");
+  await expect(focused).toHaveCount(1);
+  expect(await contrast(focused)).toBeGreaterThan(4.5);
 });
 
 test("1006 the project's Text size still sets the transcript's words", async ({
@@ -14724,7 +14805,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: {
-      durationMs: number;
+      durationMs?: number;
       playerDuration: number;
       preferredLanguage?: string;
     },
@@ -14766,7 +14847,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
-      Object.assign(source.details, { durationMs: captureFixture.durationMs });
+      if (captureFixture.durationMs !== undefined)
+        Object.assign(source.details, {
+          durationMs: captureFixture.durationMs,
+        });
       await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
         route.fulfill({
           json: {
@@ -16472,6 +16556,29 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(writes).toHaveLength(2);
       expect(writes[1]).toEqual(writes[0]);
     });
+  });
+
+  test("logs a transcript passage when no video length is known (#271)", async ({
+    page,
+  }) => {
+    // Offline: nothing was saved and the player never reports a length.
+    const column = await openVideo(page, true, transcript, false, {
+      playerDuration: 0,
+    });
+    const tools = page
+      .getByRole("complementary", { name: "Player" })
+      .locator('[data-f="tools"]');
+    const transcriptText = column.getByRole("document", {
+      name: /^Transcript\./,
+    });
+    await transcriptText.focus();
+    await transcriptText.press("Shift+ArrowRight");
+    await transcriptText.press("Shift+ArrowRight");
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.0",
+    );
+    await expect(tools.getByText(/known video duration/)).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
   });
 
   test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
@@ -19165,7 +19272,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
 });
 
 for (const desktop of [false, true]) {
-  test(`Add YouTube link opens the exact existing source without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
+  test(`Add YouTube link keeps the list and its existing row opens without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
     page,
   }) => {
     const { sent } = await research(page, { desktop });
@@ -19184,9 +19291,13 @@ for (const desktop of [false, true]) {
       .click();
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
-    ).toBeFocused();
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Open transcript and log clips" }),
     ).toHaveCount(0);
@@ -19262,6 +19373,8 @@ for (const viewport of [
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog.locator(`[data-srow="${videoId}"] [data-f="stitle"]`).click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
     ).toBeVisible();
@@ -19332,6 +19445,9 @@ for (const viewport of [
     expect(writes).toEqual([]);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${sourceId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.locator('[data-f="why"]')).toContainText(text);
     expect(addedSources).toHaveLength(1);
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
@@ -19444,6 +19560,11 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
       .fill(`https://youtu.be/${source.media}`);
     await add.getByLabel(/^Why this\?/).fill(source.draft);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
     await expectDraft(source);
   };
   for (const source of existing) {
@@ -19591,12 +19712,7 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
         `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
       ]);
       if (mode === "hit") {
-        await expect(
-          workspace.getByRole("heading", { name: "A fixture video" }),
-        ).toBeVisible();
-        await workspace
-          .getByRole("button", { name: "← Sources", exact: true })
-          .click();
+        await expect(workspace).toHaveCount(0);
       } else {
         await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
           `https://youtu.be/${videoId}`,
@@ -19795,6 +19911,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   expect(writes).toEqual([]);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(add).toHaveCount(0);
+  await catalog.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
   await expect(page.locator('[data-f="why"]')).toContainText(text);
   expect(creates).toBe(1);
   expect(preflights).toBe(0);
@@ -20169,6 +20286,119 @@ test("the header fits its longest role, name and Sync failed at every size (#791
     }
     await retry.click();
     await expect(page.locator("main[data-retried]")).toBeVisible();
+  }
+});
+
+// #1171: exercise the real header in both branches without a host-wide write.
+test("1171 fixture account menu uses only host authority and keeps the editor mounted", async ({
+  page,
+}) => {
+  const endsAt = new Date(Date.now() + 86_400_000).toISOString();
+  for (const discord of [false, true]) {
+    for (const canManage of [false, true]) {
+      await page.goto("/");
+      await page.evaluate(
+        async ({ discord, canManage }) => {
+          const path = "/src/test-support/frame-header-harness.tsx";
+          const { mountFrameHeader } = await import(path);
+          const main = document.createElement("main");
+          main.className = "shell";
+          document.body.replaceChildren(main);
+          const props = {
+            projectName: "Synthetic project",
+            role: canManage ? "viewer" : "owner",
+            sync: "synced",
+            discord,
+            downtime: {
+              scopeKey: "fixture-account",
+              projection: { canManage, notice: null },
+            },
+          } as const;
+          const fixture = mountFrameHeader(main, props);
+          // Change the account projection without replacing the header instance.
+          main.addEventListener("fixture-revoke", () =>
+            fixture.render({
+              ...props,
+              downtime: {
+                ...props.downtime,
+                projection: { canManage: false, notice: null },
+              },
+            }),
+          );
+          main.addEventListener("fixture-restore", () => fixture.render(props));
+          main.addEventListener("fixture-switch-account", () =>
+            fixture.render({
+              ...props,
+              downtime: { ...props.downtime, scopeKey: "different-account" },
+            }),
+          );
+        },
+        { discord, canManage },
+      );
+      const main = page.locator("main.shell");
+      const trigger = page.locator("[data-acct-btn]");
+      const menu = page.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = page.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await trigger.click();
+      await expect(
+        menu.getByRole("menuitem", { name: /Sign out/ }),
+      ).toBeVisible();
+      if (discord)
+        await expect(
+          menu.getByRole("menuitem", { name: "Your settings" }),
+        ).toBeVisible();
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        continue;
+      }
+      await expect(item).toContainText("Only you see this item.");
+      await item.click();
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await message.fill("Synthetic offline notice");
+      await dialog.getByLabel("Show until").fill(endsAt);
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "true";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Unable to update");
+      await expect(message).toHaveValue("Synthetic offline notice");
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "false";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(main).toHaveAttribute(
+        "data-downtime-saved",
+        JSON.stringify({ message: "Synthetic offline notice", endsAt }),
+      );
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await main.dispatchEvent("fixture-revoke");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await expect(item).toBeVisible();
+      await item.click();
+      await message.fill("Previous account draft");
+      await main.dispatchEvent("fixture-switch-account");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await item.click();
+      await expect(message).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    }
   }
 });
 

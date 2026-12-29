@@ -11,9 +11,11 @@ export function publicProofState(
     | undefined,
 ): PublicProofState {
   if (!monitor) return "unknown";
+  if (monitor.publicProof && monitor.configuration !== "invalid")
+    return "passed";
   switch (monitor.configuration) {
     case "configured":
-      return monitor.publicProof === true ? "passed" : "unverified";
+      return "unverified";
     case "not-configured":
       return "not-configured";
     case "invalid":
@@ -24,11 +26,11 @@ export function publicProofState(
 export function localReadyPublicSummary(state: PublicProofState): string {
   switch (state) {
     case "passed":
-      return "Recent protected public probe passed; friend-specific sign-in is not verified.";
+      return "Recent anonymous VERA public probe passed; friend-specific sign-in is not verified.";
     case "unverified":
-      return "Tunnel and Research are up, but the configured protected public check has not passed recently. Public reachability is unverified; friend-specific sign-in is not verified.";
+      return "Tunnel and Research are up, but the anonymous VERA public check has not passed recently. Public reachability is unverified; friend-specific sign-in is not verified.";
     case "not-configured":
-      return "Tunnel and Research are up; no external public probe is configured, and friend-specific sign-in is not verified.";
+      return "Tunnel and Research are up; no external alert monitor is configured and no recent public response is verified. Friend-specific sign-in is not verified.";
     case "invalid":
       return "Tunnel and Research are up, but the external reachability monitor configuration is invalid. Public reachability and friend-specific sign-in are unverified.";
     case "unknown":

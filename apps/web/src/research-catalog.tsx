@@ -1,6 +1,7 @@
 import { describeOff, offReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
+  SOURCE_ADD_OPEN_DRAFT,
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import {
@@ -521,7 +522,7 @@ export function ResearchCatalog({
   const [focusRow, setFocusRow] = useState("");
   const [undoFocus, setUndoFocus] = useState<{ id: string; scope: object }>();
   const [addOpen, setAddOpen] = useExpiryField(
-    `catalog:${tab}:add-open`,
+    sources ? SOURCE_ADD_OPEN_DRAFT : "catalog:library:add-open",
     false,
     canWrite && active && visible,
   );

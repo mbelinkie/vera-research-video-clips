@@ -66,6 +66,7 @@ const ROLE: Record<ProjectRole, string> = {
   researcher: "Researcher",
   viewer: "Viewer",
 };
+export const roleName = (role: ProjectRole) => ROLE[role];
 /** "Today 09:42", "Yesterday 10:30" or "28 Nov 14:12", in the reader's own
  * time. The design draws no other year, so one is named only when it differs. */
 export function changedWhen(at: string, now = new Date()) {

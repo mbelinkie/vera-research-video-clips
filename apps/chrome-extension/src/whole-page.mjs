@@ -8,6 +8,12 @@ export const WORDS = {
     "Keep the page in front. You can fill in the rest and save now.",
   ],
   sending: ["Adding the whole page…", "Keep this window open."],
+  /** The page is back with the reader. */
+  free: "Page captured. You can use your tab again.",
+  uploading: [
+    "Adding the whole page…",
+    "Page captured. You can use your tab again. Keep this window open.",
+  ],
   ready: ["✓ Whole page captured", ""],
   saved: ["✓ Whole page captured", ""],
   /** After saving, while part of the page can still be tried again. */
@@ -62,6 +68,9 @@ export const PARTS = [
   ],
   ["page_longer_than_capture", "Top of the page", "The rest is too long."],
 ];
+
+/** Left out because of the length of the page: trying again can't change it. */
+const CAPPED = new Set(["page_longer_than_capture", "quote_below_capture"]);
 
 /** Connects the page being saved to `captureLongPage`. */
 export async function openPage(target) {
@@ -138,7 +147,8 @@ export async function openPage(target) {
         return value;
       },
     },
-    async photograph() {
+    /** `taken` is called once Chrome has the picture, before it is decoded. */
+    async photograph(taken = () => {}) {
       for (let attempt = 0; ; attempt++) {
         await inFront();
         let url;
@@ -155,6 +165,7 @@ export async function openPage(target) {
         }
         // The tab in front could have changed while Chrome took the picture.
         await inFront();
+        taken();
         return createImageBitmap(await (await fetch(url)).blob());
       }
     },
@@ -228,6 +239,9 @@ export class WholePage {
     this.capturing = true;
     this.result = undefined;
     this.timeLimited = false;
+    this.quoteMoved = false;
+    this.freed = false;
+    const timings = {};
     this.stop.hidden = !this.save;
     this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
@@ -241,7 +255,7 @@ export class WholePage {
       }
       const result = await captureLongPage({
         page: opened.page,
-        photograph: () => opened.photograph(),
+        photograph: (taken) => opened.photograph(taken),
         quote: this.target.quote,
         onProgress: (progress) => {
           if (!this.stopped && !this.closing)
@@ -250,10 +264,27 @@ export class WholePage {
         onTimeLimit: () => {
           this.timeLimited = true;
         },
+        onQuoteMoved: () => {
+          this.quoteMoved = true;
+        },
+        onRestored: () => {
+          if (this.stopped || this.closing) return;
+          this.freed = true;
+          this.say(
+            this.save ? WORDS.uploading : [WORDS.saving[0], WORDS.free],
+            { progress: null },
+          );
+        },
+        timings,
       });
       if (this.stopped || this.closing) return;
       this.result = result;
-      if (result.warnings.length) this.part = result;
+      if (
+        result.warnings.some(({ code }) => !CAPPED.has(code)) ||
+        this.timeLimited ||
+        this.quoteMoved
+      )
+        this.part = result;
     } catch (error) {
       if (this.stopped || this.closing) return;
       const reason = this.released
@@ -267,6 +298,8 @@ export class WholePage {
       });
       return;
     } finally {
+      // Numbers only: never the page's words or address.
+      if (opened) console.info("VERA whole page timings (ms)", timings);
       this.capturing = false;
       this.opened = undefined;
       this.stop.hidden = true;
@@ -283,7 +316,10 @@ export class WholePage {
     if (!save.captureId) return;
     this.save = save;
     this.stop.hidden = !this.capturing;
-    if (this.capturing) this.say(WORDS.sending, { progress: null });
+    if (this.capturing)
+      this.say(this.freed ? WORDS.uploading : WORDS.sending, {
+        progress: null,
+      });
     if (!this.result) return;
     if (this.report(WORDS.ready)) void this.upload();
     else {
@@ -339,32 +375,45 @@ export class WholePage {
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
-    const held = this.save && !this.finished;
+    const retry =
+      this.timeLimited ||
+      this.quoteMoved ||
+      [...codes].some((code) => !CAPPED.has(code));
+    const held = retry && this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
       ? [null, "Part of the page", notice?.[2] ?? ""]
       : notice;
+    // Not saved yet, and nothing to try again for: say the tab is free.
+    const after = this.save || retry ? detail : WORDS.free;
     this.say(
       part
         ? [
             title.replace("Whole page", part[1]),
-            [part[2], held ? WORDS.keep : detail].join(" ").trim(),
+            [part[2], held ? WORDS.keep : after].join(" ").trim(),
           ]
-        : [title, detail],
+        : [title, after],
       {
         careful: part !== undefined,
-        again: part && !this.finished ? () => void this.capture() : undefined,
+        again:
+          part && retry && !this.finished
+            ? () => void this.capture()
+            : undefined,
       },
     );
-    return part === undefined;
+    // Nothing to try again for, so it is saved like a whole page.
+    return part === undefined || !retry;
   }
 
   async upload() {
     if (this.uploading || this.stopped) return;
     this.uploading = true;
-    this.say(WORDS.sending, { progress: null });
+    this.say(WORDS.uploading, { progress: null });
+    const from = Date.now();
     // Replaces any part held before, in case the window closes meanwhile.
     void this.held.hold(this.save, this.result);
+    // So Close can't go back to an older part while this one is on its way.
+    this.part = undefined;
     try {
       await sendPage(this.save, this.result, this.sending);
       void this.held.drop(this.save);
@@ -378,6 +427,9 @@ export class WholePage {
       return;
     } finally {
       this.uploading = false;
+      console.info("VERA whole page timings (ms)", {
+        upload: Date.now() - from,
+      });
     }
     this.finished = true;
     if (this.closing) return;

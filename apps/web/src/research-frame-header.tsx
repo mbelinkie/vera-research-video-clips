@@ -1,5 +1,10 @@
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import "./discord-settings.css";
+import {
+  PlannedDowntimeDialog,
+  useDowntimeMenuSubtitle,
+  type PlannedDowntimeSource,
+} from "./planned-downtime.tsx";
 import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
@@ -83,6 +88,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   sync: "synced" | "failed";
   signOutBusy?: boolean;
   discordSettings?: DiscordSettingsSource | undefined;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
@@ -96,6 +102,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     actions?: ProjectActions;
   };
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -156,6 +163,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (heading.parentElement) observer.observe(heading.parentElement);
     return () => observer.disconnect();
   }, [hasProjectSwitcher, compact, props.projectName]);
+  const downtimeSubtitle = useDowntimeMenuSubtitle(
+    props.plannedDowntime?.projection,
+  );
+  const downtimeSource =
+    props.plannedDowntime?.projection.canManage === true
+      ? props.plannedDowntime
+      : undefined;
+  const [downtimeScope, setDowntimeScope] = useState<string>();
+  useLayoutEffect(() => {
+    if (downtimeScope !== downtimeSource?.scopeKey) setDowntimeScope(undefined);
+  }, [downtimeScope, downtimeSource?.scopeKey]);
   const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
   useLayoutEffect(() => {
     if (accountSettingsScope !== props.discordSettings?.scopeKey)
@@ -266,6 +284,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     setUiState((current) => ({ ...current, ...next }));
   };
 
+  const openDowntime = () => {
+    if (!downtimeSource) return;
+    setUi({ open: null });
+    setDowntimeScope(downtimeSource.scopeKey);
+  };
+
   // An open popover closes on Escape (focus returns to its button) and on a
   // press outside it.
   const open = ui.open;
@@ -352,11 +376,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
+  const authoringDisabled = !props.authoringHref || props.authoringGated;
   const reasonFor = (control: Element) => {
     if (control.matches("[data-newp-btn]"))
       return props.home?.newProjectUnavailableReason;
     return control.matches('[data-mode="authoring"]')
-      ? headerControlReason("authoring", false, props.authoringGated)
+      ? headerControlReason(
+          "authoring",
+          Boolean(props.authoringHref && !props.home),
+          props.authoringGated,
+        )
       : control.matches("[data-vs-btn]")
         ? headerControlReason("view", !!props.viewSettings)
         : control.matches("[data-gear]")
@@ -567,6 +596,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                       : ""}
                   </button>
                 )}
+                {downtimeSubtitle !== undefined && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-acct-downtime="1"
+                    onClick={openDowntime}
+                  >
+                    <strong>Planned downtime notice…</strong>
+                    <span>{downtimeSubtitle}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -588,9 +628,9 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     ? `@${props.account.handle}`
                     : props.account.name
                 }
-                isAdmin={false}
-                dtMenuSub=""
-                openDowntime={undefined}
+                isAdmin={downtimeSubtitle !== undefined}
+                dtMenuSub={downtimeSubtitle ?? ""}
+                openDowntime={openDowntime}
                 acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
@@ -603,6 +643,19 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
       />
       {!props.hideHelp && <HelpButton header={root} />}
+      {downtimeSource && downtimeScope === downtimeSource.scopeKey && (
+        <PlannedDowntimeDialog
+          key={downtimeScope}
+          projection={downtimeSource.projection}
+          save={downtimeSource.save}
+          onClose={() => {
+            setDowntimeScope(undefined);
+            root.current
+              ?.querySelector<HTMLElement>(POPOVER_BUTTON.acct)
+              ?.focus();
+          }}
+        />
+      )}
       {props.discordSettings &&
         accountSettingsScope === props.discordSettings.scopeKey && (
           <Suspense fallback={null}>
@@ -715,46 +768,48 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && (
+      {!tip?.authoring && !props.home && authoringDisabled && (
         <span id="na-tip" className="visually-hidden">
           {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (!tip.newProject || props.home?.newProjectUnavailableReason) && (
-        <span
-          role="tooltip"
-          id={tip.authoring ? "na-tip" : undefined}
-          className="not-available-tip"
-          // The Authoring tooltip retains the generated design's dimensions and alignment.
-          style={
-            tip.authoring
-              ? {
-                  right: tip.right,
-                  top: tip.top,
-                  zIndex: 100,
-                  width: "max-content",
-                  maxWidth: 260,
-                  padding: "8px 10px",
-                  border: "1px solid #4a5260",
-                  borderRadius: 6,
-                  background: "#0f1116",
-                  color: "#f2efe8",
-                  font: "500 12.5px/1.45 Inter,sans-serif",
-                  whiteSpace: "normal",
-                  boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
-                }
-              : {
-                  ...(tip.newProject
-                    ? { right: tip.right }
-                    : { left: tip.left }),
-                  top: tip.top,
-                  zIndex: 100,
-                }
-          }
-        >
-          {tip.reason}
-        </span>
-      )}
+      {tip &&
+        (!tip.authoring || authoringDisabled) &&
+        (!tip.newProject || props.home?.newProjectUnavailableReason) && (
+          <span
+            role="tooltip"
+            id={tip.authoring ? "na-tip" : undefined}
+            className="not-available-tip"
+            // The Authoring tooltip retains the generated design's dimensions and alignment.
+            style={
+              tip.authoring
+                ? {
+                    right: tip.right,
+                    top: tip.top,
+                    zIndex: 100,
+                    width: "max-content",
+                    maxWidth: 260,
+                    padding: "8px 10px",
+                    border: "1px solid #4a5260",
+                    borderRadius: 6,
+                    background: "#0f1116",
+                    color: "#f2efe8",
+                    font: "500 12.5px/1.45 Inter,sans-serif",
+                    whiteSpace: "normal",
+                    boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
+                  }
+                : {
+                    ...(tip.newProject
+                      ? { right: tip.right }
+                      : { left: tip.left }),
+                    top: tip.top,
+                    zIndex: 100,
+                  }
+            }
+          >
+            {tip.reason}
+          </span>
+        )}
     </div>
   );
 }

@@ -122,6 +122,7 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "renew1054owner",
   "live276owner",
   "rights335owner",
   "expiry622owner",
@@ -631,7 +632,7 @@ const operator = createOperatorApi({
   people: {
     issuer: peopleFixture.issuer,
     publicOrigin,
-    audience: peopleFixture.audience,
+    protocol: peopleFixture.protocol,
     token: peopleFixture.operatorToken,
     producerSubject: subjectFor("producer280"),
     catalog,
