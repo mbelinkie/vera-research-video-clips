@@ -385,6 +385,10 @@ async function pdfWorkspaceScenario(
               ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
+    // Adding stays on Sources (#1176); the new row is opened from the list.
+    await page
+      .getByRole("button", { name: "Public record.pdf", exact: true })
+      .click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
     if (readerCheck === "first-hit") {
@@ -1382,6 +1386,9 @@ async function pdfWorkspaceScenario(
       ).toBeVisible();
       expect(await sources()).toHaveLength(1);
       await uploadFile("Ordinary scan.pdf", scannedPdfFixture(300));
+      await page
+        .getByRole("button", { name: "Ordinary scan.pdf", exact: true })
+        .click();
       await expect(
         workspace.getByRole("group", { name: "PDF page 1" }),
       ).toBeVisible();
