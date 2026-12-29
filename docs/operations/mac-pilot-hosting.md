@@ -248,8 +248,9 @@ account request alerts. If SMTP refuses a message before accepting it,
 Research retries after 30 seconds, then doubles the delay up to an hour.
 If Research stops after recording the attempt, or loses the SMTP reply after
 transmitting the message, it holds that attempt to avoid a duplicate.
-An approval link that arrived still works for seven days. The owner can see
-delivery problems in **Review** when registration is enabled.
+An approval link that arrived still works for seven days. With email delivery
+configured, the owner can see approval delivery problems in **Review**, even
+while new account requests are turned off.
 
 ## Commands (`npm run pilot -- <command>`)
 
