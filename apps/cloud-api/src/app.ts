@@ -512,11 +512,13 @@ function serverErrorDiagnostic(error: Error & { code?: string }) {
   // type, machine code and call sites, without the message or other fields.
   const heading = Error.prototype.toString.call(error);
   const stack = error.stack;
+  const code = error.code ?? "";
   return {
     type: error.constructor.name,
-    code: /^[a-z][a-z0-9_]{0,63}$/i.test(error.code ?? "")
-      ? error.code
-      : undefined,
+    code:
+      /^[a-z][a-z0-9_]{0,63}$/i.test(code) || /^[A-Z0-9]{5}$/.test(code)
+        ? code
+        : undefined,
     stack: stack?.startsWith(`${heading}\n`)
       ? stack.slice(heading.length + 1)
       : undefined,
@@ -600,8 +602,11 @@ export function createCloudApi(
     FastifyRequest,
     ReturnType<typeof serverErrorDiagnostic>
   >();
-  app.addHook("onResponse", (request, reply, done) => {
-    if (reply.statusCode === 500)
+  const loggedServerErrors = new WeakSet<FastifyRequest>();
+  // A streamed response can reach the client without ever finishing.
+  app.addHook("onSend", (request, reply, _payload, done) => {
+    if (reply.statusCode === 500 && !loggedServerErrors.has(request)) {
+      loggedServerErrors.add(request);
       console.error(
         JSON.stringify({
           event: "cloud_api_error",
@@ -611,6 +616,7 @@ export function createCloudApi(
           error: serverErrors.get(request) ?? { code: "internal_error" },
         }),
       );
+    }
     done();
   });
   app.setErrorHandler((error, request, reply) => {

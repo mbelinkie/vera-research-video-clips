@@ -5,6 +5,7 @@ import {
 } from "../../../tests/fixtures/project-membership.ts";
 import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { get } from "node:http";
 import {
   copyFile,
   mkdtemp,
@@ -16,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { AuthorizationError } from "@research-video/auth";
@@ -3438,6 +3440,82 @@ exec sleep 100
       });
       expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
     } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["23505", "42P01"])(
+    "retains PostgreSQL SQLSTATE %s without logging the error message",
+    async (code) => {
+      const app = createCloudApi();
+      apps.add(app);
+      app.get("/test-database-error", async () => {
+        throw Object.assign(new Error("private-database-message"), { code });
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = await app.inject("/test-database-error");
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe(code);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          route: "/test-database-error",
+          error: { code },
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("logs a streamed 500 once even when the client disconnects mid-body", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    const stream = new PassThrough();
+    const closed = new Promise<void>((resolve) => {
+      app.get("/test-stream-error/:id", async (_request, reply) => {
+        reply.raw.once("close", resolve);
+        stream.write("private-stream-body");
+        return reply.code(500).type("text/plain").send(stream);
+      });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const received = await new Promise((resolve, reject) => {
+        const client = get(
+          `${address}/test-stream-error/private-path`,
+          (response) => {
+            response.once("error", reject);
+            response.once("data", (chunk: Buffer) => {
+              resolve({
+                status: response.statusCode,
+                body: chunk.toString(),
+                logsAtFirstChunk: log.mock.calls.length,
+              });
+              response.destroy();
+            });
+          },
+        );
+        client.once("error", reject);
+      });
+      await closed;
+      expect(received).toEqual({
+        status: 500,
+        body: "private-stream-body",
+        logsAtFirstChunk: 1,
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-stream-error/:id",
+        statusCode: 500,
+        error: { code: "internal_error" },
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      stream.destroy();
       log.mockRestore();
     }
   });
