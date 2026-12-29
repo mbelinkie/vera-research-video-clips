@@ -8,9 +8,11 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { get, type IncomingMessage } from "node:http";
 import { createServer, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import { PGlite } from "@electric-sql/pglite";
 import { AccountRegistrationRequests } from "@research-video/catalog";
 import { loadConfig } from "@research-video/config";
@@ -292,10 +294,15 @@ it.each([false, true])(
       const address = (listen.mock.contexts as Server[])[0]!.address();
       if (!address || typeof address === "string")
         throw new Error("No API port.");
-      const capability = await fetch(
-        `http://127.0.0.1:${address.port}/auth/registration-capability`,
+      const capability = await new Promise<IncomingMessage>((resolve, reject) =>
+        get(
+          `http://127.0.0.1:${address.port}/auth/registration-capability`,
+          { headers: { host: "research.example" } },
+          resolve,
+        ).once("error", reject),
       );
-      expect(await capability.json()).toEqual({ enabled: false });
+      expect(capability.statusCode).toBe(200);
+      expect(await json(capability)).toEqual({ enabled: false });
       if (configured) {
         await vi.waitFor(async () => {
           const sent = await database.query(
