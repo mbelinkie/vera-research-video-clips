@@ -437,7 +437,7 @@ export async function captureLongPage({
       if (attempt) {
         timings.retries++;
         // Come back first, so that the pause is spent on this screen.
-        if (ahead) await look(requested, first);
+        if (ahead) sameWindow(await look(requested, first));
         await timed("rest", () => pause(250 * attempt));
       }
       const read = await look(requested, first);
