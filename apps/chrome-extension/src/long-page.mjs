@@ -38,6 +38,7 @@ export const TIMES = {
   page: 15_000,
   wake: 12_000,
   pictures: 2_500,
+  settle: 1_500,
   whole: 150_000,
 };
 
@@ -221,6 +222,8 @@ async function base64(blob) {
  * @param photograph resolves to an ImageBitmap of the window. It throws
  *   `LongPageStopped("switched")` when the page is no longer in front.
  * @param onTimeLimit tells the save window that the deadline left a partial page.
+ * @param onRestored says the page is back with the reader; only encoding is left.
+ * @param timings is filled with how long each stage took, numbers only.
  */
 export async function captureLongPage({
   page,
@@ -228,10 +231,22 @@ export async function captureLongPage({
   quote = false,
   onProgress = () => {},
   onTimeLimit = () => {},
+  onRestored = () => {},
+  timings = {},
 }) {
   const deadline = Date.now() + TIMES.whole;
   const kept = [];
   const retaking = [];
+  Object.assign(timings, { retries: 0, recoveries: 0, encoding: 0 });
+  /** Adds the time `run` takes to one of the timings. */
+  async function timed(stage, run) {
+    const from = Date.now();
+    try {
+      return await run();
+    } finally {
+      timings[stage] = (timings[stage] ?? 0) + Date.now() - from;
+    }
+  }
   function remaining() {
     const ms = deadline - Date.now();
     if (ms <= 0)
@@ -289,10 +304,12 @@ export async function captureLongPage({
   onProgress(0);
   if (!start.panel)
     sameWindow(
-      await call(
-        "wake",
-        { until: wanted, limit: TIMES.wake },
-        TIMES.wake + TIMES.page,
+      await timed("scroll", () =>
+        call(
+          "wake",
+          { until: wanted, limit: TIMES.wake },
+          TIMES.wake + TIMES.page,
+        ),
       ),
     );
 
@@ -311,7 +328,10 @@ export async function captureLongPage({
     const previous = kept.at(-1);
     let differing;
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      if (attempt) await pause(250 * attempt);
+      if (attempt) {
+        timings.retries++;
+        await pause(250 * attempt);
+      }
       const read = await call("at", {
         y: requested,
         first,
@@ -481,6 +501,21 @@ export async function captureLongPage({
     return differing ?? { stopped: "mismatch" };
   }
 
+  /** Back to the last screen that was checked, and time for the page to rest. */
+  async function settle() {
+    const last = kept.at(-1);
+    if (last)
+      sameWindow(
+        await call("at", {
+          y: last.requested,
+          first: kept.length === 1,
+          wait: TIMES.pictures,
+        }),
+      );
+    await pause(TIMES.settle);
+  }
+
+  const screensFrom = Date.now();
   let requested = 0;
   let target = 0;
   let stopped;
@@ -489,6 +524,12 @@ export async function captureLongPage({
     let taken;
     try {
       taken = await takeScreen(requested, first);
+      // One more round, checked the same way, before giving up on a screen.
+      if (taken.stopped === "mismatch") {
+        timings.recoveries++;
+        await settle();
+        taken = await takeScreen(requested, first);
+      }
       remaining();
     } catch (error) {
       if (error?.reason === "timeout") {
@@ -568,7 +609,7 @@ export async function captureLongPage({
     // The last two can still be compared or taken again. Drop older pixels.
     if (kept.length > 2) {
       kept.at(-3).image = null;
-      await strips.settle(kept.at(-2).from);
+      await timed("encoding", () => strips.settle(kept.at(-2).from));
     }
     onProgress(Math.min(0.99, screen.end / target));
     if (first && (start.panel || screen.read.covered || screen.read.buried))
@@ -592,9 +633,14 @@ export async function captureLongPage({
     requested = nextRow / scale;
   }
 
+  timings.screens = Date.now() - screensFrom;
+  timings.screenCount = kept.length;
+
   // Finalize the screens already checked, even after capture time runs out.
   const { orders, quoteBottom } = await within(page.call("order"), TIMES.page);
   await within(page.call("restore"), TIMES.page);
+  onRestored();
+  const encodingFrom = Date.now();
 
   let rows = kept.at(-1).to;
   if (stopped === "covered") warn("page_covered", rows / scale);
@@ -621,19 +667,22 @@ export async function captureLongPage({
     warn("quote_below_capture");
   if (stopped === "timeout") onTimeLimit();
 
+  const encoded = await Promise.all(
+    pictures.map(async ({ top, height, blob }) => ({
+      top,
+      height,
+      data: await base64(blob),
+    })),
+  );
+  timings.encoding += Date.now() - encodingFrom;
+
   return {
     version: 1,
     viewportWidth,
     documentHeight: pageHeight,
     scale,
     raster: { width: rasterWidth, height: rows },
-    strips: await Promise.all(
-      pictures.map(async ({ top, height, blob }) => ({
-        top,
-        height,
-        data: await base64(blob),
-      })),
-    ),
+    strips: encoded,
     paragraphs,
     words,
     warnings,

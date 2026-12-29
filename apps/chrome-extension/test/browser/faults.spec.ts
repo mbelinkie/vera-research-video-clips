@@ -65,6 +65,140 @@ test("old pictures that keep coming stop the save there, and it says so", async 
   expect(saved.raster.height).toBeLessThan(2500);
 });
 
+// The first screen and two more take one picture each. The fourth screen
+// gets an old one on every try of its first round.
+test("a screen that keeps mismatching is recovered from", async ({ lab }) => {
+  const page = await lab.open("long");
+  await oldPictures(lab.worker, 4, 4);
+  const saved = accepted(await lab.capture(page));
+  const { wrong, missing } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  expect(codes(saved)).toEqual(["page_longer_than_capture"]);
+  expect(saved.raster.height).toBe(8000);
+});
+
+test("control: without going back, those pictures end the save there", async () => {
+  await withFaults(
+    [
+      [
+        "src/long-page.mjs",
+        'if (taken.stopped === "mismatch") {\n        timings',
+        "if (false) {\n        timings",
+      ],
+    ],
+    async (broken) => {
+      const page = await broken.open("long");
+      await oldPictures(broken.worker, 4, 4);
+      const saved = accepted(await broken.capture(page));
+      expect(codes(saved)).toContain("stopped_early");
+      expect(saved.raster.height).toBeLessThan(2500);
+    },
+  );
+});
+
+/** How often the page was sent far back up: once by a walk, once at the end. */
+async function longWaysBack(lab: { capture: (page: Page) => any }, page: Page) {
+  await page.evaluate(() => {
+    const places: number[] = [];
+    Object.assign(window, { places });
+    addEventListener("scroll", () => places.push(scrollY));
+  });
+  accepted(await lab.capture(page));
+  await page.waitForTimeout(300);
+  return page.evaluate(() =>
+    (window as unknown as { places: number[] }).places.reduce(
+      (count, y, index, all) =>
+        count + (index > 0 && all[index - 1]! - y > 2000 ? 1 : 0),
+      0,
+    ),
+  );
+}
+
+test("a page with nothing left to load is not scrolled first", async ({
+  lab,
+}) => {
+  expect(await longWaysBack(lab, await lab.open("long"))).toBe(1);
+});
+
+test("control: told it may load more, the same page is scrolled first", async () => {
+  await withFaults(
+    [
+      [
+        "page-agent.js",
+        "if (!mayLoadMore()) return identity();",
+        "void mayLoadMore;",
+      ],
+    ],
+    async (broken) => {
+      expect(await longWaysBack(broken, await broken.open("long"))).toBe(2);
+    },
+  );
+});
+
+test("a script, or a picture still to load, gets the page scrolled first", async ({
+  lab,
+}) => {
+  const scripted = await lab.open("long");
+  await scripted.addScriptTag({ content: "void 0;" });
+  expect(await longWaysBack(lab, scripted)).toBe(2);
+
+  const lazy = await lab.open("long");
+  await lazy.evaluate(() => {
+    const image = new Image(600, 300);
+    image.loading = "lazy";
+    image.src = "/slow.svg?lazy";
+    image.style.display = "block";
+    document.body.append(image);
+  });
+  expect(await longWaysBack(lab, lazy)).toBe(2);
+});
+
+/** A box that opens once the page is well down, and stays. */
+async function boxOnTheWay(page: Page) {
+  await page.addScriptTag({
+    content: `
+      const box = document.createElement("div");
+      box.textContent = "Subscribe";
+      box.hidden = true;
+      box.style.cssText = "position:fixed;inset:10% 5%;background:#fff";
+      document.body.append(box);
+      window.lowest = 0;
+      addEventListener("scroll", () => {
+        window.lowest = Math.max(window.lowest, scrollY);
+        if (scrollY > 2500) box.hidden = false;
+      });`,
+  });
+}
+const lowest = (page: Page) =>
+  page.evaluate(() => (window as unknown as { lowest: number }).lowest);
+
+test("the walk down notices a box that the page adds on the way", async ({
+  lab,
+}) => {
+  const page = await lab.open("long");
+  await boxOnTheWay(page);
+  await lab.capture(page);
+  expect(await lowest(page)).toBeLessThan(4000);
+});
+
+test("control: without looking again, the walk goes on past the box", async () => {
+  await withFaults(
+    [
+      [
+        "page-agent.js",
+        "look ? heldBoxes().blocked : scrollLocked()",
+        "scrollLocked()",
+      ],
+    ],
+    async (broken) => {
+      const page = await broken.open("long");
+      await boxOnTheWay(page);
+      await broken.capture(page);
+      expect(await lowest(page)).toBeGreaterThan(6000);
+    },
+  );
+});
+
 test("a first picture of another place saves nothing long", async ({ lab }) => {
   const page = await lab.open("long");
   await lab.worker.evaluate(async () => {

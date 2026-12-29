@@ -42,6 +42,9 @@ Don't switch it on for everyone until #905 is done.
 
 - The save window opens as before, and Save works at once. The whole page is captured meanwhile and added to that save. Keep the page in front, and the window open.
 - Each photograph is compared with the words read from the page and with the one above it. One that doesn't match is taken again. If it still doesn't match, VERA explains why, keeps your quick picture, and offers **Try again**. If part of the page is all it can get, **Try again** stays after you save. That part is kept however the save window closes, and a retry that works replaces it. Until VERA has it, the extension holds the part in Chrome's storage on this computer. If VERA can't be reached after the window closes, or another account is connected by then, it tries once more each time Chrome starts, for up to a day. After saving, you can choose **Stop and keep the quick picture** while the rest is being captured.
+- The page is scrolled once before the photographs, unless it has no scripts or frames and nothing left to load.
+- A screen that still doesn't match gets one more round: VERA goes back to the last screen it checked, lets the page rest, and tries again, with the same checks.
+- The window says the tab is free once the photographs are done. How long each stage took goes to the save window's own console, as numbers only.
 - A page longer than VERA saves has no **Try again**, because another try would get the same part. The top of it is saved like a whole page.
 - A sign-in or payment box is left alone. Only what is above or around it is saved.
 - A page that scrolls inside a panel gives its first screen only. Words inside embedded frames, form fields and pictures aren't recorded. List numbers and text that a style sheet adds aren't either.

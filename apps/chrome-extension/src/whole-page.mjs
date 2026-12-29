@@ -8,6 +8,12 @@ export const WORDS = {
     "Keep the page in front. You can fill in the rest and save now.",
   ],
   sending: ["Adding the whole page…", "Keep this window open."],
+  /** The page is back with the reader. */
+  free: "Page captured. You can use your tab again.",
+  uploading: [
+    "Adding the whole page…",
+    "Page captured. You can use your tab again. Keep this window open.",
+  ],
   ready: ["✓ Whole page captured", ""],
   saved: ["✓ Whole page captured", ""],
   /** After saving, while part of the page can still be tried again. */
@@ -231,6 +237,8 @@ export class WholePage {
     this.capturing = true;
     this.result = undefined;
     this.timeLimited = false;
+    this.freed = false;
+    const timings = {};
     this.stop.hidden = !this.save;
     this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
@@ -253,6 +261,15 @@ export class WholePage {
         onTimeLimit: () => {
           this.timeLimited = true;
         },
+        onRestored: () => {
+          if (this.stopped || this.closing) return;
+          this.freed = true;
+          this.say(
+            this.save ? WORDS.uploading : [WORDS.saving[0], WORDS.free],
+            { progress: null },
+          );
+        },
+        timings,
       });
       if (this.stopped || this.closing) return;
       this.result = result;
@@ -274,6 +291,8 @@ export class WholePage {
       });
       return;
     } finally {
+      // Numbers only: never the page's words or address.
+      if (opened) console.info("VERA whole page timings (ms)", timings);
       this.capturing = false;
       this.opened = undefined;
       this.stop.hidden = true;
@@ -290,7 +309,10 @@ export class WholePage {
     if (!save.captureId) return;
     this.save = save;
     this.stop.hidden = !this.capturing;
-    if (this.capturing) this.say(WORDS.sending, { progress: null });
+    if (this.capturing)
+      this.say(this.freed ? WORDS.uploading : WORDS.sending, {
+        progress: null,
+      });
     if (!this.result) return;
     if (this.report(WORDS.ready)) void this.upload();
     else {
@@ -353,13 +375,15 @@ export class WholePage {
     const part = this.timeLimited
       ? [null, "Part of the page", notice?.[2] ?? ""]
       : notice;
+    // Not saved yet, and nothing to try again for: say the tab is free.
+    const after = this.save || retry ? detail : WORDS.free;
     this.say(
       part
         ? [
             title.replace("Whole page", part[1]),
-            [part[2], held ? WORDS.keep : detail].join(" ").trim(),
+            [part[2], held ? WORDS.keep : after].join(" ").trim(),
           ]
-        : [title, detail],
+        : [title, after],
       {
         careful: part !== undefined,
         again:
@@ -375,7 +399,8 @@ export class WholePage {
   async upload() {
     if (this.uploading || this.stopped) return;
     this.uploading = true;
-    this.say(WORDS.sending, { progress: null });
+    this.say(WORDS.uploading, { progress: null });
+    const from = Date.now();
     // Replaces any part held before, in case the window closes meanwhile.
     void this.held.hold(this.save, this.result);
     try {
@@ -391,6 +416,9 @@ export class WholePage {
       return;
     } finally {
       this.uploading = false;
+      console.info("VERA whole page timings (ms)", {
+        upload: Date.now() - from,
+      });
     }
     this.finished = true;
     if (this.closing) return;

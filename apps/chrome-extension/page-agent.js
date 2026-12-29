@@ -323,14 +323,25 @@
     });
   }
 
-  /** Everything held to the window, and whether any of it is in the way. */
-  function heldBoxes() {
+  /**
+   * Everything held to the window, and whether any of it is in the way. The
+   * same walk can list the pictures into `pictures`, for `picturesReady`.
+   */
+  function heldBoxes(pictures) {
     const fixed = [];
     const sticky = [];
     let blocked = false;
     for (const element of composed(document.body)) {
       if (element.nodeType !== 1) continue;
-      const { position } = getComputedStyle(element);
+      const style = getComputedStyle(element);
+      const { position } = style;
+      if (
+        pictures &&
+        (element.tagName === "IMG" ||
+          element.tagName === "image" ||
+          style.backgroundImage.includes("url("))
+      )
+        pictures.push(element);
       if (position === "sticky") sticky.push(element);
       if (position !== "fixed" && !element.matches("dialog:modal")) continue;
       if (!pinnedToWindow(element)) continue;
@@ -429,16 +440,8 @@
   }
 
   /** Waits until the pictures here have arrived and stopped changing. */
-  async function picturesReady(limit, mine) {
-    state.pictures = [];
-    for (const element of composed(document.body))
-      if (
-        element.nodeType === 1 &&
-        (element.tagName === "IMG" ||
-          element.tagName === "image" ||
-          getComputedStyle(element).backgroundImage.includes("url("))
-      )
-        state.pictures.push(element);
+  async function picturesReady(limit, mine, pictures) {
+    state.pictures = pictures;
     const end = performance.now() + limit;
     let before = pictureState();
     for (;;) {
@@ -913,20 +916,68 @@
     return box.height ? box.bottom + scrollY : null;
   }
 
+  /**
+   * Whether anything could still arrive on scrolling down. A script can load
+   * things in ways nothing here can see, so any sign of one means it could.
+   */
+  function mayLoadMore() {
+    if (
+      document.readyState !== "complete" ||
+      document.querySelector("script,iframe,frame,object,embed") ||
+      // An animation that runs as the page scrolls.
+      document
+        .getAnimations()
+        .some(({ timeline }) => !(timeline instanceof DocumentTimeline))
+    )
+      return true;
+    for (const element of composed(document.documentElement)) {
+      if (element.nodeType !== 1) continue;
+      if (
+        element.tagName.includes("-") ||
+        shadow(element) ||
+        (element.tagName === "IMG" && !element.complete) ||
+        element.getAttributeNames().some((name) => name.startsWith("on")) ||
+        getComputedStyle(element).contentVisibility === "auto"
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** Walks down once so pictures that load on arrival have been asked for. */
   async function wake({ until, limit }) {
     const mine = state;
+    if (!mayLoadMore()) return identity();
+    // Looking for a box in the way reads the whole document. Do it again when
+    // the page has changed, and now and then besides.
+    let changed = true;
+    const observer = new MutationObserver(() => (changed = true));
+    // Disconnected on the way out, here or by `restore`.
+    mine.observer = observer;
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
     const end = performance.now() + limit;
     const step = viewHeight() * 0.85;
-    for (let y = 0; y < Math.min(until, pageHeight()); y += step) {
+    for (
+      let y = 0, stop = 0;
+      y < Math.min(until, pageHeight());
+      y += step, stop++
+    ) {
       if (performance.now() > end) break;
       go(y);
       await frame();
       await sleep(80);
       stillMine(mine);
       if (document.visibilityState !== "visible") break;
-      if (heldBoxes().blocked) break;
+      const look = changed || stop % 4 === 0;
+      changed = false;
+      if (look ? heldBoxes().blocked : scrollLocked()) break;
     }
+    observer.disconnect();
     go(0);
     await frame();
     await frame();
@@ -940,7 +991,8 @@
     await frame();
     await frame();
     stillMine(mine);
-    const { fixed, sticky, blocked } = heldBoxes();
+    const found = [];
+    const { fixed, sticky, blocked } = heldBoxes(found);
     const covered = !state.panel && blocked;
     if (covered && !first)
       return { ...identity(), covered: true, words: [], moving: [] };
@@ -953,7 +1005,7 @@
         right: "auto",
       });
     if (!first) hide(fixed);
-    const pictures = await picturesReady(wait, mine);
+    const pictures = await picturesReady(wait, mine, found);
     finishMotion();
     if (!first) {
       const late = heldBoxes();
@@ -1047,6 +1099,7 @@
     const saved = state;
     const same = samePage();
     state = null;
+    saved.observer?.disconnect();
     showFixed(saved);
     for (const [element, entry] of [...saved.changed].reverse())
       putBack(element, entry);

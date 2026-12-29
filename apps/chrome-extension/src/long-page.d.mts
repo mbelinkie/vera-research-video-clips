@@ -17,4 +17,7 @@ export function captureLongPage(input: {
   photograph: () => Promise<ImageBitmap>;
   quote?: boolean;
   onProgress?: (progress: number) => void;
+  onTimeLimit?: () => void;
+  onRestored?: () => void;
+  timings?: Record<string, number>;
 }): Promise<SavedPageRequest>;
