@@ -6,10 +6,66 @@ import {
   captureBinding,
   sameCaptureAccount,
   registrationLink,
+  enrollmentTab,
+  beginInvitation,
+  enrollmentStatus,
+  clearEnrollment,
   // @ts-expect-error Extension modules are plain JavaScript.
 } from "../connect.js";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("starts only an explicit invitation tab and never hands its status key to the page", async () => {
+  const tab = { id: 17, active: true, url: "https://vera.example/?enrollment" };
+  const handoff = "H".repeat(43);
+  const store: Record<string, unknown> = {};
+  const inject = vi.fn(async () => [{ result: true }]);
+  const request = vi.fn(async () => true);
+  vi.stubGlobal("chrome", {
+    permissions: { request },
+    tabs: { get: async () => tab },
+    scripting: { executeScript: inject },
+    storage: {
+      local: {
+        setAccessLevel: async () => {},
+        get: async (key: string) => ({ [key]: store[key] }),
+        set: async (values: Record<string, unknown>) =>
+          Object.assign(store, values),
+        remove: async (key: string) => {
+          delete store[key];
+        },
+      },
+    },
+  });
+  const fetcher = vi.fn(async (url: string) =>
+    Response.json(
+      url.endsWith("capability")
+        ? { enabled: true }
+        : url.endsWith("enrollment-start")
+          ? { handoff }
+          : { state: "ready" },
+    ),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  expect(
+    enrollmentTab("https://vera.example/other?enrollment"),
+  ).toBeUndefined();
+  expect(enrollmentTab("http://vera.example/?enrollment")).toBeUndefined();
+  const scope = await beginInvitation(tab);
+  expect(request).toHaveBeenCalledWith({ origins: ["https://vera.example/*"] });
+  expect(inject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      target: { tabId: 17 },
+      args: ["https://vera.example", "?enrollment", handoff],
+    }),
+  );
+  expect(JSON.stringify(inject.mock.calls)).not.toContain(scope.key);
+  expect(await enrollmentStatus(scope)).toBe("ready");
+  store.enrollment = { ...scope, key: "Z".repeat(43) };
+  expect(await enrollmentStatus(scope)).toBe("unavailable");
+  await clearEnrollment(scope);
+  expect(store.enrollment).toEqual({ ...scope, key: "Z".repeat(43) });
+});
 
 it("remembers only a still-writable project within the same pairing", async () => {
   const paired = { origin: "https://vera.example", key: "fixture-key" };

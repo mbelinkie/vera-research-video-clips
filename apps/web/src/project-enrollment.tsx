@@ -71,6 +71,45 @@ async function post(path: string, body: object, signal?: AbortSignal) {
   });
 }
 
+/** The extension explicitly starts this handshake from its toolbar on the
+ * current VERA tab. The one-use handoff is not a capture key or an identity;
+ * only a verified server receipt can bind it. Never persist it or put it in a URL. */
+function useExtensionHandoff(
+  enabled: boolean,
+  accept: (handoff: string) => boolean | Promise<boolean>,
+) {
+  const callback = useRef(accept);
+  callback.current = accept;
+  useEffect(() => {
+    if (!enabled) return;
+    function receive(event: MessageEvent) {
+      if (
+        event.source !== window ||
+        event.origin !== location.origin ||
+        event.data?.type !== "vera.extension.enrollment"
+      )
+        return;
+      const parsed = EnrollmentTokenSchema.safeParse(event.data.handoff);
+      if (parsed.success) {
+        void Promise.resolve(callback.current(parsed.data))
+          .then((accepted) => {
+            if (accepted)
+              window.postMessage(
+                {
+                  type: "vera.extension.enrollment.received",
+                  handoff: parsed.data,
+                },
+                location.origin,
+              );
+          })
+          .catch(() => {});
+      }
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [enabled]);
+}
+
 /** Invitation secrets are captured from the fragment, immediately removed
  * from the address bar, and never placed in persistent browser storage. */
 export function ProjectEnrollmentPage({
@@ -88,6 +127,20 @@ export function ProjectEnrollmentPage({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
+  const handoff = useRef<string | undefined>(undefined);
+  useExtensionHandoff(
+    Boolean(
+      capability &&
+      projection?.state === "setup" &&
+      (step === "intro" || step === "setup"),
+    ),
+    (value) => {
+      if (operation.current) return false;
+      handoff.current = value;
+      setStep("setup");
+      return true;
+    },
+  );
   useEffect(() => {
     if (location.hash)
       history.replaceState(null, "", location.pathname + location.search);
@@ -135,6 +188,7 @@ export function ProjectEnrollmentPage({
         if (!capability.discordEnabled) return;
         const response = await post("discord/enrollment", {
           token: initialToken,
+          ...(handoff.current ? { handoff: handoff.current } : {}),
         });
         if (!response.ok) throw new Error("Discord is unavailable");
         const value = z
@@ -151,6 +205,7 @@ export function ProjectEnrollmentPage({
           token: initialToken,
           displayName: data.get("displayName"),
           password: data.get("password"),
+          ...(handoff.current ? { handoff: handoff.current } : {}),
         });
         if (response.status === 410) setStep("unavailable");
         else {
@@ -207,9 +262,10 @@ export function ProjectEnrollmentPage({
                 </button>
                 {installHelp && (
                   <p role="status">
-                    If VERA is already installed, open it from Chrome’s toolbar.
-                    Otherwise, ask the person who invited you for the extension.
-                    You can set up your account without it below.
+                    If VERA is already installed, open it from Chrome’s toolbar
+                    on this tab and choose Continue invitation. Otherwise, ask
+                    the person who invited you for the extension. You can set up
+                    your account without it below.
                   </p>
                 )}
               </div>
@@ -374,6 +430,24 @@ export function DiscordEnrollmentPage({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const operation = useRef(false);
+  const handoff = useRef<string | undefined>(undefined);
+  useExtensionHandoff(
+    Boolean(
+      capability?.discordEnabled && (waiting || result === "discord_request"),
+    ),
+    (value) => {
+      if (operation.current) return false;
+      if (!waiting) {
+        handoff.current = value;
+        return true;
+      }
+      if (!z.uuid().safeParse(selector).success) return false;
+      return post("discord/extension-enrollment", {
+        selector,
+        handoff: value,
+      }).then((response) => response.ok);
+    },
+  );
   useEffect(() => {
     if (location.hash)
       history.replaceState(null, "", location.pathname + location.search);
@@ -388,7 +462,10 @@ export function DiscordEnrollmentPage({
     operation.current = true;
     setBusy(true);
     try {
-      const response = await post("discord/request", { state: proof });
+      const response = await post("discord/request", {
+        state: proof,
+        ...(handoff.current ? { handoff: handoff.current } : {}),
+      });
       const value = await response.json().catch(() => undefined);
       if (response.status !== 202 || value?.state !== "waiting")
         throw new Error("Request unavailable");

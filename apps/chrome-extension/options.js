@@ -4,19 +4,27 @@ import {
   gateway,
   veraOrigin,
   verifiedConnection,
+  pendingEnrollment,
+  enrollmentStatus,
+  clearEnrollment,
+  cancelEnrollment,
 } from "./connect.js";
 const byId = (id) => document.getElementById(id);
 let saved = await connection();
+let scope = await pendingEnrollment();
+const enrollmentIntent = new URLSearchParams(location.search).has("enrollment");
 let approvalUrl;
 let verificationTimer;
 let waitingSince;
 const origin = byId("origin");
 const status = byId("status");
 function refresh() {
-  origin.value = saved?.origin ?? DEFAULT_VERA_ORIGIN;
+  origin.value = saved?.origin ?? scope?.origin ?? DEFAULT_VERA_ORIGIN;
   byId("server-address").textContent = origin.value;
   byId("check").hidden = !saved;
   byId("disconnect").hidden = !saved;
+  byId("different-address").hidden = Boolean(scope);
+  byId("cancel-enrollment").hidden = !scope;
 }
 refresh();
 byId("different-address").onclick = () => {
@@ -29,6 +37,11 @@ async function showConnected() {
   const verified = await verifiedConnection(saved);
   if (saved?.key !== verified.key || saved?.origin !== verified.origin) return;
   saved = verified;
+  if (scope && saved.enrollment && saved.origin === scope.origin) {
+    await clearEnrollment(scope);
+    scope = undefined;
+    refresh();
+  }
   clearInterval(verificationTimer);
   byId("connection-details").hidden = false;
   byId("connect").hidden = true;
@@ -56,12 +69,22 @@ async function showConnected() {
   }
 }
 if (saved) void showConnected().catch(() => {});
+if (scope && !saved) {
+  status.textContent =
+    "Connect with the account that accepted your invitation.";
+} else if (!scope && !saved && enrollmentIntent) {
+  status.textContent =
+    "This setup expired. Open your original invitation again.";
+  byId("connect").hidden = true;
+}
 byId("connect").onsubmit = async (event) => {
   event.preventDefault();
   const button = event.submitter;
   button.disabled = true;
   try {
     const address = veraOrigin(origin.value);
+    if (scope && address !== scope.origin)
+      throw new Error("Connect to the server that issued your invitation.");
     if (saved && saved.origin !== address)
       throw new Error(
         "Disconnect the current server before changing the address.",
@@ -82,16 +105,31 @@ byId("connect").onsubmit = async (event) => {
         if (!error.message.startsWith("Connect the extension")) throw error;
       }
     }
+    if (!scope && (enrollmentIntent || saved?.enrollment))
+      throw new Error(
+        "This setup expired. Disconnect and open your invitation again.",
+      );
+    if (scope && (await enrollmentStatus(scope)) !== "ready")
+      throw new Error(
+        "Your account is not ready. Return to your invitation progress.",
+      );
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     const hex = (value) =>
       Array.from(value, (x) => x.toString(16).padStart(2, "0")).join("");
     const digest = hex(
       new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
     );
-    const { requestId, code } = await gateway(address, "pair", { digest });
+    const { requestId, code } = await gateway(address, "pair", {
+      digest,
+      ...(scope ? { enrollmentKey: scope.key } : {}),
+    });
     if (!/^[0-9a-f-]{36}$/.test(requestId) || !/^\d{8}$/.test(code))
       throw new Error("This server did not return a VERA connection code.");
-    saved = { origin: address, key: hex(bytes) };
+    saved = {
+      origin: address,
+      key: hex(bytes),
+      ...(scope ? { enrollment: true } : {}),
+    };
     await chrome.storage.local.set({ connection: saved });
     refresh();
     approvalUrl = address + "/?chrome-pair#" + requestId;
@@ -137,6 +175,10 @@ byId("disconnect").onclick = async () => {
       "lastCaptureProject",
       "captureAccount",
     ]);
+    if (scope && scope.origin === saved.origin) {
+      await cancelEnrollment(scope);
+      scope = undefined;
+    }
     clearInterval(verificationTimer);
     const host = new URL(saved.origin);
     await chrome.permissions.remove({
@@ -149,8 +191,19 @@ byId("disconnect").onclick = async () => {
     byId("pair").hidden = true;
     refresh();
     status.textContent = "Disconnected.";
+    if (enrollmentIntent) location.replace("options.html");
   } catch {
     status.textContent =
       "Unable to revoke the connection. Reconnect to the server and retry.";
   }
+};
+byId("cancel-enrollment").onclick = async () => {
+  if (!scope) return;
+  if (saved) {
+    status.textContent = "Disconnect first to cancel this setup.";
+    return;
+  }
+  await cancelEnrollment(scope);
+  scope = undefined;
+  location.replace("options.html");
 };

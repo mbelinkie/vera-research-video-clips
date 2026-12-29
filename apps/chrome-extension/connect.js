@@ -218,3 +218,174 @@ export async function showRegistrationLink(
     element.hidden = false;
   }
 }
+
+const enrollmentKeyPattern = /^[A-Za-z0-9_-]{43}$/u;
+export function enrollmentTab(value) {
+  try {
+    const url = new URL(value);
+    const origin = veraOrigin(url.origin);
+    if (url.username || url.password || url.pathname !== "/") return;
+    if (
+      url.search !== "?enrollment" &&
+      ![
+        "discord_request",
+        "discord_request_waiting",
+        "discord_enrollment_waiting",
+        "discord_enrollment_ready",
+      ].includes(url.searchParams.get("signin"))
+    )
+      return;
+    return { origin, search: url.search };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function enrollmentCapability(origin) {
+  try {
+    const response = await fetch(
+      veraOrigin(origin) + "/cloud-api/auth/enrollment-capability",
+      {
+        credentials: "omit",
+        mode: "cors",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    return response.ok && (await response.json())?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pendingEnrollment() {
+  await chrome.storage.local.setAccessLevel({
+    accessLevel: "TRUSTED_CONTEXTS",
+  });
+  const { enrollment } = await chrome.storage.local.get("enrollment");
+  if (!enrollmentKeyPattern.test(enrollment?.key ?? "")) return undefined;
+  try {
+    if (veraOrigin(enrollment.origin) === enrollment.origin) return enrollment;
+  } catch {}
+}
+
+export async function clearEnrollment(expected) {
+  const current = await pendingEnrollment();
+  if (current?.key !== expected?.key || current?.origin !== expected?.origin)
+    return;
+  await chrome.storage.local.remove("enrollment");
+}
+
+export async function enrollmentStatus(scope) {
+  try {
+    const result = await gateway(scope.origin, "enrollment-status", {
+      key: scope.key,
+    });
+    const current = await pendingEnrollment();
+    if (current?.key !== scope.key || current?.origin !== scope.origin)
+      return "unavailable";
+    if (!["pending", "waiting", "ready", "unavailable"].includes(result?.state))
+      throw new Error("Enrollment status could not be verified.");
+    return result.state;
+  } catch (error) {
+    if ([403, 404].includes(error.status)) return "unavailable";
+    throw error;
+  }
+}
+
+export async function cancelEnrollment(scope) {
+  try {
+    await gateway(scope.origin, "enrollment-cancel", { key: scope.key });
+  } catch {}
+  await clearEnrollment(scope);
+}
+
+/** Only the toolbar's explicit gesture can request this origin's permission.
+ * The raw status key stays in extension storage; the page receives only a
+ * one-use handoff and must independently prove its own enrollment. */
+export async function beginInvitation(tab) {
+  const target = enrollmentTab(tab?.url);
+  if (!target || !Number.isInteger(tab.id))
+    throw new Error("Open your VERA invitation first.");
+  const url = new URL(target.origin);
+  if (
+    !(await chrome.permissions.request({
+      origins: [url.protocol + "//" + url.hostname + "/*"],
+    }))
+  )
+    throw new Error("Permission to contact this VERA server is required.");
+  if (await connection())
+    throw new Error("Disconnect your existing VERA connection first.");
+  if (await pendingEnrollment())
+    throw new Error("Finish or cancel the existing enrollment first.");
+  const active = await chrome.tabs.get(tab.id);
+  if (
+    active.url !== tab.url ||
+    !active.active ||
+    !(await enrollmentCapability(target.origin))
+  )
+    throw new Error("The VERA invitation is no longer available.");
+  const key = btoa(
+    String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))),
+  )
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/u, "");
+  const digest = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  const { handoff } = await gateway(target.origin, "enrollment-start", {
+    digest,
+  });
+  if (!enrollmentKeyPattern.test(handoff ?? ""))
+    throw new Error("The invitation handoff could not be verified.");
+  const scope = { origin: target.origin, key, tabId: tab.id };
+  await chrome.storage.local.set({ enrollment: scope });
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [target.origin, target.search, handoff],
+      func: (origin, search, handoff) => {
+        if (
+          location.origin !== origin ||
+          location.pathname !== "/" ||
+          location.search !== search ||
+          window.top !== window.self
+        )
+          return false;
+        return new Promise((resolve) => {
+          const finish = (accepted) => {
+            clearTimeout(timer);
+            window.removeEventListener("message", receive);
+            resolve(accepted);
+          };
+          const receive = (event) => {
+            if (
+              event.source === window &&
+              event.origin === origin &&
+              event.data?.type === "vera.extension.enrollment.received" &&
+              event.data.handoff === handoff
+            )
+              finish(true);
+          };
+          const timer = setTimeout(() => finish(false), 8000);
+          window.addEventListener("message", receive);
+          window.postMessage(
+            { type: "vera.extension.enrollment", handoff },
+            origin,
+          );
+        });
+      },
+    });
+    if (result?.result !== true) throw new Error("Open your invitation again.");
+  } catch (error) {
+    await cancelEnrollment(scope);
+    throw error;
+  }
+  return scope;
+}

@@ -4,6 +4,10 @@ import {
   gateway,
   rememberedProject,
   rememberProject,
+  enrollmentTab,
+  enrollmentCapability,
+  pendingEnrollment,
+  beginInvitation,
 } from "./connect.js";
 
 const status = document.querySelector("#status");
@@ -134,6 +138,38 @@ void (async () => {
     } else {
       paired = await connection();
       if (!paired) {
+        const scope = await pendingEnrollment();
+        if (scope) {
+          document.querySelector("#enrollment-progress").hidden = false;
+          show("Finish setting up your VERA account.");
+          return;
+        }
+        const [active] = await chrome.tabs.query({
+          active: true,
+          windowId: await windowId,
+        });
+        const target = enrollmentTab(active?.url);
+        if (target && (await enrollmentCapability(target.origin))) {
+          const button = document.querySelector("#continue-invitation");
+          button.hidden = false;
+          button.onclick = async () => {
+            button.disabled = true;
+            try {
+              await beginInvitation(active);
+              button.hidden = true;
+              document.querySelector("#enrollment-progress").hidden = false;
+              show("Continue setting up your account on the VERA tab.");
+            } catch (error) {
+              show(error.message);
+            } finally {
+              button.disabled = false;
+            }
+          };
+          show(
+            "Continue this invitation on " + new URL(target.origin).host + ".",
+          );
+          return;
+        }
         void showRegistrationLink(document.querySelector("#ask-account"));
         document.querySelector("#connect-link").hidden = false;
         throw new Error(
