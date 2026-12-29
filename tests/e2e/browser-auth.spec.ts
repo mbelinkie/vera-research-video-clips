@@ -9371,7 +9371,56 @@ for (const { width, height } of [
         "video",
         "delivery",
       ]) {
-        await panel.locator(`[data-set-nav="${section}"]`).click();
+        if (section === "paid") {
+          // Hold the real read so the loading state is covered regardless of
+          // runner speed; then verify the same controls after it resolves.
+          const paidPath = `${accessListPath}/${project.id}/paid-services`;
+          const paid = await json<ProjectPaidServices>(
+            await api(ownerContext, paidPath),
+          );
+          const reading = deferred();
+          const releasePaid = deferred();
+          await owner.route(`**${paidPath}`, async (route) => {
+            if (route.request().method() !== "GET") {
+              await route.fallback();
+              return;
+            }
+            reading.release();
+            await releasePaid.promise;
+            await route.continue();
+          });
+          try {
+            await panel.locator('[data-set-nav="paid"]').click();
+            await reading.promise;
+            for (const id of Object.keys(settings735Paid)) {
+              const selector = settings735Card(panel, id).getByRole("combobox");
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+              await expect(selector).toHaveValue("");
+            }
+          } finally {
+            releasePaid.release();
+            await owner.unroute(`**${paidPath}`);
+          }
+          for (const [id, service] of Object.entries(settings735Paid)) {
+            const entry = paid.services.find(
+              (item) => item.service === service,
+            )!;
+            const selector = settings735Card(panel, id).getByRole("combobox");
+            await expect(selector).toHaveValue(entry.policy);
+            if (
+              paid.canEdit &&
+              (service === "narration" || entry.provider?.state === "enabled")
+            ) {
+              await expect(selector).toBeEnabled();
+            } else {
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+            }
+          }
+        } else {
+          await panel.locator(`[data-set-nav="${section}"]`).click();
+        }
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
         if (section === "general") {
@@ -9379,12 +9428,21 @@ for (const { width, height } of [
             cards.getByRole("button", { name: "Confirm for this project" }),
           ).toBeDisabled();
         }
-        const disabledControls = cards.locator(
-          "button:disabled, input:disabled, textarea:disabled, select:disabled",
-        );
-        for (const control of await disabledControls.all()) {
-          await expect(control).toHaveAttribute("aria-description", /\S/);
-        }
+        // Inspect one DOM snapshot: locator.all() returns live nth locators,
+        // which can disappear or point at a different control when an async
+        // settings read enables a selector between assertions.
+        const disabledWithoutReason = await cards
+          .locator(
+            "button:disabled, input:disabled, textarea:disabled, select:disabled",
+          )
+          .evaluateAll((controls) =>
+            controls
+              .filter(
+                (control) => !control.getAttribute("aria-description")?.trim(),
+              )
+              .map((control) => control.outerHTML),
+          );
+        expect(disabledWithoutReason, section).toEqual([]);
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
