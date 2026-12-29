@@ -419,7 +419,7 @@ const succeeded = async (mac: SyntheticMac, ...args: string[]) => {
 const fence = async (mac: SyntheticMac) =>
   JSON.parse(
     await readFile(join(mac.home, "shared/gate/fence.json"), "utf8"),
-  ) as { mode: string; epoch: number };
+  ) as { mode: string; epoch: number; operation: string };
 const healthy = async (mac: SyntheticMac) =>
   until(async () => {
     try {
@@ -714,7 +714,8 @@ async function main(args: string[]) {
     const restart =
       prior &&
       (JSON.parse(await readFile(join(root, "restart.json"), "utf8")) as
-        { checkout: string; boot: number; epoch: number } | undefined);
+        | { checkout: string; boot: number; epoch: number; operation: string }
+        | undefined);
     if (restart && onMac)
       assert(
         Math.abs(bootAt() - restart.boot) > 2_000,
@@ -763,7 +764,7 @@ async function main(args: string[]) {
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
     const scratch = prior ?? (await createScratch(root, token));
     await withCheckLock(scratch, async () => {
-      let preserve = false;
+      let preserve = resume;
       try {
         if (!resume) {
           await writeFile(join(root, "pg-bin"), bin, {
@@ -795,17 +796,23 @@ async function main(args: string[]) {
         };
         if (resume) {
           await step("after-restart", async () => {
+            const interrupted = await fence(mac);
             assert(
-              (await fence(mac)).mode === "closed",
-              "The interrupted backup's gate did not stay closed",
+              interrupted.mode === "closed" &&
+                interrupted.epoch === restart!.epoch &&
+                interrupted.operation === restart!.operation,
+              "The interrupted backup's gate did not stay at its recorded fence",
             );
             for (const job of ["api", "worker", "authoring", "broker"] as const)
               await mac.launchctl("enable", mac.target(job));
             await mac.login();
             const output = await succeeded(mac, "shared-recover");
+            const recovered = await fence(mac);
+            // Closing advances the epoch. Reopening uses that same fence.
             assert(
-              (await fence(mac)).mode === "open" &&
-                (await fence(mac)).epoch === restart!.epoch + 1,
+              recovered.mode === "open" &&
+                recovered.epoch === interrupted.epoch &&
+                recovered.operation === interrupted.operation,
               "Recovery did not reopen from the interrupted backup",
             );
             await healthy(mac);
@@ -815,6 +822,7 @@ async function main(args: string[]) {
                 : "After simulated restart in a fresh process. ") + output
             );
           });
+          preserve = false;
           return;
         }
         const activate = async () => {
@@ -833,7 +841,12 @@ async function main(args: string[]) {
             const closed = await interruptedBackup(mac);
             await writeFile(
               mac.at("restart.json"),
-              JSON.stringify({ boot: bootAt(), epoch: closed.epoch, checkout }),
+              JSON.stringify({
+                boot: bootAt(),
+                epoch: closed.epoch,
+                operation: closed.operation,
+                checkout,
+              }),
               { flag: "wx", mode: 0o600 },
             );
             preserve = true;
