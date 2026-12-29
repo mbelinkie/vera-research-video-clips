@@ -596,6 +596,15 @@ function ScopedYouTubeSourceView({
           : emptyCaptureDraft,
     [change, held, storedDraft, latestTranscript],
   );
+  // Offline the player reports no length, and a source added without the keyed
+  // YouTube lookup has none saved (#271). The transcript's end bounds a clip then.
+  const captureDuration =
+    actualDuration ??
+    (captureTranscript?.segments.reduce(
+      (end, segment) => Math.max(end, segment.endMs),
+      0,
+    ) ||
+      undefined);
   const staleSave = useRef(false);
   useEffect(() => {
     if (change !== "none" && !held) {
@@ -743,8 +752,8 @@ function ScopedYouTubeSourceView({
     if (
       !Number.isSafeInteger(ms) ||
       ms < 0 ||
-      actualDuration === undefined ||
-      ms > actualDuration
+      captureDuration === undefined ||
+      ms > captureDuration
     ) {
       setCaptureNotice("Choose a time within the known video duration.");
       return;
@@ -841,7 +850,7 @@ function ScopedYouTubeSourceView({
         transcript: captureTranscript,
         published: capturePublication,
         desktopPreferredEvidence,
-        durationMs: actualDuration,
+        durationMs: captureDuration,
         description: "",
         topics: "",
       });
@@ -862,7 +871,7 @@ function ScopedYouTubeSourceView({
     () => captureTranscriptText(captureTranscript, captureTextLoad),
     [captureTranscript, captureTextLoad],
   );
-  const range = completeCaptureRange(marks, actualDuration);
+  const range = completeCaptureRange(marks, captureDuration);
   const fieldError =
     (["in", "out"] as const)
       .map((bound) => {
@@ -873,8 +882,8 @@ function ScopedYouTubeSourceView({
         const label = bound === "in" ? "In" : "Out";
         if (
           parsed === undefined ||
-          actualDuration === undefined ||
-          parsed > actualDuration
+          captureDuration === undefined ||
+          parsed > captureDuration
         )
           return label + " needs a time within the known video duration.";
         return parsed !== mark ? label + " time has not been committed." : "";
@@ -887,7 +896,7 @@ function ScopedYouTubeSourceView({
   const captureActions = {
     marks,
     selection: draft.selection,
-    durationMs: actualDuration,
+    durationMs: captureDuration,
     logging:
       captureAuthorized && latestPublication && videoId
         ? {
@@ -912,7 +921,7 @@ function ScopedYouTubeSourceView({
       published: capturePublication,
       desktopPreferredEvidence,
       marks,
-      durationMs: actualDuration,
+      durationMs: captureDuration,
       inText,
       outText,
       selection: draft.selection,
@@ -925,7 +934,7 @@ function ScopedYouTubeSourceView({
       capturePublication,
       desktopPreferredEvidence,
       marks,
-      actualDuration,
+      captureDuration,
       inText,
       outText,
       draft.selection,
@@ -989,7 +998,7 @@ function ScopedYouTubeSourceView({
           input={captureInput}
           data={{
             marks,
-            durationMs: actualDuration,
+            durationMs: captureDuration,
             compact,
             inText,
             outText,
@@ -1015,7 +1024,7 @@ function ScopedYouTubeSourceView({
             },
             nudge: (bound, direction) => {
               const ms = bound === "in" ? marks.inMs : marks.outMs;
-              if (ms === undefined || actualDuration === undefined) return;
+              if (ms === undefined || captureDuration === undefined) return;
               const edges =
                 captureTranscript?.segments.flatMap((seg) => [
                   seg.startMs,
@@ -1037,7 +1046,7 @@ function ScopedYouTubeSourceView({
                   ? Math.min(...nearby)
                   : Math.max(...nearby)
                 : ms + direction * 1000;
-              setMark(bound, Math.max(0, Math.min(actualDuration, next)));
+              setMark(bound, Math.max(0, Math.min(captureDuration, next)));
             },
             preview: () => {
               if (previewing) previewRef.current?.();
