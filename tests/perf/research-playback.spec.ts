@@ -512,6 +512,7 @@ async function isolate(
     const result = playbackRoute({
       url: request.url(),
       method: request.method(),
+      body: request.postData(),
     });
     if (result.kind === "asset") return route.continue();
     if (url.pathname === downloadPath || url.pathname === versionPath)

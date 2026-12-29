@@ -155,6 +155,21 @@ it("qualifies only exact full zero-origin native pages with uniform registration
   ).toBeNull();
 }, 30_000);
 
+it("extracts bounded retained text by page, never OCRing image-only pages", async () => {
+  const { extractPdfText } = await import("./pdf-documents.ts");
+  const pages = await extractPdfText(pdfFixture(firstPdfLine, true));
+  expect(pages).toHaveLength(3);
+  expect(pages[0]).toContain(firstPdfLine);
+  expect(pages[1]).toContain("Rotated finding.");
+  expect(pages[2]).toBe("");
+  expect(await extractPdfText(scannedPdfFixture(300))).toEqual([""]);
+  await expect(
+    extractPdfText(Buffer.from("%PDF-1.7\ninvalid")),
+  ).rejects.toMatchObject({ code: "invalid_pdf" });
+  await expect(
+    extractPdfText(new Uint8Array(MaxPdfBytes + 1)),
+  ).rejects.toMatchObject({ code: "invalid_pdf" });
+});
 it("prepares actual text, printed labels, and image-only pages without retaining full rasters", async () => {
   const bytes = pdfFixture(
     firstPdfLine,

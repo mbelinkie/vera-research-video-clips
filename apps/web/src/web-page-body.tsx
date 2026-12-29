@@ -119,6 +119,7 @@ export function readWordSelection(root: Element, words: ArticleWords) {
 export function WebPageBody({
   request,
   textRoot,
+  revealWord,
   hidden = false,
   keyboardSelection,
   draft,
@@ -142,6 +143,7 @@ export function WebPageBody({
   compact: boolean;
   quotesError?: string | undefined;
   textRoot: RefObject<HTMLDivElement | null>;
+  revealWord?: { intentId: string; word: number } | undefined;
   /** A selection made with the keyboard, which the runs draw. */
   keyboardSelection?: { start: number; end: number } | undefined;
   /** The selection waiting to be logged, however it was made. */
@@ -219,6 +221,25 @@ export function WebPageBody({
       [top, n] = [top + n.offsetTop, n.offsetParent as HTMLElement | null];
     sc.scrollTop = Math.max(0, top - 110);
   };
+  const revealedKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      hidden ||
+      !revealWord ||
+      revealedKeyword.current === revealWord.intentId ||
+      !scRef.current
+    )
+      return;
+    const c = data.words.WC[revealWord.word];
+    if (c === undefined) return;
+    const point = runPoint(scRef.current, c);
+    const run = point?.[0].parentElement?.closest<HTMLElement>("[data-c]");
+    if (!run) return;
+    // The hosted shell may scroll an outer pane as well as the article.
+    scrollTo(revealWord.word);
+    run.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealedKeyword.current = revealWord.intentId;
+  });
   const jump = (
     [a, b]: [number, number],
     next: Partial<ArticleState>,
