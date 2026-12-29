@@ -610,17 +610,21 @@ export async function sharedUpdate(
 }
 
 /** The point of no return, durable before anyone can save on the new pair. */
-async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
+async function completeUpdate(ctx: SharedHostContext) {
   const { home } = ctx.settings;
   const operation = await readOperation(home);
   const record = await requireRecord(home);
   if (operation?.kind !== "update") return;
-  problems ??= operation.committed ? [] : await startServices(ctx, record);
-  if (!(await readAccessIntent(home)).intent.api)
-    problems.push("Research is saved as stopped");
+  const problems = await startServices(ctx, record);
+  const wanted = (await readAccessIntent(home)).intent.api;
+  if (!wanted) problems.push("Research is saved as stopped");
   if (problems.length && !operation.committed)
     throw new Error(
       `The new releases are open but not healthy, and saving is still closed: ${problems.join("; ")}. Run \`npm run pilot -- update --recover\` to try again, or \`update --undo\` to go back.`,
+    );
+  if (problems.length && wanted)
+    throw new Error(
+      `The update is final. ${problems.join("; ")}. Run \`npm run pilot -- update --recover\` to try again.`,
     );
   await writeOperation(home, { ...operation, committed: true });
   await rm(pendingReleasePath(record.roots.research), { force: true });
@@ -633,7 +637,9 @@ async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
   );
   await restoreTunnel(ctx);
   ctx.log(
-    `Research ${record.releases.research} and Authoring ${record.releases.authoring} are running.`,
+    wanted
+      ? `Research ${record.releases.research} and Authoring ${record.releases.authoring} are running.`
+      : "The update is complete. Research and Authoring are saved as stopped.",
   );
 }
 

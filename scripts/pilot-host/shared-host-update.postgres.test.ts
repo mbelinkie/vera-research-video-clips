@@ -1,5 +1,12 @@
 // #287: updating both services together, and going back. See shared-host.postgres.test.ts.
-import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startSyntheticMac, type SyntheticMac } from "./testing/shared-mac.ts";
@@ -233,5 +240,45 @@ run("an update of both services", () => {
     expect((await mac.pilot("update", "--undo")).output).toContain(
       "no unfinished update",
     );
+  });
+
+  it("checks both services after a committed update stops and never offers undo", async () => {
+    const research = await mac.release("research", "9".repeat(40), migration);
+    const authoring = await mac.release("authoring", "b".repeat(40));
+    // followRecord refreshes the backup schedule after commitment and before
+    // the update note is cleared.
+    await expect(
+      update(
+        { research, authoring },
+        `const loadedJob = context.launchd.loaded;
+         context.launchd.loaded = job => job === "backup" ? process.exit(44) : loadedJob(job);`,
+      ),
+    ).rejects.toMatchObject({ code: 44 });
+    const committed = await mac.state<SharedOperation>("shared-operation");
+    expect(committed.committed).toBe(true);
+    const saved = await type(" Saved after commitment.");
+    await mac.powerCut();
+    expect((await mac.pilot("update", "--undo")).output).toContain(
+      "no unfinished update",
+    );
+
+    const password = mac.at("secrets", "authoring.password");
+    await chmod(password, 0o640);
+    await mac.writeStartTimeout(8_000);
+    const failed = await mac.pilot("update", "--recover");
+    expect(failed.code, failed.output).toBe(1);
+    expect(failed.output).toContain("Authoring is not answering Research");
+    expect(failed.output).not.toContain("are running");
+    expect(failed.output).not.toContain("--undo");
+    expect((await mac.pilot("update", "--undo")).output).toContain(
+      "no unfinished update",
+    );
+    await chmod(password, 0o600);
+    await mac.writeStartTimeout(20_000);
+    const recovered = await mac.pilot("update", "--recover");
+    expect(recovered.code, recovered.output).toBe(0);
+    expect(recovered.output).toContain("are running");
+    await noOperation(mac);
+    expect(await (await mac.signIn()).history()).toEqual(saved);
   });
 });
