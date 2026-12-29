@@ -21,7 +21,22 @@ export function freshComments(comments: YouTubeComment[], now: Date) {
     .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
 }
 
-type Page = { comments: YouTubeComment[]; exhausted?: boolean };
+/** A video past one page has at least this many besides the one shown. The card
+ * says "99+ more" for it, because one page can't give the exact number. */
+const PAST_ONE_PAGE = 100;
+function moreCount(others: number, stored: number, moreUnread: boolean) {
+  // Newest first: once any stored comment has aged out, so has all unread.
+  return moreUnread && others + 1 === stored
+    ? Math.max(others, PAST_ONE_PAGE)
+    : others;
+}
+
+type Page = {
+  comments: YouTubeComment[];
+  exhausted?: boolean;
+  /** YouTube has older comments than this page. */
+  hasMore?: boolean;
+};
 export type CommentReader = (videoId: string) => Promise<Page>;
 
 // The API supplies top-level comment snippets. Never interpret text as HTML.
@@ -71,7 +86,11 @@ export function youtubeCommentReader(
       });
       if (parsed.success) comments.push(parsed.data);
     }
-    return { comments };
+    return {
+      comments,
+      hasMore:
+        typeof data.nextPageToken === "string" && data.nextPageToken !== "",
+    };
   };
 }
 
@@ -186,12 +205,18 @@ export class YouTubeComments {
         );
         break;
       }
+      const read = this.clock();
+      const fresh = freshComments(page.comments, read);
+      const pageIsFresh = page.comments.every(
+        (comment) => read.getTime() - Date.parse(comment.publishedAt) < HOUR,
+      );
       await this.db.query(
-        "UPDATE youtube_comment_checks SET comments=$3::jsonb WHERE video_id=$1 AND checked_at=$2",
+        "UPDATE youtube_comment_checks SET comments=$3::jsonb,more_unread=$4 WHERE video_id=$1 AND checked_at=$2",
         [
           row.video_id,
           attempted,
-          JSON.stringify(freshComments(page.comments, this.clock())),
+          JSON.stringify(fresh),
+          page.hasMore === true && fresh.length > 0 && pageIsFresh,
         ],
       );
     }
@@ -228,8 +253,9 @@ export class YouTubeComments {
         video_id: string;
         video_title: string;
         comments: unknown;
+        more_unread: boolean;
       }>(
-        `SELECT DISTINCT ON (r.video_id) r.video_id,r.video_title,c.comments
+        `SELECT DISTINCT ON (r.video_id) r.video_id,r.video_title,c.comments,c.more_unread
          FROM project_releases r JOIN projects p ON p.id=r.project_id
          JOIN project_members m ON m.project_id=p.id AND m.user_id=$1
          JOIN youtube_comment_checks c ON c.video_id=r.video_id
@@ -257,7 +283,7 @@ export class YouTubeComments {
           videoId: row.video_id,
           title: row.video_title,
           comment,
-          more: more.length,
+          more: moreCount(more.length, parsed.data.length, row.more_unread),
           faces: more
             .slice(0, 3)
             .map(({ author, avatar }) => ({ author, avatar })),
@@ -315,9 +341,10 @@ export class YouTubeComments {
       if (eligible) {
         const result = await this.db.query<{
           comments: unknown;
+          more_unread: boolean;
           video_title: string;
         }>(
-          `SELECT c.comments,r.video_title FROM youtube_comment_checks c
+          `SELECT c.comments,c.more_unread,r.video_title FROM youtube_comment_checks c
             JOIN project_releases r ON r.video_id=c.video_id
             JOIN projects p ON p.id=r.project_id
             JOIN project_members m ON m.project_id=p.id AND m.user_id=$1
@@ -330,7 +357,8 @@ export class YouTubeComments {
         );
         const row = result.rows[0];
         const parsed = YouTubeCommentSchema.array().safeParse(row?.comments);
-        const fresh = parsed.success ? freshComments(parsed.data, now) : [];
+        const stored = parsed.success ? parsed.data : [];
+        const fresh = freshComments(stored, now);
         const comment = fresh.find(
           (item) => item.id === pref.reserved_comment_id,
         );
@@ -341,7 +369,7 @@ export class YouTubeComments {
             videoId: pref.reserved_video_id,
             title: row.video_title,
             comment,
-            more: others.length,
+            more: moreCount(others.length, stored.length, row.more_unread),
             faces: others
               .slice(0, 3)
               .map(({ author, avatar }) => ({ author, avatar })),

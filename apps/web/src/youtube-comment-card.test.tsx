@@ -131,6 +131,33 @@ describe("YouTube comments controller", () => {
     }
   });
 
+  it("waits for a playing video and an open window on the page", async () => {
+    const { calls, request } = server();
+    const panel = await open(<Host request={request} />);
+    try {
+      const player = document.createElement("div");
+      player.setAttribute("data-youtube-playing", "true");
+      document.body.append(player);
+      await wait(15000);
+      expect(calls).toEqual([]);
+      player.setAttribute("data-youtube-playing", "false");
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("open", "");
+      // The test page has no layout, so say the window is on screen.
+      dialog.getClientRects = () => [{}] as unknown as DOMRectList;
+      document.body.append(dialog);
+      await wait(15000);
+      expect(calls).toEqual([]);
+      expect(panel.host.querySelector(".yt-comment-card")).toBeNull();
+      dialog.remove();
+      await wait(4000);
+      expect(calls).toEqual(["POST /claim", "POST /present"]);
+      expect(panel.find(".yt-comment-title")).toBeTruthy();
+    } finally {
+      await panel.unmount();
+    }
+  });
+
   it("asks again only every five minutes", async () => {
     const { calls, request } = server(false);
     const panel = await open(<Host request={request} />);

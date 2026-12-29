@@ -215,6 +215,60 @@ describe("durable comment polling and delivery", () => {
     expect(await service.claim(f.owner.userId)).toBeNull();
   });
 
+  it("says 99+ more when a busy hour runs past the one page YouTube is asked for", async () => {
+    const f = await fixture();
+    await f.project(f.owner, "Busy", A);
+    await f.project(f.other, "Busy too", A);
+    // 100 threads a minute or more old; the oldest on the page is 50 minutes.
+    const page = (count: number, oldest: number, nextPageToken?: string) =>
+      youtubeCommentReader("synthetic-key", async () =>
+        Response.json({
+          ...(nextPageToken && { nextPageToken }),
+          items: Array.from({ length: count }, (_, i) => {
+            const entry = comment(
+              "busy" + i,
+              i === count - 1 ? oldest : 1 + i / 10,
+              f.clock(),
+            );
+            return {
+              snippet: {
+                topLevelComment: {
+                  id: entry.id,
+                  snippet: {
+                    authorDisplayName: entry.author,
+                    textDisplay: entry.text,
+                    publishedAt: entry.publishedAt,
+                  },
+                },
+              },
+            };
+          }),
+        }),
+      );
+    const busy = new YouTubeComments(f.db, page(100, 50, "next"), f.clock);
+    await busy.sweep();
+    const card = (await busy.claim(f.owner.userId))!;
+    expect(card.more).toBe(100);
+    expect(card.faces).toHaveLength(3);
+    expect(
+      await busy.present(f.owner.userId, card.reservationId),
+    ).toMatchObject({ comment: { id: "busy0" }, more: 100 });
+    // The oldest on the page ages out, so nothing unread is under an hour old.
+    f.advance(11);
+    expect((await busy.claim(f.other.userId))?.more).toBe(98);
+
+    // A quieter hour is counted exactly, though YouTube has older comments.
+    f.advance(61);
+    const quiet = new YouTubeComments(f.db, page(100, 61, "next"), f.clock);
+    await quiet.sweep();
+    expect((await quiet.claim(f.owner.userId))?.more).toBe(98);
+    // One full page with nothing after it is exact too.
+    f.advance(61);
+    const full = new YouTubeComments(f.db, page(100, 50), f.clock);
+    await full.sweep();
+    expect((await full.claim(f.other.userId))?.more).toBe(99);
+  });
+
   it("switches are account-local, archive continues, undo and delete stop, even if a snapshot is cached", async () => {
     const f = await fixture();
     const first = await f.project(f.owner, "First", A);

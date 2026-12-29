@@ -3,7 +3,9 @@
 CREATE TABLE youtube_comment_checks (
   video_id text PRIMARY KEY CHECK (video_id ~ '^[A-Za-z0-9_-]{11}$'),
   checked_at timestamptz NOT NULL,
-  comments jsonb NOT NULL DEFAULT '[]'::jsonb
+  comments jsonb NOT NULL DEFAULT '[]'::jsonb,
+  -- YouTube had more comments than the one page read, all of it still fresh.
+  more_unread boolean NOT NULL DEFAULT false
 );
 CREATE TABLE youtube_comment_daily_budget (
   quota_day date PRIMARY KEY,
