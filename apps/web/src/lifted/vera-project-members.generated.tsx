@@ -13,7 +13,7 @@ import "./vera-project-members.generated.css";
 export type LiftedVeraProjectMembersProps = {
   secMembers: unknown;
   memSummary: ReactNode;
-  canManage: unknown;
+  legacyInviteManage: unknown;
   invEmail: ComponentProps<"input">["value"];
   setInvEmail: ComponentProps<"input">["onInput"];
   invKey: ComponentProps<"input">["onKeyDown"];
@@ -102,12 +102,13 @@ export type LiftedVeraProjectMembersProps = {
   otjCancel: ComponentProps<"button">["onClick"];
   secOther: unknown;
   secOtherTitle: ReactNode;
+  enrollmentInvite: ReactNode;
 };
 
 export function LiftedVeraProjectMembers({
   secMembers,
   memSummary,
-  canManage,
+  legacyInviteManage,
   invEmail,
   setInvEmail,
   invKey,
@@ -149,6 +150,7 @@ export function LiftedVeraProjectMembers({
   otjCancel,
   secOther,
   secOtherTitle,
+  enrollmentInvite,
 }: LiftedVeraProjectMembersProps) {
   return (
     <div
@@ -172,7 +174,8 @@ export function LiftedVeraProjectMembers({
               {fill(memSummary)}
             </span>
           </div>
-          {canManage ? (
+          {enrollmentInvite}
+          {legacyInviteManage ? (
             <>
               <div
                 data-invite="1"

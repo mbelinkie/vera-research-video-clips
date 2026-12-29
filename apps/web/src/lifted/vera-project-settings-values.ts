@@ -119,7 +119,10 @@ const noop = () => {};
 export function projectSettingsValues(
   input: ProjectSettingsInput,
 ): LiftedVeraProjectSettingsProps &
-  Pick<LiftedVeraProjectMembersProps, "otjConfirmLabel"> {
+  Pick<
+    LiftedVeraProjectMembersProps,
+    "otjConfirmLabel" | "legacyInviteManage" | "enrollmentInvite"
+  > {
   const { ui, members } = input;
   const action = (command: MemberCommand) => {
     if (!input.busy && canManage) input.onCommand?.(command);
@@ -374,6 +377,8 @@ export function projectSettingsValues(
               : "") +
             (myRole === "P" ? "" : ". Only Producers manage members."),
     canManage,
+    legacyInviteManage: canManage,
+    enrollmentInvite: null,
     invEmail: ui.invEmail,
     setInvEmail: (event) =>
       input.onUi({ invEmail: (event.target as HTMLInputElement).value }),

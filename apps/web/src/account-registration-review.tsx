@@ -9,7 +9,7 @@ const ROLES = {
 } as const;
 const roleSchema = z.enum(["researcher", "editor", "administrator", "viewer"]);
 type Role = z.infer<typeof roleSchema>;
-const requestSchema = z.object({
+export const accountRequestSchema = z.object({
   id: z.uuid(),
   displayName: z.string(),
   email: z.string(),
@@ -24,10 +24,10 @@ const requestSchema = z.object({
     .nullable(),
 });
 const responseSchema = z.object({
-  requests: z.array(requestSchema),
+  requests: z.array(accountRequestSchema),
   projects: z.array(z.object({ id: z.uuid(), name: z.string() })),
 });
-type Request = z.infer<typeof requestSchema>;
+type Request = z.infer<typeof accountRequestSchema>;
 type Data = z.infer<typeof responseSchema>;
 
 /** "today at 2:15 pm", or "Dec 28 at 2:15 pm", in the reader's own time. */
@@ -119,13 +119,15 @@ export function AccountRegistrationNotice({
   );
 }
 
-function ReviewRequest({
+export function ReviewRequest({
   request,
   projects,
   csrf,
   refresh,
+  discordUsername,
 }: {
-  request: Request;
+  request: Omit<Request, "email"> & { email?: string };
+  discordUsername?: string;
   projects: Data["projects"];
   csrf: string;
   refresh(): void;
@@ -155,7 +157,7 @@ function ReviewRequest({
     setProblem(undefined);
     try {
       const response = await fetch(
-        `/cloud-api/api/account-requests/${request.id}/${action}`,
+        `/cloud-api/api/${discordUsername ? "enrollment/discord-requests" : "account-requests"}/${request.id}/${action}`,
         {
           method: "POST",
           credentials: "same-origin",
@@ -193,7 +195,8 @@ function ReviewRequest({
         {request.displayName} is asking for an account
       </h1>
       <p className="registration-quiet">
-        {request.email} · {askedAt(request.createdAt)}
+        {discordUsername ? discordUsername + " on Discord" : request.email} ·{" "}
+        {askedAt(request.createdAt)}
       </p>
       {request.note && <p>“{request.note}”</p>}
       <fieldset disabled={locked || busy}>

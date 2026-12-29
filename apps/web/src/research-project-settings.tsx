@@ -39,6 +39,10 @@ import {
 } from "./lifted/vera-project-settings-values.ts";
 import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
 import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import {
+  EnrollmentMembers,
+  useEnrollmentCapability,
+} from "./project-enrollment-members.tsx";
 import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
@@ -87,6 +91,12 @@ export function ResearchProjectSettings(
       );
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
+  const ownRole = members?.find(
+    (member) => member.userId === props.selfUserId,
+  )?.role;
+  const enrollmentCapability = useEnrollmentCapability(
+    ownRole === "owner" || ownRole === "administrator",
+  );
   const [failure, setFailure] = useState<{
     message: string;
     roleUserId?: string;
@@ -359,6 +369,33 @@ export function ResearchProjectSettings(
         members ? (
           <LiftedVeraProjectMembers
             {...values}
+            legacyInviteManage={
+              values.legacyInviteManage && !enrollmentCapability
+            }
+            enrollmentInvite={
+              enrollmentCapability &&
+              (ownRole === "owner" || ownRole === "administrator") ? (
+                <EnrollmentMembers
+                  key={props.projectId + ":" + props.selfUserId}
+                  capability={enrollmentCapability}
+                  projectName={source.projectName}
+                  disabled={busy}
+                  request={(path, init) => {
+                    const controller = lifetime.current;
+                    if (!controller || !active(controller))
+                      return Promise.reject(new Error("Settings closed."));
+                    return request(controller, path, init);
+                  }}
+                  onChanged={() => {
+                    const controller = lifetime.current;
+                    if (controller && active(controller))
+                      void refresh(controller).then(() => {
+                        if (active(controller)) latest.current.onChanged?.();
+                      });
+                  }}
+                />
+              ) : null
+            }
             secMembers={true}
             secOther={false}
           />

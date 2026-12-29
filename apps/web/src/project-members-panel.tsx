@@ -1,3 +1,7 @@
+import {
+  EnrollmentMembers,
+  useEnrollmentCapability,
+} from "./project-enrollment-members.tsx";
 import { memberContact } from "./discord-account-values.ts";
 import { useEffect, useRef, useState } from "react";
 
@@ -53,6 +57,9 @@ export function ProjectMembersPanel({
   projectName,
 }: ProjectMembersPanelProps) {
   const [membership, setMembership] = useState<ProjectMember>();
+  const enrollmentCapability = useEnrollmentCapability(
+    isProducer(membership?.role),
+  );
   const [members, setMembers] = useState<
     (ProjectMemberDetails & { discordUsername?: string | undefined })[]
   >([]);
@@ -369,51 +376,64 @@ export function ProjectMembersPanel({
 
       {membership && isProducer(membership.role) ? (
         <>
-          <form
-            className="members-grant-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void grantMember();
-            }}
-          >
-            <label htmlFor="member-email">Registered user email</label>
-            <div className="members-grant-row">
-              <input
-                id="member-email"
-                type="email"
-                autoComplete="off"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="friend@example.com"
-                maxLength={320}
-                disabled={busy}
-              />
-              <select
-                aria-label="New member role"
-                value={grantRole}
-                onChange={(event) =>
-                  setGrantRole(event.target.value as AssignableProjectRole)
-                }
-                disabled={busy}
-              >
-                <option value="administrator">Producer</option>
-                <option value="editor">Editor</option>
-                <option value="researcher">Researcher</option>
-                <option value="viewer">Viewer</option>
-              </select>
-              <button
-                type="submit"
-                className="primary-action"
-                disabled={busy || !email.trim()}
-              >
-                Invite
-              </button>
-            </div>
-            <p className="members-help">
-              This creates a pending invitation for an existing registered
-              account.
-            </p>
-          </form>
+          {enrollmentCapability ? (
+            <EnrollmentMembers
+              key={JSON.stringify([projectId, authorization, csrfToken])}
+              capability={enrollmentCapability}
+              projectName={projectName}
+              request={(path, init) =>
+                request(`/api/projects/${projectId}${path}`, init)
+              }
+              onChanged={() => void loadMembers()}
+              disabled={busy || loading}
+            />
+          ) : (
+            <form
+              className="members-grant-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void grantMember();
+              }}
+            >
+              <label htmlFor="member-email">Registered user email</label>
+              <div className="members-grant-row">
+                <input
+                  id="member-email"
+                  type="email"
+                  autoComplete="off"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="friend@example.com"
+                  maxLength={320}
+                  disabled={busy}
+                />
+                <select
+                  aria-label="New member role"
+                  value={grantRole}
+                  onChange={(event) =>
+                    setGrantRole(event.target.value as AssignableProjectRole)
+                  }
+                  disabled={busy}
+                >
+                  <option value="administrator">Producer</option>
+                  <option value="editor">Editor</option>
+                  <option value="researcher">Researcher</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+                <button
+                  type="submit"
+                  className="primary-action"
+                  disabled={busy || !email.trim()}
+                >
+                  Invite
+                </button>
+              </div>
+              <p className="members-help">
+                This creates a pending invitation for an existing registered
+                account.
+              </p>
+            </form>
+          )}
           {invitations
             .filter((invitation) => invitation.state === "pending")
             .map((invitation) => (

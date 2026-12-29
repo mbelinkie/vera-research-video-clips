@@ -245,9 +245,9 @@ export class AccountRegistrationRequests {
           kind: "discord_request" as const,
           request: discordRequestView(row),
         })),
-        ...invitations.map((request) => ({
+        ...invitations.map((invitation) => ({
           kind: "invitation" as const,
-          request,
+          ...invitation,
         })),
       ].sort(
         (a, b) =>

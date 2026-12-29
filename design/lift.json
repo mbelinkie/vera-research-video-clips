@@ -1045,8 +1045,10 @@
       "component": "LiftedVeraProjectMembers",
       "fills": {
         ">Turn on</button>": ">{{ otjConfirmLabel }}</button>",
-        "They get an email and show here as pending until they accept.": "They show here as pending until they accept."
-      }
+        "They get an email and show here as pending until they accept.": "They show here as pending until they accept.",
+        "<sc-if value=\"{{ canManage }}\" hint-placeholder-val=\"{{ false }}\"><div data-invite=\"1\"": "<div data-enrollment-slot=\"1\"></div><sc-if value=\"{{ legacyInviteManage }}\" hint-placeholder-val=\"{{ false }}\"><div data-invite=\"1\""
+      },
+      "slots": { "enrollmentInvite": "<div data-enrollment-slot=\"1\"" }
     },
     {
       "id": "page-workspace",

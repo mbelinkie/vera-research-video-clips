@@ -1,0 +1,203 @@
+/* #1048: scoped enrollment controls; existing Members controls stay intact
+   when the independent enrollment capability is off. */
+.enrollment-members {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0 10px;
+  color: #e7e4dd;
+  font:
+    400 12.5px/1.45 Inter,
+    sans-serif;
+  min-width: 0;
+}
+.enrollment-members form {
+  display: grid;
+  gap: 8px;
+}
+.enrollment-mode,
+.enrollment-invite-row,
+.enrollment-pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.enrollment-mode strong,
+.enrollment-members h4 {
+  font:
+    700 11px/1.2 Inter,
+    sans-serif;
+  color: #c3c8d0;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.enrollment-members :is(input, select, button) {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    500 12.5px/1 Inter,
+    sans-serif;
+}
+.enrollment-members input {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.enrollment-members button {
+  cursor: pointer;
+}
+.enrollment-members button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.enrollment-members button[aria-pressed="true"] {
+  background: #33280f;
+  color: #e8cf95;
+  border-color: #806a3f;
+}
+.enrollment-members button.enrollment-primary {
+  background: #c49b50;
+  color: #17120a;
+  border-color: #d1ad67;
+  font-weight: 700;
+  padding: 0 12px;
+}
+.enrollment-members p,
+.enrollment-members h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.enrollment-members .enrollment-hint {
+  color: #9aa1ab;
+  font-size: 11.5px;
+}
+.enrollment-members .enrollment-error {
+  color: #f6d4d4;
+}
+.enrollment-message,
+.enrollment-pending {
+  padding: 10px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+}
+.enrollment-message {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.enrollment-pending {
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.enrollment-pending > div {
+  min-width: 0;
+}
+
+.enrollment-page {
+  min-height: 100vh;
+}
+.enrollment-header {
+  flex: none;
+  height: 56px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px;
+  background: #1b1e24;
+  border-bottom: 1px solid #262b33;
+  color: #f2efe8;
+  font:
+    700 16px/1 Inter,
+    sans-serif;
+  letter-spacing: 0.08em;
+}
+.enrollment-page .registration {
+  padding-top: 72px;
+}
+.enrollment-page .enrollment-card {
+  width: min(540px, 100%);
+  gap: 18px;
+}
+.enrollment-page .enrollment-card h1 {
+  font-size: 26px;
+}
+.enrollment-page .enrollment-card p {
+  font-size: 15px;
+}
+.enrollment-page .registration-button {
+  min-height: 40px;
+  font-size: 15px;
+}
+.enrollment-steps > div {
+  display: flex;
+  gap: 16px;
+  padding: 20px 0;
+  border-top: 1px solid #2f3540;
+}
+.enrollment-steps > div > span {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid #806a3f;
+  color: #e8cf95;
+  display: grid;
+  place-items: center;
+  font:
+    700 13px/1 Inter,
+    sans-serif;
+}
+.enrollment-steps > div > div {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.enrollment-steps h2 {
+  margin: 0;
+  color: #f2efe8;
+  font:
+    600 16px/1.6 Inter,
+    sans-serif;
+}
+.enrollment-page .enrollment-text-button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #e8cf95;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+.enrollment-page button.enrollment-discord {
+  min-height: 42px;
+  padding: 0 20px;
+  border: 1px solid #6f7af5;
+  background: #4752c4;
+  color: #fff;
+  font-weight: 700;
+}
+
+.research-frame-header--new-people [data-acct-btn]::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #c49b50;
+}
+.enrollment-review-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  border: 1px solid #3a4048;
+  border-radius: 10px;
+  padding: 0;
+  background: #0f1116;
+  color: #e7e4dd;
+}
+.enrollment-review-dialog::backdrop {
+  background: #0009;
+}

@@ -1,3 +1,15 @@
+import {
+  EnrollmentNotice,
+  EnrollmentReview,
+  EnrollmentReviewDialog,
+  enrollmentReviewInAddress,
+  useEnrollmentReview,
+} from "./project-enrollment-review.tsx";
+import {
+  ProjectEnrollmentPage,
+  DiscordEnrollmentPage,
+  enrollmentDiscordResult,
+} from "./project-enrollment.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
@@ -3285,6 +3297,44 @@ function App() {
     homeSession,
     reviewRequestId,
   );
+  const enrollmentCsrf =
+    browserMode &&
+    !explicitFixture &&
+    session?.authenticated &&
+    session.registered
+      ? session.csrfToken
+      : undefined;
+  const [enrollmentReviewId] = useState(() =>
+    enrollmentReviewInAddress(location.search),
+  );
+  const enrollmentReview = useEnrollmentReview(
+    enrollmentCsrf,
+    JSON.stringify([generation, sessionUserId]),
+    enrollmentReviewId,
+  );
+  const newPeople = enrollmentReview.data
+    ? {
+        count: enrollmentReview.waiting.length,
+        onReview: enrollmentReview.review,
+      }
+    : undefined;
+  const enrollmentReviewContent =
+    enrollmentReview.data && enrollmentCsrf && enrollmentReview.reviewing ? (
+      <EnrollmentReview
+        data={enrollmentReview.data}
+        waiting={enrollmentReview.waiting}
+        csrf={enrollmentCsrf}
+        refresh={enrollmentReview.refresh}
+        close={enrollmentReview.close}
+      />
+    ) : null;
+  const enrollmentDialog =
+    enrollmentReviewContent && !atHome ? (
+      <EnrollmentReviewDialog onClose={enrollmentReview.close}>
+        {enrollmentReviewContent}
+      </EnrollmentReviewDialog>
+    ) : null;
+
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (openProjectId)
@@ -3458,6 +3508,7 @@ function App() {
         }
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         plannedDowntime={plannedDowntime}
+        newPeople={newPeople}
         projectName={activeProject.name}
         authoringHref={ownerAuthoringAddress(
           ownerEntry,
@@ -3874,39 +3925,42 @@ function App() {
       <FirstProjectPage
         canStartProjects={canStartProjects}
         renderInstead={
-          accountRequests.reviewing
-            ? () => (
-                <AccountRequestsReview
-                  requests={accountRequests.waiting}
-                  projects={accountRequests.projects}
-                  csrf={session.csrfToken}
-                  onRefresh={accountRequests.refresh}
-                  onClose={accountRequests.close}
-                />
-              )
-            : registrationVisit.firstVisit
-              ? ({ openNew }) => (
-                  <RegistrationWelcome
-                    name={session.user!.displayName}
-                    addedBy={registrationVisit.addedBy}
-                    projects={homeProjects}
-                    status={homeStatus}
-                    canStartProjects={canStartProjects}
-                    onOpen={(id) => {
-                      registrationVisit.finish();
-                      void openHomeProject(id);
-                    }}
-                    onNew={openNew}
-                    onRetry={() => void refreshAccountProjects()}
+          enrollmentReviewContent
+            ? () => enrollmentReviewContent
+            : accountRequests.reviewing
+              ? () => (
+                  <AccountRequestsReview
+                    requests={accountRequests.waiting}
+                    projects={accountRequests.projects}
+                    csrf={session.csrfToken}
+                    onRefresh={accountRequests.refresh}
+                    onClose={accountRequests.close}
                   />
                 )
-              : undefined
+              : registrationVisit.firstVisit
+                ? ({ openNew }) => (
+                    <RegistrationWelcome
+                      name={session.user!.displayName}
+                      addedBy={registrationVisit.addedBy}
+                      projects={homeProjects}
+                      status={homeStatus}
+                      canStartProjects={canStartProjects}
+                      onOpen={(id) => {
+                        registrationVisit.finish();
+                        void openHomeProject(id);
+                      }}
+                      onNew={openNew}
+                      onRetry={() => void refreshAccountProjects()}
+                    />
+                  )
+                : undefined
         }
         key={generation}
         drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
         userId={sessionUserId}
         plannedDowntime={plannedDowntime}
+        newPeople={newPeople}
         discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
@@ -3931,7 +3985,10 @@ function App() {
         }}
         accountNotice={
           <>
-            {!accountRequests.reviewing && (
+            {newPeople && !enrollmentReview.reviewing && (
+              <EnrollmentNotice {...newPeople} />
+            )}
+            {!newPeople && !accountRequests.reviewing && (
               <AccountRegistrationNotice
                 count={accountRequests.waiting.length}
                 onReview={accountRequests.review}
@@ -3975,7 +4032,13 @@ function App() {
         account={{ name: session.user.displayName }}
         discordSettings={discordSettings}
         failed={projectAccess !== "pending"}
-        accountNotice={discordAccountNotice}
+        newPeople={newPeople}
+        accountNotice={
+          <>
+            {discordAccountNotice}
+            {enrollmentDialog}
+          </>
+        }
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}
         onGoHome={() => {
@@ -3998,11 +4061,13 @@ function App() {
         drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
         discordSettings={discordSettings}
+        newPeople={newPeople}
         accountNotice={
           browserMode ? (
             <>
               {plannedDowntimeBanner}
               {discordAccountNotice}
+              {enrollmentDialog}
             </>
           ) : null
         }
@@ -4040,6 +4105,7 @@ function App() {
       <main className="shell">
         {frameHeader}
         {discordAccountNotice}
+        {enrollmentDialog}
         <div role="alert">
           Unable to check project access.{" "}
           <button
@@ -4064,6 +4130,7 @@ function App() {
       <ProjectDraftContext.Provider value={projectDraftRegistry}>
         {frameHeader}
       </ProjectDraftContext.Provider>
+      {enrollmentDialog}
       {browserMode &&
         session?.authenticated &&
         (!frameHeader || sessionIssue) && (
@@ -5116,9 +5183,19 @@ function App() {
   );
 }
 
+const enrollmentResult = enrollmentDiscordResult(location.search);
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {location.search === "?account-request" ? (
+    {location.search === "?enrollment" ? (
+      <ProjectEnrollmentPage initialToken={location.hash.slice(1)} />
+    ) : enrollmentResult ? (
+      <DiscordEnrollmentPage
+        result={enrollmentResult}
+        proof={
+          location.hash.startsWith("#proof=") ? location.hash.slice(7) : ""
+        }
+      />
+    ) : location.search === "?account-request" ? (
       <AccountRegistrationPage />
     ) : location.search === "?choose-registration-password" ? (
       <ChooseRegistrationPasswordPage />

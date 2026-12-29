@@ -19,3 +19,7 @@ confirms a new name at sign-in. Your project role and work stay the same.
 In a shared project, the Owner can turn on **Open to join** under **Members**
 in **Project settings**. The Owner or another Producer can switch it off and
 confirm with **Turn off**. Members who already joined keep their access.
+
+When the new account enrollment feature is enabled, Producers can invite by
+email, or by Discord name if Discord sign-in is enabled. People who still need
+approval are listed separately from those approved but not yet joined.

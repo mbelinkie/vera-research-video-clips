@@ -757,11 +757,24 @@ export class ProjectEnrollment {
    * registration API. Expired links never keep the actionable badge active. */
   async pendingReviewLocked(actor: AuthenticatedActor) {
     await requireEnrollmentOwner(this.db, this.ownerSubject, actor);
-    const rows = await this.db.query<InvitationRow>(
-      `SELECT * FROM project_enrollment_invitations
-       WHERE state='awaiting_approval' AND expires_at > $1 ORDER BY created_at,id`,
+    const rows = await this.db.query<
+      InvitationRow & {
+        inviter_name: string;
+        project_name: string;
+      }
+    >(
+      `SELECT i.*, u.display_name AS inviter_name, p.name AS project_name
+       FROM project_enrollment_invitations i
+       JOIN users u ON u.id=i.inviter_user_id
+       JOIN projects p ON p.id=i.project_id
+       WHERE i.state='awaiting_approval' AND i.expires_at > $1
+       ORDER BY i.created_at,i.id`,
       [this.now().toISOString()],
     );
-    return rows.rows.map(view);
+    return rows.rows.map((row) => ({
+      request: view(row),
+      inviterName: row.inviter_name,
+      projectName: row.project_name,
+    }));
   }
 }

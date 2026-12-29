@@ -1,3 +1,4 @@
+import type { EnrollmentMenu } from "./project-enrollment-review.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import "./discord-settings.css";
 import {
@@ -88,6 +89,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   signOutBusy?: boolean;
   discordSettings?: DiscordSettingsSource | undefined;
   plannedDowntime?: PlannedDowntimeSource | undefined;
+  newPeople?: EnrollmentMenu | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
@@ -460,7 +462,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   return (
     <div
       ref={root}
-      className="research-frame-header"
+      className={
+        props.newPeople?.count
+          ? "research-frame-header research-frame-header--new-people"
+          : "research-frame-header"
+      }
       onClickCapture={(event) => {
         const control = (event.target as Element).closest(HEADER_CONTROLS);
         if (control && reasonFor(control)) {
@@ -484,6 +490,14 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     >
       <LiftedVeraHeader
         {...values}
+        acctAria={
+          props.newPeople?.count
+            ? values.acctAria +
+              ", " +
+              props.newPeople.count +
+              " waiting for your approval"
+            : values.acctAria
+        }
         // Without a mounted settings context, show the refusal instead.
         gearTip={props.settings ? values.gearTip : false}
         settingsPanel={
@@ -552,7 +566,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount || props.discordSettings ? (
+            props.nativeAccount || props.discordSettings || props.newPeople ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -560,7 +574,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 className="native-frame-account-menu"
                 onKeyDown={moveInMenu}
               >
-                {props.discordSettings && (
+                {(props.discordSettings || props.newPeople) && (
                   <div className="discord-menu-identity">
                     <strong>{values.who}</strong>
                     <span>
@@ -570,6 +584,23 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                         : props.account.name}
                     </span>
                   </div>
+                )}
+                {props.newPeople && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setUi({ open: null });
+                      props.newPeople?.onReview();
+                    }}
+                  >
+                    <strong>New people</strong>
+                    {props.newPeople.count > 0 && (
+                      <span>
+                        {props.newPeople.count} waiting for your approval
+                      </span>
+                    )}
+                  </button>
                 )}
                 {props.discordSettings && (
                   <button

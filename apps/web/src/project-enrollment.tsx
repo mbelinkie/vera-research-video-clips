@@ -1,0 +1,418 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  EnrollmentClaimProjectionSchema,
+  EnrollmentTokenSchema,
+} from "@research-video/contracts";
+import { z } from "zod";
+import { useEnrollmentCapability } from "./project-enrollment-members.tsx";
+import { VeraLogo } from "./vera-logo.tsx";
+import "./account-registration.css";
+import "./project-enrollment.css";
+
+const resultSchema = z.object({
+  state: z.enum(["joined", "waiting", "unavailable"]),
+});
+const unavailableCopy = "Ask the person who sent the invitation for a new one.";
+const results = [
+  "discord_request",
+  "discord_enrollment_ready",
+  "discord_enrollment_waiting",
+  "discord_wrong_account",
+  "discord_invitation_unavailable",
+] as const;
+type DiscordResult = (typeof results)[number];
+
+export function enrollmentDiscordResult(
+  search: string,
+): DiscordResult | undefined {
+  const value = new URLSearchParams(search).get("signin");
+  return results.find((result) => result === value);
+}
+
+function Frame({ children }: { children: ReactNode }) {
+  return (
+    <div className="research-frame-page enrollment-page">
+      <header className="enrollment-header">
+        <VeraLogo size={24} />
+        VERA
+      </header>
+      <main className="registration registration--top">
+        <div className="registration-card enrollment-card">{children}</div>
+      </main>
+    </div>
+  );
+}
+function Unavailable() {
+  return (
+    <>
+      <h1>This invitation doesn’t work anymore</h1>
+      <p>{unavailableCopy}</p>
+      <p>
+        <a href="/">Sign in to VERA</a>
+      </p>
+    </>
+  );
+}
+async function post(path: string, body: object, signal?: AbortSignal) {
+  return fetch("/cloud-api/auth/" + path, {
+    credentials: "same-origin",
+    cache: "no-store",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
+  });
+}
+
+/** Invitation secrets are captured from the fragment, immediately removed
+ * from the address bar, and never placed in persistent browser storage. */
+export function ProjectEnrollmentPage({
+  initialToken,
+}: {
+  initialToken: string;
+}) {
+  const capability = useEnrollmentCapability();
+  const [projection, setProjection] =
+    useState<z.infer<typeof EnrollmentClaimProjectionSchema>>();
+  const [step, setStep] = useState<
+    "intro" | "setup" | "waiting" | "joined" | "unavailable"
+  >("intro");
+  const [installHelp, setInstallHelp] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
+  useEffect(() => {
+    if (location.hash)
+      history.replaceState(null, "", location.pathname + location.search);
+  }, []);
+  useEffect(() => {
+    if (!capability) return;
+    if (!EnrollmentTokenSchema.safeParse(initialToken).success) {
+      setStep("unavailable");
+      return;
+    }
+    const controller = new AbortController();
+    void post("enrollment/inspect", { token: initialToken }, controller.signal)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Invitation unavailable");
+        const info = EnrollmentClaimProjectionSchema.parse(
+          await response.json(),
+        );
+        if (!controller.signal.aborted) {
+          if (
+            info.state !== "setup" ||
+            (info.target.kind === "discord" && !capability.discordEnabled)
+          ) {
+            setStep(info.state === "waiting" ? "waiting" : "unavailable");
+            return;
+          }
+          setProjection(info);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStep("unavailable");
+      });
+    return () => controller.abort();
+  }, [capability, initialToken]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!capability || projection?.state !== "setup" || operation.current)
+      return;
+    const data = new FormData(event.currentTarget);
+    operation.current = true;
+    setBusy(true);
+    setProblem("");
+    try {
+      if (projection.target.kind === "discord") {
+        if (!capability.discordEnabled) return;
+        const response = await post("discord/enrollment", {
+          token: initialToken,
+        });
+        if (!response.ok) throw new Error("Discord is unavailable");
+        const value = z
+          .object({ authorizeUrl: z.url() })
+          .parse(await response.json());
+        const url = new URL(value.authorizeUrl);
+        // Only navigate to HTTPS provider URLs, never javascript: or a
+        // user-entered redirect. The server constructs the OAuth URL.
+        if (url.protocol !== "https:" || url.username || url.password)
+          throw new Error("Invalid provider URL");
+        location.assign(url.href);
+      } else {
+        const response = await post("enrollment/email-setup", {
+          token: initialToken,
+          displayName: data.get("displayName"),
+          password: data.get("password"),
+        });
+        if (response.status === 410) setStep("unavailable");
+        else {
+          if (!response.ok) throw new Error("Setup failed");
+          const value = resultSchema.parse(await response.json());
+          setStep(value.state);
+        }
+      }
+    } catch {
+      setProblem("That didn’t go through. Try again.");
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
+  }
+  return (
+    <Frame>
+      {!capability || step === "unavailable" ? (
+        <Unavailable />
+      ) : step === "waiting" ? (
+        <>
+          <h1 role="status">You’re all set</h1>
+          <p>We’ll email you when Matthew approves.</p>
+          <p className="registration-quiet">
+            Nothing to do until then. You can close this tab.
+          </p>
+        </>
+      ) : step === "joined" ? (
+        <>
+          <h1 role="status">You’re in</h1>
+          <p>Your account is ready.</p>
+          <p>
+            <a href="/">Sign in to VERA</a>
+          </p>
+        </>
+      ) : projection?.state !== "setup" ? (
+        <p role="status">Checking your invitation…</p>
+      ) : step === "intro" ? (
+        <>
+          <h1>You’ve been invited to VERA</h1>
+          <p>VERA is where the team researches and writes its videos.</p>
+          <section className="enrollment-steps">
+            <div>
+              <span>1</span>
+              <div>
+                <h2>Add VERA to Chrome</h2>
+                <p>It saves the quotes, pages and videos you find.</p>
+                <button
+                  type="button"
+                  className="registration-button registration-button--main"
+                  onClick={() => setInstallHelp(true)}
+                >
+                  Add to Chrome
+                </button>
+                {installHelp && (
+                  <p role="status">
+                    If VERA is already installed, open it from Chrome’s toolbar.
+                    Otherwise, ask the person who invited you for the extension.
+                    You can set up your account without it below.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div>
+              <span>2</span>
+              <div>
+                <h2>Set up your account</h2>
+                <p>Continue after adding VERA to Chrome.</p>
+              </div>
+            </div>
+          </section>
+          <p>
+            Not using Chrome on a computer?{" "}
+            <button
+              className="enrollment-text-button"
+              type="button"
+              onClick={() => setStep("setup")}
+            >
+              Set up your account without it
+            </button>
+          </p>
+        </>
+      ) : (
+        <>
+          <h1>
+            {projection.target.kind === "discord"
+              ? "Join VERA"
+              : "Set up your account"}
+          </h1>
+          <form onSubmit={(event) => void submit(event)}>
+            {projection.target.kind === "discord" ? (
+              <>
+                <p>
+                  This invitation is for{" "}
+                  <strong>{projection.target.username}</strong> on Discord.
+                </p>
+                <button
+                  className="registration-button enrollment-discord"
+                  type="submit"
+                  disabled={busy}
+                >
+                  Continue with Discord
+                </button>
+                <p className="registration-quiet">
+                  No email or password needed. VERA only learns your Discord
+                  name and picture.
+                </p>
+              </>
+            ) : (
+              <>
+                <label className="registration-field">
+                  Your name
+                  <input
+                    name="displayName"
+                    autoComplete="name"
+                    required
+                    maxLength={160}
+                  />
+                </label>
+                <label className="registration-field">
+                  Your email
+                  <input
+                    type="email"
+                    value={projection.target.email}
+                    readOnly
+                  />
+                </label>
+                <label className="registration-field">
+                  Choose a password
+                  <input
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    maxLength={256}
+                  />
+                </label>
+                <p className="registration-quiet">
+                  You’ll sign in with this email and password.
+                </p>
+                <button
+                  type="submit"
+                  className="registration-button registration-button--main"
+                  disabled={busy}
+                >
+                  Join
+                </button>
+              </>
+            )}
+            {problem && (
+              <p role="alert" className="registration-problem">
+                {problem}
+              </p>
+            )}
+          </form>
+        </>
+      )}
+    </Frame>
+  );
+}
+
+export function DiscordEnrollmentPage({
+  result,
+  proof,
+}: {
+  result: DiscordResult;
+  proof: string;
+}) {
+  const capability = useEnrollmentCapability();
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const operation = useRef(false);
+  useEffect(() => {
+    if (location.hash)
+      history.replaceState(null, "", location.pathname + location.search);
+  }, []);
+  async function request() {
+    if (
+      !capability?.discordEnabled ||
+      operation.current ||
+      !EnrollmentTokenSchema.safeParse(proof).success
+    )
+      return;
+    operation.current = true;
+    setBusy(true);
+    try {
+      const response = await post("discord/request", { state: proof });
+      const value = await response.json().catch(() => undefined);
+      if (response.status !== 202 || value?.state !== "waiting")
+        throw new Error("Request unavailable");
+      setSent(true);
+    } catch {
+      setProblem("Your request wasn’t sent. Sign in with Discord again.");
+    } finally {
+      setBusy(false);
+      operation.current = false;
+    }
+  }
+  return (
+    <Frame>
+      {!capability?.discordEnabled ||
+      result === "discord_invitation_unavailable" ? (
+        <Unavailable />
+      ) : result === "discord_wrong_account" ? (
+        <>
+          <h1>This invitation is for someone else</h1>
+          <p>
+            Open the original invitation and use a different Discord account.
+          </p>
+          <p>
+            If you should be on this project, ask the person who invited you for
+            an invitation for your Discord name.
+          </p>
+        </>
+      ) : result === "discord_enrollment_waiting" ? (
+        <>
+          <h1 role="status">You’re all set</h1>
+          <p>
+            Matthew still needs to approve you. Sign in with Discord again later
+            to see if you’re in.
+          </p>
+          <a href="/">Open VERA</a>
+        </>
+      ) : result === "discord_enrollment_ready" ? (
+        <>
+          <h1 role="status">You’re in</h1>
+          <p>From now on, sign in with Discord.</p>
+          <a href="/">Open VERA</a>
+        </>
+      ) : sent ? (
+        <>
+          <h1 role="status">Your request is in</h1>
+          <p>
+            Matthew will choose the projects you’ll work on. Sign in with
+            Discord again later to see if you’re in.
+          </p>
+          <a href="/">Sign in</a>
+        </>
+      ) : (
+        <>
+          <h1>You aren’t on VERA yet</h1>
+          <p>You can ask for an account. Matthew will see your Discord name.</p>
+          <button
+            type="button"
+            className="registration-button registration-button--main"
+            disabled={busy || !EnrollmentTokenSchema.safeParse(proof).success}
+            onClick={() => void request()}
+          >
+            Send request
+          </button>
+          {problem && (
+            <p role="alert" className="registration-problem">
+              {problem}
+            </p>
+          )}
+          <p>
+            Already have a VERA account? <a href="/">Sign in with your email</a>
+            , then connect Discord in Your settings.
+          </p>
+        </>
+      )}
+    </Frame>
+  );
+}
