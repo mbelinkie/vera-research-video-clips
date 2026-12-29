@@ -93,7 +93,52 @@ it("returns historical provenance for copied items after origin deletion and omi
         [target, origin, original, copy, user, importedAt, operationId],
       );
     }
+    const identity = {
+      projectId: target,
+      itemId: copied,
+      originProjectId: origin,
+      originItemId,
+      originVersion: 2,
+    };
+    // The origin item is already absent. Members still get the project link.
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "member",
+      currentProjectName: "Old name",
+    });
+    await db.query("UPDATE projects SET name='New name' WHERE id=$1", [origin]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "member",
+      currentProjectName: "New name",
+    });
+    await db.query("UPDATE projects SET state='archived' WHERE id=$1", [
+      origin,
+    ]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "unavailable",
+    });
+    await db.query("UPDATE projects SET state='active' WHERE id=$1", [origin]);
+    await expect(
+      catalog.library.resolveImportOrigin(actor, origin, copied),
+    ).rejects.toThrow("Library item import not found");
+    await expect(
+      catalog.library.resolveImportOrigin(actor, target, ordinary),
+    ).rejects.toThrow("Library item import not found");
     await db.query("DELETE FROM projects WHERE id=$1", [origin]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "unavailable",
+    });
     const expected = {
       originProjectId: origin,
       originProjectName: "Old name",
@@ -104,6 +149,13 @@ it("returns historical provenance for copied items after origin deletion and omi
     };
     const result = await readLibraryItemRow(db, target, copied);
     expect(result.item.importProvenance).toMatchObject(expected);
+    expect(result.item.importProvenance).not.toHaveProperty(
+      "importerDisplayName",
+    );
+    expect(result.item.importProvenance).not.toHaveProperty(
+      "originalLoggerDisplayName",
+    );
+    expect(result.item.importProvenance).not.toHaveProperty("originalLoggedAt");
     expect(
       new Date(result.item.importProvenance!.importedAt).toISOString(),
     ).toBe(importedAt);

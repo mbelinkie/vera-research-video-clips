@@ -14,15 +14,46 @@ export const LibraryImportRequestSchema = z.strictObject({
   items: z.array(LibraryImportSelectionSchema).min(1).max(500),
 });
 
-export const LibraryImportProvenanceSchema = z.strictObject({
+export const LibraryImportProvenanceSchema = z
+  .strictObject({
+    originProjectId: Id,
+    originProjectName: z.string().min(1),
+    originItemId: Id,
+    originVersion: Version,
+    importedBy: Id,
+    importedAt: z.iso.datetime({ offset: true }),
+    operationId: Id,
+    importerDisplayName: z.string().trim().min(1).optional(),
+    originalLoggerDisplayName: z.string().trim().min(1).optional(),
+    originalLoggedAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .refine(
+    (p) =>
+      (p.originalLoggerDisplayName === undefined) ===
+      (p.originalLoggedAt === undefined),
+    { message: "Original logger and timestamp must be supplied together." },
+  );
+
+// Live authorization is deliberately separate from immutable history.
+const importOriginIdentity = {
+  projectId: Id,
+  itemId: Id,
   originProjectId: Id,
-  originProjectName: z.string().min(1),
   originItemId: Id,
   originVersion: Version,
-  importedBy: Id,
-  importedAt: z.iso.datetime({ offset: true }),
-  operationId: Id,
-});
+};
+export const LibraryImportOriginSchema = z.discriminatedUnion("access", [
+  z.strictObject({
+    ...importOriginIdentity,
+    access: z.literal("member"),
+    currentProjectName: z.string().min(1),
+  }),
+  z.strictObject({
+    ...importOriginIdentity,
+    access: z.literal("unavailable"),
+  }),
+]);
+export type LibraryImportOrigin = z.infer<typeof LibraryImportOriginSchema>;
 
 export const LibraryImportMappingSchema = z.strictObject({
   originItemId: Id,

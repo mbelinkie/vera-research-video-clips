@@ -286,6 +286,7 @@ describe("cloud migrations", () => {
           "0125_capture_topics",
           "0126_source_keyword_text_hits",
           "0127_account_registration_requests",
+          "0128_library_import_attribution",
         ]);
         expect(
           (
@@ -665,6 +666,7 @@ describe("cloud migrations", () => {
       "0125_capture_topics",
       "0126_source_keyword_text_hits",
       "0127_account_registration_requests",
+      "0128_library_import_attribution",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(
