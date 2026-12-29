@@ -78,8 +78,8 @@ const cases = [
   [
     "request origin",
     routes,
-    'if (request.headers.origin !== origin)\n      throw new AuthorizationError("Request origin is not allowed.");\n    await requests.submit',
-    'if (false) throw new AuthorizationError("Request origin is not allowed.");\n    await requests.submit',
+    'if (request.headers.origin !== origin)\n      throw new AuthorizationError("Request origin is not allowed.");\n    // The public site',
+    'if (false) throw new AuthorizationError("Request origin is not allowed.");\n    // The public site',
     routeTest,
     /403/,
   ],
