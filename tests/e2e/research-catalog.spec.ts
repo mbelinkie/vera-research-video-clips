@@ -9221,10 +9221,12 @@ for (const desktop of [false, true]) {
     await fill(secondBox);
     await page.keyboard.press("Escape");
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     await tool.press("Enter");
     await fill(secondBox);
     await panel.locator('[data-f="cancel"]').click();
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     expect(writes).toHaveLength(3);
     await page.reload();
     if (!desktop) {

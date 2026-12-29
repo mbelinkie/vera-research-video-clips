@@ -14,6 +14,11 @@ with `npm run build:web && node scripts/capture-video-recheck.mjs --all`:
 | Local video: play, log, reload, reopen at the exact range                      | Web and Desktop page, Producer                                        | 16 of 16   |
 | What a Viewer can and cannot do                                                | Web and Desktop page                                                  | 14 of 14   |
 
+After review, a Viewer's local video was run again with main `5bba4d95` merged
+in. The earlier check only waited for the preview. It now presses Play on the
+player, and the clock went from 0.0 s to 1.0 s on Web and 1.1 s on the Desktop
+page. [Playing](794/viewer-local-playing.jpg). All 86 Viewer rows passed.
+
 No row recorded as FAIL below still fails: #825, #826, #827 and Escape on Why
 this? are fixed on main. The builder looked at the full-window pictures again.
 [The clip form at each size, Producer and Viewer](794/clip-form-sizes.jpg).

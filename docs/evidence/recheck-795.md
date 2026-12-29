@@ -5,7 +5,8 @@
 This adds the web page, saved Page, audio and PDF screens, which waited for
 #1068, #1075 and #1085, and runs the rest again. It started from main
 `7d4c235edb34f02ac60717f66140553323cd47a2`; two faults were fixed and their
-rows run again on the fix. Built app, synthetic data, headless Chromium on
+rows run again on the fix. After review, the saves of these four screens, the
+Page box and Review recapture were run again with main `5bba4d95` merged in. Built app, synthetic data, headless Chromium on
 Linux. The builder looked at the full-window pictures.
 
 | Screen                            | Look, 8 lanes at 5 sizes                 | Save, reload, open from Library                 |
@@ -32,12 +33,13 @@ no working save, log, crop or edit button.
 
 ### What was done
 
-| Screen     | Action                                                                                                                                                                      | Seen                                                                                                                |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Web page   | Search and Escape; Show images on and off; log a quote with a speaker; change Publisher in Source details, Escape; post a comment, Escape; reload                           | All kept. Focus returned to Source details and to Comments. [Pictures](795/article-saved.jpg)                       |
-| Saved Page | Fit, 100%, Spotlight and Escape; rename, remove and move groups and regions; Draw box, Escape, draw again into a new group, Edit it, reload                                 | Revision 11 reopened with the box at its edited place. [Pictures](795/page-box.jpg)                                 |
-| Audio      | Keys only: In, Out, Name, Topics, the Out handle with an arrow key, Play selection, C                                                                                       | Playback stopped at 0:05.5. Library's Open source brought back 0:02.0 to 0:05.5. [Pictures](795/audio-keyboard.jpg) |
-| PDF        | Every zoom; pages; Find. Then keys only: select a sentence word by word, Copy with citation, add a note, log it. Box a still, Escape, then place, move, resize and save one | The quote reopened on its saved page picture. The still opened from Library. [Pictures](795/pdf-keyboard.jpg)       |
+| Screen           | Action                                                                                                                                                                                                                                             | Seen                                                                                                                                                                                                                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web page         | Search and Escape; Show images on and off; log a quote with a speaker; change Publisher in Source details, Escape; post a comment, Escape; reload                                                                                                  | All kept. Focus returned to Source details and to Comments. [Pictures](795/article-saved.jpg)                                                                                                                                                                                                               |
+| Saved Page       | Fit, 100%, Spotlight and Escape; rename, remove and move groups and regions; Draw box, Escape, draw again into a new group, Edit it, reload, open it from Library                                                                                  | Escape put focus back on Draw box. Revision 11 reopened from Sources and from Library with the box at its edited place. [Drawing it](795/page-box.jpg), [from Library](795/page-box-library.jpg)                                                                                                            |
+| Audio            | Keys only: In, Out, Name, Topics, the Out handle with an arrow key, Play selection, C                                                                                                                                                              | Playback stopped at 0:05.5. Library's Open source brought back 0:02.0 to 0:05.5. [Pictures](795/audio-keyboard.jpg)                                                                                                                                                                                         |
+| Review recapture | A saved Page with a replacement picture: Review recapture, Remove a region, redraw another as a box, Escape, redraw, remove the rest, Use as revision 6, reopen. Then a second replacement: Discard recapture, reopen. Also a Page with no regions | PASS as Web Producer at 1280×800 and 1024×768 with `scripts/verify-page-review-hosted.mjs`. Nothing was written until Use as revision 6; the redrawn box and new picture came back; Discard left revision 6 alone. The last buttons are in larger type, look only, #771. [Pictures](795/page-recapture.jpg) |
+| PDF              | Every zoom; at 150%, Next page draws page 2; Find. Then keys only: select a sentence word by word, Copy with citation, add a note, log it. Box a still, Escape, then place, move, resize and save one                                              | The quote reopened on its saved page picture. The still opened from Library. [Pictures](795/pdf-keyboard.jpg)                                                                                                                                                                                               |
 
 The audio words come from a replaced answer, because the Mac app writes them.
 Everything else on that screen is the real app.
@@ -47,6 +49,7 @@ Everything else on that screen is the real app.
 | Fault                                                                                                                                                  | Test in `research-catalog.spec.ts`                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | Sound screen: the word under the mouse or in keyboard focus turned pale gold on white, contrast 1.4 to 1. [Before and after](795/sound-word-hover.png) | "#795 a transcript word on the Sound screen stays readable under the mouse and in keyboard focus" |
+| Saved Page: Escape or Cancel on a box dropped keyboard focus. It returns to Draw box                                                                   | "RS-DF-24 slice 1 saved box workflow", Web and Desktop                                            |
 | Web page: after Save citation, Escape no longer closed Source details                                                                                  | "logs the exact article selection, confirms citation fields, and opens the quote from Library"    |
 
 ### Still failing, with an owner
@@ -66,13 +69,19 @@ recovered by itself on a busy machine and the cause is not known. Noted on #1005
 
 ### Against the ticket
 
-| Criterion                                                         | Result                                                              |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Every inventory row has a result                                  | Yes: "Other sources" in `composition-review.md`, brought up to date |
-| Changes were saved, reloaded and seen again                       | Yes, on every screen                                                |
-| Keyboard, focus return, Escape and scrolling in menus and dialogs | Yes; the crop handles are the one failure                           |
-| Each defect has an owner                                          | Yes                                                                 |
-| `pendingIssue` names an open ticket                               | Yes: the seven areas stay with #795, which stays open for the Mac   |
+| Criterion                                                         | Result                                                                                              |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Every inventory row has a result                                  | Yes: "Other sources" in `composition-review.md`. Review recapture has one for the Web Producer only |
+| Changes were saved, reloaded and seen again                       | Yes, on every screen                                                                                |
+| Keyboard, focus return, Escape and scrolling in menus and dialogs | Yes; the crop handles are the one failure                                                           |
+| Each defect has an owner                                          | Yes                                                                                                 |
+| `pendingIssue` names an open ticket                               | Yes: the seven areas stay with #795, which stays open for the Mac                                   |
+
+### Open: Review recapture beyond the Web Producer
+
+It was not run on the Desktop page, as Editor, Researcher or Viewer, or at
+1600×900 and 760×768. `RS-615 scoped replacement review` covers the same two
+sizes. These rows stay open on #795.
 
 ### Left, in the real Mac app
 
@@ -97,6 +106,7 @@ native side. None of these has a result yet:
 npm run build:web
 node --import tsx scripts/capture-other-sources.mjs             # Producer, with a Viewer reading back
 node --import tsx scripts/capture-other-sources.mjs --documents # web page, Page, audio and PDF, every role and size
+node scripts/verify-page-review-hosted.mjs                      # Review recapture, Web Producer
 node --import tsx scripts/capture-other-sources.mjs --remainder # image, typed and unreadable, every role and size
 ```
 

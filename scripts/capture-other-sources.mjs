@@ -329,19 +329,32 @@ const walkthroughs = {
     const sheet = page.getByRole("group", { name: "PDF page 1" });
     const line = sheet.getByText("The record includes the first finding.");
     const zoom = page.getByRole("combobox", { name: "Zoom", exact: true });
-    const zooms = await zoom
-      .locator("option")
-      .evaluateAll((options) => options.map((option) => option.value));
-    for (const value of [...zooms.slice(1), "fit"]) {
+    const drawn = (number) =>
+      page.locator(
+        `.pdf-page[data-pdf-page="${number}"][data-pdf-ready="true"]`,
+      );
+    const number = page.getByRole("textbox", { name: /^PDF page number/ });
+    // Named here, so a zoom that goes missing fails.
+    for (const value of ["0.75", "1", "1.25", "2", "fit", "1.5"]) {
       await zoom.selectOption(value);
       await sheet.waitFor(WAIT);
+      await drawn(1).waitFor(WAIT);
       await visible(line);
     }
+    // Still at 150%: the next page has to be drawn, not only counted.
     await page.getByRole("button", { name: "Next page" }).click();
-    const number = page.getByRole("textbox", { name: /^PDF page number/ });
     await expect(number).toHaveValue("2");
+    await page.getByRole("group", { name: "PDF page 2" }).waitFor(WAIT);
+    await drawn(2).waitFor(WAIT);
+    const second = drawn(2).getByText("Rotated finding.");
+    await second.scrollIntoViewIfNeeded();
+    await expect(second).toBeInViewport();
+    await snap("pdf-page-2");
     await page.getByRole("button", { name: "Previous page" }).click();
     await expect(number).toHaveValue("1");
+    await drawn(1).waitFor(WAIT);
+    await visible(line);
+    await zoom.selectOption("fit");
     const find = page.getByRole("textbox", { name: "Find in this PDF" });
     await find.fill("rotated");
     await visible(page.getByText("1 of 1", { exact: true }));
@@ -357,9 +370,7 @@ const walkthroughs = {
     const form = page.getByRole("form", { name: "Log PDF quote" });
     const chosen = form.locator("blockquote");
     const wanted = "The record includes the first finding.";
-    await page
-      .locator('.pdf-page[data-pdf-page="1"][data-pdf-ready="true"]')
-      .waitFor(WAIT);
+    await drawn(1).waitFor(WAIT);
     // Every press must add one word, and the last one the full stop.
     const steps = wanted.slice(0, -1).split(" ");
     for (let words = 1; words <= steps.length; words++) {
@@ -774,7 +785,7 @@ const walkthroughs = {
     await type(box);
     await page.keyboard.press("Escape");
     await expect(draft).toHaveCount(0);
-    await tabTo(page, tool);
+    await expect(tool).toBeFocused();
     await page.keyboard.press("Enter");
     await type(box);
     await page.locator('[data-dest="__new"]').check();
@@ -805,6 +816,20 @@ const walkthroughs = {
     const region = page.locator('[data-page-region][x="55"][width="120"]');
     await expect(region).toHaveCount(1);
     await snap("page-box-saved");
+    await page.reload();
+    await openSources(page, app, desktop);
+    const detail = await openLibraryItem(page, /Boxed by hand/);
+    await visible(detail.getByText(/^Revision 11 · saved /));
+    await snap("page-box-library");
+    await detail
+      .getByRole("button", { name: "Open source in Page picture" })
+      .click();
+    await page.getByRole("img", { name: "Saved page picture" }).waitFor(WAIT);
+    await saved(11);
+    await expect(region).toHaveCount(1);
+    await expect(region).toHaveAttribute("y", "70");
+    await expect(region).toHaveAttribute("height", "80");
+    await snap("page-box-from-library");
   },
 };
 
