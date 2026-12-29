@@ -24,7 +24,8 @@ When the new account enrollment feature is enabled, Producers can invite by
 email, or by Discord name if Discord sign-in is enabled. People who still need
 approval are listed separately from those approved but not yet joined.
 
-If VERA for Chrome is installed, open its toolbar button on the invitation tab
+After installing VERA for Chrome, paste your original invitation link into its
+welcome page and choose Continue invitation. If already installed, open its toolbar button on the invitation tab
 and choose Continue invitation. The extension can check that invitation's
 progress; connecting still requires signing in with the admitted account and
 confirming the connection code. You can also finish enrollment in the browser.

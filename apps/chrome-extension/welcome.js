@@ -8,6 +8,7 @@ import {
   enrollmentStatus,
   cancelEnrollment,
   clearEnrollment,
+  beginInstalledInvitation,
 } from "./connect.js";
 if (new URLSearchParams(location.search).has("connected")) {
   try {
@@ -107,4 +108,27 @@ if (!document.querySelector("#welcome").hidden) {
       document.querySelector("#ask-account"),
       saved?.origin,
     );
+}
+
+// Fresh-install recovery does not read tabs or the clipboard. The person
+// supplies the original invitation and grants only its server's permission.
+const install = document.querySelector("#install-invitation");
+if (install) {
+  install.onsubmit = async (event) => {
+    event.preventDefault();
+    const input = document.querySelector("#invitation-link");
+    const status = document.querySelector("#install-status");
+    const button = event.submitter;
+    button.disabled = true;
+    const value = input.value;
+    input.value = "";
+    try {
+      await beginInstalledInvitation(value);
+      location.replace("welcome.html");
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
 }

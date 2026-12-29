@@ -256,16 +256,18 @@ export function ProjectEnrollmentPage({
                 <button
                   type="button"
                   className="registration-button registration-button--main"
-                  onClick={() => setInstallHelp(true)}
+                  onClick={() => {
+                    setInstallHelp(true);
+                  }}
                 >
                   Add to Chrome
                 </button>
                 {installHelp && (
                   <p role="status">
-                    If VERA is already installed, open it from Chrome’s toolbar
-                    on this tab and choose Continue invitation. Otherwise, ask
-                    the person who invited you for the extension. You can set up
-                    your account without it below.
+                    After installing VERA, paste the original invitation link
+                    into its welcome page and choose Continue invitation. If
+                    VERA is already installed, you can also continue from its
+                    toolbar. You can set up your account without it below.
                   </p>
                 )}
               </div>
