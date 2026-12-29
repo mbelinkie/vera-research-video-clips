@@ -567,7 +567,8 @@ describe("private Research access for Authoring", () => {
 
     const sha256 = "a".repeat(64);
     const clip = await saveClip(sha256, "Harbor reel");
-    const exactPath = `/library-clips/${clip.id}?version=${clip.version}`;
+    const clipPath = `/library-clips/${clip.id}`;
+    const exactPath = `${clipPath}?version=${clip.version}`;
     const exact = await read(exactPath);
     expect(exact.status, await exact.clone().text()).toBe(200);
     expect(await exact.json()).toMatchObject({
@@ -579,7 +580,7 @@ describe("private Research access for Authoring", () => {
       ...range,
     });
 
-    await catalog.library.updateItem(
+    const updated = await catalog.library.updateItem(
       alice,
       projectId,
       clip.id,
@@ -591,6 +592,9 @@ describe("private Research access for Authoring", () => {
     const stale = await read(exactPath);
     expect(stale.status, await stale.clone().text()).toBe(409);
     expect(await stale.json()).toMatchObject({ error: { code: "conflict" } });
+    const current = await read(`${clipPath}?version=${updated.version}`);
+    expect(current.status, await current.clone().text()).toBe(200);
+    expect(await current.json()).toMatchObject({ version: updated.version });
 
     await catalog.library.setItemHidden(alice, projectId, clip.id, true);
     const untitled = await saveClip("b".repeat(64));
