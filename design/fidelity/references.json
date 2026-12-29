@@ -337,6 +337,40 @@
       }
     },
     {
+      "id": "tl1104-shell-r2-research-1170",
+      "title": "TL1104 shell r2 — Research #1170 Your settings in the account menu",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-28",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/1170#issuecomment-8172024987",
+        "note": "The Producer approved the Your settings content (mockup option A), as relayed in the linked comment, not written there by the Producer. The build lead decided on 2026-12-29 that this covers the menu entry that opens it. The row is the approved TL1106 r7 one without its second line, which names sections the website does not have; the Producer has not looked at this file separately"
+      },
+      "authority": ["Account menu: the Your settings entry"],
+      "background": [
+        "The #848 file (r2 with the #631, #802 and #848 changes); nothing else is changed",
+        "All other TL1104 shell regions retain their own authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 1170 account menu.dc.html": {
+            "size": 155986,
+            "sha256": "a5c72165c871136b85b17045ecd9047e8a7eae8283d656778aee74bb7d53aa56"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 1170 account menu.dc.html"
+      }
+    },
+    {
       "id": "tl1106-settings-r7",
       "title": "TL1106 approved Project settings r7 — Research gear",
       "role": "feature",
