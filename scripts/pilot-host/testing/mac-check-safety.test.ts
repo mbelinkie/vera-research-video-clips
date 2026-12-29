@@ -1,23 +1,39 @@
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  newestServerBinaries,
+  stopOwnedPostgres,
+} from "../disposable-postgres.ts";
 import {
   checkPorts,
   createScratch,
   openScratch,
   scopedLaunchctl,
+  vacantLabels,
 } from "./mac-check-safety.ts";
 
 let base: string;
 let scratch: Awaited<ReturnType<typeof createScratch>>;
 beforeEach(async () => {
-  base = await mkdtemp(join(tmpdir(), "mac-check-test-"));
+  base = await mkdtemp(join(await realpath(tmpdir()), "mac-check-test-"));
   scratch = await createScratch(join(base, "check"), "a".repeat(16));
 });
 afterEach(async () => {
-  const { rm } = await import("node:fs/promises");
   await rm(base, { recursive: true, force: true });
 });
 
@@ -91,4 +107,107 @@ it("refuses a live plist placed at the reserved bootstrap path", async () => {
     scopedLaunchctl(scratch, 501, run)(["bootstrap", "gui/501", path]),
   ).rejects.toThrow(/refus/iu);
   expect(run).not.toHaveBeenCalled();
+});
+
+it("keeps the live job in the same stand-in running when the check removes its job", async () => {
+  const fake = fileURLToPath(new URL("./fake-launchd.mjs", import.meta.url));
+  const daemon = spawn(process.execPath, [fake, base, "serve"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await once(daemon.stdout, "data");
+  const uid = userInfo().uid;
+  const domain = `gui/${uid}`;
+  const live = "com.vera-research.pilot.api";
+  const raw = (args: string[]) =>
+    promisify(execFile)(process.execPath, [fake, base, ...args]);
+  const launch = scopedLaunchctl(scratch, uid, raw);
+  const release = join(scratch.root, "pilot/releases/synthetic");
+  await mkdir(release, { recursive: true });
+  const makePlist = (label: string, check = false) => `<dict>
+    <key>Label</key><string>${label}</string>
+    <key>ProgramArguments</key><array><string>/bin/sleep</string><string>60</string></array>
+    <key>WorkingDirectory</key><string>${check ? release : base}</string>
+    <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>${check ? scratch.root : base}</string>
+    <key>PILOT_ENV_FILE</key><string>${check ? scratch.root : base}/pilot/pilot.env</string>
+    <key>VERA_MAC_CHECK_TOKEN</key><string>${scratch.token}</string></dict>
+    <key>StandardOutPath</key><string>${base}/out</string>
+    <key>StandardErrorPath</key><string>${base}/err</string>
+    <key>Umask</key><integer>63</integer>
+    <key>RunAtLoad</key><true/>
+    </dict>`;
+  const livePlist = join(base, live + ".plist");
+  const ours = `${domain}/${scratch.label("api")}`;
+  try {
+    await writeFile(livePlist, makePlist(live));
+    await raw(["bootstrap", domain, livePlist]);
+    const before = (await raw(["print", `${domain}/${live}`])).stdout;
+    await vacantLabels(raw, uid, scratch.token);
+    await mkdir(dirname(scratch.plist("api")), { recursive: true });
+    await writeFile(
+      scratch.plist("api"),
+      makePlist(scratch.label("api"), true),
+    );
+    await launch(["bootstrap", domain, scratch.plist("api")]);
+    await expect(vacantLabels(raw, uid, scratch.token)).rejects.toThrow(
+      "already loaded",
+    );
+    await expect(launch(["bootout", `${domain}/${live}`])).rejects.toThrow(
+      "foreign launchctl target",
+    );
+    await launch(["kill", "SIGKILL", ours]);
+    await launch(["bootout", ours]);
+    expect((await raw(["print", `${domain}/${live}`])).stdout).toBe(before);
+  } finally {
+    await raw(["bootout", ours]).catch(() => undefined);
+    await raw(["bootout", `${domain}/${live}`]).catch(() => undefined);
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      const exited = once(daemon, "exit");
+      daemon.kill("SIGTERM");
+      await exited;
+    }
+  }
+});
+
+it("picks the newest complete PostgreSQL installation, including Postgres.app style versions", async () => {
+  const locations = [];
+  for (const [name, version] of [
+    ["16", "16.11"],
+    ["19", "19.0"],
+    ["18", "18.4"],
+    ["20", "20.0"],
+  ]) {
+    const bin = join(
+      base,
+      "Postgres.app",
+      "Contents",
+      "Versions",
+      name!,
+      "bin",
+    );
+    locations.push(bin);
+    await mkdir(bin, { recursive: true });
+    await writeFile(
+      join(bin, "initdb"),
+      `#!/bin/sh\nprintf 'initdb (PostgreSQL) ${version}\\n'\n`,
+      { mode: 0o700 },
+    );
+    for (const tool of ["postgres", "pg_ctl", "pg_dump", "pg_restore", "psql"])
+      if (!(name === "20" && tool === "pg_ctl"))
+        await symlink("/bin/true", join(bin, tool));
+  }
+  expect(newestServerBinaries(locations)).toBe(locations[1]);
+});
+
+it("refuses a pid file pointing to a process it did not start", async () => {
+  const data = join(scratch.root, "data");
+  await mkdir(data);
+  await symlink("/bin/true", join(scratch.root, "postgres"));
+  await writeFile(
+    join(data, "postmaster.pid"),
+    `${process.pid}\n${data}\n${Math.floor(Date.now() / 1_000)}\n`,
+  );
+  expect(() => stopOwnedPostgres(scratch.root, scratch.root)).toThrow(
+    "not this PostgreSQL cluster",
+  );
 });

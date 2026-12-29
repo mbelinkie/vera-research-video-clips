@@ -47,6 +47,7 @@ import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
 import {
   labelFor,
+  runPilotLaunchctl,
   PILOT_JOBS,
   type PilotJob,
   type StandaloneJob,
@@ -1176,7 +1177,7 @@ export type JobState = {
 export async function launchdJob(job: PilotJob): Promise<JobState> {
   const uid = process.getuid?.() ?? 0;
   try {
-    const { stdout } = await run("launchctl", [
+    const { stdout } = await runPilotLaunchctl([
       "print",
       `gui/${uid}/${labelFor(job)}`,
     ]);
