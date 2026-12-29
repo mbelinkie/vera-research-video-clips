@@ -506,6 +506,22 @@ export function transcriptWorkspaceResponse(
   });
 }
 
+function serverErrorDiagnostic(error: Error & { code?: string }) {
+  // Database and provider messages can include input values. Keep the error
+  // type, machine code and call sites, without the message or other fields.
+  const heading = Error.prototype.toString.call(error);
+  const stack = error.stack;
+  return {
+    type: error.constructor.name,
+    code: /^[a-z][a-z0-9_]{0,63}$/i.test(error.code ?? "")
+      ? error.code
+      : undefined,
+    stack: stack?.startsWith(`${heading}\n`)
+      ? stack.slice(heading.length + 1)
+      : undefined,
+  };
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
@@ -579,7 +595,24 @@ export function createCloudApi(
         isSharedSignOut(request) ||
         (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
-  app.setErrorHandler((error, _request, reply) => {
+  const serverErrors = new WeakMap<
+    FastifyRequest,
+    ReturnType<typeof serverErrorDiagnostic>
+  >();
+  app.addHook("onResponse", (request, reply, done) => {
+    if (reply.statusCode === 500)
+      console.error(
+        JSON.stringify({
+          event: "cloud_api_error",
+          method: request.method,
+          route: request.routeOptions.url ?? "<unmatched>",
+          statusCode: reply.statusCode,
+          error: serverErrors.get(request) ?? { code: "internal_error" },
+        }),
+      );
+    done();
+  });
+  app.setErrorHandler((error, request, reply) => {
     const candidate = error as Error & {
       statusCode?: number;
       code?: string;
@@ -592,6 +625,8 @@ export function createCloudApi(
     }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (statusCode === 500)
+      serverErrors.set(request, serverErrorDiagnostic(candidate));
     if (error instanceof UsageLimitError)
       reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({

@@ -3390,6 +3390,55 @@ exec sleep 100
     );
   });
 
+  it("logs 500s with the route and error location without logging private input", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    app.post("/test-errors/:id", async () => {
+      throw Object.assign(new TypeError("private-transcript-text"), {
+        code: "EIO",
+        detail: "private-error-detail",
+      });
+    });
+    app.get("/test-explicit-error", async (_request, reply) => {
+      return reply.code(500).send({ detail: "private-response-text" });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/test-errors/private-path?token=private-query",
+        headers: {
+          authorization: "Bearer private-token",
+          cookie: "session=private-cookie",
+        },
+        payload: { text: "private-body" },
+      });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.message).toBe("Internal server error.");
+      expect((await app.inject("/test-explicit-error")).statusCode).toBe(500);
+      expect((await app.inject("/missing")).statusCode).toBe(404);
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "POST",
+        route: "/test-errors/:id",
+        statusCode: 500,
+        error: {
+          type: "TypeError",
+          code: "EIO",
+          stack: expect.stringContaining("app.test.ts"),
+        },
+      });
+      expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-explicit-error",
+        statusCode: 500,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("validates a runtime caller without exposing session identity", async () => {
     const authenticate = vi.fn(async () => ({
       userId: randomUUID(),
