@@ -14,7 +14,7 @@ export function within<T>(
 ): Promise<T>;
 export function captureLongPage(input: {
   page: { call(name: string, input?: unknown): Promise<any> };
-  photograph: () => Promise<ImageBitmap>;
+  photograph: (taken: () => void) => Promise<ImageBitmap>;
   quote?: boolean;
   onProgress?: (progress: number) => void;
   onTimeLimit?: () => void;

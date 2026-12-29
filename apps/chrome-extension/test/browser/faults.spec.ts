@@ -53,6 +53,19 @@ test("an old picture is taken again", async ({ lab }) => {
   expect(codes(saved)).toEqual([]);
 });
 
+test("the page gets the next screen ready while one is compared", async ({
+  lab,
+}) => {
+  const page = await lab.open("long");
+  const outcome = await lab.capture(page);
+  const saved = accepted(outcome);
+  // Never the first two. A hiccup may cost another one or two.
+  const { early, screenCount } = outcome.timings!;
+  expect(early).toBeGreaterThan(screenCount! / 2);
+  const { wrong, missing } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+});
+
 test("old pictures that keep coming stop the save there, and it says so", async ({
   lab,
 }) => {

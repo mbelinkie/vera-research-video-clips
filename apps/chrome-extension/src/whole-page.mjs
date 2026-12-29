@@ -147,7 +147,8 @@ export async function openPage(target) {
         return value;
       },
     },
-    async photograph() {
+    /** `taken` is called once Chrome has the picture, before it is decoded. */
+    async photograph(taken = () => {}) {
       for (let attempt = 0; ; attempt++) {
         await inFront();
         let url;
@@ -164,6 +165,7 @@ export async function openPage(target) {
         }
         // The tab in front could have changed while Chrome took the picture.
         await inFront();
+        taken();
         return createImageBitmap(await (await fetch(url)).blob());
       }
     },
@@ -252,7 +254,7 @@ export class WholePage {
       }
       const result = await captureLongPage({
         page: opened.page,
-        photograph: () => opened.photograph(),
+        photograph: (taken) => opened.photograph(taken),
         quote: this.target.quote,
         onProgress: (progress) => {
           if (!this.stopped && !this.closing)
