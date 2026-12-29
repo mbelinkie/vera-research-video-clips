@@ -147,12 +147,12 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         `/authoring/projects/${stack.projectId}/collaboration`,
       );
 
-      // Home uses the last mode recorded by the server (#306).
+      // Home uses the last mode recorded through the browser's Cloud API URL (#306).
       const [opened] = await Promise.all([
         page.waitForResponse(
           (response) =>
             response.url() ===
-              `${stack.origin}/api/projects/${stack.projectId}/opened` &&
+              `${stack.origin}/cloud-api/api/projects/${stack.projectId}/opened` &&
             response.request().method() === "POST",
         ),
         page.goto(research),
