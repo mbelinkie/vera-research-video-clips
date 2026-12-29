@@ -996,12 +996,18 @@ function savePdf(
   url: string,
   requestId = randomUUID(),
   topics?: string[],
+  offlineSave?: { accountId: string; savedAt: string },
 ) {
   return cloud.inject({
     method: "POST",
     url: base.replace("/api/", "/extension/v1/") + "/pdf",
     headers,
-    payload: { url, requestId, ...(topics ? { topics } : {}) },
+    payload: {
+      url,
+      requestId,
+      ...(topics ? { topics } : {}),
+      ...(offlineSave && { offlineSave }),
+    },
   });
 }
 
@@ -1013,10 +1019,16 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
   const requestId = randomUUID();
   const admission = vi.spyOn(usage, "admit");
   publicPdfReader.mockClear();
+  const offlineSave = { accountId: owner, savedAt: "2026-01-01T12:00:00.000Z" };
   try {
-    const first = await savePdf(base, headers, url + "#page=2", requestId, [
-      "PDF topic",
-    ]);
+    const first = await savePdf(
+      base,
+      headers,
+      url + "#page=2",
+      requestId,
+      ["PDF topic"],
+      offlineSave,
+    );
     expect(first.statusCode, first.body).toBe(201);
     const { sourceId } = first.json<{ sourceId: string }>();
     expect(first.json()).toEqual({ sourceId, sourceDisposition: "created" });
@@ -1028,7 +1040,14 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
         project: base.split("/").pop(),
       }),
     );
-    const replay = await savePdf(base, headers, url, requestId, ["PDF topic"]);
+    const replay = await savePdf(
+      base,
+      headers,
+      url,
+      requestId,
+      ["PDF topic"],
+      offlineSave,
+    );
     expect(replay.statusCode, replay.body).toBe(201);
     expect(replay.json()).toEqual(first.json());
     const reuseKey = randomUUID();
@@ -1080,6 +1099,8 @@ it("saves a paired PDF URL once, reuses the retained source across requests, and
       expect.objectContaining({
         id: sourceId,
         kind: "pdf",
+        addedBy: owner,
+        addedAt: offlineSave.savedAt,
         details: { pageCount: 3 },
       }),
     ]);

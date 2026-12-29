@@ -1,11 +1,11 @@
-import { connection, gateway } from "../connect.js";
+import { connection, captureConnection } from "../connect.js";
+import { saves } from "./offline-saves.mjs";
 
 // VERA keeps the first whole page it is sent for a save, and can't replace it.
 // So part of one is held here while Try again is still possible. The save
 // window sends it, or a better one. If the window closes first, however that
 // happens, the service worker sends what is held.
 const PAGES = "pages";
-const DAY = 24 * 60 * 60 * 1000;
 
 const answer = (request) =>
   new Promise((resolve, reject) => {
@@ -38,13 +38,15 @@ export function holder() {
   const quietly = (run) =>
     ready.then(([db, tab]) => run(db, tab.id)).catch(() => {});
   return {
-    hold: ({ origin, projectId, captureId }, page) =>
+    hold: ({ origin, projectId, captureId, accountId, parentIntent }, page) =>
       quietly((db, tabId) =>
         change(db, (pages) =>
           pages.put({
             captureId,
             projectId,
             origin,
+            accountId,
+            parentIntent,
             tabId,
             page,
             heldAt: Date.now(),
@@ -61,13 +63,23 @@ export const isRefused = (error) =>
   [400, 403, 404, 409, 413, 422].includes(error?.status);
 
 export async function sendPage(
-  { origin, key, projectId, captureId },
+  paired,
   page,
   {
-    send = gateway,
+    send,
     pause = (ms) => new Promise((done) => setTimeout(done, ms)),
+    foreground = true,
   } = {},
 ) {
+  const { origin, key, projectId, captureId } = paired;
+  if (!send)
+    return saves.submitWholePage(
+      paired,
+      projectId,
+      captureId,
+      page,
+      foreground,
+    );
   const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -118,16 +130,38 @@ export async function sendHeldPages(tabId) {
 async function sendHeldPage(db, id) {
   const held = await answer(db.transaction(PAGES).objectStore(PAGES).get(id));
   if (!held) return;
-  const paired = await connection();
-  // Never send it to another VERA, or keep it for long.
-  if (paired?.origin === held.origin && Date.now() - held.heldAt < DAY)
-    try {
-      await sendPage({ ...held, key: paired.key }, held.page);
-    } catch (error) {
-      // It is tried again when Chrome next starts, for up to a day, if VERA
-      // can't be reached, or if this account can't add to the save: another
-      // account may be connected now, and the one that saved may come back.
-      if (!isRefused(error) || [403, 404].includes(error.status)) return;
+  // A closed window has confirmed the original account. Transfer the payload
+  // even if the current connection is absent or belongs to someone else. The
+  // queue can list it and replay it after that original account reconnects.
+  if (!held.accountId) return;
+  const original = {
+    origin: held.origin,
+    accountId: held.accountId,
+    offline: true,
+  };
+  let paired = original;
+  try {
+    const current = await connection();
+    if (current?.origin === held.origin) {
+      const verified = await captureConnection(current);
+      if (verified.accountId === held.accountId) paired = verified;
     }
-  await change(db, (pages) => pages.delete(id));
+  } catch {
+    // Local retention does not require network admission.
+  }
+  try {
+    await sendPage(
+      {
+        ...paired,
+        projectId: held.projectId,
+        captureId: held.captureId,
+        parentIntent: held.parentIntent,
+      },
+      held.page,
+      { foreground: false },
+    );
+    await change(db, (pages) => pages.delete(id));
+  } catch {
+    // The durable held payload is still available at the next startup.
+  }
 }
