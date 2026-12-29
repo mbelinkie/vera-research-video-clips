@@ -10,6 +10,9 @@ related: library, first-clip
 
 PLACEHOLDER. The approved text for this page comes from #841.
 
+When logging a video clip, use **Topics** and **Context** under **Log to** to
+add optional details to that clip. Separate topics with commas.
+
 In a Sound source, mark In and Out, optionally select transcript words, and
 give the clip a name. You can also add a speaker, Topics and notes. You can log
 time ranges while a transcript is pending or if no speech was detected.

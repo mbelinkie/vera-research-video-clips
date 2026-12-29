@@ -10133,9 +10133,20 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await expect(tools.getByLabel("Selected text")).toHaveText(
       "\u201CThis fixture\u201D",
     );
-    await page
-      .getByRole("textbox", { name: "Topics" })
-      .fill("Capture proof, Native English");
+    const panel = page.getByRole("group", {
+      name: "Log to Capture Frame acceptance",
+    });
+    const topics = panel.getByRole("textbox", { name: "Topics", exact: true });
+    const notes = panel.getByRole("textbox", { name: "Context (optional)" });
+    for (const field of [topics, notes]) {
+      await expect(field).toHaveCSS("font-size", "12.5px");
+      await expect(field).toHaveCSS("background-color", "rgb(12, 14, 18)");
+    }
+    const details = panel.getByRole("group", { name: "Optional clip details" });
+    await expect(details.getByRole("textbox")).toHaveCount(2);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
+    await topics.fill("Capture proof, Native English");
+    await notes.fill("Use this clip to introduce the fixture.");
     const post = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -10150,6 +10161,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       sourceId: source.id,
       clip: {
         tags: ["Capture proof", "Native English"],
+        notes: "Use this clip to introduce the fixture.",
         selection: { transcriptStartMs: 0, transcriptEndMs: 750 },
         languageEvidence: {
           native: { role: "native" },
@@ -10182,6 +10194,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     expect(items[0]).toMatchObject({
       sourceId: source.id,
       topics: ["Capture proof", "Native English"],
+      notes: "Use this clip to introduce the fixture.",
       content: { startMs: 0, endMs: 750 },
     });
     await page.reload();
