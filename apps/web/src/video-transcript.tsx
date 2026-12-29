@@ -55,10 +55,6 @@ import {
   TranslationStrip,
   type TranslationOffer,
 } from "./translation-offer.tsx";
-import {
-  WordTimingStrip,
-  type WordTimingNotice,
-} from "./word-timing-notice.tsx";
 
 const { pillStyle } = statusCode() as { pillStyle(pill: string): string };
 // Research App r14 line 634: the pill's warn and err colours.
@@ -91,14 +87,11 @@ export function VideoTranscript({
   onSeek,
   capture,
   keywordTarget,
-  timing,
   translation,
 }: {
   load: TranscriptLoad;
   /** What can be done about a video that isn't in English. */
   translation?: TranslationOffer | undefined;
-  /** Word times still on their way for these captions, or not coming. */
-  timing?: WordTimingNotice | undefined;
   keywordTarget?:
     | {
         intentId: string;
@@ -220,8 +213,6 @@ export function VideoTranscript({
           />
         ) : load.foreign && translation ? (
           <TranslationStrip offer={translation} lengthMs={lengthMs} />
-        ) : timing ? (
-          <WordTimingStrip notice={timing} />
         ) : undefined
       }
       keywordTarget={keywordTarget}

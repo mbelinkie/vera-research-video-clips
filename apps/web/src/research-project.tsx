@@ -106,7 +106,6 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { useTranslationOffer } from "./translation-offer.tsx";
-import { wordTimingNotice } from "./word-timing-notice.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import {
   useVideoTranscript,
@@ -1498,7 +1497,6 @@ export function ResearchProject({
                 captureTextLoad={
                   video && reviewLoad.state === "ready" ? reviewLoad : undefined
                 }
-                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published
@@ -1552,14 +1550,6 @@ export function ResearchProject({
                   <VideoTranscript
                     load={reviewLoad}
                     translation={translation}
-                    timing={
-                      reviewLoad.state === "ready" && !alternateReviewTrack
-                        ? wordTimingNotice(
-                            transcript.wordTiming,
-                            1_000 * (reviewLoad.text.VSENT.at(-1)?.e ?? 0),
-                          )
-                        : undefined
-                    }
                     keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}

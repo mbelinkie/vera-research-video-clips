@@ -131,18 +131,26 @@ export function authoringCutMedia(config: AppConfig): CutMedia | undefined {
   };
 }
 
-async function activeTracks(
+/** The current transcript, or one exact earlier or clip-timed version of it. */
+async function publishedTracks(
   catalog: SharedProjectCatalog,
   actor: AuthenticatedActor,
   projectId: string,
   videoId: string,
+  transcriptVersionId?: string,
 ) {
-  const bundle = await catalog.getActiveTranscript(actor, projectId, videoId);
+  const bundle = await catalog.getActiveTranscript(
+    actor,
+    projectId,
+    videoId,
+    transcriptVersionId,
+  );
   const providerMediaId = bundle.manifest.videoId;
   const tracks = await catalog.readPublishedClipEvidenceTracks(
     actor,
     projectId,
     providerMediaId,
+    transcriptVersionId,
   );
   if (bundle.transcriptVersionId !== tracks.transcriptVersionId)
     throw new CatalogConflictError(
@@ -312,11 +320,15 @@ export function createAuthoringResearchApi({
       bearer(request.headers.authorization),
       projectId,
     );
-    const { bundle, providerMediaId, tracks } = await activeTracks(
+    const { transcriptVersionId } = z
+      .object({ transcriptVersionId: z.uuid().optional() })
+      .parse(request.query);
+    const { bundle, providerMediaId, tracks } = await publishedTracks(
       catalog,
       actor,
       projectId,
       videoId,
+      transcriptVersionId?.toLowerCase(),
     );
     const original = languagesEquivalent(bundle.manifest.sourceLanguage, "en")
       ? tracks.english
@@ -364,11 +376,17 @@ export function createAuthoringResearchApi({
         },
         transcripts: {
           async getVerifiedTracks({ clip, sourceLanguageClass }) {
-            const { bundle, providerMediaId, tracks } = await activeTracks(
+            const own = await catalog.getClipTranscript(
+              actor,
+              projectId,
+              clip.id,
+            );
+            const { bundle, providerMediaId, tracks } = await publishedTracks(
               catalog,
               actor,
               projectId,
               clip.catalogVideoId,
+              own.transcriptVersionId,
             );
             if (
               providerMediaId !== clipExportProviderMediaId(clip.video) ||
@@ -378,7 +396,7 @@ export function createAuthoringResearchApi({
                   clip.video.sourceLanguage.toLowerCase())
             )
               throw new CatalogConflictError(
-                "The active transcript does not match the logged clip.",
+                "The transcript does not match the logged clip.",
               );
             const { english, original, transcriptVersionId } = tracks;
             return {
