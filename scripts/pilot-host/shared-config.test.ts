@@ -24,6 +24,7 @@ import {
   readSharedSecret,
   readSharedSettings,
   sharedModeIsOn,
+  type SharedSettings,
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { isPairOf, sharedBackupsToPrune } from "./shared-host.ts";
@@ -81,8 +82,21 @@ const write = (values: Record<string, string | undefined>) =>
 const pilot = () => ({ PILOT_BACKUP_DESTINATION: join(root, "backups") });
 
 it("shows the report setup in pilot status without disclosing the intake token", async () => {
-  await write(settings());
-  const shared = await readSharedSettings(home, pilot());
+  const env = settings();
+  const shared: SharedSettings = {
+    home,
+    pgPort: Number(env.SHARED_PG_PORT),
+    operatorLogin: env.SHARED_OPERATOR_LOGIN,
+    secretsDir: env.SHARED_SECRETS_DIR,
+    journalPrimary: env.SHARED_JOURNAL_PRIMARY,
+    journalSecond: env.SHARED_JOURNAL_SECOND,
+    assetsRoot: env.SHARED_ASSETS_ROOT,
+    countdownRoot: env.SHARED_COUNTDOWN_ROOT,
+    authoringPort: Number(env.SHARED_AUTHORING_PORT),
+    authoringRepo: env.SHARED_AUTHORING_REPO,
+    gateRoot: join(home, "shared/gate"),
+    brokerSocket: join(home, "shared/run/broker.sock"),
+  };
   const host = hostSettings({
     ...pilot(),
     PILOT_HOME: home,
