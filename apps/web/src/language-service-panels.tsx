@@ -1,4 +1,5 @@
 import {
+  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -306,6 +307,8 @@ type ProjectLanguageSelection = {
   scope: object;
   transcription?: SelectedProvider | undefined;
   translation?: SelectedProvider | undefined;
+  /** Free translation was picked here, over a saved provider. */
+  freeTranslation?: boolean | undefined;
 };
 
 /** Current project decisions and disclosure versions determine whether an
@@ -350,6 +353,8 @@ export function useProjectLanguageServices(
   projectId: string | undefined,
   identity: object,
   refresh: number,
+  /** Show the account's saved provider as selected. It still needs accepting. */
+  selectSaved = false,
 ) {
   const [result, setResult] = useState<ProjectLanguageResult>();
   const [selection, setSelection] = useState<ProjectLanguageSelection>();
@@ -397,6 +402,7 @@ export function useProjectLanguageServices(
                 )
                   ? prior.translation
                   : undefined,
+                freeTranslation: prior.freeTranslation,
               }
             : undefined,
         );
@@ -431,6 +437,17 @@ export function useProjectLanguageServices(
     scoped?.translation,
     "translation",
   );
+  const savedTranslation =
+    selectSaved && read && !translation && !scoped?.freeTranslation
+      ? directProviderOptions(
+          read.providers,
+          "translation",
+          read.project.services.find((entry) => entry.service === "translation")
+            ?.forYou,
+        ).find(
+          (provider) => provider.id === read.preferredTranslationProviderId,
+        )
+      : undefined;
   const transcriptionId = transcription?.id;
   const transcriptionDisclosure = transcription?.disclosure.version;
   const translationId = translation?.id;
@@ -487,6 +504,7 @@ export function useProjectLanguageServices(
       [service]: currentProjectProvider(read, selected, service)
         ? selected
         : undefined,
+      ...(service === "translation" ? { freeTranslation: !provider } : {}),
     }));
   }
   return {
@@ -498,6 +516,8 @@ export function useProjectLanguageServices(
     transcriptionExecutionPolicy,
     transcriptionConsent,
     translationConsent,
+    /** Selected from the account's saved choice, and not accepted yet. */
+    savedTranslation,
     choose,
   };
 }
@@ -716,8 +736,11 @@ export function PlatformLanguageServicesPanel(
 
 export function BatchTranscriptionProviderPanel({
   choices,
+  freeNote,
 }: {
   choices: ReturnType<typeof useProjectLanguageServices>;
+  /** What the free choices are, where they do not run on this computer. */
+  freeNote?: string;
 }) {
   const id = useId();
   const {
@@ -725,6 +748,7 @@ export function BatchTranscriptionProviderPanel({
     status,
     transcriptionExecutionPolicy,
     translationConsent,
+    savedTranslation,
     choose,
   } = choices;
   const providers = read?.providers ?? [];
@@ -795,32 +819,52 @@ export function BatchTranscriptionProviderPanel({
           <input
             type="radio"
             name={`${id}-translation`}
-            checked={!translationConsent}
+            checked={!translationConsent && !savedTranslation}
             onChange={() => choose("translation")}
           />{" "}
           Local Argos (default)
         </label>
-        {translation.map((provider) => (
-          <label key={provider.id}>
-            <input
-              type="radio"
-              name={`${id}-translation`}
-              checked={translationConsent?.provider === provider.id}
-              onChange={() => choose("translation", provider)}
-            />
-            <span>
-              {provider.displayName}
-              {read?.preferredTranslationProviderId === provider.id
-                ? " (saved preference)"
-                : ""}{" "}
-              — I accept disclosure v{provider.disclosure.version}:{" "}
-              {provider.disclosure.summary} (
-              {provider.disclosure.dataCategories.join(", ")}).
-            </span>
-          </label>
-        ))}
+        {translation.map((provider) => {
+          const saved = savedTranslation?.id === provider.id;
+          const disclosure = `I accept disclosure v${provider.disclosure.version}: ${provider.disclosure.summary} (${provider.disclosure.dataCategories.join(", ")}).`;
+          return (
+            <Fragment key={provider.id}>
+              <label>
+                <input
+                  type="radio"
+                  name={`${id}-translation`}
+                  checked={
+                    saved || translationConsent?.provider === provider.id
+                  }
+                  onChange={() => choose("translation", provider)}
+                />
+                <span>
+                  {provider.displayName}
+                  {read?.preferredTranslationProviderId === provider.id
+                    ? " (saved preference)"
+                    : ""}
+                  {!saved && ` — ${disclosure}`}
+                </span>
+              </label>
+              {saved && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={false}
+                      onChange={() => choose("translation", provider)}
+                    />
+                    <span>{disclosure}</span>
+                  </label>
+                  <small>Free translation is used until you accept this.</small>
+                </>
+              )}
+            </Fragment>
+          );
+        })}
         <small>{explanation("translation")}</small>
       </fieldset>
+      {freeNote && <small>{freeNote}</small>}
     </>
   );
 }

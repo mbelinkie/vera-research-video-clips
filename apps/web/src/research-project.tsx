@@ -1103,6 +1103,7 @@ export function ResearchProject({
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
+            website={browserSession}
             {...(bulkPolicy ? { bulkPolicy } : {})}
             bulkDraft={bulkDraftRef.current}
             onBulkDraftChange={(text) => {

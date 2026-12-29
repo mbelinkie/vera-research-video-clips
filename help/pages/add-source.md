@@ -12,6 +12,15 @@ PLACEHOLDER. The approved text for this page comes from #841.
 
 If the Add a source window doesn’t open, choose **Try again**.
 
+On the website, choose **Bulk add** to pick how videos are transcribed and
+translated. The free choices, Local Whisper and Local Argos, run on a computer
+that processes the project’s sources, not in your browser. If the project
+allows a paid service, its provider is listed too. Choose it, select
+**Preflight** and read the estimate. Nothing paid starts until you select
+**Create batch**. A translation provider you saved earlier is already selected,
+but it is used only after you accept what it receives. Each project has its own
+choices.
+
 Sound recordings do not need a role. When automatic processing is enabled,
 Research writes out the words by itself, one sound at a time, using local
 speech recognition in the Mac app or on the Research host.
