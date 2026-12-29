@@ -14781,7 +14781,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: {
-      durationMs: number;
+      durationMs?: number;
       playerDuration: number;
       preferredLanguage?: string;
     },
@@ -14823,7 +14823,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
-      Object.assign(source.details, { durationMs: captureFixture.durationMs });
+      if (captureFixture.durationMs !== undefined)
+        Object.assign(source.details, {
+          durationMs: captureFixture.durationMs,
+        });
       await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
         route.fulfill({
           json: {
@@ -16529,6 +16532,29 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(writes).toHaveLength(2);
       expect(writes[1]).toEqual(writes[0]);
     });
+  });
+
+  test("logs a transcript passage when no video length is known (#271)", async ({
+    page,
+  }) => {
+    // Offline: nothing was saved and the player never reports a length.
+    const column = await openVideo(page, true, transcript, false, {
+      playerDuration: 0,
+    });
+    const tools = page
+      .getByRole("complementary", { name: "Player" })
+      .locator('[data-f="tools"]');
+    const transcriptText = column.getByRole("document", {
+      name: /^Transcript\./,
+    });
+    await transcriptText.focus();
+    await transcriptText.press("Shift+ArrowRight");
+    await transcriptText.press("Shift+ArrowRight");
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.0",
+    );
+    await expect(tools.getByText(/known video duration/)).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
   });
 
   test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
