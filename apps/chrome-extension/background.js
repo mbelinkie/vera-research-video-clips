@@ -1193,7 +1193,9 @@ async function beginToolbarSave(kind, tab, message, annotate) {
     annotate,
     selection: message?.selection,
   });
-  await rememberProject(paired, project.id);
+  // The save is already durable. A convenience preference failure must not
+  // tell the user that the accepted job failed to start.
+  await rememberProject(paired, project.id).catch(() => {});
   return id;
 }
 

@@ -179,3 +179,27 @@ test("validates bounded input and canonicalizes duplicate topics", () => {
   assert.throws(() => saveFields({ notes: "x".repeat(20001) }));
   assert.throws(() => saveFields({ topics: ["bad\nname"] }));
 });
+
+test("an interrupted annotation is retryable, not presented as fully saved", async () => {
+  const f = fixture();
+  const id = await f.start();
+  await finish(f.worker, id);
+  const job = f.jobs.get(id);
+  job.annotationPending = {
+    topics: ["History"],
+    note: { expected: "my note", value: "pending" },
+  };
+  job.annotationDesired = { topics: ["History"], notes: "pending" };
+  job.notes = "pending";
+  f.jobs.set(id, job);
+  const resumed = new ToolbarSaves({
+    ...f.tools,
+    annotate: async (_paired, _job, body) => ({ notes: body.note.value }),
+  });
+  assert.equal((await resumed.status(tab, binding)).state, "failed");
+  assert.equal(await resumed.status({ ...tab, id: 8 }, binding), null);
+  await resumed.retry(id, tab, binding);
+  await resumed.edits.get(id);
+  assert.equal((await resumed.status(tab, binding)).state, "saved");
+  assert.equal(f.jobs.get(id).confirmedNote, "pending");
+});

@@ -117,13 +117,14 @@ export class ToolbarSaves {
       (job) =>
         sameBinding(job.binding, binding) &&
         job.urlDigest === tab.urlDigest &&
-        (job.tabId === tab.id || job.state !== "saved"),
+        job.tabId === tab.id,
     );
     const job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!job) return null;
     const running = this.running.has(job.id) || this.edits.has(job.id);
     // A suspended worker cannot claim that a previous operation is ongoing.
-    const interrupted = job.state === "saving" && !running;
+    const interrupted =
+      (job.state === "saving" || job.annotationPending) && !running;
     return {
       id: job.id,
       kind: job.kind,
@@ -208,6 +209,7 @@ export class ToolbarSaves {
     } else {
       if (job.state === "saved") throw new Error("Already saved.");
       job.state = "saving";
+      job.progress = 0;
       job.message = "Trying again…";
       job.tabId = tab.id;
       job.windowId = tab.windowId;
