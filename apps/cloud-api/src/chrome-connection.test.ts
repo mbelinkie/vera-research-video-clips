@@ -1086,3 +1086,74 @@ it("keeps page notes on exact captures and safely annotates only the original au
     ).json(),
   ).toEqual(expect.arrayContaining(["One", "Two"]));
 });
+
+it("annotates the exact quote without overwriting its newer note or exceeding its topic cap", async () => {
+  const alice = await user("Quote annotation Alice");
+  const owned = await project(alice.headers, "Quote annotations");
+  const { client } = await connect(alice.headers);
+  const base = gateway + "/projects/" + owned.id;
+  const capture = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/quote-annotation",
+    metadata: {},
+    quote: { text: "Exact quote" },
+    notes: "Original note",
+    topics: ["One"],
+  };
+  const saved = await post(base + "/captures", client, capture);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const other = await post(base + "/captures", client, {
+    ...capture,
+    requestId: randomUUID(),
+    quote: { text: "Separate quote" },
+    notes: "Separate note",
+  });
+  expect(other.statusCode, other.body).toBe(201);
+  const annotation = base + "/captures/" + capture.requestId + "/annotation";
+  const updated = await post(annotation, client, {
+    note: { expected: "Original note", value: "Changed" },
+    topics: ["Two"],
+  });
+  expect(updated.statusCode, updated.body).toBe(200);
+  expect(updated.json()).toEqual({ notes: "Changed" });
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Original note", value: "Stale" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Changed", value: "Overflow" },
+        topics: Array.from({ length: 49 }, (_, index) => `Extra ${index}`),
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Changed" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, other.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Separate note" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT t.name FROM library_item_topics it JOIN clip_tags t ON t.id=it.tag_id WHERE it.project_id=$1 AND it.item_id=$2 ORDER BY t.name",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ name: "One" }, { name: "Two" }]);
+});
