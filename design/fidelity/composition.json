@@ -539,6 +539,10 @@
         {
           "file": "lifted/vera-home-values.ts",
           "text": "not available yet"
+        },
+        {
+          "file": "research-account-pages.tsx",
+          "text": "row.aNA ? \"Not available yet\""
         }
       ]
     },

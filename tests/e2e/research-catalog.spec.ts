@@ -18181,6 +18181,8 @@ test.describe("RS-DF-17 still Library and source operations", () => {
       const cropButton = stills.getByRole("button", {
         name: "Crop this still",
       });
+      // The button is off until the picture loads, and press() does not wait.
+      await expect(cropButton).toBeEnabled();
       await cropButton.press("Enter");
       await expect(
         stills.getByRole("heading", { name: "Crop a saved still" }),
