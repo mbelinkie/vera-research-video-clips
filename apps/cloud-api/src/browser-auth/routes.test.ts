@@ -310,10 +310,21 @@ it("1191 projects the registered account rather than a subject or claimed identi
     });
   expect((await session(alice)).json()).toMatchObject({
     authoringGated: false,
+    namedAuthoringAccess: true,
     user: { id: aliceId },
   });
   const other = await session(bob);
   expect(other.json()).toMatchObject({ authoringGated: true });
+  expect(other.json()).not.toHaveProperty("namedAuthoringAccess");
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: headers(alice),
+      })
+    ).json(),
+  ).not.toHaveProperty("namedAuthoringAccess");
   expect(other.body).not.toContain(aliceId);
   const report = (h: Record<string, string>) =>
     named({

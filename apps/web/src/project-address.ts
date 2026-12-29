@@ -40,18 +40,18 @@ export function signInReturnTo(address: Address): string {
     : sourceReceiptReturnTo(address.pathname, address.search);
 }
 
-/** Only a verified owner session on a configured shared front door shows the
- * approved mode link. The server independently admits the project on entry. */
+/** The owner entry or a verified named outside session may show the mode link.
+ * The server independently admits the project on entry. */
 export function ownerAuthoringAddress(
   ownerEntry: boolean,
   session: AccountSession | undefined,
   admittedProjectId: string | undefined,
 ): string | undefined {
   if (
-    !ownerEntry ||
     !session?.authenticated ||
     !session.registered ||
-    session.authoringAvailable !== true ||
+    (!(ownerEntry && session.authoringAvailable === true) &&
+      session.namedAuthoringAccess !== true) ||
     session.authoringGated !== false ||
     !admittedProjectId
   )

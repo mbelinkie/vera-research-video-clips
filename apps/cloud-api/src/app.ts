@@ -702,6 +702,9 @@ export function createCloudApi(
             throw authoringNotAvailable();
         }
       : undefined,
+    (request, verifiedUserId) =>
+      needsNamedAuthoringSession(dependencies.authoring, request) &&
+      !authoringGated(request, verifiedUserId),
   );
 
   if (dependencies.localArtifacts) {

@@ -125,3 +125,40 @@ it("offers the canonical Authoring address only for a configured owner session a
     ),
   ).toBeUndefined();
 });
+
+it("1191 enables the header only for a verified named outside session with an admitted project", () => {
+  const session = {
+    authenticated: true,
+    registered: true,
+    user: { id: "editor", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    namedAuthoringAccess: true,
+  };
+  const named = BrowserSessionSchema.parse(session);
+  expect(ownerAuthoringAddress(false, named, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  expect(ownerAuthoringAddress(false, named, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(false, named, "//outside.invalid/"),
+  ).toBeUndefined();
+  for (const authoringGated of [true, undefined])
+    expect(
+      ownerAuthoringAddress(
+        false,
+        BrowserSessionSchema.parse({ ...session, authoringGated }),
+        project,
+      ),
+    ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      false,
+      BrowserSessionSchema.parse({
+        ...session,
+        namedAuthoringAccess: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+});

@@ -92,6 +92,11 @@ export interface BrowserAuth {
     sharedSignOut?: SignOutHandler,
     /** An additional Authoring gate after transport trust, before API mutation checks. */
     beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+    /** Positive reachability only for the verified named outside account. */
+    namedAuthoringAccess?: (
+      request: FastifyRequest,
+      verifiedUserId: string,
+    ) => boolean,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(
@@ -474,7 +479,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime, authoringGated, sharedSignOut, beforeApiMutation) {
+    routes(
+      app,
+      downtime,
+      authoringGated,
+      sharedSignOut,
+      beforeApiMutation,
+      namedAuthoringAccess,
+    ) {
       app.addHook("onRequest", (request) =>
         this.onRequest(request, beforeApiMutation),
       );
@@ -963,6 +975,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             : {}),
           ...(user && authoringGated
             ? { authoringGated: authoringGated(request, user.id) }
+            : {}),
+          ...(user && namedAuthoringAccess?.(request, user.id)
+            ? { namedAuthoringAccess: true }
             : {}),
           ...(user && downtime
             ? {
