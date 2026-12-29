@@ -324,7 +324,9 @@ export function pendingSaves({
           result = { queued: true, problem: "connection" };
         } else if (paired.offline)
           result = { queued: true, problem: entry.problem };
-        else result = await deliver(entry, paired);
+        // A refusal goes back to the toolbar's own durable job, which says why
+        // and offers Try again. A closed project waits here for another one.
+        else result = await deliver(entry, paired, "toolbar");
         return {
           ...result,
           parentIntent: parentIntent(entry),

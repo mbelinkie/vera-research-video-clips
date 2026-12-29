@@ -136,7 +136,7 @@ function statusError(error) {
   )
     return message;
   if (
-    /^(Select|This page|Keep the full|The linked resource|Choose a direct|Choose a project|Connect the extension|Return to the original|The original page|The connection changed|The saved note changed|Check the note|Finish or retry|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
+    /^(Select|This page|Keep the full|The linked resource|Choose a direct|Choose a project|Connect the extension|Return to the original|The original page|The connection changed|The saved note changed|Check the note|Finish or retry|This save|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
       message,
     )
   ) {
@@ -953,6 +953,12 @@ async function boundToolbarConnection(binding) {
   return verified;
 }
 
+/** "!" on every tab that has no badge of its own, until a menu opens. */
+async function warnEverywhere() {
+  await chromeApi().action?.setBadgeText?.({ text: "!" });
+  await chromeApi().action?.setBadgeBackgroundColor?.({ color: "#e0a23c" });
+}
+
 const toolbarSaves = new ToolbarSaves({
   store: toolbarSaveStore(),
   id: requestId,
@@ -964,23 +970,32 @@ const toolbarSaves = new ToolbarSaves({
     );
     return () => clearInterval(timer);
   },
-  async success() {
-    rememberStatus({ scope: "global", ok: true, message: "Saved to VERA." });
-    await rememberFailedAction(undefined);
-  },
   async clearBadge(tab) {
     await chromeApi().action?.setBadgeText?.({ tabId: tab.id, text: "" });
   },
   async badge(job) {
-    const current = await chromeApi()
-      .tabs.get(job.tabId)
-      .catch(() => null);
-    if (!current || (await exactUrlDigest(current.url ?? "")) !== job.urlDigest)
+    const current =
+      job.tabId == null
+        ? null
+        : await chromeApi()
+            .tabs.get(job.tabId)
+            .catch(() => null);
+    const needsAttention =
+      job.state === "failed" ||
+      (job.state === "queued" && Boolean(job.queueProblem));
+    if (
+      !current ||
+      (await exactUrlDigest(current.url ?? "")) !== job.urlDigest
+    ) {
+      // The page is gone, so its own badge can't be seen. Any tab's menu
+      // lists the unfinished save and clears this warning.
+      if (needsAttention) await warnEverywhere();
       return;
+    }
     const text =
       job.state === "saved"
         ? "✓"
-        : job.state === "failed"
+        : needsAttention
           ? "!"
           : job.progress
             ? job.progress + "%"
@@ -988,7 +1003,7 @@ const toolbarSaves = new ToolbarSaves({
     const color =
       job.state === "saved"
         ? "#3f9d6b"
-        : job.state === "failed"
+        : needsAttention
           ? "#e0a23c"
           : "#c49b50";
     await chromeApi().action?.setBadgeText?.({ tabId: job.tabId, text });
@@ -1014,7 +1029,13 @@ const toolbarSaves = new ToolbarSaves({
           error.message,
         )
       )
-        return error.message;
+        // Only a refused whole page still has the quick picture to report.
+        return (
+          error.message +
+          (error.status && job.receipt && job.longTarget
+            ? " Your quick picture is saved."
+            : "")
+        );
     }
     return (
       statusError(error) + (job.receipt ? " Your quick picture is saved." : "")
@@ -1217,7 +1238,6 @@ const toolbarSaves = new ToolbarSaves({
         toolbarId: job.id,
       },
       page,
-      { foreground: false },
     );
   },
   async annotate(_paired, job, body) {
@@ -1277,6 +1297,10 @@ async function beginToolbarSave(kind, tab, message, annotate) {
     annotate,
     selection: message?.selection,
   });
+  // From here the save reports its own trouble. Drop the last capture's
+  // failure, or every other page's menu keeps showing it.
+  rememberStatus({ scope: "global", ok: true, message: "Save accepted." });
+  await rememberFailedAction(undefined);
   // The save is already durable. A convenience preference failure must not
   // tell the user that the accepted job failed to start.
   await rememberProject(paired, project.id).catch(() => {});
@@ -1433,6 +1457,18 @@ chromeApi().runtime.onInstalled.addListener((details) => {
   }
 });
 chromeApi().runtime.onStartup?.addListener(createContextMenus);
+// Badges don't survive a Chrome restart, but an unfinished save does.
+chromeApi().runtime.onStartup?.addListener(() => {
+  void (async () => {
+    const binding = await captureBinding(await connection());
+    if (
+      (await toolbarSaves.list(binding)).some(
+        (job) => job.state === "failed" && !job.dismissed,
+      )
+    )
+      await warnEverywhere();
+  })().catch(() => {});
+});
 chromeApi().tabs.onActivated?.addListener(({ windowId }) => {
   activationEpoch.set(windowId, (activationEpoch.get(windowId) ?? 0) + 1);
 });
@@ -1662,6 +1698,24 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       const binding = await captureBinding(await connection());
       await toolbarSaves.refreshQueued();
       return { ok: true, saves: await toolbarSaves.list(binding) };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.remove") {
+    if (
+      sender.url?.split("?")[0] !== chromeApi().runtime.getURL("options.html")
+    ) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      await toolbarSaves.remove(
+        message.saveId,
+        await captureBinding(await connection()),
+      );
+      return { ok: true };
     })().then(sendResponse, (error) =>
       sendResponse({ ok: false, error: statusError(error) }),
     );

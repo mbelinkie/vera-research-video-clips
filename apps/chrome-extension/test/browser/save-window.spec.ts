@@ -45,7 +45,7 @@ async function openHelper({ context, id }: Lab, page: Page) {
 async function menu(
   lab: Lab,
   page: Page,
-  action: "page" | "quote" | "retry" | "keep" | "inspect",
+  action: "page" | "quote" | "retry" | "keep" | "inspect" | "unfinished",
   expected?: string,
   note?: string,
 ) {
@@ -109,6 +109,16 @@ async function menu(
           popup.close();
           return true;
         }
+        if (action === "unfinished") {
+          // A save whose own tab is gone, found again in any page's menu.
+          const row = [...doc.querySelectorAll("#recoverable-list li")].find(
+            (entry) => entry.textContent?.includes(note!),
+          );
+          const again = row?.querySelector("button");
+          if (!again || row!.closest("[hidden]")) return false;
+          again.click();
+          return true;
+        }
         const selector =
           action === "retry"
             ? "#retry-capture"
@@ -161,10 +171,15 @@ async function menu(
 const press = (lab: Lab, page: Page, kind: "page" | "quote") =>
   menu(lab, page, kind);
 
-async function job(lab: Lab) {
+const job = async (lab: Lab) =>
+  (await jobs(lab)).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+const jobById = async (lab: Lab, id: string) =>
+  (await jobs(lab)).find((entry) => entry.id === id);
+
+async function jobs(lab: Lab) {
   return lab.worker.evaluate(
     () =>
-      new Promise<any>((resolve, reject) => {
+      new Promise<any[]>((resolve, reject) => {
         const open = indexedDB.open("vera.toolbar-saves", 1);
         open.onerror = () => reject(open.error);
         open.onupgradeneeded = () =>
@@ -177,10 +192,7 @@ async function job(lab: Lab) {
           request.onerror = () => reject(request.error);
           request.onsuccess = () => {
             open.result.close();
-            resolve(
-              request.result.sort((a, b) => b.createdAt - a.createdAt)[0] ??
-                null,
-            );
+            resolve(request.result);
           };
         };
       }),
@@ -205,7 +217,11 @@ async function state(
       { timeout: 10_000 },
     )
     .toMatch(
-      wanted === "saved" ? /^✓$/ : wanted === "failed" ? /^!$/ : /^(…|\d+%)$/,
+      wanted === "saved"
+        ? /^✓$/
+        : wanted === "failed" || result.queueProblem
+          ? /^!$/
+          : /^(…|\d+%)$/,
     );
   return result;
 }
@@ -447,6 +463,8 @@ test("VERA refuses the whole page: the quick picture stays saved and can retry t
   const failed = await state(real, "failed");
   expect(failed.receipt.captureId).toBe(failed.id);
   expect(failed.longReady).toBe(true);
+  expect(failed.message).toContain("Your quick picture is saved.");
+  expect(await pendingCount(real.worker)).toBe(0);
   expect(captures(real)).toHaveLength(1);
   expect(savedPages(real)).toHaveLength(1);
   expect(
@@ -573,6 +591,9 @@ test("when the server refuses the kept page, the part is still queued", async ({
   await menu(real, page, "keep", "A box covers the page");
   const waiting = await state(real, "queued");
   expect(waiting.longSaved).not.toBe(true);
+  // It needs the person, so the icon must not look like progress.
+  expect(waiting.queueProblem).toBe("project");
+  expect(waiting.message).toContain("choose another project");
   expect(savedPages(real)).toHaveLength(1);
   expect(await pendingCount(real.worker)).toBe(1);
 });
@@ -642,10 +663,11 @@ for (const wait of [0, 500, 1000])
     expect(await page.evaluate(() => scrollY)).toBe(640);
   });
 
-test("a second start cannot discard a pending checked part", async ({
+test("a second save goes through and never discards a pending checked part", async ({
   real,
 }) => {
   const { page, failed, uncover } = await savedPart(real);
+  await uncover();
   const helper = await openHelper(real, page);
   try {
     const result = await helper.evaluate(async () => {
@@ -664,17 +686,69 @@ test("a second start cannot discard a pending checked part", async ({
         projectId: "11111111-1111-4111-8111-111111111111",
       });
     });
-    expect(result.ok).toBe(false);
-    expect((await job(real)).id).toBe(failed.id);
-    expect((await job(real)).longResult).toEqual(failed.longResult);
-    expect(captures(real)).toHaveLength(1);
+    // One failed save must not lock the page (#1175).
+    expect(result.ok).toBe(true);
+    await expect
+      .poll(async () => (await jobById(real, result.requestId))?.state)
+      .toBe("saved");
+    expect(captures(real)).toHaveLength(2);
+    expect(savedPages(real)).toHaveLength(1);
+    const kept = await jobById(real, failed.id);
+    expect(kept.state).toBe("failed");
+    expect(kept.longResult).toEqual(failed.longResult);
+    // The first save is still listed, and its part can still be kept.
+    const retried = await helper.evaluate(async (saveId) => {
+      const { runtime } = (window as any).chrome;
+      const { saves } = await runtime.sendMessage({
+        type: "vera.capture.recoverable",
+      });
+      if (!saves.some((entry: any) => entry.id === saveId && entry.canKeepPart))
+        throw new Error("The first save is not listed");
+      return runtime.sendMessage({
+        type: "vera.capture.retry",
+        saveId,
+        detached: true,
+        keepPart: true,
+      });
+    }, failed.id);
+    expect(retried.ok).toBe(true);
+    await expect
+      .poll(async () => (await jobById(real, failed.id))?.state)
+      .toBe("saved");
+    expect(codes(savedPages(real)[1]!.body as never)).toContain("page_covered");
   } finally {
     await helper.close();
   }
-  await uncover();
-  await menu(real, page, "retry", "A box covers the page");
-  await state(real, "saved");
-  expect(savedPages(real)).toHaveLength(1);
+});
+
+test("closing the tab mid-save warns on every tab, and the note is sent from the reopened page", async ({
+  real,
+}) => {
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("zoom"));
+  const other = await real.context.newPage();
+  await other.goto(real.server.url("a-news"));
+  await page.bringToFront();
+  await menu(real, page, "page", undefined, "Why I need this");
+  await page.close();
+  await expect.poll(async () => (await job(real))?.state).toBe("failed");
+  const lost = await job(real);
+  const badge = () =>
+    real.worker.evaluate(() =>
+      (globalThis as any).chrome.action.getBadgeText({}),
+    );
+  await expect.poll(badge).toBe("!");
+  const reopened = await real.context.newPage();
+  await reopened.goto(real.server.url("zoom"));
+  await reopened.bringToFront();
+  await menu(real, reopened, "unfinished", undefined, "Why I need this");
+  await expect
+    .poll(async () => (await jobById(real, lost.id))?.state, {
+      timeout: 60_000,
+    })
+    .toBe("saved");
+  expect(captures(real)).toHaveLength(1);
+  expect(captures(real)[0]!.body).toMatchObject({ notes: "Why I need this" });
 });
 
 test("quote action stays in view in the native toolbar", async ({ real }) => {

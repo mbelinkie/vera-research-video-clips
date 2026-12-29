@@ -312,6 +312,11 @@ it.each([
     expect(node("#failure-message").textContent).toBe(
       failedSave ? save.message : (failure ?? ""),
     );
+    // A failed page or quote gives its reason once, in its own box.
+    if (failedSave) {
+      expect(node("#web-save-message").textContent).toBe(save.message);
+      expect(node("#failure-message").hidden).toBe(true);
+    } else if (failure) expect(node("#failure-message").hidden).toBe(false);
     if (failure || failedSave)
       expect(node("#retry-capture").hidden).toBe(false);
     await vi.waitFor(() => expect(node("#status").textContent).toBe(message));
@@ -354,7 +359,7 @@ it.each([
     }
     if (save?.id === "shortcut-save") {
       expect(node("#annotation-hint").hidden).toBe(false);
-      node("#toolbar-topic-results").children[0].onclick!();
+      node("#toolbar-topic-results").children[0]!.onclick!();
       await vi.waitFor(() =>
         expect(sendMessage).toHaveBeenCalledWith({
           type: "vera.capture.annotation",

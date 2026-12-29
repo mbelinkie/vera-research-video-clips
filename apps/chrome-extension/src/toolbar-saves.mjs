@@ -33,6 +33,7 @@ export function toolbarSaveStore() {
   return {
     put: (job) => use("readwrite", (store) => store.put(job)),
     get: (id) => use("readonly", (store) => store.get(id)),
+    remove: (id) => use("readwrite", (store) => store.delete(id)),
     all: () => use("readonly", (store) => store.getAll()),
   };
 }
@@ -107,7 +108,10 @@ export class ToolbarSaves {
   async badge(job) {
     try {
       // An older queued job may finish after a newer save on the same tab.
-      if (job.tabId == null) return;
+      if (job.tabId == null) {
+        await this.tools.badge(job);
+        return;
+      }
       if (!this.badgeOwners.has(job.tabId)) {
         const latest = (await this.store.all())
           .filter((entry) => entry.tabId === job.tabId)
@@ -194,6 +198,8 @@ export class ToolbarSaves {
       annotationPending: Boolean(job.annotationPending),
       sourceUrl: job.payload?.url || job.sourceUrl,
       needsSource: this.needsSource(job),
+      dismissed: job.dismissed === true,
+      canRemove: this.canRemove(job, interrupted),
       createdAt: job.createdAt,
     };
   }
@@ -206,6 +212,16 @@ export class ToolbarSaves {
         Boolean(
           job.longTarget && !job.longSaved && !job.longQueued && !job.longReady,
         ))
+    );
+  }
+
+  // What still waits in the offline queue is delivered from there.
+  canRemove(job, interrupted = false) {
+    return (
+      (interrupted || job.state === "failed") &&
+      !job.quickQueued &&
+      !job.longQueued &&
+      !job.annotationPending
     );
   }
 
@@ -222,11 +238,36 @@ export class ToolbarSaves {
       const job = await this.owned(id, tab, binding);
       if (this.describe(job).state !== "failed")
         throw new Error("Only a failed save can be dismissed.");
-      // Keep the note, receipt and captured material in the recoverable list.
-      job.dismissed = true;
-      await this.store.put(job);
+      if (
+        !job.payload &&
+        !job.receipt &&
+        !job.notes &&
+        !job.topics.length &&
+        !job.selection
+      )
+        // Nothing was captured or typed, so there is nothing to keep.
+        await this.store.remove(id);
+      else {
+        // Keep the note, receipt and captured material in the recoverable list.
+        job.dismissed = true;
+        await this.store.put(job);
+      }
       if (this.badgeOwners.get(tab.id) === id)
         await this.tools.clearBadge?.(tab).catch(() => {});
+    });
+  }
+
+  /** Only after the person confirms it in Settings. */
+  async remove(id, binding) {
+    await this.mutate(id, async () => {
+      const job = await this.owned(id, null, binding, true);
+      if (this.retrying.has(id) || !this.describe(job).canRemove)
+        throw new Error("This save changed. Look at it again.");
+      await this.store.remove(id);
+      if (job.tabId != null && this.badgeOwners.get(job.tabId) === id) {
+        this.badgeOwners.delete(job.tabId);
+        await this.tools.clearBadge?.({ id: job.tabId }).catch(() => {});
+      }
     });
   }
 
@@ -490,9 +531,13 @@ export class ToolbarSaves {
 
   waiting(job) {
     job.state = "queued";
-    job.message = job.queueProblem
-      ? "Your capture is kept. Open Settings to review it."
-      : "Waiting for VERA to confirm your save.";
+    job.message = !job.queueProblem
+      ? "Waiting for VERA to confirm your save."
+      : job.queueProblem === "connection"
+        ? "Your save is kept. Open Settings to connect again."
+        : job.queueProblem === "project"
+          ? "Your save is kept. Open Settings to choose another project."
+          : "Your save is kept. Open Settings to review it.";
   }
 
   async complete(job) {
@@ -517,7 +562,6 @@ export class ToolbarSaves {
     delete job.queueProblem;
     delete job.allowReload;
     await this.put(job);
-    await this.tools.success?.(job).catch(() => {});
     await this.tools.forgetQueue?.(job).catch(() => {});
   }
 
@@ -529,6 +573,7 @@ export class ToolbarSaves {
       if (!job || (!job.quickQueued && !job.longQueued)) return;
       const status = await this.tools.queueStatus?.(job);
       if (!status) return;
+      const before = JSON.stringify(job);
       if (status.projectId !== job.projectId) {
         // Settings is the only authority to change the destination.
         job.projectId = status.projectId;
@@ -565,7 +610,8 @@ export class ToolbarSaves {
           return;
         }
       }
-      await this.put(job);
+      // An unchanged save must not raise a warning that was already seen.
+      if (JSON.stringify(job) !== before) await this.put(job);
     });
   }
 
@@ -660,7 +706,6 @@ export class ToolbarSaves {
             latest.state = "saved";
             latest.message = "Saved to " + latest.projectName + ".";
             await this.put(latest);
-            await this.tools.success?.(latest).catch(() => {});
             return false;
           });
           if (!more) return;

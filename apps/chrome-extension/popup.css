@@ -586,3 +586,24 @@ figcaption {
   font-size: 13px;
   background: var(--frame);
 }
+.web-toolbar #web-save-status:not([hidden]) ~ #last-failure {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+#recoverable-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+#recoverable-list li {
+  margin-top: 10px;
+}
+#recoverable-saves h2 {
+  margin: 0;
+  font-size: 13px;
+}

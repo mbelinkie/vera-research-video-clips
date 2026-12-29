@@ -438,6 +438,27 @@ async function refreshRecoverable() {
         li.append(
           action("Keep this part", () => retryRecoverable(job.id, true)),
         );
+      if (job.canRemove)
+        li.append(
+          " ",
+          action("Remove", async () => {
+            if (
+              !window.confirm(
+                job.quickSaved
+                  ? "Remove this from the list? What is already in VERA stays there."
+                  : "Remove this save? It has not reached VERA, and it can’t be brought back.",
+              )
+            )
+              return;
+            const result = await chrome.runtime.sendMessage({
+              type: "vera.capture.remove",
+              saveId: job.id,
+            });
+            if (!result?.ok)
+              throw new Error(result?.error || "Could not remove this save.");
+            await showWaiting();
+          }),
+        );
     }
     list.append(li);
   }

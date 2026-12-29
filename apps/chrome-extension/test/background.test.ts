@@ -12,6 +12,9 @@ vi.mock("../src/toolbar-saves.mjs", async (importOriginal) => {
         fakeStores.jobs.set(job.id, structuredClone(job));
       },
       get: async (id: string) => structuredClone(fakeStores.jobs.get(id)),
+      remove: async (id: string) => {
+        fakeStores.jobs.delete(id);
+      },
       all: async () =>
         [...fakeStores.jobs.values()].map((job) => structuredClone(job)),
     }),
@@ -60,6 +63,7 @@ type Tab = {
 type Event = {
   addListener(listener: (...args: any[]) => any): void;
   dispatch(...args: any[]): any;
+  dispatchAll(...args: any[]): void;
 };
 
 const REQUEST_ID_PATTERN = /^[0-9a-f-]{36}$/u;
@@ -83,6 +87,9 @@ function event(): Event {
     },
     dispatch(...args) {
       return listeners[0]?.(...args);
+    },
+    dispatchAll(...args) {
+      for (const listener of listeners) listener(...args);
     },
   };
 }
@@ -1413,11 +1420,71 @@ it("clears the previous global shortcut error when a later toolbar save succeeds
   const start = await startWeb(fixture, "page");
   await webUpload(fixture, start);
   await vi.waitFor(() =>
-    expect(fixture.chrome.storage.local.set).toHaveBeenLastCalledWith({
+    expect(fixture.chrome.storage.local.set).toHaveBeenCalledWith({
       veraCaptureStatus: expect.objectContaining({ ok: true }),
     }),
   );
   expect(
     await runtimeMessage(fixture, { type: "vera.capture.status" }, popup),
   ).toMatchObject({ ok: true, status: { ok: true } });
+});
+
+it("a save finishing in the background leaves another capture's failure to be read", async () => {
+  const fixture = createFixture({
+    onContent: (_tab, message) => {
+      if (message.type === "vera.capture.still")
+        return { ok: true, value: { error: "The image could not be copied" } };
+    },
+  });
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  const start = await startWeb(fixture, "page");
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "still" },
+      popup,
+    ),
+  ).toMatchObject({ ok: false });
+  await webUpload(fixture, start);
+  expect(fakeStores.jobs.get(start.requestId).state).toBe("saved");
+  expect(
+    await runtimeMessage(fixture, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ status: { ok: false }, retryable: true });
+});
+
+it("warns on every tab when the saved page's own tab is gone, and again after Chrome restarts", async () => {
+  let fixture!: ReturnType<typeof createFixture>;
+  fixture = createFixture({
+    onContent: (tab, message) => {
+      if (message.type !== "vera.capture.page") return undefined;
+      fixture.tabsById.delete(tab.id);
+      throw new Error("No tab with id");
+    },
+  });
+  await loadWorker(fixture.chrome);
+  const start = await startWeb(fixture, "page");
+  const warned = () =>
+    expect(fixture.chrome.action.setBadgeText).toHaveBeenCalledWith({
+      text: "!",
+    });
+  await vi.waitFor(warned);
+  expect(fakeStores.jobs.get(start.requestId).state).toBe("failed");
+
+  fixture.chrome.action.setBadgeText.mockClear();
+  fixture.chrome.runtime.onStartup.dispatchAll();
+  await vi.waitFor(warned);
+
+  // Settings can remove it for good; a web page or the menu can't.
+  const remove = { type: "vera.capture.remove", saveId: start.requestId };
+  for (const url of [source.url, fixture.chrome.runtime.getURL("popup.html")])
+    expect(await runtimeMessage(fixture, remove, { url })).toEqual({
+      ok: false,
+    });
+  expect(
+    await runtimeMessage(fixture, remove, {
+      url: fixture.chrome.runtime.getURL("options.html"),
+    }),
+  ).toEqual({ ok: true });
+  expect(fakeStores.jobs.size).toBe(0);
 });

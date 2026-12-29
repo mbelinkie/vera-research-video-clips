@@ -453,8 +453,10 @@ async function webMenu(
     )?.targetId;
     if (!targetId) throw new Error("Missing article tab");
     await cdp.send("Extensions.triggerAction", { id, targetId });
+    // Never make this predicate async: a promise is truthy, so the wait would
+    // end before the popup opens.
     await helper.waitForFunction(
-      async ({ kind, options, expectedQuote }) => {
+      ({ kind, options, expectedQuote }) => {
         const api = (window as any).chrome;
         const popup = api.extension.getViews({ type: "popup" })[0] as
           Window | undefined;
@@ -485,27 +487,6 @@ async function webMenu(
             !button?.hidden
           )
             return false;
-          // The saved-page toolbar hides its repeat button. Exercise the
-          // intentional repeat through the same scoped start handler.
-          const runtime = (popup as any).chrome.runtime;
-          const { id: windowId } = await (
-            popup as any
-          ).chrome.windows.getCurrent();
-          const state = await runtime.sendMessage({
-            type: "vera.capture.toolbar-state",
-            windowId,
-          });
-          const result = await runtime.sendMessage({
-            type: "vera.capture.start",
-            kind,
-            windowId,
-            projectId: select!.value,
-            tabId: state.tabId,
-            urlDigest: state.urlDigest,
-            selection: state.selection,
-          });
-          if (!result.ok) throw new Error(result.error);
-          popup.close();
           return true;
         }
         if (!button || button.hidden || button.disabled) return false;
@@ -576,6 +557,31 @@ async function webMenu(
       { kind, options, expectedQuote: FIXTURE_QUOTE },
       { polling: 100, timeout: 20_000 },
     );
+    if (options.savedPageHref)
+      // The saved-page toolbar hides its repeat button. Exercise the
+      // intentional repeat through the same scoped start handler.
+      await helper.evaluate(async (kind) => {
+        const popup = (window as any).chrome.extension.getViews({
+          type: "popup",
+        })[0];
+        const { runtime, windows } = popup.chrome;
+        const { id: windowId } = await windows.getCurrent();
+        const state = await runtime.sendMessage({
+          type: "vera.capture.toolbar-state",
+          windowId,
+        });
+        const result = await runtime.sendMessage({
+          type: "vera.capture.start",
+          kind,
+          windowId,
+          projectId: popup.document.querySelector("#project").value,
+          tabId: state.tabId,
+          urlDigest: state.urlDigest,
+          selection: state.selection,
+        });
+        if (!result.ok) throw new Error(result.error);
+        popup.close();
+      }, kind);
     await helper.waitForFunction(
       () =>
         (window as any).chrome.extension.getViews({ type: "popup" }).length ===

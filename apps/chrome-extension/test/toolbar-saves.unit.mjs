@@ -27,6 +27,9 @@ function fixture(overrides = {}, startBinding = binding) {
         jobs.set(job.id, structuredClone(job));
       },
       get: async (id) => structuredClone(jobs.get(id)),
+      remove: async (id) => {
+        jobs.delete(id);
+      },
       all: async () => [...jobs.values()].map((job) => structuredClone(job)),
     },
     id: () => "request",
@@ -309,6 +312,7 @@ function queuedFixture({ whole = false } = {}) {
   const receipts = new Map();
   const calls = [];
   let refuseWhole = false;
+  let refuseQuick;
   const deps = {
     store: {
       all: async () =>
@@ -344,6 +348,8 @@ function queuedFixture({ whole = false } = {}) {
           throw Object.assign(new Error("project closed"), { status: 404 });
         return {};
       }
+      if (refuseQuick)
+        throw Object.assign(new Error("refused"), { status: refuseQuick });
       return {
         ...receipt,
         captureId: body.requestId,
@@ -405,6 +411,9 @@ function queuedFixture({ whole = false } = {}) {
     restart: () => {
       queue = pendingSaves(deps);
       return new ToolbarSaves(f.tools);
+    },
+    refuseQuick: (value) => {
+      refuseQuick = value;
     },
     refuse: (value) => {
       refuseWhole = value;
@@ -627,4 +636,88 @@ test("a tab closed during capture leaves a recoverable intent and note across re
   assert.equal(f.uploads[0].body.notes, "my note");
   assert.equal(f.uploads[0].body.requestId, id);
   assert.deepEqual(await restarted.list(binding), []);
+});
+
+test("a refused save fails with its pixels and note, and Try again sends the same request", async () => {
+  const f = queuedFixture();
+  f.pair(f.account);
+  f.refuseQuick(413);
+  const id = await f.start();
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "failed");
+  assert.equal(f.jobs.get(id).message, "refused");
+  assert.equal(f.entries.size, 0);
+  assert.equal((await f.worker.list(f.account))[0].needsSource, false);
+  f.refuseQuick(undefined);
+  await f.worker.retry(id, null, f.account);
+  await finish(f.worker, id);
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(f.captures(), 1);
+  assert.deepEqual(f.calls[1].body, f.calls[0].body);
+});
+
+test("a save refused by its project or connection waits in Settings and says what to do there", async () => {
+  for (const [status, problem, words] of [
+    [403, "project", /choose another project/],
+    [401, "connection", /connect again/],
+  ]) {
+    const f = queuedFixture();
+    f.pair(f.account);
+    f.refuseQuick(status);
+    const id = await f.start();
+    await finish(f.worker, id);
+    assert.equal(f.jobs.get(id).state, "queued");
+    assert.equal(f.jobs.get(id).queueProblem, problem);
+    assert.match(f.jobs.get(id).message, words);
+    assert.equal(f.entries.size, 1);
+    // Looking again changes nothing, so it must not warn again.
+    let badges = 0;
+    f.tools.badge = async () => badges++;
+    await f.worker.refreshQueued();
+    assert.equal(badges, 0);
+  }
+});
+
+test("starting over drops a save that holds nothing, and Settings can remove one that does", async () => {
+  let next = 0;
+  const f = fixture({
+    id: () => "request-" + ++next,
+    capture: async () => {
+      throw new Error("Select a passage");
+    },
+  });
+  const empty = await f.worker.start({
+    tab,
+    binding,
+    kind: "quote",
+    projectId: "project",
+    projectName: "Editorial",
+    annotate: true,
+  });
+  await finish(f.worker, empty);
+  await f.worker.dismiss(empty, tab, binding);
+  assert.equal(f.jobs.has(empty), false);
+
+  const noted = await f.start();
+  await finish(f.worker, noted);
+  await f.worker.dismiss(noted, tab, binding);
+  assert.equal((await f.worker.list(binding))[0].canRemove, true);
+  await assert.rejects(
+    f.worker.remove(noted, { ...binding, keyScope: "other" }),
+  );
+  assert.equal(f.jobs.has(noted), true);
+  await f.worker.remove(noted, binding);
+  assert.deepEqual(await f.worker.list(binding), []);
+});
+
+test("a save still waiting to be sent, or already saved, can't be removed", async () => {
+  const waiting = queuedFixture();
+  const queued = await waiting.start();
+  await finish(waiting.worker, queued);
+  await assert.rejects(waiting.worker.remove(queued, waiting.account));
+  const f = fixture();
+  const saved = await f.start();
+  await finish(f.worker, saved);
+  await assert.rejects(f.worker.remove(saved, binding));
+  assert.equal(f.jobs.size, 1);
 });

@@ -359,6 +359,8 @@ function renderActions() {
       by("last-failure").hidden = save.state !== "failed";
       by("failure-message").textContent =
         save.state === "failed" ? save.message : "";
+      // The box above already gives the reason; say it once.
+      by("failure-message").hidden = true;
       by("retry-capture").hidden = save.state !== "failed";
       by("keep-part").hidden = !save.canKeepPart;
       by("dismiss-save").hidden = save.state !== "failed";
@@ -472,6 +474,7 @@ void (async () => {
     });
     if (!saveState() && failure?.status?.ok === false) {
       document.querySelector("#last-failure").hidden = false;
+      document.querySelector("#failure-message").hidden = false;
       document.querySelector("#failure-message").textContent =
         failure.status.message;
       document.querySelector("#retry-capture").hidden = !failure.retryable;
@@ -566,9 +569,11 @@ async function retryCapture(keepPart = false) {
     ...(saveState() ? { saveId: saveState().id, keepPart } : {}),
   });
   if (result?.ok) window.close();
-  else
-    document.querySelector("#failure-message").textContent =
+  else {
+    by("failure-message").hidden = false;
+    by("failure-message").textContent =
       result?.error || "Return to the source and save again.";
+  }
 }
 by("retry-capture").onclick = () => retryCapture();
 by("keep-part").onclick = () => retryCapture(true);
