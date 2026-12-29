@@ -9820,14 +9820,14 @@ export class SharedProjectCatalog {
         });
         const bound = await this.enrollment.bindDiscordLocked(token, proof);
         if (bound.state === "awaiting_approval")
-          return { state: "waiting" as const };
+          return { state: "waiting" as const, invitationId: bound.id };
         await this.enrollment.consumeLocked(
           token,
           { kind: "discord", observation: proof },
           (invitation) =>
             this.grantDiscordEnrollmentLocked(tx, invitation, proof),
         );
-        return { state: "joined" as const };
+        return { state: "joined" as const, invitationId: bound.id };
       },
     );
   }
@@ -10080,6 +10080,58 @@ export class SharedProjectCatalog {
       },
       [row.inviterUserId],
     );
+  }
+
+  /** Status is a read-only projection of the exact verified OAuth receipt.
+   * Call only with the private status credential's source, never HTTP input.
+   * A different invitation or later request for the same person is not a match. */
+  async discordEnrollmentStatus(source: {
+    kind: "invitation" | "discord_request";
+    id: string;
+    subject: string;
+  }): Promise<"waiting" | "ready" | "unavailable"> {
+    if (source.kind === "invitation") {
+      const result = await this.database.query<{
+        state: string;
+        ready: boolean;
+      }>(
+        `SELECT i.state,
+           EXISTS (SELECT 1 FROM users u
+             JOIN discord_account_identities d ON d.user_id=u.id
+             JOIN project_members m ON m.user_id=u.id AND m.project_id=i.project_id
+             WHERE u.id=i.consumed_user_id AND d.discord_id=$3
+               AND NOT u.admission_disabled AND NOT u.profile_pending) AS ready
+         FROM project_enrollment_invitations i JOIN projects p ON p.id=i.project_id
+         WHERE i.id=$1 AND i.target_kind='discord' AND i.discord_subject=$2
+           AND i.proof_at IS NOT NULL AND p.state='active'
+           AND (i.state='consumed' OR i.expires_at>$4)`,
+        [
+          source.id,
+          source.subject,
+          source.subject.slice("discord:".length),
+          this.now().toISOString(),
+        ],
+      );
+      const row = result.rows[0];
+      if (row?.state === "consumed" && row.ready) return "ready";
+      if (row?.state === "awaiting_approval" || row?.state === "approved")
+        return "waiting";
+      return "unavailable";
+    }
+    const result = await this.database.query<{ state: string; ready: boolean }>(
+      `SELECT r.state,
+         EXISTS (SELECT 1 FROM users u
+           JOIN discord_account_identities d ON d.user_id=u.id
+           WHERE u.id=r.admitted_user_id AND d.discord_id=$3
+             AND NOT u.admission_disabled AND NOT u.profile_pending) AS ready
+       FROM discord_registration_requests r WHERE r.id=$1 AND r.discord_subject=$2`,
+      [source.id, source.subject, source.subject.slice("discord:".length)],
+    );
+    const row = result.rows[0];
+    if (row?.state === "approved" && row.ready) return "ready";
+    if (row?.state === "pending" || row?.state === "approving")
+      return "waiting";
+    return "unavailable";
   }
 
   async inspectEnrollment(token: string) {

@@ -21,6 +21,7 @@ const resultSchema = z.object({
 const unavailableCopy = "Ask the person who sent the invitation for a new one.";
 const results = [
   "discord_request",
+  "discord_request_waiting",
   "discord_enrollment_ready",
   "discord_enrollment_waiting",
   "discord_wrong_account",
@@ -315,12 +316,61 @@ export function ProjectEnrollmentPage({
 export function DiscordEnrollmentPage({
   result,
   proof,
+  statusSelector = "",
 }: {
   result: DiscordResult;
   proof: string;
+  statusSelector?: string;
 }) {
   const capability = useEnrollmentCapability();
   const [sent, setSent] = useState(false);
+  const [selector, setSelector] = useState(statusSelector);
+  const [checked, setChecked] = useState<{
+    selector: string;
+    state: "waiting" | "ready" | "unavailable";
+  }>();
+  const status = checked?.selector === selector ? checked.state : undefined;
+  const waiting =
+    sent ||
+    result === "discord_request_waiting" ||
+    result === "discord_enrollment_waiting" ||
+    result === "discord_enrollment_ready";
+  useEffect(() => {
+    if (
+      !capability?.discordEnabled ||
+      !waiting ||
+      !z.uuid().safeParse(selector).success
+    )
+      return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function check() {
+      try {
+        const response = await post(
+          "discord/enrollment-status",
+          { selector },
+          controller.signal,
+        );
+        if (!response.ok) throw new Error("Status unavailable");
+        const value = z
+          .strictObject({ state: z.enum(["waiting", "ready", "unavailable"]) })
+          .parse(await response.json());
+        if (!controller.signal.aborted)
+          setChecked({ selector, state: value.state });
+      } catch {
+        // A disconnected server is not evidence of approval.
+        if (!controller.signal.aborted) setChecked(undefined);
+      } finally {
+        if (!controller.signal.aborted)
+          timer = setTimeout(() => void check(), 15000);
+      }
+    }
+    void check();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [capability, selector, waiting]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const operation = useRef(false);
@@ -342,6 +392,15 @@ export function DiscordEnrollmentPage({
       const value = await response.json().catch(() => undefined);
       if (response.status !== 202 || value?.state !== "waiting")
         throw new Error("Request unavailable");
+      const parsed = z.uuid().safeParse(value.selector);
+      if (parsed.success) {
+        setSelector(parsed.data);
+        history.replaceState(
+          null,
+          "",
+          "/?signin=discord_request_waiting&status=" + parsed.data,
+        );
+      }
       setSent(true);
     } catch {
       setProblem("Your request wasn’t sent. Sign in with Discord again.");
@@ -366,29 +425,32 @@ export function DiscordEnrollmentPage({
             an invitation for your Discord name.
           </p>
         </>
-      ) : result === "discord_enrollment_waiting" ? (
-        <>
-          <h1 role="status">You’re all set</h1>
-          <p>
-            Matthew still needs to approve you. Sign in with Discord again later
-            to see if you’re in.
-          </p>
-          <a href="/">Open VERA</a>
-        </>
-      ) : result === "discord_enrollment_ready" ? (
+      ) : waiting && status === "ready" ? (
         <>
           <h1 role="status">You’re in</h1>
           <p>From now on, sign in with Discord.</p>
           <a href="/">Open VERA</a>
         </>
-      ) : sent ? (
+      ) : waiting ? (
         <>
-          <h1 role="status">Your request is in</h1>
-          <p>
-            Matthew will choose the projects you’ll work on. Sign in with
-            Discord again later to see if you’re in.
-          </p>
-          <a href="/">Sign in</a>
+          <h1 role="status">
+            {sent || result === "discord_request_waiting"
+              ? "Your request is in"
+              : "You’re all set"}
+          </h1>
+          {status === "unavailable" || !selector ? (
+            <p>Sign in with Discord again to check your access.</p>
+          ) : status === "waiting" ? (
+            <p>
+              Matthew still needs to approve you. We’ll check while this page is
+              open.
+            </p>
+          ) : (
+            <p>
+              Checking your status. You can also sign in with Discord again.
+            </p>
+          )}
+          <a href="/">Open VERA</a>
         </>
       ) : (
         <>

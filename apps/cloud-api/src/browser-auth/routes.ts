@@ -42,6 +42,12 @@ import {
 import type { IdentityProvider, DiscordVerifiedTokens } from "./provider.ts";
 import { DISCORD_ISSUER } from "./discord-provider.ts";
 import type { SessionVault } from "./session-vault.ts";
+import {
+  ENROLLMENT_STATUS_COOKIE,
+  ENROLLMENT_STATUS_SECONDS,
+  MemoryEnrollmentStatusStore,
+  type EnrollmentStatusSource,
+} from "./enrollment-status.ts";
 
 /** One signed-in browser, as the Authoring adapter may use it (#287). */
 export type FrontDoorSession = Readonly<{
@@ -184,6 +190,39 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
   const allowedHost = new URL(options.publicOrigin).host;
   const now = options.now ?? Date.now;
   const attempts = options.attempts ?? new MemoryLoginAttemptStore(now);
+  const enrollmentStatuses = new MemoryEnrollmentStatusStore(now);
+  const statusCredential = (request: FastifyRequest) =>
+    readCookie(request.headers.cookie, ENROLLMENT_STATUS_COOKIE);
+  const clearEnrollmentStatus = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => {
+    const credential = statusCredential(request);
+    if (!credential) return;
+    enrollmentStatuses.revoke(credential);
+    reply.header("set-cookie", clearCookie(ENROLLMENT_STATUS_COOKIE));
+  };
+  const issueEnrollmentStatus = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    source: EnrollmentStatusSource,
+  ) => {
+    const status = enrollmentStatuses.issue(source, statusCredential(request));
+    reply.header("cache-control", "no-store");
+    if (!status) {
+      reply.header("set-cookie", clearCookie(ENROLLMENT_STATUS_COOKIE));
+      return undefined;
+    }
+    reply.header(
+      "set-cookie",
+      cookieHeader(
+        ENROLLMENT_STATUS_COOKIE,
+        status.credential,
+        ENROLLMENT_STATUS_SECONDS,
+      ),
+    );
+    return status.selector;
+  };
   const sessions =
     options.sessions ??
     new MemorySessionStore(
@@ -361,6 +400,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       clearCookie(SESSION_COOKIE),
       ...loginCookieNames(request.headers.cookie).map(clearCookie),
     ]);
+    clearEnrollmentStatus(request, reply);
     return { logoutUrl: provider?.logoutUrl() ?? options.publicOrigin + "/" };
   };
   return {
@@ -614,6 +654,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw error;
           }
           await sessions.flush();
+          clearEnrollmentStatus(request, reply);
           reply.header(
             "set-cookie",
             cookieHeader(
@@ -721,6 +762,32 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         // placed in an OAuth URL. Only the provider callback can bind it.
         if (enrollmentEnabled) {
           app.post(
+            "/auth/discord/enrollment-status",
+            { bodyLimit: 512 },
+            async (request, reply) => {
+              reply.header("cache-control", "no-store");
+              if (
+                !matchesExactOrigin(
+                  request.headers.origin,
+                  options.publicOrigin,
+                )
+              )
+                throw forbidden();
+              const { selector } = z
+                .strictObject({ selector: z.uuid() })
+                .parse(request.body);
+              const source = enrollmentStatuses.lookup(
+                statusCredential(request),
+                selector,
+              );
+              return {
+                state: source
+                  ? await options.catalog.discordEnrollmentStatus(source)
+                  : "unavailable",
+              };
+            },
+          );
+          app.post(
             "/auth/discord/enrollment",
             { bodyLimit: 1024 },
             async (request, reply) => {
@@ -786,7 +853,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 return reply.code(429).send({ state: "limited" });
               if (submitted.kind === "known")
                 return reply.code(409).send({ state: "unavailable" });
-              return reply.code(202).send({ state: "waiting" });
+              const selector = issueEnrollmentStatus(request, reply, {
+                kind: "discord_request",
+                id: submitted.id,
+                subject: proof.requestProof.subject,
+              });
+              return reply
+                .code(202)
+                .send({ state: "waiting", ...(selector ? { selector } : {}) });
             },
           );
         }
@@ -950,13 +1024,19 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 pending.enrollmentToken,
                 observation,
               );
+              const selector = issueEnrollmentStatus(request, reply, {
+                kind: "invitation",
+                id: claim.invitationId,
+                subject: observation.subject,
+              });
               return reply
                 .code(303)
                 .redirect(
                   "/?signin=" +
                     (claim.state === "joined"
                       ? "discord_enrollment_ready"
-                      : "discord_enrollment_waiting"),
+                      : "discord_enrollment_waiting") +
+                    (selector ? "&status=" + selector : ""),
                 );
             }
             // Unknown accounts may explicitly request admission. Disabled,
@@ -1029,6 +1109,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               throw error;
             }
             retainTokens = true;
+            clearEnrollmentStatus(request, reply);
             reply.header(
               "set-cookie",
               cookieHeader(

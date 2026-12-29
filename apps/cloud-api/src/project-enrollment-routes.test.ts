@@ -16,6 +16,7 @@ import { registerProjectEnrollmentRoutes } from "./project-enrollment-routes.ts"
 import type { CloudApiDependencies } from "./app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { loginCookieName, SESSION_COOKIE } from "./browser-auth/sessions.ts";
+import { ENROLLMENT_STATUS_COOKIE } from "./browser-auth/enrollment-status.ts";
 import type {
   IdentityProvider,
   DiscordVerifiedTokens,
@@ -511,6 +512,19 @@ it("admits email-free Discord identities through real invite, OAuth, request and
       payload: { state },
       headers: { host: "vera.example", origin: site, cookie },
     });
+  const statusCookie = (response: Awaited<ReturnType<typeof callback>>) =>
+    ENROLLMENT_STATUS_COOKIE +
+    "=" +
+    response.cookies.find((c) => c.name === ENROLLMENT_STATUS_COOKIE)!.value;
+  const selectorFrom = (response: Awaited<ReturnType<typeof callback>>) =>
+    new URL(response.headers.location!, site).searchParams.get("status")!;
+  const statusPoll = (selector: string, cookie = "", origin = site) =>
+    browser.inject({
+      method: "POST",
+      url: "/auth/discord/enrollment-status",
+      payload: { selector },
+      headers: { host: "vera.example", origin, cookie },
+    });
   const find = async () =>
     (
       await db.query("SELECT id,handle FROM users WHERE external_subject=$1", [
@@ -562,10 +576,31 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     username = "person_0";
     const first = await start(pending.token);
     const waiting = await callback(first);
-    expect(waiting.headers.location).toBe(
-      "/?signin=discord_enrollment_waiting",
-    );
+    expect(
+      new URL(waiting.headers.location!, site).searchParams.get("signin"),
+    ).toBe("discord_enrollment_waiting");
+    const waitingSelector = selectorFrom(waiting);
+    const waitingCookie = statusCookie(waiting);
     expect(waiting.cookies.some((c) => c.name === SESSION_COOKIE)).toBe(false);
+    expect(waiting.headers.location).not.toContain(waitingCookie.split("=")[1]);
+    expect((await statusPoll(waitingSelector)).json()).toEqual({
+      state: "unavailable",
+    });
+    expect((await statusPoll(randomUUID(), waitingCookie)).json()).toEqual({
+      state: "unavailable",
+    });
+    expect(
+      (
+        await statusPoll(
+          waitingSelector,
+          waitingCookie,
+          "https://other.example",
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect((await statusPoll(waitingSelector, waitingCookie)).json()).toEqual({
+      state: "waiting",
+    });
     expect((await callback(first)).statusCode).toBe(400);
     expect(await find()).toBeUndefined();
     const wrongSubject = subject;
@@ -578,6 +613,9 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     expect((await approve(pending.invitation.id)).json().state).toBe(
       "consumed",
     );
+    expect((await statusPoll(waitingSelector, waitingCookie)).json()).toEqual({
+      state: "ready",
+    });
     const admitted = await find();
     expect(admitted).toBeDefined();
     expect(admitted!.handle).not.toBe("person_0");
@@ -608,6 +646,9 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     expect((await callback(await start())).json().error.code).toBe(
       "discord_not_approved",
     );
+    expect((await statusPoll(waitingSelector, waitingCookie)).json()).toEqual({
+      state: "unavailable",
+    });
 
     subject = "discord:9007199254740996";
     username = "approved.first";
@@ -615,7 +656,15 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     expect((await approve(early.invitation.id)).json().state).toBe("approved");
     expect(await find()).toBeUndefined();
     const ready = await callback(await start(early.token));
-    expect(ready.headers.location).toBe("/?signin=discord_enrollment_ready");
+    expect(
+      new URL(ready.headers.location!, site).searchParams.get("signin"),
+    ).toBe("discord_enrollment_ready");
+    expect(
+      (await statusPoll(selectorFrom(ready), statusCookie(ready))).json(),
+    ).toEqual({ state: "ready" });
+    expect(
+      (await statusPoll(waitingSelector, statusCookie(ready))).json(),
+    ).toEqual({ state: "unavailable" });
     expect(ready.cookies.some((c) => c.name === SESSION_COOKIE)).toBe(false);
     expect(await roleFor(String((await find())!.id))).toBe("viewer");
 
@@ -639,7 +688,19 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     time += 301_000;
     expect((await request(proof.state, proof.cookie)).statusCode).toBe(400);
     proof = await continuation();
-    expect((await request(proof.state, proof.cookie)).statusCode).toBe(202);
+    const submitted = await request(proof.state, proof.cookie);
+    expect(submitted.statusCode).toBe(202);
+    const requestSelector = submitted.json().selector;
+    const requestCookie = statusCookie(submitted);
+    expect((await statusPoll(requestSelector, requestCookie)).json()).toEqual({
+      state: "waiting",
+    });
+    expect(
+      (await statusPoll(requestSelector, statusCookie(ready))).json(),
+    ).toEqual({ state: "unavailable" });
+    expect(submitted.cookies.some((c) => c.name === SESSION_COOKIE)).toBe(
+      false,
+    );
     expect((await request(proof.state, proof.cookie)).statusCode).toBe(400);
     expect(await find()).toBeUndefined();
     actor = owner;
@@ -660,6 +721,9 @@ it("admits email-free Discord identities through real invite, OAuth, request and
         .state,
     ).toBe("approved");
     expect(await find()).toBeDefined();
+    expect((await statusPoll(requestSelector, requestCookie)).json()).toEqual({
+      state: "ready",
+    });
     expect(
       (await callback(await start())).cookies.some(
         (c) => c.name === SESSION_COOKIE && c.value,

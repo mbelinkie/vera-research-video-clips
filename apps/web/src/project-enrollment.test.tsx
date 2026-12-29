@@ -5,7 +5,10 @@ import {
   enrollmentStatus,
   useEnrollmentCapability,
 } from "./project-enrollment-members.tsx";
-import { enrollmentDiscordResult } from "./project-enrollment.tsx";
+import {
+  DiscordEnrollmentPage,
+  enrollmentDiscordResult,
+} from "./project-enrollment.tsx";
 import {
   EnrollmentNotice,
   useEnrollmentReview,
@@ -107,6 +110,26 @@ it("1048 notice only appears with waiting requests", async () => {
     expect(ui.host.textContent).toContain("2");
     await act(async () => ui.click(ui.find("button")));
     expect(onReview).toHaveBeenCalledOnce();
+  } finally {
+    await ui.unmount();
+  }
+});
+
+it("1048 does not announce admission based on a callback URL alone", async () => {
+  vi.stubGlobal("location", { hash: "", pathname: "/", search: "" });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ enabled: true, discordEnabled: true }),
+    })),
+  );
+  const ui = await renderPanel(
+    <DiscordEnrollmentPage result="discord_enrollment_ready" proof="" />,
+  );
+  try {
+    expect(ui.host.textContent).not.toContain("You’re in");
+    expect(ui.host.textContent).toContain("Sign in with Discord again");
   } finally {
     await ui.unmount();
   }

@@ -5191,6 +5191,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     ) : enrollmentResult ? (
       <DiscordEnrollmentPage
         result={enrollmentResult}
+        statusSelector={
+          new URLSearchParams(location.search).get("status") ?? ""
+        }
         proof={
           location.hash.startsWith("#proof=") ? location.hash.slice(7) : ""
         }

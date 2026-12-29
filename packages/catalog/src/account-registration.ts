@@ -207,7 +207,14 @@ export class AccountRegistrationRequests {
           now.toISOString(),
         ],
       );
-      if (!inserted.rows.length) return { kind: "waiting" as const };
+      if (!inserted.rows.length) {
+        const current = await this.db.query<{ id: string }>(
+          "SELECT id FROM discord_registration_requests WHERE discord_subject=$1 AND state <> 'declined'",
+          [proof.subject],
+        );
+        if (!current.rows[0]) return { kind: "limited" as const };
+        return { kind: "waiting" as const, id: current.rows[0].id };
+      }
       await queueEnrollmentMailLocked(
         this.db,
         {
