@@ -20,7 +20,7 @@ function fixture(initialRole: ProjectRole | undefined) {
       return { rows: [{ registered: 1 }] };
     }
     if (sql.includes("FROM project_members")) {
-      expect(values).toEqual([projectId, actor.userId]);
+      expect(values).toEqual([projectId, actor.userId, actor.externalSubject]);
       return { rows: role ? [{ role }] : [] };
     }
     if (sql.includes("SELECT state FROM projects")) {

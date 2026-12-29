@@ -307,11 +307,14 @@ export async function updateMonthlyLimit(
   accountId: string,
   input: UpdatePaidServiceLimit,
   now: string,
+  authorizeManager?: () => Promise<ProjectRole>,
 ): Promise<MonthlyPaidServiceLimit> {
   const { limitMicros, expectedVersion } =
     UpdatePaidServiceLimitSchema.parse(input);
   return db.transaction(async () => {
-    const role = await lockPaidServiceMembership(db, projectId, accountId);
+    const role = authorizeManager
+      ? await authorizeManager()
+      : await lockPaidServiceMembership(db, projectId, accountId);
     requirePermission(role, "manage_project");
     const values = [projectId, limitMicros, accountId, now];
     const result =

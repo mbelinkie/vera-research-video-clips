@@ -329,3 +329,63 @@ test("1103 tells no script yet from an Authoring that did not answer, and never 
     cell(true, { authoringUpdated: true, authoringLastChange: change }),
   ).toEqual([true, false, false, "", "", undefined]);
 });
+
+test("973 lists actual member projects before nonmember projects with no invented owner role", () => {
+  const values = veraHomeValues(
+    input({
+      projects: [
+        {
+          ...projects[0]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: null },
+        },
+        {
+          ...projects[1]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: "viewer" },
+        },
+      ],
+    }),
+  );
+  expect(values.rows.map((row) => row.id)).toEqual(["own", "view"]);
+  expect(values.rows[0]).toMatchObject({ role: "Viewer", owner: false });
+  expect(values.rows[1]).toMatchObject({
+    role: "Not a member",
+    owner: false,
+    rNew: false,
+    aNew: false,
+  });
+});
+
+test("973 separates pending personal activity from nonmember Administrator rows", () => {
+  const values = veraHomeValues(
+    input({
+      activityPending: true,
+      projects: [
+        {
+          ...projects[0]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: null },
+        },
+        {
+          ...projects[1]!,
+          currentUserRole: "owner",
+          administratorAccess: { membershipRole: "viewer" },
+        },
+      ],
+    }),
+  );
+  expect(values.rows[0]).toMatchObject({
+    role: "Viewer",
+    rWho: "Loading your projects",
+    aWho: "Loading your projects",
+  });
+  expect(values.rows[1]).toMatchObject({
+    role: "Not a member",
+    rWho: "Last update unavailable",
+    aWho: "Last update unavailable",
+    rNew: false,
+    aNew: false,
+    href: "/p/view/research",
+  });
+});

@@ -51,6 +51,7 @@ export function SourceDiscussion({
   sourceId,
   refresh,
   canWrite,
+  personalMarkers = true,
   onChanged,
   onOpen,
 }: {
@@ -59,6 +60,7 @@ export function SourceDiscussion({
   sourceId: string;
   refresh: number;
   canWrite: boolean;
+  personalMarkers?: boolean;
   onChanged(): void;
   onOpen?(): void;
 }) {
@@ -134,11 +136,11 @@ export function SourceDiscussion({
     if (count.data) setSavedCount(count.data);
   }, [count.data]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || !personalMarkers) return;
     for (const comment of page.data?.comments ?? []) {
       if (comment.unread) loadedUnread.current.add(comment.id);
     }
-  }, [open, page.data]);
+  }, [open, page.data, personalMarkers]);
   useEffect(() => {
     if (open && !dialog.current?.open) dialog.current?.showModal();
   }, [open]);
@@ -152,7 +154,7 @@ export function SourceDiscussion({
 
   async function close() {
     if (write.current) return;
-    const unread = [...loadedUnread.current];
+    const unread = personalMarkers ? [...loadedUnread.current] : [];
     if (unread.length) {
       const controller = new AbortController();
       write.current = controller;

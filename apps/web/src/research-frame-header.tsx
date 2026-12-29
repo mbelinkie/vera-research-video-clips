@@ -82,6 +82,7 @@ function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   account: { name: string; handle?: string | undefined };
   tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;

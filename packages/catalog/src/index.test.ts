@@ -23355,3 +23355,307 @@ describe("#980 project release", () => {
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 });
+
+it("configured Administrator moderates and exports without changing membership or worker authority", async () => {
+  const { database, catalog, store } = await authorityCatalog();
+  const owner = authorityActor("elevated-export-owner");
+  const admin = authorityActor("elevated-export-admin");
+  const viewer = authorityActor("elevated-export-viewer");
+  for (const [actor, name] of [
+    [owner, "Owner"],
+    [admin, "Administrator"],
+    [viewer, "Viewer"],
+  ] as const)
+    await catalog.registerUser(actor, name);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { ownerSubject: admin.externalSubject },
+  );
+  for (const member of [false, true]) {
+    const project = await catalog.createProject(owner, {
+      name: member ? "Viewer visit" : "Nonmember visit",
+    });
+    if (member)
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        admin.userId,
+        "viewer",
+      );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await confirmRightsBasis(hosted, admin, project.id);
+    const clips = await createBatchClips(hosted, admin, project.id, 2);
+    const clip = clips[0]!;
+    const comment = await catalog.createClipComment(
+      owner,
+      project.id,
+      clip.id,
+      { idempotencyKey: "owner-comment", body: "Synthetic comment" },
+    );
+    const command = { idempotencyKey: "moderate", expectedVersion: 1 };
+    await expect(
+      hosted.deleteOwnClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.moderateClipComment(
+        viewer,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.moderateClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.moderateClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).resolves.toMatchObject({
+      deletionKind: "moderation",
+      deletedBy: { id: admin.userId },
+    });
+    await hosted.createClipComment(admin, project.id, clip.id, {
+      idempotencyKey: "administrator-comment",
+      body: "Synthetic administrative comment",
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT user_id FROM clip_follows WHERE project_id=$1 AND clip_id=$2 AND user_id=$3",
+          [project.id, clip.id, admin.userId],
+        )
+      ).rows,
+    ).toEqual(member ? [{ user_id: admin.userId }] : []);
+    const source = await hosted.library.createSource(
+      admin,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "web_page",
+        bibliography: {
+          url: {
+            value: "https://example.org/administrator-fixture",
+            state: "confirmed",
+          },
+        },
+      }),
+    );
+    const sourceComment = await hosted.library.addSourceDiscussionComment(
+      owner,
+      project.id,
+      source.id,
+      { id: randomUUID(), body: "Synthetic discussion" },
+    );
+    expect(
+      await hosted.library.sourceDiscussionCounts(admin, project.id, [
+        source.id,
+      ]),
+    ).toEqual({
+      [source.id]: { total: 1, unread: member ? 1 : 0 },
+    });
+    expect(
+      await hosted.library.sourceDiscussion(admin, project.id, source.id, 0),
+    ).toMatchObject({
+      canReply: true,
+      comments: [{ id: sourceComment.id, unread: member }],
+    });
+    if (member) {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).resolves.toEqual({
+        [source.id]: { total: 1, unread: 0 },
+      });
+    } else {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+    }
+    const batchCommand = await createBatchCommand(
+      hosted,
+      admin,
+      project.id,
+      clips,
+    );
+    await expect(
+      hosted.createLoggedExportBatch(viewer, project.id, batchCommand),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    const batch = await hosted.createLoggedExportBatch(
+      admin,
+      project.id,
+      batchCommand,
+    );
+    expect(batch.summary).toMatchObject({ total: 2, queued: 2 });
+    await expect(
+      hosted.retryLoggedExport(
+        admin,
+        project.id,
+        batch.items[0]!.currentRequest.id,
+        { idempotencyKey: "not-failed" },
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      (
+        await database.query(
+          "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [project.id, admin.userId],
+        )
+      ).rows,
+    ).toEqual(member ? [{ role: "viewer" }] : []);
+    const transcription = await catalog.createTranscriptionBatch(owner, {
+      projectId: project.id,
+      name: "Hosted approval fixture",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "hosted",
+        priority: "normal",
+      },
+      items: [
+        {
+          inputIndex: 0,
+          input: "https://youtu.be/M7lc1UVf-VE",
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Synthetic",
+          sourceLanguage: "en",
+        },
+      ],
+    });
+    const approve = {
+      action: "approve" as const,
+      expectedVersion: 1,
+      idempotencyKey: "approve",
+    };
+    await expect(
+      hosted.updateHostedTranscriptionApproval(
+        viewer,
+        project.id,
+        transcription.batch.id,
+        approve,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.updateHostedTranscriptionApproval(
+        admin,
+        project.id,
+        transcription.batch.id,
+        approve,
+      ),
+    ).resolves.toMatchObject({
+      approval: {
+        state: "approved",
+        decidedBy: { userId: admin.userId, displayName: "Administrator" },
+      },
+    });
+    expect(
+      (
+        await hosted.getTranscriptionBatch(
+          admin,
+          project.id,
+          transcription.batch.id,
+        )
+      ).batch.hostedApproval,
+    ).toMatchObject({
+      state: "approved",
+      decidedBy: { userId: admin.userId, displayName: "Administrator" },
+    });
+  }
+});
+
+it("configured Administrator retries an exact terminal failed delivery without becoming a worker member", async () => {
+  const f = await createAcceptedLoggedExportResultFixture();
+  const admin = authorityActor("elevated-retry-admin");
+  await f.catalog.registerUser(admin, "Administrator");
+  const hosted = new SharedProjectCatalog(
+    f.database,
+    new MemoryTranscriptObjectStore(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { ownerSubject: admin.externalSubject },
+  );
+  const projectId = f.accepted.request.projectId!;
+  await f.catalog.reconcileLoggedExportFailure(
+    f.owner,
+    reconcileFailureCommand(f),
+  );
+  const command = { idempotencyKey: "elevated-retry" };
+  await expect(
+    f.catalog.retryLoggedExport(
+      admin,
+      projectId,
+      f.accepted.request.id,
+      command,
+    ),
+  ).rejects.toMatchObject({ code: "project_access_denied" });
+  const retried = await hosted.retryLoggedExport(
+    admin,
+    projectId,
+    f.accepted.request.id,
+    command,
+  );
+  expect(retried.request).toMatchObject({
+    retryOfRequestId: f.accepted.request.id,
+    retryOrdinal: 1,
+    sourceRights: f.accepted.request.sourceRights,
+  });
+  expect(
+    await hosted.retryLoggedExport(
+      admin,
+      projectId,
+      f.accepted.request.id,
+      command,
+    ),
+  ).toEqual(retried);
+  expect(
+    (
+      await f.database.query(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [projectId, admin.userId],
+      )
+    ).rows,
+  ).toEqual([]);
+});
