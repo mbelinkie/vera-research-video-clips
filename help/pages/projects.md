@@ -47,6 +47,9 @@ the work resumes.
 
 In Archived, you can tab to a project’s ⋯ button and press Enter to open its menu.
 
+If you sign in again in another tab with the same account, Research keeps
+the name and description you were typing in New project.
+
 ## Confirm a project’s rights basis
 
 Open **Project settings**, then **General**. Under **Rights basis**, a Producer

@@ -2,6 +2,7 @@ import type {
   PublishedClipEvidenceTracks,
   TranscriptSelection,
 } from "@research-video/contracts";
+import type { CaptureDraft } from "./youtube-source-view.tsx";
 
 export type CaptureDraftIdentity = Readonly<{
   projectId: string;
@@ -20,6 +21,7 @@ export type CaptureMetadataDraft = CaptureDraftIdentity &
   Readonly<{
     description: string;
     topics: string;
+    manual?: Omit<CaptureDraft, "selection">;
     selection?: never;
     timingPublication?: never;
   }>;

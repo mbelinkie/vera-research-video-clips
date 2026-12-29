@@ -578,21 +578,6 @@
       ]
     },
     {
-      "id": "account-menu-downtime",
-      "difference": "The account menu has no “Planned downtime notice…” item for admins.",
-      "reason": "The existing planned-downtime control stays below the header for admins for now (pinned in tests/e2e/browser-auth.spec.ts).",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
-      },
-      "applies": [
-        {
-          "region": "research.frame.account-menu",
-          "difference": "The design's admin menu has a “Planned downtime notice…” item; the app's menu does not, so the menu is compared with the design's non-admin menu (state research-viewer)."
-        }
-      ]
-    },
-    {
       "id": "rs-df-17-still-item-code",
       "difference": "The still has no short item code: the design says “S-0003”, the app says “Still” (header, the detail label and the actions button label). Everything to its right in the header moves 9 px left.",
       "reason": "The catalog has no short item codes yet (the same gap as the Library row, #262).",

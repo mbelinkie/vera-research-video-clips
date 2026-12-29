@@ -14,7 +14,8 @@ export const WORDS: Record<
   | "unsent"
   | "refused",
   [string, string]
->;
+> &
+  Record<"uploading", [string, string]> & { free: string };
 export const PARTS: [string, string, string][];
 export type Target = {
   tabId: number;

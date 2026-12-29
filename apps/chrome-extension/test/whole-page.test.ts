@@ -155,6 +155,71 @@ describe("the save window", () => {
     };
   }
 
+  it("says the tab is free once captured, and while uploading", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    let sent!: () => void;
+    const send = vi.fn(
+      () => new Promise<void>((resolve) => (sent = () => resolve())),
+    );
+    const { whole, save, again } = setUp(send);
+    const detail = () => again.get("whole-page-detail").textContent as string;
+    whole.result = { warnings: [] };
+    whole.report(WORDS.ready);
+    expect(detail()).toBe("Page captured. You can use your tab again.");
+    whole.attach(save);
+    expect(detail()).toBe(
+      "Page captured. You can use your tab again. Keep this window open.",
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    sent();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(detail()).toBe("");
+    expect(log.mock.calls).toEqual([
+      ["VERA whole page timings (ms)", { upload: expect.any(Number) }],
+    ]);
+    log.mockRestore();
+  });
+
+  it("logs how long a capture took, as numbers only", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const { whole } = setUp(async () => ({}));
+    const start = {
+      key: "k",
+      address: "https://private.example/page",
+      width: 800,
+      height: 600,
+      view: 600,
+      scale: 1,
+      pinch: 1,
+      visible: true,
+      pageHeight: 3000,
+      scrollY: 0,
+      panel: false,
+      quoteBottom: null,
+    };
+    Object.assign(whole, {
+      open: async () => ({
+        page: {
+          call: async (name: string) => {
+            if (name === "at") throw new LongPageStopped("failed");
+            return start;
+          },
+        },
+        photograph: async () => {},
+        release: async () => {},
+        close: () => {},
+      }),
+    });
+    await whole.capture();
+    expect(log).toHaveBeenCalledTimes(1);
+    const [label, timings] = log.mock.calls[0]!;
+    expect(label).toBe("VERA whole page timings (ms)");
+    expect(Object.keys(timings)).toContain("scroll");
+    for (const value of Object.values(timings))
+      expect(typeof value).toBe("number");
+    log.mockRestore();
+  });
+
   it("waits while VERA is busy, then closes once it is saved", async () => {
     const send = vi
       .fn()
@@ -231,6 +296,32 @@ describe("the save window", () => {
     expect(await whole.keepPart()).toBe(false);
     expect(says()).toBe("Couldn’t send the whole page");
     expect(await whole.keepPart()).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("never goes back to an older part once a retry's picture is being sent", async () => {
+    let sent!: () => void;
+    const send = vi.fn(
+      (..._input: unknown[]) =>
+        new Promise<void>((resolve) => (sent = () => resolve())),
+    );
+    const { whole, save, says, held } = setUp(send);
+    whole.result = { warnings: [{ code: "page_covered", y: 0 }] };
+    whole.attach(save);
+    // Try again, with the box gone, gets as far as the length limit.
+    const longer = {
+      warnings: [{ code: "page_longer_than_capture", y: 8000 }],
+    };
+    whole.result = longer;
+    whole.attach(save);
+    await vi.advanceTimersByTimeAsync(100);
+    // Close, while that is uploading.
+    expect(await whole.keepPart()).toBe(true);
+    expect(whole.result).toBe(longer);
+    expect(held.hold.mock.calls.at(-1)).toEqual([save, longer]);
+    sent();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(says()).toBe("✓ Top of the page captured");
     expect(send).toHaveBeenCalledTimes(1);
   });
 

@@ -271,6 +271,12 @@ test("a page that reaches the length cap still says the rest is too long", async
   await expect(window.locator("#whole-page-detail")).toContainText(
     "The rest is too long.",
   );
+  // Trying again can't make the page shorter, and Save sends what there is.
+  await expect(window.locator("#whole-page-again")).toBeHidden();
+  await window.locator("#submit").click();
+  await expect
+    .poll(() => real.server.sent.at(-1)!.path)
+    .toMatch(/\/saved-page$/u);
 });
 
 test("a quote's window waits for the whole page, then closes", async ({
@@ -817,4 +823,50 @@ test("deadline still reports the quote below the saved picture", async () => {
   } finally {
     await real.close();
   }
+});
+
+test("a quote pushed below the saved part can be tried again", async ({
+  real,
+}) => {
+  // Two captures of the whole long article.
+  test.slow();
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("long"));
+  await page.evaluate(() => {
+    const quote = document.querySelectorAll("p")[20]!;
+    quote.scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.selectNodeContents(quote);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    // As late pictures would: much more arrives above the quote, once the
+    // whole-page read has measured it. The quick picture scrolls the page too,
+    // so wait for the style only the whole-page read sets.
+    const root = document.documentElement;
+    new MutationObserver((_changes, observer) => {
+      if (!root.style.getPropertyValue("scrollbar-color")) return;
+      observer.disconnect();
+      while (quote.nextElementSibling?.tagName === "P")
+        quote.before(quote.nextElementSibling);
+    }).observe(root, { attributeFilter: ["style"] });
+  });
+  const window = await press(real, page, "quote");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Top of the page captured",
+    { timeout: 60_000 },
+  );
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "Your quote is further down. It’s in the quick picture. Try again, or choose Close to keep this part.",
+  );
+  expect(savedPages(real)).toHaveLength(0);
+  await page.bringToFront();
+  const closed = window.waitForEvent("close", { timeout: 60_000 });
+  await window.locator("#whole-page-again").click();
+  await closed;
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).not.toContain("quote_below_capture");
 });
