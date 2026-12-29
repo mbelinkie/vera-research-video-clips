@@ -1,0 +1,46 @@
+# Draft: needs Matthew's approval
+
+VERA for Chrome lets researchers review and save selected quotes, pages, images, media links, and YouTube moments to a Research project where they can contribute.
+
+## Build the package
+
+Run `python3 scripts/package-chrome-extension.py` from the repository root with Python 3.9 or later. The ZIP is written to `out/chrome-extension.zip` by default. Pass a path as the first argument to write it elsewhere.
+
+## Permissions
+
+| Manifest permission  | Why VERA uses it                                                                                                                                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `activeTab`          | Temporarily read the current tab and take pictures of it after the researcher opens the toolbar menu, uses a VERA shortcut, or chooses a VERA command from the right-click menu.         |
+| `contextMenus`       | Offer VERA commands for selected text, images, and direct audio or video links in Chrome's right-click menu.                                                                             |
+| `scripting`          | Run the capture code in the chosen tab to read selections and source details, measure quote highlights, check video playback time, and scroll and restore the page for pictures.         |
+| `storage`            | Keep the VERA server address and connection key, remember the last project for that connection, and keep short-lived capture state across extension window or worker reloads.            |
+| `https://*/*`        | Optional. A team can use its own HTTPS Research address. Chrome asks for access to the specific host entered during connection so the extension can pair, list projects, and save there. |
+| `http://localhost/*` | Optional. Lets someone connect and save to Research running on their own computer when its address uses `localhost`.                                                                     |
+| `http://127.0.0.1/*` | Optional. Lets someone connect and save to Research running on their own computer when it uses the numeric loopback address, including the default `http://127.0.0.1:43112`.             |
+
+## Reviewer steps
+
+1. Extract the ZIP. In a disposable Chrome profile, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder containing `manifest.json`, then pin VERA. Check that the welcome page opens.
+2. Use a disposable Research server with synthetic content and a writable test project. The [local #275 fixture](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse) provides a loopback server and test metadata. In the extension's settings, enter the server address, select **Connect to VERA**, and allow the requested host. Enter the eight-digit code in the approval window, check the displayed account, and select **Connect Chrome**. Close the Research tabs and check that the toolbar still lists writable projects.
+3. Select a sentence on a synthetic article and choose **Log quote**. In the capture window, check the text, pictures and destination, then choose **Cancel**. Repeat with a topic and note, choose **Log quote** in the capture window, and open the saved source to verify the passage and note.
+4. Check **Save page** on a second synthetic page and **Save still** and **Save audio** from the right-click menus on a test image and direct media link. Use a public-link fixture for **Save PDF** and the synthetic YouTube player for **Save this moment** and **Save whole video**. Check the source or moment in the chosen project.
+5. Open the extension's settings and disconnect. Verify that the next capture asks you to connect again.
+
+## Data sent and destinations
+
+The extension makes its pairing and project requests to the configured Research server. Its gateway uses JSON under `/extension/v1/` and sends the installation's connection key in `X-VERA-Capture-Key` on authenticated calls. Gateway requests omit browser cookies.
+
+- **Connection.** Sends a digest of a randomly generated installation key to start pairing. Opens the same server's browser approval page with the pairing request ID in the URL fragment. Connection checks, writable-project requests, and disconnect send the connection key with an empty JSON body.
+- **Lookups before saving.** Sends the selected project ID and current source URL or normalized YouTube URL to look for an existing source, quote count, topics, or saved Why. Topic suggestions send the text entered in the topic search to the same project endpoint.
+- **Page and quote saves.** Send the project and request IDs, page URL, available title, author, publication, date and readable article text, plus the top and current-view screenshot bytes and their dimensions when available. Quotes also send the passage, available surrounding words and highlight coordinates, and any entered speaker, speaker title, topics, or note. Picture retries also identify the earlier capture.
+- **Still saves.** Send the image and source-page URLs, title, image bytes and format, and available alt text, credit, and chosen topics. To copy the image, the capture code first requests its URL from its originating host. The browser can send cookies for a same-origin image request.
+- **Audio, PDF and YouTube saves.** Send the project and request IDs. Audio sends the direct media URL, source-page URL, an available title and selected topics. PDF sends the public PDF URL and selected topics. YouTube sends the normalized video URL and selected topics, plus either an edited Why and its version or a playback time and optional moment note. This is what the extension sends to Research. Research can fetch or process source media separately.
+- **Whole-page pictures.** If this feature is enabled, it can add picture strips, page dimensions and layout, visible words and paragraphs with their positions, and capture warnings to a saved page or quote. The extension can retry a held partial picture when Chrome starts. Whole-page capture is off by default.
+- **Account availability.** The welcome screen and disconnected toolbar can request `/cloud-api/auth/registration-capability` on Research. A fresh installation checks the default loopback address. The request asks for an enabled flag and sends no account credentials. If the visitor chooses the account-request link, Chrome opens the Research page where the visitor can enter their details.
+
+Code references for the data list are [connection and registration](../apps/chrome-extension/connect.js), [settings](../apps/chrome-extension/options.js), [toolbar](../apps/chrome-extension/popup.js), [capture collection](../apps/chrome-extension/background.js), [image retrieval](../apps/chrome-extension/content.js), [save requests](../apps/chrome-extension/confirm.js), and [held page uploads](../apps/chrome-extension/src/held-page.mjs).
+
+## Questions for Matthew
+
+- Which Research address, disposable reviewer account and synthetic project should the store reviewer use, and how should access be provided?
+- Which public privacy policy should the listing link to, and what retention and deletion terms should it give for captures stored on a Research server?
