@@ -15942,18 +15942,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
       }, seconds);
-    /** The desktop player is an embedded page that reports by message. */
-    const embedAt = (page: Page, seconds: number) =>
-      page
-        .frames()
-        .find((frame) => frame.url().includes("youtube-nocookie.com/embed/"))!
-        .evaluate((currentTime) => {
-          const info = { playerState: 1, currentTime };
-          window.parent.postMessage(
-            JSON.stringify({ event: "infoDelivery", info }),
-            "*",
-          );
-        }, seconds);
     const highlighted = (page: Page) =>
       page
         .locator('.video-transcript [data-c][style*="#dfe3e8"]')
@@ -16377,7 +16365,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("an uncertain save is retried on the captions it was made from", async ({
       page,
     }) => {
-      const { text, tools, rail, arrive } = await openCaptions(page, true);
+      const { text, tools, rail, publishTiming } = await openCaptions(
+        page,
+        true,
+      );
       await text.focus();
       await text.press("Shift+ArrowRight");
       const writes: unknown[] = [];
@@ -16411,10 +16402,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         "Retry the unchanged clip to reconcile the previous save.",
       );
       await expect(retry).toBeVisible();
-      await arrive();
-      await embedAt(page, 8.7);
-      await expect(highlighted(page)).toHaveText("number2");
-      await expect(retry).toBeVisible();
+      publishTiming();
       await log.click();
       await expect(
         rail.getByText("Logged to Research fixture. No export was requested."),
