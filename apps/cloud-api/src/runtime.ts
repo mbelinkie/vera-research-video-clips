@@ -606,6 +606,7 @@ async function startCloudApiRuntime(
             config.authoringFrontDoorSecretFile!,
           ),
           throughTunnel: config.authoringThroughTunnel,
+          people: Object.freeze([...config.authoringPeople]),
         }
       : undefined;
   const authoringResearch =

@@ -51,6 +51,8 @@ export type AuthoringFrontDoorOptions = {
   secret: string;
   /** Q6: off until milestone 5. */
   throughTunnel: boolean;
+  /** #1191: immutable startup list of canonical catalog account IDs. */
+  people?: readonly string[];
   sessions: FrontDoorSessions;
   sharedSignOut?: SignOutHandler;
   catalog: Pick<SharedProjectCatalog, "getOwnMembership">;

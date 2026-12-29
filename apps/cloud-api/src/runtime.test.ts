@@ -9,6 +9,12 @@ import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { expect, it, vi } from "vitest";
 import { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { startSharedCloudApi } from "./runtime.ts";
+import { createCloudApi } from "./app.ts";
+
+vi.mock("./app.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./app.ts")>();
+  return { ...actual, createCloudApi: vi.fn(actual.createCloudApi) };
+});
 
 const { startSharedResearchProcess } = vi.hoisted(() => ({
   startSharedResearchProcess: vi.fn(),
@@ -46,6 +52,7 @@ it.each([false, true])(
       await writeFile(secretFile, randomBytes(32).toString("base64url"), {
         mode: 0o600,
       });
+      const namedPerson = randomUUID();
       const config = loadConfig({
         VERA_RUNTIME_MODE: "mac-pilot",
         DATABASE_MODE: "postgres",
@@ -69,6 +76,7 @@ it.each([false, true])(
         COGNITO_CLIENT_ID: "synthetic-client",
         COGNITO_CLIENT_SECRET: "synthetic-client-secret",
         AUTHORING_PORT: "15113",
+        ...(enabled ? { AUTHORING_PEOPLE: namedPerson } : {}),
         AUTHORING_FRONT_DOOR_SECRET_FILE: secretFile,
         ...(enabled ? { AUTHORING_RESEARCH_PORT: String(privatePort) } : {}),
       });
@@ -94,12 +102,17 @@ it.each([false, true])(
         "research",
       );
       startSharedResearchProcess.mockResolvedValue({ database, lifetime });
+      vi.mocked(createCloudApi).mockClear();
       const listen = vi.spyOn(Server.prototype, "listen");
       try {
         running = await startSharedCloudApi(
           { ...config, cloudApiPort: 0, operatorPort: 0 },
           infrastructure,
         );
+        const options = vi.mocked(createCloudApi).mock.calls[0]?.[0]?.authoring;
+        expect(options?.throughTunnel).toBe(false);
+        expect(options?.people).toEqual(enabled ? [namedPerson] : []);
+        expect(Object.isFrozen(options?.people)).toBe(true);
         const sockets = (listen.mock.contexts as Server[]).map((server) =>
           server.address(),
         );
