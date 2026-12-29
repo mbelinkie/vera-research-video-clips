@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { BrowserSessionSchema } from "./account-state.ts";
 import {
   ownerAuthoringAddress,
+  libraryAddress,
+  libraryInAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -124,4 +126,29 @@ it("offers the canonical Authoring address only for a configured owner session a
       project,
     ),
   ).toBeUndefined();
+});
+
+it("preserves an exact Library intent across sign-in, without accepting an alternate project or redirect (#293)", () => {
+  const intent = { projectId: project, itemId: source };
+  const path = `/p/${project}/research`;
+  const url = libraryAddress(intent);
+  expect(url).toBe(path + "?libraryItemId=" + source);
+  const address = at(
+    path,
+    `?libraryItemId=${source}&projectId=${source}&returnTo=//evil`,
+  );
+  expect(libraryInAddress(address)).toEqual(intent);
+  expect(sourceInAddress(address)).toBeUndefined();
+  expect(signInReturnTo(address)).toBe(url);
+  for (const search of [
+    "?libraryItemId=//evil",
+    `?libraryItemId=${source}&libraryItemId=${source}`,
+    `?libraryItemId=${source}&sourceId=${project}`,
+  ])
+    expect(libraryInAddress(at(path, search))).toBeUndefined();
+  expect(
+    libraryInAddress(at("/", `?projectId=${project}&libraryItemId=${source}`)),
+  ).toBeUndefined();
+  expect(() => libraryAddress({ ...intent, itemId: "//evil" })).toThrow();
+  expect(() => libraryAddress({ ...intent, projectId: "//evil" })).toThrow();
 });

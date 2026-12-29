@@ -8,6 +8,30 @@ import { useEffect, useRef, useState } from "react";
 import { ApiErrorSchema, ProjectMemberSchema } from "@research-video/contracts";
 
 import { cloudFetch } from "./browser-api.ts";
+import type { LibraryAddress } from "./project-address.ts";
+import type { MembershipAdmission } from "./membership-admission.ts";
+
+/** URL intent is not admission. The workspace may only read it with the
+ * current account's exact active project grant. */
+export function admittedLibraryAddress(
+  address: LibraryAddress | undefined,
+  project:
+    { id: string; state?: "archived" | "closed" | undefined } | undefined,
+  admission: MembershipAdmission | undefined,
+  userId: string | undefined,
+  current: boolean,
+): LibraryAddress | undefined {
+  return address &&
+    current &&
+    userId &&
+    project &&
+    project.state === undefined &&
+    address.projectId === project.id &&
+    admission?.projectId === project.id &&
+    admission.userId === userId
+    ? address
+    : undefined;
+}
 
 export type ProjectAccess = "pending" | "member" | "denied" | "unknown";
 

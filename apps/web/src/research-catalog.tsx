@@ -26,10 +26,11 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryItem,
+  locateLibraryNavigation,
+  libraryTargetProject,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryItemTarget,
+  type LibraryNavigationTarget,
   type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
 import { libraryPlace } from "./library-place.ts";
@@ -300,8 +301,11 @@ export function ResearchCatalog({
   onClearKeywordSources?: (() => void) | undefined;
   onEditKeywords?: (() => void) | undefined;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryItemTarget | undefined;
+  libraryTarget?: LibraryNavigationTarget | undefined;
   onLibraryTargetHandled?: () => void;
+  onOpenLibraryAddress?:
+    | ((address: import("./project-address.ts").LibraryAddress) => void)
+    | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
@@ -680,7 +684,7 @@ export function ResearchCatalog({
     !sources &&
     !clipNotification &&
     libraryTarget?.request === request &&
-    libraryTarget.item.projectId === projectId
+    libraryTargetProject(libraryTarget) === projectId
       ? libraryTarget
       : undefined;
   const loadTarget = useCallback(
@@ -690,7 +694,7 @@ export function ResearchCatalog({
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryItem(target, signal);
+      return locateLibraryNavigation(target, signal);
     },
     [target],
   );
@@ -1659,6 +1663,13 @@ export function ResearchCatalog({
       fail(targetRead.error ?? "Library access is unavailable.");
       return;
     }
+    if (foundTarget === null) {
+      // Deleted originals intentionally fall back to the ordinary Library.
+      setSelectedItemId("");
+      setTargetError("");
+      onLibraryTargetHandled?.();
+      return;
+    }
     if (!foundTarget) return;
     // The locator authorizes the exact detail identity. Start its read
     // alongside the destination page, but do not publish selection until
@@ -1677,7 +1688,9 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
+        "address" in target
+          ? ""
+          : `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1768,7 +1781,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          `This ${target.item.kind} moved or changed. Try again from the source.`,
+          `This ${"item" in target ? target.item.kind : "item"} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1780,7 +1793,7 @@ export function ResearchCatalog({
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
       setTargetError(
-        `This ${target.item.kind} moved or changed. Try again from the source.`,
+        `This ${"item" in target ? target.item.kind : "item"} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1793,7 +1806,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
+        `This ${"item" in target ? target.item.kind : "item"} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();

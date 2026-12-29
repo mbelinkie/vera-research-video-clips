@@ -1,6 +1,6 @@
 /**
  * Research's addresses (#287): `/` is home, `/p/<project>/research` is a project
- * and `?sourceId=` opens one source in it. The front door redirects the old
+ * and `?sourceId=` opens one source, or `?libraryItemId=` opens a Library item. The front door redirects the old
  * `/?projectId=…&sourceId=…`; this still reads it, for hosts without a redirect.
  */
 import type { AccountSession } from "./account-state.ts";
@@ -16,7 +16,37 @@ const projectPath =
   /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/research$/iu;
 
 export const projectInAddress = ({ pathname }: Address) =>
-  projectPath.exec(pathname)?.[1];
+  projectPath.exec(pathname)?.[1]?.toLowerCase();
+
+export type LibraryAddress = Readonly<{ projectId: string; itemId: string }>;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
+export function libraryInAddress(address: Address): LibraryAddress | undefined {
+  const projectId = projectInAddress(address);
+  const parameters = new URLSearchParams(address.search);
+  const items = parameters.getAll("libraryItemId");
+  if (
+    !projectId ||
+    items.length !== 1 ||
+    !uuid.test(items[0]!) ||
+    parameters.has("sourceId")
+  )
+    return undefined;
+  return {
+    projectId: projectId.toLowerCase(),
+    itemId: items[0]!.toLowerCase(),
+  };
+}
+
+export function libraryAddress({ projectId, itemId }: LibraryAddress): string {
+  if (!uuid.test(projectId) || !uuid.test(itemId))
+    throw new Error("Invalid Library address.");
+  return (
+    projectAddress(projectId.toLowerCase()) +
+    "?libraryItemId=" +
+    itemId.toLowerCase()
+  );
+}
 
 export function sourceInAddress(address: Address) {
   const project = projectInAddress(address);
@@ -34,6 +64,8 @@ export const projectAddress = (projectId: string, sourceId?: string) =>
 export function signInReturnTo(address: Address): string {
   const review = accountReviewInAddress(address);
   if (review) return "/?account-review=" + review;
+  const library = libraryInAddress(address);
+  if (library) return libraryAddress(library);
   const project = projectInAddress(address);
   return project
     ? projectAddress(project, sourceInAddress(address)?.sourceId)

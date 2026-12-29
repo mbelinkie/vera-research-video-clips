@@ -5,6 +5,7 @@ import {
   DeleteQuoteRequestSchema,
   LibraryEntrySchema,
   LibraryItemSchema,
+  LibraryImportOriginSchema,
   SetItemHiddenReceiptSchema,
   libraryPageSize,
   LibrarySeenResponseSchema,
@@ -135,6 +136,36 @@ export const includePages: [string, string] = ["includePages", "true"];
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
+}
+
+/** Resolve only the selected copy, never an arbitrary origin supplied by the caller.
+ * Callers must discard the reader on request/admission or selection change. */
+export async function readImportOrigin(
+  request: ResearchRequest,
+  projectId: string,
+  item: LibraryItem,
+  signal: AbortSignal,
+) {
+  const provenance = item.importProvenance;
+  if (item.projectId !== projectId || !provenance)
+    throw new ResearchScopeError("No imported item in this project.");
+  const origin = await readResearch(
+    request,
+    `${projectPath(projectId)}/items/${encodeURIComponent(item.id)}/import-origin`,
+    LibraryImportOriginSchema,
+    { signal },
+  );
+  if (
+    origin.projectId !== projectId ||
+    origin.itemId !== item.id ||
+    origin.originProjectId !== provenance.originProjectId ||
+    origin.originItemId !== provenance.originItemId ||
+    origin.originVersion !== provenance.originVersion
+  )
+    throw new ResearchScopeError(
+      "Import origin did not match this Library item.",
+    );
+  return origin;
 }
 
 /** One write per Library visit; do not poll or retry an ambiguous receipt. */
