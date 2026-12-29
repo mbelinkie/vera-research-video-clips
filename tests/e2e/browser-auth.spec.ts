@@ -38,6 +38,7 @@ import {
   peopleFixture,
   role285Codes,
   settings735Codes,
+  settings735RosterCodes,
 } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
@@ -84,7 +85,8 @@ type FakeCode =
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number]
-  | (typeof settings735Codes)[keyof typeof settings735Codes];
+  | (typeof settings735Codes)[keyof typeof settings735Codes]
+  | (typeof settings735RosterCodes)[keyof typeof settings735RosterCodes];
 
 /** Every opened project notes the person's own last mode (#306). That is never a
  * change to the project, so tests that count changes leave it out. */
@@ -14614,6 +14616,79 @@ async function inventory735(
   await expect(settings735Card(panel, "presets")).toBeInViewport();
 }
 
+type Settings735Codes = typeof settings735Codes | typeof settings735RosterCodes;
+
+async function create735Fixture(
+  browser: Browser,
+  viewport: { width: number; height: number },
+  contexts: BrowserContext[],
+  codes: Settings735Codes,
+) {
+  const actors: {
+    role: (typeof settings735Roles)[number][0];
+    label: string;
+    context: BrowserContext;
+  }[] = [];
+  for (const [role, label] of settings735Roles) {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    contexts.push(context);
+    await (await signIn(context, codes[role])).close();
+    actors.push({ role, label, context });
+  }
+  const owner = actors[0]!;
+  const invitee = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  contexts.push(invitee);
+  await (await signIn(invitee, codes.invitee)).close();
+  const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
+  const project = await json<{ id: string }>(
+    await api(owner.context, accessListPath, "POST", {
+      name: before,
+      description: "Starting outline",
+    }),
+  );
+  const base = `${accessListPath}/${project.id}`;
+  for (const actor of actors.slice(1)) {
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner.context, base + "/members/by-email", "POST", {
+        email: codes[actor.role] + "@example.test",
+        role: actor.role,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        actor.context,
+        "/cloud-api/api/project-invitations/" + invitation.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invitation.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+  }
+  const open = async (page: Page) => {
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    return openMembers(page);
+  };
+  const reload = async (page: Page) => {
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+    return panel;
+  };
+  return { actors, owner, project, before, base, open, reload };
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -14624,70 +14699,9 @@ for (const viewport of [
     test.setTimeout(120_000);
     const contexts: BrowserContext[] = [];
     try {
-      const actors: {
-        role: (typeof settings735Roles)[number][0];
-        label: string;
-        context: BrowserContext;
-      }[] = [];
-      for (const [role, label] of settings735Roles) {
-        const context = await browser.newContext({
-          ignoreHTTPSErrors: true,
-          viewport,
-        });
-        contexts.push(context);
-        await (await signIn(context, settings735Codes[role])).close();
-        actors.push({ role, label, context });
-      }
-      const owner = actors[0]!;
+      const { actors, owner, before, base, open, reload } =
+        await create735Fixture(browser, viewport, contexts, settings735Codes);
       const producer = actors[1]!;
-      const editor = actors[2]!;
-      const invitee = await browser.newContext({
-        ignoreHTTPSErrors: true,
-        viewport,
-      });
-      contexts.push(invitee);
-      await (await signIn(invitee, settings735Codes.invitee)).close();
-      const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
-      const project = await json<{ id: string }>(
-        await api(owner.context, accessListPath, "POST", {
-          name: before,
-          description: "Starting outline",
-        }),
-      );
-      const base = `${accessListPath}/${project.id}`;
-      for (const actor of actors.slice(1)) {
-        const invitation = await json<{ id: string; version: number }>(
-          await api(owner.context, base + "/members/by-email", "POST", {
-            email: settings735Codes[actor.role] + "@example.test",
-            role: actor.role,
-            idempotencyKey: randomUUID(),
-          }),
-        );
-        await json(
-          await api(
-            actor.context,
-            "/cloud-api/api/project-invitations/" + invitation.id,
-            "PATCH",
-            {
-              decision: "accept",
-              expectedVersion: invitation.version,
-              idempotencyKey: randomUUID(),
-            },
-          ),
-        );
-      }
-      const open = async (page: Page) => {
-        await page.goto("/");
-        await openProjectInUi(page, project.id);
-        return openMembers(page);
-      };
-      const reload = async (page: Page) => {
-        await page.reload();
-        await openProjectInUi(page, project.id);
-        const panel = await openMembers(page);
-        await expect(panel.locator("[data-mem-summary]")).toBeVisible();
-        return panel;
-      };
       const coverage = async (
         actor: (typeof actors)[number],
         panel: Locator,
@@ -14964,14 +14978,37 @@ for (const viewport of [
           },
         );
       }
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
 
+  // Keep the complete roster and transfer journey, but give it an
+  // independent project and timeout rather than sharing the nearly full
+  // inventory test's budget. The fake identities preserve real quota checks.
+  test(`735 gear inventory roster mutations survive reload at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts: BrowserContext[] = [];
+    try {
+      const { actors, owner, open, reload } = await create735Fixture(
+        browser,
+        viewport,
+        contexts,
+        settings735RosterCodes,
+      );
+      const producer = actors[1]!;
+      const editor = actors[2]!;
       await test.step("invite, withdraw, change roles, remove and transfer survive reload", async () => {
         const ownerPage = await owner.context.newPage();
         const producerPage = await producer.context.newPage();
         const ownerPanel = await open(ownerPage);
         const producerPanel = await open(producerPage);
         const inviteEmail = ownerPanel.getByLabel("Email address to invite");
-        await inviteEmail.fill(settings735Codes.invitee + "@example.test");
+        await inviteEmail.fill(
+          settings735RosterCodes.invitee + "@example.test",
+        );
         await ownerPanel
           .getByLabel("Role for the invitation")
           .selectOption("V");
@@ -14981,7 +15018,7 @@ for (const viewport of [
         const withdraw = ownerPanel.getByRole("button", {
           name:
             "Withdraw the invitation to " +
-            settings735Codes.invitee +
+            settings735RosterCodes.invitee +
             "@example.test",
         });
         await expect(withdraw).toBeVisible();
@@ -14992,7 +15029,7 @@ for (const viewport of [
         await expect(withdraw).toHaveCount(0);
 
         const editorRole = producerPanel.getByLabel(
-          "Role for " + settings735Codes.editor,
+          "Role for " + settings735RosterCodes.editor,
         );
         await editorRole.selectOption("P");
         await producerPanel
@@ -15005,7 +15042,7 @@ for (const viewport of [
           "You: Producer",
         );
         await editorPanel
-          .getByLabel("Role for " + settings735Codes.editor)
+          .getByLabel("Role for " + settings735RosterCodes.editor)
           .selectOption("E");
         await editorPanel
           .getByRole("button", { name: "Change my role" })
@@ -15020,20 +15057,20 @@ for (const viewport of [
         await expect(editorRole).toHaveValue("E");
 
         const viewerRole = producerPanel.getByLabel(
-          "Role for " + settings735Codes.viewer,
+          "Role for " + settings735RosterCodes.viewer,
         );
         await viewerRole.selectOption("R");
         await expect(viewerRole).toHaveValue("R");
         await reload(producerPage);
         await expect(viewerRole).toHaveValue("R");
         const researcher = producerPanel.locator("[data-mem-row]").filter({
-          has: producerPage.getByText(settings735Codes.researcher, {
+          has: producerPage.getByText(settings735RosterCodes.researcher, {
             exact: true,
           }),
         });
         await researcher
           .getByRole("button", {
-            name: "More actions for " + settings735Codes.researcher,
+            name: "More actions for " + settings735RosterCodes.researcher,
           })
           .click();
         await researcher
@@ -15091,10 +15128,10 @@ for (const viewport of [
         );
         const formerOwner = ownerPanel
           .locator("[data-mem-row]")
-          .filter({ hasText: settings735Codes.owner + " (you)" });
+          .filter({ hasText: settings735RosterCodes.owner + " (you)" });
         await formerOwner
           .getByRole("button", {
-            name: "More actions for " + settings735Codes.owner,
+            name: "More actions for " + settings735RosterCodes.owner,
           })
           .click();
         await formerOwner
@@ -15108,7 +15145,9 @@ for (const viewport of [
         await expect(ownerPage.locator("[data-gear]")).toHaveCount(0);
         await reload(producerPage);
         await expect(
-          producerPanel.getByText(settings735Codes.owner, { exact: true }),
+          producerPanel.getByText(settings735RosterCodes.owner, {
+            exact: true,
+          }),
         ).toHaveCount(0);
       });
     } finally {
