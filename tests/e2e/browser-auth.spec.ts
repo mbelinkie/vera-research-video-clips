@@ -28,6 +28,8 @@ import {
   type ExportSettingsPreview,
   type OwnSignInMethods,
   type ProjectRightsBasis,
+  type ProjectPaidServices,
+  type PaidService,
   type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
@@ -14103,7 +14105,17 @@ async function expect735HeadingInView(heading: Locator) {
   await expect(heading).toBeInViewport();
 }
 
-async function inventory735(panel: Locator, producer: boolean) {
+const settings735Paid: Readonly<Record<string, PaidService>> = {
+  "svc-asr": "transcription",
+  "svc-mt": "translation",
+  "svc-tts": "narration",
+};
+
+async function inventory735(
+  panel: Locator,
+  producer: boolean,
+  paid: ProjectPaidServices,
+) {
   await expect(panel.locator("[data-set-nav] .ps-nav-label")).toHaveText([
     "Members",
     "General",
@@ -14132,6 +14144,44 @@ async function inventory735(panel: Locator, producer: boolean) {
     for (const [id] of cards) {
       const card = settings735Card(panel, id);
       await expect735HeadingInView(card.locator(".ps-title"));
+      const service = settings735Paid[id];
+      if (service) {
+        const entry = paid.services.find((item) => item.service === service)!;
+        const selector = card.getByRole("combobox");
+        await expect(selector).toHaveValue(entry.policy);
+        await expect(selector.locator("option")).toHaveText([
+          "Off",
+          "Approval required",
+          "Producers",
+          "Producers and Editors",
+          "Everyone except Viewers",
+        ]);
+        if (
+          producer &&
+          paid.canEdit &&
+          (service === "narration" || entry.provider?.state === "enabled")
+        ) {
+          await expect(selector).toBeEnabled();
+        } else {
+          await expect(selector).toBeDisabled();
+          await expect(selector).toHaveAccessibleDescription(
+            !producer || !paid.canEdit
+              ? "Only Producers can change project settings."
+              : "No provider is set up on this server.",
+          );
+        }
+        if (!entry.provider && service !== "narration")
+          await expect(
+            card.getByText(
+              "No provider is set up on this server. This service cannot start a job here.",
+            ),
+          ).toBeVisible();
+        if (service === "narration")
+          await expect(
+            card.getByText(/Narration providers are managed by Authoring/),
+          ).toBeVisible();
+        continue;
+      }
       if (settings735Writable.has(id)) continue;
       await expect(card.locator(".ps-note").last()).toHaveText(/\S/);
       await expect(
@@ -14237,6 +14287,9 @@ for (const viewport of [
         await inventory735(
           panel,
           actor.role === "owner" || actor.role === "administrator",
+          await json<ProjectPaidServices>(
+            await api(actor.context, base + "/paid-services"),
+          ),
         );
       };
       const settingPath = base + "/settings/source-captions";

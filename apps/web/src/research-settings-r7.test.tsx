@@ -69,6 +69,30 @@ afterEach(async () => {
   panel = undefined;
   vi.unstubAllGlobals();
 });
+// Paid settings are fetched alongside captions. Keep existing captions
+// fixtures and call assertions focused on their own endpoint.
+function stubCaptionsFetch(
+  fetch: (path: string, init?: RequestInit) => Promise<Response>,
+) {
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+    path.endsWith("/paid-services")
+      ? Promise.resolve(
+          Response.json({
+            canEdit: false,
+            services: ["transcription", "translation", "narration"].map(
+              (service) => ({
+                service,
+                policy: "off",
+                version: 0,
+                provider: null,
+                forYou: "not_set_up",
+              }),
+            ),
+          }),
+        )
+      : fetch(path, init),
+  );
+}
 const select = async (id: string) => {
   const p = panel!;
   await act(async () => p.click(p.find(`[data-set-nav="${id}"]`)));
@@ -170,8 +194,7 @@ describe("mounted r7 settings first slice", () => {
     "researcher",
     "viewer",
   ] as const)("speaks plainly to a %s in every section", async (role) => {
-    vi.stubGlobal(
-      "fetch",
+    stubCaptionsFetch(
       vi.fn(async (url: string, init?: RequestInit) =>
         Response.json(
           url.endsWith("/sources/keyword-hits")
@@ -225,7 +248,7 @@ describe("mounted r7 settings first slice", () => {
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("owner"));
     await select("paid");
     expect(captions().checked).toBe(true);
@@ -271,7 +294,7 @@ describe("mounted r7 settings first slice", () => {
       .mockResolvedValueOnce(Response.json({ preferred: true, version: 3 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 4 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 4 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("administrator"));
     await select("paid");
     await toggle(false);
@@ -295,7 +318,7 @@ describe("mounted r7 settings first slice", () => {
       .fn()
       .mockReturnValueOnce(late.promise)
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 6 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("owner"));
     await select("paid");
     expect(panel.host.textContent).toContain("Reading captions preference");

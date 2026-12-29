@@ -17,6 +17,7 @@ import {
   type SourceCaptionsCommand,
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
+import { ProjectPaidServiceCards } from "./project-paid-service-cards.tsx";
 import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
@@ -67,9 +68,9 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
     about: "What this project may spend money on, and who can.",
     subs: ["svc-asr", "svc-mt", "svc-tts", "limit", "transcripts"],
     cards: [
-      ["svc-asr", "Online transcription", notYet],
-      ["svc-mt", "Online translation", notYet],
-      ["svc-tts", "Narration voices", notYet],
+      ["svc-asr", "Online transcription", ""],
+      ["svc-mt", "Online translation", ""],
+      ["svc-tts", "Narration voices", ""],
       ["limit", "Monthly limit", notYet],
       ["transcripts", "Transcripts", ""],
     ],
@@ -468,22 +469,6 @@ function UnavailableControls({
     </label>
   );
   switch (id) {
-    case "svc-asr":
-    case "svc-mt":
-    case "svc-tts":
-      return (
-        <label className="ps-who">
-          <span className="ps-label">Who can start a job</span>
-          <select
-            className="ps-select"
-            disabled
-            aria-description={reason}
-            aria-label="Who can start a job"
-          >
-            <option>Unavailable</option>
-          </select>
-        </label>
-      );
     case "limit":
       return (
         <div className="ps-row">
@@ -797,7 +782,20 @@ export function ResearchSettingsR7({
                 <span className="ps-about">{section.about}</span>
               </div>
               {section.cards.map(([id, label, reason, deferred]) =>
-                id === "transcripts" && role ? (
+                id === "svc-asr" ? (
+                  <ProjectPaidServiceCards
+                    key={JSON.stringify([
+                      source.projectId,
+                      source.selfUserId,
+                      source.auth.authorization,
+                      source.auth.csrfToken,
+                      role,
+                    ])}
+                    source={source}
+                    role={role}
+                  />
+                ) : id === "svc-mt" || id === "svc-tts" ? null : id ===
+                    "transcripts" && role ? (
                   <SourceCaptionsCard
                     key={source.projectId}
                     source={source}
