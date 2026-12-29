@@ -342,12 +342,13 @@
   /**
    * Everything held to the window, and whether any of it is in the way. The
    * same walk can list the pictures into `pictures`, for `picturesReady`.
+   * Without `search`, only whether the page is locked is looked at again.
    */
-  function heldBoxes(pictures) {
+  function heldBoxes(pictures, search = true) {
     const fixed = [];
     const sticky = [];
     let blocked = false;
-    for (const element of composed(document.body)) {
+    for (const element of search ? composed(document.body) : []) {
       if (element.nodeType !== 1) continue;
       const style = getComputedStyle(element);
       const { position } = style;
@@ -1055,9 +1056,7 @@
     if (!first) {
       // An unchanged page needs no second search. `check` searches again after
       // the photograph in any case, and refuses a box that was missed here.
-      const late = mine.stale
-        ? heldBoxes()
-        : { fixed: [], blocked: scrollLocked() };
+      const late = heldBoxes(undefined, mine.stale);
       if (late.blocked)
         return { ...identity(), covered: true, words: [], moving: [] };
       hide(late.fixed);
