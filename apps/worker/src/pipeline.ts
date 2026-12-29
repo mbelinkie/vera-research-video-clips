@@ -932,10 +932,14 @@ async function resolveSourceTranscript(
   const audio = await acquireMedia();
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
+  let reused = false;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: audio.scratchPath,
     workId: claimed.job.id,
+    onReuse: () => {
+      reused = true;
+    },
     language: spokenLanguage,
     signal: context.signal,
   };
@@ -1029,9 +1033,11 @@ async function resolveSourceTranscript(
       attempt: claimed.lease.attempt,
       state: "succeeded",
       // The provider bills the whole recording, not only what was said (#1024).
-      ...(billedSeconds > 0
-        ? { quantity: billedSeconds }
-        : { billed: true as const }),
+      ...(reused
+        ? {}
+        : billedSeconds > 0
+          ? { quantity: billedSeconds }
+          : { billed: true as const }),
     });
   }
   const translationCapability = pair

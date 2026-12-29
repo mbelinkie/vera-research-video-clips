@@ -574,6 +574,22 @@ it.each([
   },
 );
 
+it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
+  const fake = fakeTranscribe();
+  const source = await newSource("en");
+  const first = await start(source, services);
+  await expect(work(fake)).resolves.toBe("processed");
+  wait(1);
+  const second = await start(source, ["transcription"]);
+  expect(second.jobId).not.toBe(first.jobId);
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(await charged(first, "transcription")).toEqual([transcriptionMicros]);
+  expect(await charged(second, "transcription")).toEqual([]);
+  expect(await held()).toBe(0);
+  expect(await operationState(second, "transcription")).toBe("succeeded");
+});
+
 it("settles at the reserved price even if the provider price changes mid-call", async () => {
   const item = await start(await newSource(), ["translation"]);
   const setRate = (amount: number) =>

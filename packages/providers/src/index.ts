@@ -427,6 +427,8 @@ export interface SpeechToTextProvider {
     language?: string;
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
+    /** The result belongs to a different job that already paid for it. */
+    onReuse?: () => void;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }

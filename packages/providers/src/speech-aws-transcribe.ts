@@ -377,13 +377,9 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     return ({ signal }) => this.#execute(operation, undefined, signal);
   }
 
-  async transcribe(input: {
-    videoId: string;
-    inputPath: string;
-    language?: string;
-    workId?: string;
-    signal?: AbortSignal;
-  }): Promise<NormalizedTranscript> {
+  async transcribe(
+    input: Parameters<SpeechToTextProvider["transcribe"]>[0],
+  ): Promise<NormalizedTranscript> {
     const prepared = await prepareInput(input);
     const identity = operationIdentity(prepared);
     const { workId } = input;
@@ -412,7 +408,15 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
           seedFor(shortHash(`${identity}\0${workId}`, 48)),
         ));
     }
-    return this.#execute(operation, prepared.body, input.signal);
+    const result = await this.#execute(operation, prepared.body, input.signal);
+    // A retry of the original job still owes its one settlement.
+    if (
+      workId &&
+      operation.workId !== workId &&
+      (operation.result || operation.state === "running")
+    )
+      input.onReuse?.();
+    return result;
   }
 
   async #execute(
