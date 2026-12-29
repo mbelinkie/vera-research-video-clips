@@ -734,6 +734,10 @@ export function PlatformLanguageServicesPanel(
   );
 }
 
+/** What a provider receives, in words: "transcript text". */
+const sentData = (provider: CloudProviderDescriptor) =>
+  provider.disclosure.dataCategories.join(", ").replaceAll("_", " ");
+
 export function BatchTranscriptionProviderPanel({
   choices,
   freeNote,
@@ -807,7 +811,7 @@ export function BatchTranscriptionProviderPanel({
             <span>
               {provider.displayName} — I accept disclosure v
               {provider.disclosure.version}: {provider.disclosure.summary} (
-              {provider.disclosure.dataCategories.join(", ")}).
+              {sentData(provider)}).
             </span>
           </label>
         ))}
@@ -826,11 +830,12 @@ export function BatchTranscriptionProviderPanel({
         </label>
         {translation.map((provider) => {
           const saved = savedTranslation?.id === provider.id;
-          const disclosure = `I accept disclosure v${provider.disclosure.version}: ${provider.disclosure.summary} (${provider.disclosure.dataCategories.join(", ")}).`;
+          const disclosure = `I accept disclosure v${provider.disclosure.version}: ${provider.disclosure.summary} (${sentData(provider)}).`;
           return (
             <Fragment key={provider.id}>
               <label>
                 <input
+                  id={`${id}-${provider.id}`}
                   type="radio"
                   name={`${id}-translation`}
                   checked={
@@ -852,7 +857,13 @@ export function BatchTranscriptionProviderPanel({
                     <input
                       type="checkbox"
                       checked={false}
-                      onChange={() => choose("translation", provider)}
+                      onChange={() => {
+                        // This box goes once accepted, so keep the keyboard here.
+                        document
+                          .getElementById(`${id}-${provider.id}`)
+                          ?.focus();
+                        choose("translation", provider);
+                      }}
                     />
                     <span>{disclosure}</span>
                   </label>
