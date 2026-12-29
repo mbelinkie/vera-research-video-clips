@@ -226,6 +226,8 @@ async function base64(blob) {
  *   `LongPageStopped("switched")` when the page is no longer in front. It may
  *   call its argument as soon as the picture is taken, before it is decoded.
  * @param onTimeLimit tells the save window that the deadline left a partial page.
+ * @param onQuoteMoved tells the save window that the quote was missed because it
+ *   moved down the page after the length to save was chosen.
  * @param onRestored says the page is back with the reader; only encoding is left.
  * @param timings is filled with how long each stage took, numbers only.
  *   `screens` is made up of `read` (waiting for the page), `slot` (waiting for
@@ -240,6 +242,7 @@ export async function captureLongPage({
   quote = false,
   onProgress = () => {},
   onTimeLimit = () => {},
+  onQuoteMoved = () => {},
   onRestored = () => {},
   timings = {},
 }) {
@@ -761,8 +764,10 @@ export async function captureLongPage({
   );
   if (rows / scale < pageHeight - kept.at(-1).shift - 2 && !start.panel)
     warn("page_longer_than_capture", rows / scale);
-  if (quoteBottom !== null && quoteBottom > rows / scale + 1)
+  if (quoteBottom !== null && quoteBottom > rows / scale + 1) {
     warn("quote_below_capture");
+    if (quoteBottom > (start.quoteBottom ?? 0) + 1) onQuoteMoved();
+  }
   if (stopped === "timeout") onTimeLimit();
 
   const encoded = await Promise.all(

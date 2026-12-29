@@ -239,6 +239,7 @@ export class WholePage {
     this.capturing = true;
     this.result = undefined;
     this.timeLimited = false;
+    this.quoteMoved = false;
     this.freed = false;
     const timings = {};
     this.stop.hidden = !this.save;
@@ -263,6 +264,9 @@ export class WholePage {
         onTimeLimit: () => {
           this.timeLimited = true;
         },
+        onQuoteMoved: () => {
+          this.quoteMoved = true;
+        },
         onRestored: () => {
           if (this.stopped || this.closing) return;
           this.freed = true;
@@ -277,7 +281,8 @@ export class WholePage {
       this.result = result;
       if (
         result.warnings.some(({ code }) => !CAPPED.has(code)) ||
-        this.timeLimited
+        this.timeLimited ||
+        this.quoteMoved
       )
         this.part = result;
     } catch (error) {
@@ -371,7 +376,9 @@ export class WholePage {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
     const retry =
-      this.timeLimited || [...codes].some((code) => !CAPPED.has(code));
+      this.timeLimited ||
+      this.quoteMoved ||
+      [...codes].some((code) => !CAPPED.has(code));
     const held = retry && this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
@@ -405,6 +412,8 @@ export class WholePage {
     const from = Date.now();
     // Replaces any part held before, in case the window closes meanwhile.
     void this.held.hold(this.save, this.result);
+    // So Close can't go back to an older part while this one is on its way.
+    this.part = undefined;
     try {
       await sendPage(this.save, this.result, this.sending);
       void this.held.drop(this.save);

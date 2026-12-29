@@ -299,6 +299,32 @@ describe("the save window", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("never goes back to an older part once a retry's picture is being sent", async () => {
+    let sent!: () => void;
+    const send = vi.fn(
+      (..._input: unknown[]) =>
+        new Promise<void>((resolve) => (sent = () => resolve())),
+    );
+    const { whole, save, says, held } = setUp(send);
+    whole.result = { warnings: [{ code: "page_covered", y: 0 }] };
+    whole.attach(save);
+    // Try again, with the box gone, gets as far as the length limit.
+    const longer = {
+      warnings: [{ code: "page_longer_than_capture", y: 8000 }],
+    };
+    whole.result = longer;
+    whole.attach(save);
+    await vi.advanceTimersByTimeAsync(100);
+    // Close, while that is uploading.
+    expect(await whole.keepPart()).toBe(true);
+    expect(whole.result).toBe(longer);
+    expect(held.hold.mock.calls.at(-1)).toEqual([save, longer]);
+    sent();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(says()).toBe("✓ Top of the page captured");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("stops on request, keeps the quick picture and closes", async () => {
     const send = vi.fn(async () => ({}));
     const { whole, save, says, held } = setUp(send);

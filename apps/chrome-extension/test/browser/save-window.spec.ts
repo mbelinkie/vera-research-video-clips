@@ -717,3 +717,47 @@ test("deadline still reports the quote below the saved picture", async () => {
     await real.close();
   }
 });
+
+test("a quote pushed below the saved part can be tried again", async ({
+  real,
+}) => {
+  // Two captures of the whole long article.
+  test.slow();
+  await connect(real, true);
+  const page = await openPage(real.context, real.server.url("long"));
+  await page.evaluate(() => {
+    const quote = document.querySelectorAll("p")[20]!;
+    const range = document.createRange();
+    range.selectNodeContents(quote);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    // As late pictures would: the first scroll puts much more above the quote.
+    addEventListener(
+      "scroll",
+      () => {
+        while (quote.nextElementSibling?.tagName === "P")
+          quote.before(quote.nextElementSibling);
+      },
+      { once: true },
+    );
+  });
+  const window = await press(real, page, "quote");
+  await expect(window.locator("#whole-page-title")).toHaveText(
+    "✓ Top of the page captured",
+    { timeout: 60_000 },
+  );
+  await window.locator("#submit").click();
+  await expect(window.locator("#status")).toContainText("Saved to");
+  await expect(window.locator("#whole-page-detail")).toContainText(
+    "Your quote is further down. It’s in the quick picture. Try again, or choose Close to keep this part.",
+  );
+  expect(savedPages(real)).toHaveLength(0);
+  await page.bringToFront();
+  const closed = window.waitForEvent("close", { timeout: 60_000 });
+  await window.locator("#whole-page-again").click();
+  await closed;
+  expect(savedPages(real)).toHaveLength(1);
+  expect(
+    codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
+  ).not.toContain("quote_below_capture");
+});
