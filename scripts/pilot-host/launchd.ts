@@ -8,22 +8,18 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import {
-  checkEnvironment,
-  scopedLaunchctl,
-} from "./testing/mac-check-safety.ts";
+import { checkEnvironment } from "./testing/mac-check-safety.ts";
 
 const exec = promisify(execFile);
+// The rehearsal checks this declaration before running a staged Research host.
+// Protocol 1 uses scoped labels and sends every launchctl call through the
+// rehearsal's own executable, including calls from jobs started by launchd.
+export const macCheckLaunchctlProtocol = 1;
 export function runPilotLaunchctl(args: string[], timeout?: number) {
   const check = checkEnvironment();
-  if (!check) return exec("launchctl", args, { timeout });
-  const command =
-    process.platform === "darwin"
-      ? "/bin/launchctl"
-      : check.root + "/bin/launchctl";
-  return scopedLaunchctl(check, process.getuid!(), (args) =>
-    exec(command, args, { timeout }),
-  )(args);
+  return exec(check ? check.root + "/bin/launchctl" : "launchctl", args, {
+    timeout,
+  });
 }
 
 export const LABEL_PREFIX = "com.vera-research.pilot";

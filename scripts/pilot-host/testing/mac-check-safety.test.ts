@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   realpath,
   rm,
   symlink,
@@ -25,6 +26,7 @@ import {
   openScratch,
   scopedLaunchctl,
   vacantLabels,
+  withCheckLock,
 } from "./mac-check-safety.ts";
 
 let base: string;
@@ -52,6 +54,46 @@ it("refuses a live folder, including a symlink to it, and leaves its files alone
   await symlink(live, join(scratch.root, "linked"));
   await scratch.remove();
   expect(await readFile(pilot, "utf8")).toBe("live");
+});
+
+it("publishes initialized scratch without occupying the reserved name during setup", async () => {
+  const location = join(base, "second");
+  // A killed initializer can leave its private temporary directory behind.
+  await mkdir(location + "-abc123", { mode: 0o700 });
+  expect(() => openScratch(location)).toThrow(/ENOENT/u);
+  const next = await createScratch(location, scratch.token);
+  expect(await readlink(location)).toEqual(next.root.split("/").at(-1));
+  expect(openScratch(location).root).toBe(next.root);
+  await next.remove();
+  expect(() => openScratch(location)).toThrow(/ENOENT/u);
+
+  // Even an empty directory at the reserved name belongs to someone else.
+  await mkdir(location, { mode: 0o700 });
+  await expect(createScratch(location, scratch.token)).rejects.toThrow(
+    /EEXIST/u,
+  );
+  await expect(readlink(location)).rejects.toThrow();
+  expect(() => openScratch(location)).toThrow("foreign scratch location");
+});
+
+it("publishes a complete lock in one step and lets cleanup take over a dead runner", async () => {
+  const path = join(scratch.root, "runner.lock");
+  const started = "Tue Dec 29 20:00:00 2026";
+  const startTime = async (pid: number) =>
+    pid === process.pid ? started : undefined;
+  await symlink(`1\n${started}`, path);
+  await withCheckLock(scratch, startTime, async () => {
+    expect(await readlink(path)).toBe(`${process.pid}\n${started}`);
+    await expect(withCheckLock(scratch, startTime, vi.fn())).rejects.toThrow(
+      "another Mac check is running",
+    );
+  });
+  await expect(readlink(path)).rejects.toThrow(/ENOENT/u);
+  await writeFile(path, "");
+  await expect(withCheckLock(scratch, startTime, vi.fn())).rejects.toThrow(
+    "foreign lock",
+  );
+  expect(await readFile(path, "utf8")).toBe("");
 });
 
 it("refuses an occupied pilot port without stopping its listener", async () => {

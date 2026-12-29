@@ -35,8 +35,10 @@ import {
   scopedLaunchctl,
   vacantLabels,
   within,
+  withCheckLock,
   type CheckScratch,
 } from "./mac-check-safety.ts";
+import { requireRehearsalResearch } from "./mac-check-release.ts";
 import {
   checkSecondDevice,
   mountSecondDevice,
@@ -185,13 +187,15 @@ async function startTime(pid: number, allowMissing = false) {
 
 async function safeSource(path: string) {
   const home = join(userInfo().homedir, "Library/Application Support");
+  const scratch = checkRoot();
   const safe = (candidate: string) =>
     candidate !== home &&
     !within(home, candidate) &&
     !within(candidate, home) &&
-    candidate !== checkRoot() &&
-    !within(checkRoot(), candidate) &&
-    !within(candidate, checkRoot());
+    candidate !== scratch &&
+    !candidate.startsWith(scratch + "-") &&
+    !within(scratch, candidate) &&
+    !within(candidate, scratch);
   assert(
     safe(resolve(path)),
     "Mac check refused: release input overlaps the pilot or the check home",
@@ -214,14 +218,21 @@ async function safeSource(path: string) {
 
 async function releaseInput(path: string, product: "research" | "authoring") {
   const root = await safeSource(path);
-  await access(
-    join(
-      root,
-      product === "research"
-        ? "dist/web/index.html"
-        : "packages/project-service-host/src/serve-shared.ts",
-    ),
+  if (product === "research") await requireRehearsalResearch(root);
+  const entry = join(
+    root,
+    product === "research"
+      ? "dist/web/index.html"
+      : "packages/project-service-host/src/serve-shared.ts",
   );
+  await access(entry);
+  const manifest = join(root, ".pilot-release.json");
+  if (await present(manifest))
+    assert(
+      (await lstat(manifest)).isFile() &&
+        (await realpath(manifest)) === manifest,
+      "Mac check refused: release manifest must be a regular file",
+    );
   const commit =
     (await readReleaseCommit(root)) ??
     (await run("git", ["-C", root, "rev-parse", "HEAD"])).stdout.trim();
@@ -341,60 +352,30 @@ async function stopScratch(scratch: CheckScratch, leaveFiles: boolean) {
   await unmountSecondDevice(scratch, leaveFiles);
 }
 
-async function withCheckLock(scratch: CheckScratch, work: () => Promise<void>) {
-  const path = join(scratch.root, "runner.lock");
-  const started = await startTime(process.pid);
-  assert(started, "Could not identify the check process");
-  const receipt = `${process.pid}\n${started}`;
-  const lock = async () =>
-    writeFile(path, receipt, { flag: "wx", mode: 0o600 });
-  try {
-    await lock();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const info = await lstat(path);
-    assert(
-      info.isFile() && info.uid === uid && info.nlink === 1,
-      "Mac check refused: foreign lock",
-    );
-    const [pid, when] = (await readFile(path, "utf8")).split("\n");
-    assert(
-      pid && /^[1-9]\d*$/u.test(pid) && when,
-      "Mac check refused: incomplete lock receipt",
-    );
-    assert(
-      (await startTime(Number(pid), true)) !== when,
-      "Another Mac check is running",
-    );
-    assert((await lstat(path)).ino === info.ino, "Mac check lock changed");
-    await rm(path);
-    await lock();
-  }
-  try {
-    await work();
-  } finally {
-    if (await present(path)) {
-      scratch.verify();
-      assert(
-        (await readFile(path, "utf8")) === receipt,
-        "Mac check lock changed",
-      );
-      await rm(path);
-    }
-  }
+type ScratchDisposition = "remove" | "preserve" | "await-reboot";
+
+export async function finishCheck(
+  scratch: CheckScratch,
+  disposition: ScratchDisposition,
+  stop = stopScratch,
+) {
+  if (disposition === "await-reboot") return;
+  await stop(scratch, disposition === "preserve");
+  if (disposition === "remove") await scratch.remove();
 }
 
 async function prepareProbes(scratch: CheckScratch) {
   const { root } = scratch;
   await writeFile(
     join(root, "drain.mjs"),
-    `import { existsSync, writeFileSync } from "node:fs";
+    `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const request = ${JSON.stringify(join(root, "slow-drain"))};
 process.prependOnceListener("SIGTERM", () => {
-  if (existsSync(${JSON.stringify(join(root, "slow-drain"))}))
-    {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${delayMs});
-      writeFileSync(${JSON.stringify(join(root, "drain-finished"))}, "", { mode: 0o600 });
-    }
+  if (!existsSync(request)) return;
+  const receipt = readFileSync(request, "utf8");
+  if (!receipt.startsWith(process.pid + "\\n")) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${delayMs});
+  writeFileSync(${JSON.stringify(join(root, "drain-finished"))}, receipt, { flag: "wx", mode: 0o600 });
 });
 `,
     { flag: "wx", mode: 0o600 },
@@ -411,16 +392,19 @@ setInterval(() => {}, 1_000);
 
 const pidIn = (text: string) =>
   Number(/^\s*pid = (\d+)\s*$/mu.exec(text)?.[1] ?? 0);
-const succeeded = async (mac: SyntheticMac, ...args: string[]) => {
+const succeeded = async (
+  mac: Pick<SyntheticMac, "pilot">,
+  ...args: string[]
+) => {
   const { code, output } = await mac.pilot(...args);
   assert(code === 0, output || `pilot ${args[0]} exited ${code}`);
   return output.trim();
 };
-const fence = async (mac: SyntheticMac) =>
+const fence = async (mac: Pick<SyntheticMac, "home">) =>
   JSON.parse(
     await readFile(join(mac.home, "shared/gate/fence.json"), "utf8"),
   ) as { mode: string; epoch: number; operation: string };
-const healthy = async (mac: SyntheticMac) =>
+const healthy = async (mac: Pick<SyntheticMac, "signIn" | "projectId">) =>
   until(async () => {
     try {
       const session = await mac.signIn();
@@ -439,15 +423,16 @@ const plutil = (path: string) =>
   run("/usr/bin/plutil", ["-lint", "--", path], { env: systemEnv });
 
 /** Public hosted macOS runner smoke check. It needs no launchd GUI domain. */
-async function platformOnly(root: string) {
+async function platformOnly(location: string) {
   assert(onMac, "Platform-only checks require macOS");
-  await requireVacant(root);
+  await requireVacant(location);
   console.log(
-    `Checking plist syntax, ps and the journal device at ${root}. Allow about 64 MiB.`,
+    `Checking plist syntax, ps and the journal device at ${location}. Allow about 64 MiB.`,
   );
-  const scratch = await createScratch(root, randomBytes(8).toString("hex"));
+  const scratch = await createScratch(location, randomBytes(8).toString("hex"));
+  const { root } = scratch;
   // The same scoped renderer as install --dry-run, without launching a service.
-  await withCheckLock(scratch, async () => {
+  await withCheckLock(scratch, startTime, async () => {
     try {
       process.env.VERA_MAC_CHECK_TOKEN = scratch.token;
       process.env.HOME = root;
@@ -547,7 +532,7 @@ async function pidCheck(mac: SyntheticMac) {
   );
   return `PID ${pid}, lstart ${first} on both reads`;
 }
-async function killCheck(mac: SyntheticMac) {
+async function apiChild(mac: SyntheticMac) {
   const parent = await printedPid(mac);
   const { stdout } = await ps(["-ww", "-axo", "pid=,ppid=,command="]);
   const children = stdout
@@ -566,8 +551,13 @@ async function killCheck(mac: SyntheticMac) {
   const started = await startTime(child);
   assert(
     started && (await printedPid(mac)) === parent,
-    "Supervisor or child changed before the kill",
+    "Supervisor or child changed before the process check",
   );
+  return { parent, child, started };
+}
+
+async function killCheck(mac: SyntheticMac) {
+  const { parent, child, started } = await apiChild(mac);
   await mac.launchctl("kill", "SIGKILL", mac.target("api"));
   await until(
     async () => ((await startTime(child, true)) !== started ? true : undefined),
@@ -619,7 +609,80 @@ async function timedBackup(mac: SyntheticMac) {
   }
 }
 
-async function interruptedBackup(mac: SyntheticMac) {
+type StopMac = Pick<SyntheticMac, "at" | "pilot" | "projectId" | "signIn">;
+
+export async function stopCheck(mac: StopMac, child: number) {
+  const receipt = `${child}\n${randomBytes(16).toString("hex")}`;
+  const request = mac.at("slow-drain");
+  const finished = mac.at("drain-finished");
+  assert(
+    !(await present(finished)),
+    "A previous drain completion still exists",
+  );
+  await writeFile(request, receipt, { flag: "wx", mode: 0o600 });
+  const started = performance.now();
+  await succeeded(mac, "stop");
+  const elapsed = performance.now() - started;
+  assert(
+    (await present(finished)) && (await readFile(finished, "utf8")) === receipt,
+    "The original Research child did not record a fresh drain completion",
+  );
+  assert(elapsed >= delayMs, "stop returned before the delayed drain");
+  await rm(request);
+  await succeeded(mac, "start");
+  await healthy(mac);
+  return `stop waited ${(elapsed / 1_000).toFixed(2)} s for Research child ${child} to complete a ${delayMs / 1_000} s injected drain; both apps came back.`;
+}
+
+type RestoreMac = Pick<
+  SyntheticMac,
+  "pilot" | "projectId" | "signIn" | "state"
+>;
+
+export async function restoreCheck(mac: RestoreMac) {
+  const backedUp = await healthy(mac);
+  const [entry] = await mac.state<{ operation: string }[]>("shared-backups");
+  assert(entry, "Nothing to restore");
+  const session = await mac.signIn();
+  const editor = await session.edit();
+  const edit = ` Synthetic edit after backup ${randomBytes(8).toString("hex")}.`;
+  try {
+    editor.type(edit);
+    await until(
+      async () => {
+        const history = await session.history();
+        return history.length > backedUp.length &&
+          history.at(-1)?.includes(edit)
+          ? true
+          : undefined;
+      },
+      "The edit made after the backup was not saved",
+      10_000,
+    );
+  } finally {
+    editor.close();
+  }
+  const output = await succeeded(mac, "restore", entry.operation);
+  assert(
+    JSON.stringify(await healthy(mac)) === JSON.stringify(backedUp),
+    "Restore did not bring back the backed-up script history",
+  );
+  return (
+    output +
+    " Verified that restore removed the saved post-backup edit and recovered the backed-up script history."
+  );
+}
+
+type RestartMac = Pick<
+  SyntheticMac,
+  "at" | "home" | "launchctl" | "plistPath" | "powerCut" | "target"
+>;
+
+export async function prepareRestart(
+  mac: RestartMac,
+  checkout: string,
+  realRestart: boolean,
+) {
   await writeFile(mac.at("pause-dump"), "", { flag: "wx", mode: 0o600 });
   await mac.launchctl("bootstrap", domain, mac.plistPath("backup"));
   await mac.launchctl("kickstart", mac.target("backup"));
@@ -635,13 +698,36 @@ async function interruptedBackup(mac: SyntheticMac) {
   const dump = Number(await readFile(mac.at("dump-paused"), "utf8"));
   const started = await startTime(dump);
   assert(started, "Could not identify the paused dump");
-  await mac.launchctl("kill", "SIGKILL", mac.target("backup"));
+  await writeFile(
+    mac.at("restart.json"),
+    JSON.stringify({
+      boot: bootAt(),
+      epoch: closed.epoch,
+      operation: closed.operation,
+      checkout,
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+  assert(
+    (await startTime(dump, true)) === started,
+    "Paused dump exited before the restart handoff",
+  );
+  if (realRestart)
+    return {
+      disposition: "await-reboot" as const,
+      evidence:
+        "Backup is paused inside its dump with both services closed. Restart the Mac, then run --after-restart.",
+    };
+  await mac.powerCut();
   await until(
     async () => ((await startTime(dump, true)) !== started ? true : undefined),
-    "The interrupted dump did not exit",
+    "The simulated restart did not interrupt the paused dump",
   );
-  await rm(mac.at("pause-dump"));
-  return closed;
+  return {
+    disposition: "preserve" as const,
+    evidence:
+      "The stand-in interrupted the paused backup with both services closed. Run --after-restart.",
+  };
 }
 
 async function main(args: string[]) {
@@ -657,19 +743,19 @@ async function main(args: string[]) {
   }
   const opts = options(args);
   assert(uid > 0, "Run the Mac check as an ordinary login user");
-  const root = checkRoot();
+  const location = checkRoot();
   if (opts.platformOnly) {
-    await platformOnly(root);
+    await platformOnly(location);
     return;
   }
   if (opts.mode === "clean") {
-    if (!(await present(root))) {
+    if (!(await present(location))) {
       console.log("clean PASSED | No check scratch found");
       return;
     }
-    const scratch = openScratch(root);
-    console.log(`Removing owned check jobs and scratch at ${root}`);
-    await withCheckLock(scratch, async () => {
+    const scratch = openScratch(location);
+    console.log(`Removing owned check jobs and scratch at ${scratch.root}`);
+    await withCheckLock(scratch, startTime, async () => {
       await stopScratch(scratch, false);
       await scratch.remove();
     });
@@ -695,10 +781,10 @@ async function main(args: string[]) {
     );
     const bin = serverBinaryFolder();
     assert(bin, "Install PostgreSQL server programs before running the check");
-    const prior = resume ? openScratch(root) : undefined;
+    const prior = resume ? openScratch(location) : undefined;
     const token = prior?.token ?? randomBytes(8).toString("hex");
     if (!resume) {
-      await requireVacant(root);
+      await requireVacant(location);
       await checkSecondDevice(token);
       for (const job of checkJobs)
         await requireVacant(
@@ -710,10 +796,9 @@ async function main(args: string[]) {
         );
       if (onMac) await vacantLabels(realLaunchctl, uid, token);
     }
-    await checkPorts(checkPortsList);
     const restart =
       prior &&
-      (JSON.parse(await readFile(join(root, "restart.json"), "utf8")) as
+      (JSON.parse(await readFile(join(prior.root, "restart.json"), "utf8")) as
         | { checkout: string; boot: number; epoch: number; operation: string }
         | undefined);
     if (restart && onMac)
@@ -721,6 +806,7 @@ async function main(args: string[]) {
         Math.abs(bootAt() - restart.boot) > 2_000,
         "Restart the Mac before running --after-restart",
       );
+    await checkPorts(checkPortsList);
     const source = restart?.checkout ?? process.env.VERA_AUTHORING_CHECKOUT;
     assert(
       source,
@@ -753,7 +839,7 @@ async function main(args: string[]) {
       `Checking ${selected.join(", ")} using ${onMac ? "macOS launchd and a 64 MiB disk image" : "the Linux launchd stand-in and /dev/shm"}.`,
     );
     console.log(
-      `Scratch at ${root}. Allow about ${Math.ceil((kib * duplicate) / 1024 + 256)} MiB for release copies, PostgreSQL and the journal. No builds or test suites.`,
+      `Private scratch beside ${location}. Allow about ${Math.ceil((kib * duplicate) / 1024 + 256)} MiB for release copies, PostgreSQL and the journal. No builds or test suites.`,
     );
     const postgresVersion = (
       await run(join(bin, "initdb"), ["--version"], { env: systemEnv })
@@ -762,9 +848,10 @@ async function main(args: string[]) {
       `PostgreSQL: ${postgresVersion} at ${bin}; password authentication required.`,
     );
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
-    const scratch = prior ?? (await createScratch(root, token));
-    await withCheckLock(scratch, async () => {
-      let preserve = resume;
+    const scratch = prior ?? (await createScratch(location, token));
+    const { root } = scratch;
+    await withCheckLock(scratch, startTime, async () => {
+      let disposition: ScratchDisposition = resume ? "preserve" : "remove";
       try {
         if (!resume) {
           await writeFile(join(root, "pg-bin"), bin, {
@@ -803,6 +890,7 @@ async function main(args: string[]) {
                 interrupted.operation === restart!.operation,
               "The interrupted backup's gate did not stay at its recorded fence",
             );
+            await rm(mac.at("pause-dump"), { force: true });
             for (const job of ["api", "worker", "authoring", "broker"] as const)
               await mac.launchctl("enable", mac.target(job));
             await mac.login();
@@ -822,7 +910,7 @@ async function main(args: string[]) {
                 : "After simulated restart in a fresh process. ") + output
             );
           });
-          preserve = false;
+          disposition = "remove";
           return;
         }
         const activate = async () => {
@@ -838,22 +926,9 @@ async function main(args: string[]) {
         await step("activate", activate, true);
         if (opts.mode === "before-restart") {
           await step("before-restart", async () => {
-            const closed = await interruptedBackup(mac);
-            await writeFile(
-              mac.at("restart.json"),
-              JSON.stringify({
-                boot: bootAt(),
-                epoch: closed.epoch,
-                operation: closed.operation,
-                checkout,
-              }),
-              { flag: "wx", mode: 0o600 },
-            );
-            preserve = true;
-            return (
-              "Backup interrupted during its dump with both services closed. Resume with --after-restart" +
-              (onMac ? " after restarting the Mac." : ".")
-            );
+            const handoff = await prepareRestart(mac, checkout, onMac);
+            disposition = handoff.disposition;
+            return handoff.evidence;
           });
           return;
         }
@@ -872,20 +947,9 @@ async function main(args: string[]) {
           return `API PID ${pid}. Both new per-run labels listed as enabled.`;
         });
         await step("ps", () => pidCheck(mac));
-        await step("stop", async () => {
-          await writeFile(mac.at("slow-drain"), "", {
-            flag: "wx",
-            mode: 0o600,
-          });
-          const started = performance.now();
-          await succeeded(mac, "stop");
-          const elapsed = performance.now() - started;
-          assert(elapsed >= delayMs, "stop returned before the delayed drain");
-          await rm(mac.at("slow-drain"));
-          await succeeded(mac, "start");
-          await healthy(mac);
-          return `stop waited ${(elapsed / 1_000).toFixed(2)} s with a ${delayMs / 1_000} s injected drain; both apps came back.`;
-        });
+        await step("stop", async () =>
+          stopCheck(mac, (await apiChild(mac)).child),
+        );
         await step("kill", () => killCheck(mac));
         const backup = () => succeeded(mac, "backup");
         await step("backup", backup);
@@ -900,16 +964,7 @@ async function main(args: string[]) {
         });
         await step("restore", async () => {
           if (!selected.includes("backup")) await step("backup", backup, true);
-          const before = await healthy(mac);
-          const [entry] =
-            await mac.state<{ operation: string }[]>("shared-backups");
-          assert(entry, "Nothing to restore");
-          const output = await succeeded(mac, "restore", entry.operation);
-          assert(
-            JSON.stringify(await healthy(mac)) === JSON.stringify(before),
-            "Restored script history changed",
-          );
-          return output + " Synthetic script history verified.";
+          return restoreCheck(mac);
         });
         if (selected.includes("update") && !(research && authoring))
           record("update", "NOT RUN | Supply both prepared release folders");
@@ -951,8 +1006,7 @@ async function main(args: string[]) {
           });
         await step("backup-time", () => timedBackup(mac));
       } finally {
-        await stopScratch(scratch, preserve);
-        if (!preserve) await scratch.remove();
+        await finishCheck(scratch, disposition);
       }
     });
   } finally {
@@ -965,10 +1019,11 @@ async function main(args: string[]) {
   }
 }
 
-main(process.argv.slice(2)).catch((error: unknown) => {
-  console.error(message(error));
-  process.exitCode = 1;
-  // A stand-in left running after a safety refusal must remain available for
-  // --clean, and must not hold the command open.
-  process.exit(1);
-});
+if (import.meta.main)
+  main(process.argv.slice(2)).catch((error: unknown) => {
+    console.error(message(error));
+    process.exitCode = 1;
+    // A stand-in left running after a safety refusal must remain available for
+    // --clean, and must not hold the command open.
+    process.exit(1);
+  });

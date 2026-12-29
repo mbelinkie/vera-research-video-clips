@@ -69,9 +69,10 @@ export async function mountSecondDevice(
   if (!onMac) {
     const path = linuxPath(scratch.token);
     if (!resume) await createScratch(path, scratch.token);
-    if (openScratch(path).token !== scratch.token)
+    const journal = openScratch(path);
+    if (journal.token !== scratch.token)
       throw new Error("Second device receipt does not match");
-    return path;
+    return journal.root;
   }
   const image = join(scratch.root, "journal.dmg");
   const mount = join(scratch.root, "journal-disk");

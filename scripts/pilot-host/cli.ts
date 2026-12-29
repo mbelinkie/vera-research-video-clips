@@ -143,6 +143,10 @@ import {
   missingService,
   within,
 } from "./testing/mac-check-safety.ts";
+import {
+  requireRehearsalResearch,
+  verifyReleaseLinks,
+} from "./testing/mac-check-release.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -1818,20 +1822,25 @@ export async function main(argv: string[]): Promise<number> {
           async () => {
             if (!prebuilt) return stagePair(context);
             const releases = join(context.settings.home, "releases");
-            const read = async (path: string) => {
+            const read = async (
+              path: string,
+              product: "research" | "authoring",
+            ) => {
               const root = await realpath(path);
               if (root !== path || !within(releases, root))
                 throw new Error(
                   "Mac check refused: update paths must be staged in scratch",
                 );
+              await verifyReleaseLinks(root);
+              if (product === "research") await requireRehearsalResearch(root);
               const commit = await readReleaseCommit(root);
               if (!commit)
                 throw new Error("Mac check release manifest is missing");
               return { root, commit };
             };
             const pair = {
-              research: await read(rest[1]!),
-              authoring: await read(rest[2]!),
+              research: await read(rest[1]!, "research"),
+              authoring: await read(rest[2]!, "authoring"),
             };
             await assertReleasesLoad(pair, await stablePilotNode(repoRoot));
             return pair;

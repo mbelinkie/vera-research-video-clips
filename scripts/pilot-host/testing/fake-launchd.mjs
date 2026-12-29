@@ -139,7 +139,10 @@ if (mode !== "serve") {
       return ok();
     }
     if (verb === "shutdown") {
-      if (!/^\/.*\/vmc-\d+\/launchd$/u.test(folder) || loaded.size)
+      if (
+        !/^\/.*\/vmc-\d+-[a-zA-Z0-9]{6}\/launchd$/u.test(folder) ||
+        loaded.size
+      )
         return fail("Refusing to stop a stand-in with loaded jobs", 1);
       server.close();
       return ok();

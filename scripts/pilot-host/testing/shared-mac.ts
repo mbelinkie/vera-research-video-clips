@@ -45,8 +45,14 @@ import { authoringCheckout } from "../shared-rehearsal-fixture.ts";
 import {
   checkPortsList,
   scopedLaunchctl,
+  within,
   type CheckScratch,
 } from "./mac-check-safety.ts";
+import {
+  copyCheckRelease,
+  requireRehearsalResearch,
+  writeReleaseReceipt,
+} from "./mac-check-release.ts";
 import type { DatabaseFenceConnection } from "../shared-database-fence.ts";
 
 const run = promisify(execFile);
@@ -194,13 +200,17 @@ export async function startSyntheticMac(
       "'" + value.replaceAll("'", "'\"'\"'") + "'";
     const useFake = !check || process.platform !== "darwin";
     let launchd: ReturnType<typeof spawn> | undefined;
+    if (!resume && (check || useFake)) {
+      const args = check
+        ? [join(repo, "scripts/pilot-host/testing/mac-check-launchctl.ts")]
+        : [fake, at("launchd")];
+      await writeFile(
+        join(bin, "launchctl"),
+        `#!/bin/sh\nexec ${[process.execPath, ...args].map(shellQuote).join(" ")} "$@"\n`,
+        { flag: "wx", mode: 0o755 },
+      );
+    }
     if (useFake) {
-      if (!resume)
-        await writeFile(
-          join(bin, "launchctl"),
-          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fake)} ${shellQuote(at("launchd"))} "$@"\n`,
-          { mode: 0o755 },
-        );
       const daemon = spawn(process.execPath, [fake, at("launchd"), "serve"], {
         env: { HOME: root },
         stdio: ["ignore", "pipe", "inherit"],
@@ -343,20 +353,16 @@ export async function startSyntheticMac(
         `${commit.slice(0, 12)}-${product}`,
       );
       if (check) {
-        // Copy only the release and its installed dependencies. Never write
-        // through hard links into a supplied release or checkout.
-        const copy =
-          process.platform === "darwin" ? ["-cR"] : ["-a", "--reflink=auto"];
-        await mkdir(folder, { mode: 0o700 });
-        await run("/bin/cp", [...copy, source + "/.", folder]);
+        await copyCheckRelease(source, folder);
+        if (product === "research") await requireRehearsalResearch(folder);
       } else {
         await run("cp", [
           process.platform === "darwin" ? "-R" : "-al",
           source,
           folder,
         ]);
+        await rm(join(folder, ".git"), { recursive: true, force: true });
       }
-      await rm(join(folder, ".git"), { recursive: true, force: true });
       if (product === "research") {
         if (!check || !supplied)
           await rm(join(folder, "dist"), { recursive: true, force: true });
@@ -369,13 +375,12 @@ export async function startSyntheticMac(
           await mkdir(join(folder, "dist/web"), { recursive: true });
           await writeFile(join(folder, "dist/web/index.html"), "Research page");
         }
-        await writeFile(join(folder, ".pilot-pending"), "", { mode: 0o600 });
+        await writeReleaseReceipt(join(folder, ".pilot-pending"), "");
       }
       await change?.(folder);
-      await writeFile(
+      await writeReleaseReceipt(
         join(folder, ".pilot-release.json"),
         JSON.stringify({ commit }),
-        { mode: 0o600 },
       );
       return { root: folder, commit };
     };
@@ -542,12 +547,26 @@ export async function startSyntheticMac(
       JSON.parse(
         await readFile(join(home, "state", name + ".json"), "utf8"),
       ) as T;
-    const researchRoot = async () =>
-      (
-        await state<{ roots: { research: string } }>("shared-release").catch(
-          () => undefined,
+    const researchRoot = async () => {
+      const release =
+        (
+          await state<{ roots: { research: string } }>("shared-release").catch(
+            () => undefined,
+          )
+        )?.roots.research ?? first.research.root;
+      if (check) {
+        check.scratch.verify();
+        if (
+          !within(join(home, "releases"), release) ||
+          (await realpath(release)) !== release
         )
-      )?.roots.research ?? first.research.root;
+          throw new Error(
+            "Mac check refused: active Research release is outside scratch",
+          );
+        await requireRehearsalResearch(release);
+      }
+      return release;
+    };
     const environment = {
       HOME: root,
       PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -578,7 +597,9 @@ export async function startSyntheticMac(
       );
     };
     const rawLaunchctl = (args: string[]) =>
-      run(useFake ? join(bin, "launchctl") : "/bin/launchctl", args);
+      useFake
+        ? run(process.execPath, [fake, at("launchd"), ...args])
+        : run("/bin/launchctl", args);
     const exactLaunchctl = check
       ? scopedLaunchctl(check.scratch, process.getuid!(), rawLaunchctl)
       : rawLaunchctl;
