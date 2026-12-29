@@ -3,7 +3,11 @@ import {
   type TranscriptManifest,
   TranscriptionJobPayloadSchema,
 } from "@research-video/contracts";
-import { normalizeGeneratedTranscript } from "@research-video/transcript";
+import {
+  deriveTranscriptSelection,
+  buildClipLanguageEvidence,
+  normalizeGeneratedTranscript,
+} from "@research-video/transcript";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -335,5 +339,53 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         else expect(result).toMatchObject({ evidence: { jobId } });
       },
     );
+
+    it("logs a hosted clip while re-adding a previously unflagged video", async () => {
+      const fixture = await claimedBatch();
+      const { projectId, item } = fixture;
+      const { finalize, transcript } = await stageTranscript(fixture);
+      const { transcriptVersionId } = await finalize();
+      await catalog.updateOwnProjectVideoFlag(
+        owner,
+        projectId,
+        item.catalogVideoId!,
+        { active: false, expectedVersion: 1 },
+      );
+      const mark = { segmentId: transcript.segments[0]!.id };
+      const selection = deriveTranscriptSelection({
+        transcript,
+        anchor: mark,
+        focus: mark,
+      });
+      const languageEvidence = buildClipLanguageEvidence({
+        original: transcript,
+        english: transcript,
+        startMs: selection.transcriptStartMs,
+        endMs: selection.transcriptEndMs,
+      });
+      const [added, clip] = await race(
+        /INSERT INTO videos\b/,
+        (db) => db.addVideo(owner, projectId, video),
+        () =>
+          other.createHostedClipCandidate(owner, projectId, {
+            transcriptVersionId,
+            clip: {
+              idempotencyKey: randomUUID(),
+              video,
+              selection,
+              languageEvidence,
+              notes: "",
+              tags: [],
+            },
+          }),
+      );
+      expect(added.id).toBe(item.catalogVideoId);
+      expect(clip.selection).toEqual(selection);
+      const list = await catalog.listProjectVideoWorklist(owner, projectId, {
+        view: "all",
+        limit: 25,
+      });
+      expect(list.items[0]!.ownFlag?.active).toBe(true);
+    });
   },
 );

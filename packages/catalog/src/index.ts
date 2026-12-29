@@ -21805,13 +21805,21 @@ export class SharedProjectCatalog {
     )
       throw stale();
 
+    // Re-adding a video locks the registry row before restoring a project
+    // flag. Take that same lock before pinning the active publication.
+    const video = await this.database.query<DbRow>(
+      `SELECT v.id FROM videos v
+       JOIN project_videos pv ON pv.video_id = v.id
+       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2 FOR UPDATE OF v`,
+      [projectId, input.video.youtubeVideoId],
+    );
+    if (!video.rows[0]) throw stale();
     // Both base activation and derived publication serialize on this pointer.
     const locked = await this.database.query<DbRow>(
-      `SELECT pv.active_transcript_version_id FROM project_videos pv
-       JOIN videos v ON v.id = pv.video_id
-       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
-         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF pv`,
-      [projectId, input.video.youtubeVideoId],
+      `SELECT active_transcript_version_id FROM project_videos
+       WHERE project_id = $1 AND video_id = $2 FOR NO KEY UPDATE`,
+      [projectId, video.rows[0].id],
     );
     const active = locked.rows[0]?.active_transcript_version_id;
     if (active !== pin.transcriptVersionId) throw stale();
