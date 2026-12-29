@@ -58,6 +58,7 @@ describe.skipIf(!canRunStack)(
               viewport,
               extraHTTPHeaders: { "cf-ray": "synthetic-front-door" },
             });
+            const modeEvents: string[] = [];
             try {
               await context.route("**/*", (route) =>
                 route
@@ -72,7 +73,6 @@ describe.skipIf(!canRunStack)(
               const errors: string[] = [];
               const assetFailures: string[] = [];
               let markedAssets = 0;
-              const modeEvents: string[] = [];
               let researchOpenedStatus: number | undefined;
               page.on("request", (request) => {
                 const path = new URL(request.url()).pathname;
