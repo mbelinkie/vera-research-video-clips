@@ -711,15 +711,22 @@ describe("timing the words of logged clips (#1180)", () => {
         target,
         id,
       );
-      const { manifest } = await f.catalog.getClipTranscript(
-        f.worker,
-        target,
-        id,
-      );
+      const { manifest, transcriptVersionId } =
+        await f.catalog.getClipTranscript(f.worker, target, id);
       expect(selection).toMatchObject({
         transcriptVersion: manifest.version,
         timingPrecision: "word",
       });
+      // The cutter reads this version and refuses any track but the clip's.
+      const tracks = await f.catalog.readPublishedClipEvidenceTracks(
+        f.worker,
+        target,
+        manifest.videoId,
+        transcriptVersionId,
+      );
+      expect("trackId" in selection && selection.trackId).toBe(
+        tracks.english.track.id,
+      );
     }
     // Its own transcript is still the one its own clip reads.
     const readOf = async (projectId: string, id: string) =>

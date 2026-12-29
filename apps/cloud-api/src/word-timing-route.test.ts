@@ -60,3 +60,28 @@ it("serves the word-timing worker", async () => {
 
   await app.close();
 });
+
+it("says where a clip's timing stands on the single-clip read", async () => {
+  const clip = { id: randomUUID(), notes: "" };
+  const getClipWordTiming = vi.fn();
+  const app = createCloudApi({
+    catalog: {
+      getClipWordTiming,
+      getClipCandidate: async () => clip,
+    } as unknown as SharedProjectCatalog,
+    authenticate: async () => actor,
+  });
+  const read = async () =>
+    (
+      await app.inject({
+        url: `/api/projects/${randomUUID()}/clips/${clip.id}`,
+      })
+    ).json();
+  for (const wordTiming of ["waiting", "running", "settled"]) {
+    getClipWordTiming.mockResolvedValueOnce(wordTiming);
+    expect(await read()).toEqual({ ...clip, wordTiming });
+  }
+  // Nothing has looked at it yet.
+  expect(await read()).toEqual(clip);
+  await app.close();
+});
