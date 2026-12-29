@@ -94,6 +94,21 @@ it("returns historical provenance for copied items after origin deletion and omi
         [target, origin, original, copy, user, importedAt, operationId],
       );
     }
+    // Historical fields are optional for old copies, but a new snapshot may
+    // never store whitespace-only names or half of the original attribution.
+    for (const invalid of [
+      "importer_display_name='   '",
+      "original_logger_display_name='   ', original_logged_at=now()",
+      "original_logger_display_name='Logger', original_logged_at=NULL",
+      "original_logger_display_name=NULL, original_logged_at=now()",
+    ]) {
+      await expect(
+        db.query(
+          `UPDATE library_import_provenance SET ${invalid} WHERE project_id=$1 AND target_item_id=$2`,
+          [target, copied],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
     const identity = {
       projectId: target,
       itemId: copied,
