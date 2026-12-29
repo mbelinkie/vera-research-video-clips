@@ -231,14 +231,19 @@ in Research and in a separate Script to Timeline checkout first.
 
    The install check runs `install --dry-run` then `plutil -lint` on all
    seven plists. The launchd check reads `print` and `print-disabled`. The
-   stop check delays a Research child's drain by three seconds. The kill
-   check observes that child's exit and the front door's return. The timing
-   check measures when both synthetic listeners are down.
+   stop check waits for the original Research child to record completion of
+   a three-second drain. The kill check observes that child's exit and the
+   front door's return. The restore check saves a synthetic edit after the
+   backup, reads it back, then verifies that restore recovers the backed-up
+   history. The timing check measures when both synthetic listeners are down.
 
-3. For the update, prepare two release folders. Use Research from current main
-   with dependencies and built `dist/web`, and Authoring from current main with
-   dependencies. Each folder needs a release manifest or Git HEAD. The command
-   stages copies of those folders.
+3. For the update, prepare two release folders. Use a Research release that
+   supports rehearsal launchctl protocol 1, with dependencies and built
+   `dist/web`. Use Authoring with dependencies installed. Each folder needs a
+   release manifest or Git HEAD. The command refuses older Research releases
+   and stages independent copies without Git metadata or local Python
+   environments. Links in each copy must resolve inside that release. The
+   rehearsal launcher guards launchctl calls across the update.
 
    ```sh
    npm run pilot:mac-check -- --only update \
@@ -246,11 +251,13 @@ in Research and in a separate Script to Timeline checkout first.
      --authoring-release /absolute/path/to/authoring-release
    ```
 
-4. With the Producer ready to restart the Mac, interrupt the synthetic backup
-   during its dump. Wait for `before-restart PASSED` and the command's exit.
-   Restart the Mac, then log back in as the same user and return to the same
-   Research checkout. The second command reloads the rehearsal jobs, runs
-   `shared-recover`, and checks the reopened front door.
+4. With the Producer ready to restart the Mac, run the first command and wait
+   for `before-restart PASSED`. The backup stays paused inside its dump, with
+   the synthetic PostgreSQL cluster running and the journal image mounted.
+   Restart the Mac to interrupt that backup, then log back in as the same user
+   and return to the same Research checkout. The second command remounts the
+   image, reloads the rehearsal jobs, runs `shared-recover`, and checks that
+   both apps reopen at the recorded backup fence.
 
    ```sh
    npm run pilot:mac-check -- --before-restart
