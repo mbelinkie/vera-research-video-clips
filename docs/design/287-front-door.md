@@ -63,8 +63,13 @@ that is not listed is 404 and never reaches Authoring.
 | 11  | `/authoring/projects/<project>/collaboration`                              | upgrade               | required            | ticket              | Live editing                                                        |
 
 Every row needs a live session. Page files (rows 2 and 3) are the same public
-source for everybody, so their session is checked in memory only: no database read
-and no maintenance lease. One script page loads about 370 of them.
+source for everybody. For local or globally enabled access their session is checked
+in memory only: no database read and no maintenance lease. One script page loads
+about 370 of them. For outside access relying on the named list (section 6), these
+files need a verified catalog session under the ordinary shared maintenance lease
+and bounded request accounting. Their handover still carries no person or CSRF.
+Named-only sign-out also verifies the session, under a separate bounded lookup
+lease that ends before durable revocation takes its own lease.
 
 Deliberately **not** listed:
 
@@ -85,12 +90,16 @@ the gate for upgrades.
 2. Shared maintenance admission, except for page files.
 3. Exact `Host`, no bearer credential, no untrusted forwarded header; then the
    pilot's update hold.
-4. The tunnel switch (section 6).
+4. The tunnel switch and named account list (section 6). Only when the old rule
+   would refuse an outside request and the list is nonempty, verify the session
+   and its canonical catalog account ID before deciding admission. Do not look up
+   project membership or contact Authoring to decide this gate.
 5. The address list above, inside the route's own hook. Never "if it looks like an
    Authoring address, gate it".
 6. `Origin`, exact, on every change and every upgrade. If a GET sends one, it must
    match too. A page load or bookmark sends none and works.
-7. The session, its idle and absolute limits, and account admission in the catalog.
+7. The session, its idle and absolute limits, and account admission in the catalog
+   (reuse the verified session from step 4 when applicable).
 8. The session's CSRF token on every change.
 9. For the page, membership of that project.
 
@@ -195,12 +204,31 @@ peer is loopback, no proxy or Cloudflare header is present, and `Host` is a loop
 name. The real public host never satisfies the third, so a tunnel that dropped its
 headers is still refused. The Mac-only listener from #271 is never a tunnel target
 and refuses proxy headers itself, so Authoring works there: that is "from the Mac
-itself". The refusal is 403 `authoring_not_available`, before the session is read.
+itself". With no named list, the refusal is 403 `authoring_not_available`, before
+the session is read.
 The page address is the one exception (#306): it goes to the same project's
 `/p/<project>/research`, from the address alone, so it says nothing about whether
 the project exists. It does so without Authoring configured too. `/api/session` and
 `/api/home` report the same answer as `authoringGated`; there is no second switch
-and no list of people.
+for home or the header.
+
+`AUTHORING_PEOPLE` (#1191) adds a server-only list of VERA catalog account IDs.
+While the tunnel switch is off, a verified signed-in account on this list can
+also reach Authoring from outside the Mac. This does not grant membership or
+change project roles, session limits, exact Origin, CSRF, maintenance or Pause
+access checks. A signed-out or unlisted person is refused in the same way as
+before, regardless of the project; a listed non-member is still sent to Research.
+No identity or proxy header can establish a listed account. The list cannot open
+Authoring when the service is unconfigured, and the global switch still allows
+all otherwise authorized people. Research sign-out remains available even when
+Authoring is gated.
+
+The list is an immutable startup setting; removal takes effect on restart. The
+service closes its live connections on shutdown, and the removed account cannot
+reopen an outside connection with an otherwise valid session. Signing out also
+ends the live connection. Local access remains unchanged. The pilot's status
+reports only the count of distinct configured accounts (applied on restart),
+never their IDs. This is not a deployment instruction or permission to add anyone.
 
 Home also says who last changed each script (#1103). Research asks Authoring with a
 signed `control` message, `POST /front-door/last-changes?person=<id>`, and never for a
@@ -212,11 +240,12 @@ counts from when the person last opened that project's Authoring page.
 
 ## 7. Configuration, off by default
 
-| Research setting                   | Meaning                                                        |
-| ---------------------------------- | -------------------------------------------------------------- |
-| `AUTHORING_PORT`                   | Authoring's loopback port. Absent: no Authoring address exists |
-| `AUTHORING_FRONT_DOOR_SECRET_FILE` | The shared secret's private file                               |
-| `AUTHORING_THROUGH_TUNNEL`         | Section 6                                                      |
+| Research setting                   | Meaning                                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `AUTHORING_PORT`                   | Authoring's loopback port. Absent: no Authoring address exists                                                                  |
+| `AUTHORING_FRONT_DOOR_SECRET_FILE` | The shared secret's private file                                                                                                |
+| `AUTHORING_THROUGH_TUNNEL`         | Section 6                                                                                                                       |
+| `AUTHORING_PEOPLE`                 | Comma-separated canonical VERA account UUIDs; absent or blank means none. Trim and deduplicate; invalid entries refuse startup. |
 
 The first two come together or not at all, need browser sign-in, and are refused
 unless Research runs on the shared catalog. A person id is only meaningful there.
@@ -346,7 +375,8 @@ problem" can file. The gate and the broker's socket live in `PILOT_HOME/shared`.
 
 `AUTHORING_PORT` and `AUTHORING_FRONT_DOOR_SECRET_FILE` in `pilot.env` are then
 refused, because there must be one source. `AUTHORING_THROUGH_TUNNEL` keeps its own
-meaning (section 6) and stays off.
+meaning (section 6) and stays off. `AUTHORING_PEOPLE` also keeps its own meaning
+and is empty by default.
 
 In shared mode the database and the file folders come from the record below, for every
 command, including the project export. `PILOT_PG_URL` and `PILOT_OBJECT_ROOT` are then
