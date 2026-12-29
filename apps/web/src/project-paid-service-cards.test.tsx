@@ -231,43 +231,161 @@ describe("project paid service policies", () => {
     expect(fetch.mock.calls[0]![1].signal.aborted).toBe(true);
   });
 
-  it("guards writes in the adapter even if called directly", async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
-    const scope = {
+  const ownerScope = () => {
+    vi.stubGlobal("window", {});
+    return {
       projectId: project,
       auth: source(project).auth,
       signal: new AbortController().signal,
       isCurrent: () => true,
-      currentRole: () => "viewer" as const,
+      currentRole: () => "owner" as ProjectRole,
     };
+  };
+  const confirmed = () => {
+    const snapshot = fixture();
+    snapshot.services[0]!.version = 2;
+    snapshot.services[0]!.policy = "off";
+    return snapshot;
+  };
+
+  it.each(["wrong-service", "wrong-policy", "wrong-version"] as const)(
+    "rejects an inconsistent PUT receipt: %s",
+    async (kind) => {
+      const receipt = { ...confirmed().services[0]! };
+      if (kind === "wrong-service") {
+        receipt.service = "narration";
+        receipt.provider = null;
+      }
+      if (kind === "wrong-policy") receipt.policy = "producers";
+      if (kind === "wrong-version") receipt.version = 3;
+      const fetch = vi.fn().mockResolvedValueOnce(Response.json(receipt));
+      vi.stubGlobal("fetch", fetch);
+      await expect(
+        savePaidService(ownerScope(), fixture(), "transcription", "off"),
+      ).rejects.toThrow("Could not verify the paid service save");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["older-version", "wrong-policy"] as const)(
+    "rejects a contradictory persisted reread: %s",
+    async (kind) => {
+      const saved = confirmed();
+      const current = confirmed();
+      if (kind === "older-version") current.services[0]!.version = 1;
+      else current.services[0]!.policy = "producers";
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(saved.services[0]))
+        .mockResolvedValueOnce(Response.json(current));
+      vi.stubGlobal("fetch", fetch);
+      await expect(
+        savePaidService(ownerScope(), fixture(), "transcription", "off"),
+      ).rejects.toThrow("Could not verify the saved policy");
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not call an unadvanced version a verified conflict", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Stale version",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(fixture()));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      savePaidService(ownerScope(), fixture(), "transcription", "off"),
+    ).rejects.toThrow("Could not verify a newer paid service policy");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a newer policy as a conflict even after a successful PUT", async () => {
+    const saved = confirmed();
+    const current = confirmed();
+    current.services[0]!.version = 3;
+    current.services[0]!.policy = "approval_required";
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(saved.services[0]))
+      .mockResolvedValueOnce(Response.json(current));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      savePaidService(ownerScope(), fixture(), "transcription", "off"),
+    ).resolves.toEqual({ kind: "conflict", current });
+  });
+
+  it("saves through the desktop IPC policy route without renderer credentials or job requests", async () => {
+    const current = confirmed();
+    const scope = ownerScope();
+    const bridge = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        body: JSON.stringify(current.services[0]),
+      })
+      .mockResolvedValueOnce({ status: 200, body: JSON.stringify(current) });
+    const fetch = vi.fn();
+    vi.stubGlobal("window", { researchVideoDesktop: { request: bridge } });
+    vi.stubGlobal("fetch", fetch);
     await expect(
       savePaidService(scope, fixture(), "transcription", "off"),
-    ).rejects.toThrow("cannot be changed");
-    await expect(
-      savePaidService(
-        { ...scope, currentRole: () => "owner" },
-        fixture(false),
-        "narration",
-        "off",
-      ),
-    ).rejects.toThrow("cannot be changed");
-    await expect(
-      savePaidService(
-        { ...scope, currentRole: () => "owner" },
-        fixture(true, false),
-        "transcription",
-        "off",
-      ),
-    ).rejects.toThrow("cannot be changed");
-    await expect(
-      savePaidService(
-        { ...scope, isCurrent: () => false },
-        fixture(),
-        "translation",
-        "off",
-      ),
-    ).rejects.toThrow("Settings closed");
+    ).resolves.toEqual({ kind: "saved", current });
+    expect(bridge.mock.calls).toEqual([
+      [
+        {
+          target: "cloud",
+          method: "PUT",
+          path: `/api/projects/${project}/paid-services/transcription`,
+          body: JSON.stringify({ policy: "off", expectedVersion: 1 }),
+          contentType: "application/json",
+        },
+      ],
+      [
+        {
+          target: "cloud",
+          method: "GET",
+          path: `/api/projects/${project}/paid-services`,
+        },
+      ],
+    ]);
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it.each(["role", "server-permission", "provider", "closed-scope"] as const)(
+    "guards direct writes: %s",
+    async (guard) => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const scope = ownerScope();
+      const snapshot = fixture(
+        guard !== "server-permission",
+        guard !== "provider",
+      );
+      await expect(
+        savePaidService(
+          {
+            ...scope,
+            currentRole: () => (guard === "role" ? "viewer" : "owner"),
+            isCurrent: () => guard !== "closed-scope",
+          },
+          snapshot,
+          "transcription",
+          "off",
+        ),
+      ).rejects.toThrow(
+        guard === "closed-scope" ? "Settings closed" : "cannot be changed",
+      );
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 });
