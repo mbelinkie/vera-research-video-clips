@@ -431,11 +431,20 @@ export function ResearchProject({
     tab === "sources"
       ? detailsRefusal.message
       : undefined;
-  // A just-added video's identity waits on the list until a source is opened.
   useLayoutEffect(() => {
-    if (sourceId && !playbackIdentity) setPlayback(undefined);
+    if (!playbackIdentity) setPlayback(undefined);
     if (!refusedDetails) setDetailsRefusal(undefined);
-  }, [sourceId, playbackIdentity, refusedDetails]);
+  }, [playbackIdentity, refusedDetails]);
+  // A just-added video's identity waits here until its row is opened (#1176).
+  const justAdded = useRef<ScopedYouTubePlayback>(undefined);
+  function openJustAdded(id: string) {
+    const seed = justAdded.current;
+    if (seed?.request !== request || seed.identity.sourceId !== id)
+      return false;
+    justAdded.current = undefined;
+    setPlayback(seed);
+    return true;
+  }
   const revokePlayback = useCallback(() => {
     setPlayback((current) =>
       current &&
@@ -1073,10 +1082,17 @@ export function ResearchProject({
         onOpenSource={(id, target) => {
           setSelectedSourceReceipt(undefined);
           setTypedQuotes(false);
+          openJustAdded(id);
           onOpenSource(id, target);
         }}
         onOpenSourceReceipt={(receipt) => {
-          setSelectedSourceReceipt({ source: receipt, request, canWrite });
+          // A video added a moment ago has no offline copy to fall back on,
+          // and looking for one would drop its player.
+          setSelectedSourceReceipt(
+            openJustAdded(receipt.id)
+              ? undefined
+              : { source: receipt, request, canWrite },
+          );
           setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
@@ -1127,7 +1143,7 @@ export function ResearchProject({
                 identity.projectId === projectId &&
                 identity.sourceId === id
               )
-                setPlayback({ request, identity });
+                justAdded.current = { request, identity };
               const saved =
                 item?.projectId === projectId && item.sourceId === id
                   ? item

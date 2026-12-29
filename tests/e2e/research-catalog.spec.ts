@@ -1773,6 +1773,9 @@ test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
   await activate(submit);
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(sources.locator(`[data-srow="${id(951)}"] [data-f="stitle"]`));
   await expect(workspace.getByRole("heading").first()).toContainText(url);
   expect(addedSources).toEqual([
     expect.objectContaining({
@@ -2104,6 +2107,7 @@ for (const viewport of [
               target: "cloud" | "local";
               path: string;
               method: string;
+              body?: string;
             }) {
               if (
                 input.target === "local" &&
@@ -2119,7 +2123,11 @@ for (const viewport of [
               if (input.target !== "cloud") return { status: 404, body: "{}" };
               const response = await fetch("/cloud-api" + input.path, {
                 method: input.method,
-                headers: { authorization: `Bearer ${userId}|fixture:research` },
+                headers: {
+                  authorization: `Bearer ${userId}|fixture:research`,
+                  "content-type": "application/json",
+                },
+                body: input.body ?? null,
               });
               const contentType =
                 response.headers.get("content-type") ?? "application/json";
@@ -2237,6 +2245,10 @@ for (const viewport of [
       { projectId, token: id(501) },
       { projectId, token: id(501) },
     ]);
+    await expect(dialog).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${localVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await expect(
       page.getByLabel("Shared video preview", { exact: true }),
