@@ -77,6 +77,8 @@ export const AppConfigSchema = z
     authoringPort: PortSchema.optional(),
     /** #2055: Research's separate, opt-in listener for Authoring. */
     authoringResearchPort: PortSchema.min(1_024).optional(),
+    /** Read only to keep the private listener off the Mac-only entry's port. */
+    pilotOwnerPort: PortSchema.optional(),
     authoringFrontDoorSecretFile: z
       .string()
       .refine((path) => isAbsolute(path) && !path.includes("\0"))
@@ -303,17 +305,17 @@ export const AppConfigSchema = z
           "authoringResearchPort",
           "AUTHORING_RESEARCH_PORT requires AUTHORING_PORT",
         );
-      if (
-        [
-          config.cloudApiPort,
-          config.operatorPort,
-          config.authoringPort,
-        ].includes(config.authoringResearchPort)
-      )
-        reject(
-          "authoringResearchPort",
-          "AUTHORING_RESEARCH_PORT must be a separate port",
-        );
+      for (const [name, port] of [
+        ["CLOUD_API_PORT", config.cloudApiPort],
+        ["OPERATOR_PORT", config.operatorPort],
+        ["AUTHORING_PORT", config.authoringPort],
+        ["PILOT_OWNER_PORT", config.pilotOwnerPort],
+      ] as const)
+        if (port === config.authoringResearchPort)
+          reject(
+            "authoringResearchPort",
+            `AUTHORING_RESEARCH_PORT must be a separate port: it is the same as ${name}`,
+          );
     }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
@@ -781,6 +783,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
     authoringResearchPort: env.AUTHORING_RESEARCH_PORT,
+    pilotOwnerPort:
+      env.AUTHORING_RESEARCH_PORT === undefined
+        ? undefined
+        : env.PILOT_OWNER_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",

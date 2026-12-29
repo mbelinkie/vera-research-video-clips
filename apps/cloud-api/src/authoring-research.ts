@@ -1,5 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { AuthenticationError, AuthorizationError } from "@research-video/auth";
+import { rm } from "node:fs/promises";
+import {
+  AuthenticationError,
+  AuthorizationError,
+  requirePermission,
+} from "@research-video/auth";
 import {
   CatalogConflictError,
   type SharedProjectCatalog,
@@ -9,6 +14,7 @@ import {
   clipExportProviderMediaId,
   languagesEquivalent,
   type AuthenticatedActor,
+  type ProjectRole,
 } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
 import {
@@ -69,6 +75,13 @@ const reads = new Set([
 
 const proofWindowMs = 5_000;
 const credentialLifetimeMs = 30_000;
+/**
+ * Each cut keeps a whole source video on the host's disk and may run a full
+ * video encode. A build asks for one cut at a time, so two lets a second build
+ * go on during a long download without filling the Mac that serves everyone.
+ */
+const maxConcurrentCuts = 2;
+const cutRetryAfterSeconds = 30;
 const ProofClaims = z.strictObject({
   personId: z.uuid(),
   admissionGeneration: z.string().regex(/^(0|[1-9][0-9]{0,18})$/u),
@@ -87,6 +100,14 @@ type Admission = Pick<
 >;
 type Credential = Admission & { expiresAt: number };
 type CutMedia = Omit<ClipCutterDependencies, "catalog" | "transcripts">;
+type RunningCut = {
+  clips: ReturnType<typeof cutLoggedClips>;
+  stop: AbortController;
+  /** Callers still waiting. The last one to leave stops the cut. */
+  callers: number;
+};
+const tryCutAgain = (code: string, message: string) =>
+  Object.assign(new Error(message), { statusCode: 503, code });
 
 export function authoringCutMedia(config: AppConfig): CutMedia | undefined {
   const acquirer = createFullVideoAcquirer({
@@ -102,6 +123,10 @@ export function authoringCutMedia(config: AppConfig): CutMedia | undefined {
       ffprobe: config.ffprobePath,
     }),
     exportDirectory: config.clipExportDir,
+    // A stopped yt-dlp can leave its own ffmpeg writing for a moment, so a
+    // folder that is briefly not empty is tried again before it is a failure.
+    removeScratch: (path) =>
+      rm(path, { recursive: true, maxRetries: 5, retryDelay: 200 }),
   };
 }
 
@@ -146,7 +171,8 @@ export function createAuthoringResearchApi({
   const startedAt = now();
   const usedProofs = new Map<string, number>();
   const credentials = new Map<string, Credential>();
-  const pendingCuts = new Map<string, ReturnType<typeof cutLoggedClips>>();
+  const runningCuts = new Map<string, RunningCut>();
+  let closing = false;
   const refused = () =>
     new AuthenticationError("Research credential was refused.");
 
@@ -317,7 +343,66 @@ export function createAuthoringResearchApi({
     );
   });
 
-  app.post(cutPath, { bodyLimit: 1_024 }, async (request) => {
+  const startCut = (
+    actor: AuthenticatedActor,
+    request: Parameters<typeof cutLoggedClips>[0],
+    media: CutMedia,
+    signal: AbortSignal,
+  ) => {
+    const { projectId } = request;
+    return cutLoggedClips(
+      request,
+      {
+        ...media,
+        catalog: {
+          getAuthorizedClip: ({ clipId }) =>
+            catalog.getClipCandidate(actor, projectId, clipId),
+          isRightsBasisConfirmed: async () =>
+            (await catalog.getProjectRightsBasis(actor, projectId)).state ===
+            "confirmed",
+        },
+        transcripts: {
+          async getVerifiedTracks({ clip, sourceLanguageClass }) {
+            const { bundle, providerMediaId, tracks } = await activeTracks(
+              catalog,
+              actor,
+              projectId,
+              clip.catalogVideoId,
+            );
+            if (
+              providerMediaId !== clipExportProviderMediaId(clip.video) ||
+              bundle.manifest.version !== clip.selection.transcriptVersion ||
+              (clip.video.sourceLanguage &&
+                bundle.manifest.sourceLanguage.toLowerCase() !==
+                  clip.video.sourceLanguage.toLowerCase())
+            )
+              throw new CatalogConflictError(
+                "The active transcript does not match the logged clip.",
+              );
+            const { english, original, transcriptVersionId } = tracks;
+            return {
+              english,
+              transcriptVersionId,
+              ...(original && sourceLanguageClass !== "confirmed_english"
+                ? { original }
+                : {}),
+            };
+          },
+        },
+      },
+      signal,
+    );
+  };
+
+  // Runs before the listener closes, so no cut outlives it or leaves files.
+  app.addHook("preClose", async () => {
+    closing = true;
+    const cuts = [...runningCuts.values()];
+    for (const { stop } of cuts) stop.abort();
+    await Promise.allSettled(cuts.map(({ clips }) => clips));
+  });
+
+  app.post(cutPath, { bodyLimit: 1_024 }, async (request, reply) => {
     const { projectId } = z
       .object({ projectId: z.uuid() })
       .parse(request.params);
@@ -325,12 +410,62 @@ export function createAuthoringResearchApi({
       bearer(request.headers.authorization),
       projectId,
     );
+    // Reading a clip needs membership; starting a download needs an editing role.
+    const { rows } = await database.query<{ role: ProjectRole }>(
+      `SELECT role FROM public.project_members
+       WHERE project_id = $1 AND user_id = $2`,
+      [projectId, actor.userId],
+    );
+    requirePermission(rows[0]?.role, "write");
     const body = ExactCut.parse(request.body);
     if (!cutMedia) throw new ClipSourceDisabledError();
     const key = `${projectId}/${body.clipIds[0]}/${body.expectedClipVersion}`;
+    // No await between here and joining the cut, so the cap cannot be overrun.
+    if (closing)
+      throw tryCutAgain(
+        "clip_cut_stopped",
+        "Research is closing. Try this clip again shortly.",
+      );
+    let cut = runningCuts.get(key);
+    const joined = cut !== undefined;
+    // A stopped cut keeps its place until its files are gone.
+    if (cut ? cut.stop.signal.aborted : runningCuts.size >= maxConcurrentCuts) {
+      reply.header("retry-after", cutRetryAfterSeconds);
+      throw tryCutAgain(
+        "clip_cuts_busy",
+        "Other clips are being cut right now. Try again in a moment.",
+      );
+    }
+    if (!cut) {
+      const stop = new AbortController();
+      cut = {
+        stop,
+        callers: 0,
+        clips: startCut(
+          actor,
+          { projectId, ...body, authorization: request.headers.authorization! },
+          cutMedia,
+          stop.signal,
+        ).finally(() => runningCuts.delete(key)),
+      };
+      // Every caller may have left by the time it fails.
+      cut.clips.catch(() => undefined);
+      runningCuts.set(key, cut);
+    }
+    const { clips, stop } = cut;
+    const running = cut;
+    let left = false;
+    const leave = () => {
+      if (left) return;
+      left = true;
+      if (--running.callers === 0) stop.abort();
+    };
+    running.callers++;
+    // The request body has ended, so only the response shows a lost caller.
+    reply.raw.once("close", leave);
+    if (reply.raw.destroyed) leave();
     try {
-      const pending = pendingCuts.get(key);
-      if (pending) {
+      if (joined) {
         const clip = await catalog.getClipCandidate(
           actor,
           projectId,
@@ -340,59 +475,19 @@ export function createAuthoringResearchApi({
           throw new Error(
             "Research catalog no longer matches the expected clip revision.",
           );
-        return { clips: await pending };
       }
-      const cut = cutLoggedClips(
-        { projectId, ...body, authorization: request.headers.authorization! },
-        {
-          ...cutMedia,
-          catalog: {
-            getAuthorizedClip: ({ clipId }) =>
-              catalog.getClipCandidate(actor, projectId, clipId),
-            isRightsBasisConfirmed: async () =>
-              (await catalog.getProjectRightsBasis(actor, projectId)).state ===
-              "confirmed",
-          },
-          transcripts: {
-            async getVerifiedTracks({ clip, sourceLanguageClass }) {
-              const { bundle, providerMediaId, tracks } = await activeTracks(
-                catalog,
-                actor,
-                projectId,
-                clip.catalogVideoId,
-              );
-              if (
-                providerMediaId !== clipExportProviderMediaId(clip.video) ||
-                bundle.manifest.version !== clip.selection.transcriptVersion ||
-                (clip.video.sourceLanguage &&
-                  bundle.manifest.sourceLanguage.toLowerCase() !==
-                    clip.video.sourceLanguage.toLowerCase())
-              )
-                throw new CatalogConflictError(
-                  "The active transcript does not match the logged clip.",
-                );
-              const { english, original, transcriptVersionId } = tracks;
-              return {
-                english,
-                transcriptVersionId,
-                ...(original && sourceLanguageClass !== "confirmed_english"
-                  ? { original }
-                  : {}),
-              };
-            },
-          },
-        },
-      ).finally(() => {
-        pendingCuts.delete(key);
-      });
-      pendingCuts.set(key, cut);
-      return { clips: await cut };
+      return { clips: await clips };
     } catch (error) {
       if (error instanceof Error && "statusCode" in error) throw error;
-      throw Object.assign(new Error(safeClipCutMessage(error)), {
+      const message = safeClipCutMessage(error);
+      if (stop.signal.aborted) throw tryCutAgain("clip_cut_stopped", message);
+      throw Object.assign(new Error(message), {
         statusCode: 422,
         code: "clip_cut_failed",
       });
+    } finally {
+      reply.raw.off("close", leave);
+      leave();
     }
   });
   app.addHook("onSend", async (_request, reply, payload) => {
