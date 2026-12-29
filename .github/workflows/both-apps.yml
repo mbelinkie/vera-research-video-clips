@@ -12,6 +12,12 @@ on:
       - apps/cloud-api/src/authoring*.ts
       - apps/cloud-api/src/browser-auth/**
       - apps/cloud-api/src/front-door/**
+      - apps/cloud-api/src/pilot-operations.ts
+      - apps/cloud-api/src/runtime.ts
+      - apps/cloud-api/src/shared-http-admission.ts
+      - apps/cloud-api/src/shared-main.ts
+      - apps/cloud-api/src/usage-control.ts
+      - apps/cloud-api/src/usage-limits.ts
       - apps/web/src/hosted-main.tsx
       - apps/web/src/project-address*.ts
       - packages/db-cloud/**
