@@ -5,6 +5,7 @@ import {
 } from "../../../tests/fixtures/project-membership.ts";
 import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { get } from "node:http";
 import {
   copyFile,
   mkdtemp,
@@ -16,12 +17,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { AuthorizationError } from "@research-video/auth";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
-import { SourceSearchProviderError } from "@research-video/providers";
+import {
+  SourceSearchProviderError,
+  VideoMetadataLookupError,
+} from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -3388,6 +3393,131 @@ exec sleep 100
     expect(HealthResponseSchema.parse(response.json()).service).toBe(
       "cloud-api",
     );
+  });
+
+  it("logs 500s with the route and error location without logging private input", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    app.post("/test-errors/:id", async () => {
+      throw Object.assign(new TypeError("private-transcript-text"), {
+        code: "EIO",
+        detail: "private-error-detail",
+      });
+    });
+    app.get("/test-explicit-error", async (_request, reply) => {
+      return reply.code(500).send({ detail: "private-response-text" });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/test-errors/private-path?token=private-query",
+        headers: {
+          authorization: "Bearer private-token",
+          cookie: "session=private-cookie",
+        },
+        payload: { text: "private-body" },
+      });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.message).toBe("Internal server error.");
+      expect((await app.inject("/test-explicit-error")).statusCode).toBe(500);
+      expect((await app.inject("/missing")).statusCode).toBe(404);
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "POST",
+        route: "/test-errors/:id",
+        statusCode: 500,
+        error: {
+          type: "TypeError",
+          code: "EIO",
+          stack: expect.stringContaining("app.test.ts"),
+        },
+      });
+      expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-explicit-error",
+        statusCode: 500,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["23505", "42P01"])(
+    "retains PostgreSQL SQLSTATE %s without logging the error message",
+    async (code) => {
+      const app = createCloudApi();
+      apps.add(app);
+      app.get("/test-database-error", async () => {
+        throw Object.assign(new Error("private-database-message"), { code });
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = await app.inject("/test-database-error");
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe(code);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          route: "/test-database-error",
+          error: { code },
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("logs a streamed 500 once even when the client disconnects mid-body", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    const stream = new PassThrough();
+    const closed = new Promise<void>((resolve) => {
+      app.get("/test-stream-error/:id", async (_request, reply) => {
+        reply.raw.once("close", resolve);
+        stream.write("private-stream-body");
+        return reply.code(500).type("text/plain").send(stream);
+      });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const received = await new Promise((resolve, reject) => {
+        const client = get(
+          `${address}/test-stream-error/private-path`,
+          (response) => {
+            response.once("error", reject);
+            response.once("data", (chunk: Buffer) => {
+              resolve({
+                status: response.statusCode,
+                body: chunk.toString(),
+                logsAtFirstChunk: log.mock.calls.length,
+              });
+              response.destroy();
+            });
+          },
+        );
+        client.once("error", reject);
+      });
+      await closed;
+      expect(received).toEqual({
+        status: 500,
+        body: "private-stream-body",
+        logsAtFirstChunk: 1,
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-stream-error/:id",
+        statusCode: 500,
+        error: { code: "internal_error" },
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      stream.destroy();
+      log.mockRestore();
+    }
   });
 
   it("validates a runtime caller without exposing session identity", async () => {
@@ -6805,7 +6935,11 @@ exec sleep 100
         async resolve(id) {
           resolved.push(id);
           if (!available || id === "FailedVid01")
-            throw new Error("fixture metadata failure");
+            throw new VideoMetadataLookupError(
+              "http",
+              "private-provider-response",
+              503,
+            );
           return {
             videoId: id,
             title: "Synthetic video",
@@ -6889,7 +7023,19 @@ exec sleep 100
       sources: 0,
       jobs: 0,
     });
-    const refused = await submit(body);
+    const warnings: string[] = [];
+    const warning = vi.spyOn(console, "warn").mockImplementation((entry) => {
+      warnings.push(String(entry));
+    });
+    const refused = await submit(body).finally(() => warning.mockRestore());
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: "youtube_metadata_lookup_failed",
+      reason: "http",
+      upstreamStatus: 503,
+    });
+    expect(warnings[0]).not.toContain("private-provider-response");
+    expect(warnings[0]).not.toContain(canonicalUrl);
     // Assert DB state independently of the HTTP status; a 422 sent after
     // insert is still a defect.
     expect(

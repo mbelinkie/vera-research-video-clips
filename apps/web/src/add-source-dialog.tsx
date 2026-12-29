@@ -380,7 +380,7 @@ export async function openSingleYouTube({
     }
 > {
   signal.throwIfAborted();
-  let retained = singleAdmission.current;
+  const retained = singleAdmission.current;
   const action = singleAdmissionAction(
     retained ? (retained.receipt ? "admitted" : "uncertain") : undefined,
   );
@@ -407,21 +407,23 @@ export async function openSingleYouTube({
         signal,
       );
   } else {
-    const target = await findYouTubeSource(
-      request,
-      projectId,
-      retained?.url ?? url,
-      signal,
-    );
-    signal.throwIfAborted();
-    source = target.source;
-    if (source)
-      identity = {
+    for (const canRetry of [true, false]) {
+      const target = await findYouTubeSource(
+        request,
         projectId,
-        sourceId: source.id,
-        ...normalizeYouTubeUrl(target.canonicalUrl),
-      };
-    if (!source) {
+        retained?.url ?? url,
+        signal,
+      );
+      signal.throwIfAborted();
+      source = target.source;
+      if (source) {
+        identity = {
+          projectId,
+          sourceId: source.id,
+          ...normalizeYouTubeUrl(target.canonicalUrl),
+        };
+        break;
+      }
       if (action === "reconcile")
         throw new Error(
           "The previous admission is unconfirmed. Check the worklist and retry opening; another batch will not be created.",
@@ -439,8 +441,13 @@ export async function openSingleYouTube({
       }
       // Latch before dispatch: an error or lost response is not proof of
       // non-admission. Only a typed atomic server refusal clears it.
-      retained = { projectId, request, url: target.canonicalUrl, note };
-      singleAdmission.current = retained;
+      const admission: RetainedSingleAdmission = {
+        projectId,
+        request,
+        url: target.canonicalUrl,
+        note,
+      };
+      singleAdmission.current = admission;
       try {
         const receipt = await submitOrdinaryYouTube(
           request,
@@ -450,29 +457,32 @@ export async function openSingleYouTube({
           signal,
         );
         signal.throwIfAborted();
-        retained.receipt = receipt;
+        admission.receipt = receipt;
       } catch (cause) {
         // These typed refusals prove no batch was admitted; a failed
         // item in a successful receipt cannot establish that.
         if (cause instanceof VideoNotFoundError || isDefiniteBulkRefusal(cause))
           singleAdmission.current = undefined;
+        // A teammate may have added this video while we were waiting on YouTube.
+        if (canRetry && cause instanceof VideoNotFoundError) continue;
         throw cause;
       }
       onBatchCreated();
       signal.throwIfAborted();
       identity = verifyAdmittedYouTubeIdentity(
         projectId,
-        retained.url,
-        retained.receipt,
+        admission.url,
+        admission.receipt,
       );
       if (note.trim())
         source = await resolveAddedVideo(
           request,
           projectId,
-          retained.url,
-          retained.receipt,
+          admission.url,
+          admission.receipt,
           signal,
         );
+      break;
     }
   }
   signal.throwIfAborted();
