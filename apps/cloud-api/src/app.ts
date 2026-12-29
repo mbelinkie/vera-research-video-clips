@@ -84,7 +84,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
-  encodeVerifiedCompactClipEvidence,
+  encodeCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -4858,10 +4858,10 @@ export function createCloudApi(
         projectId,
         youtubeVideoId,
       );
-      // The catalog has already verified and parsed each track. Pack that
-      // result for callers asking for the compact form (#777).
+      // Only a page that asks for the smaller form gets it (#777). Older pages
+      // and installed desktop apps never do.
       return (request.query as { form?: unknown }).form === "compact"
-        ? encodeVerifiedCompactClipEvidence(tracks)
+        ? encodeCompactClipEvidence(tracks)
         : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );
