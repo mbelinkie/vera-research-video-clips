@@ -14,6 +14,14 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { gateway as sendFromChrome } from "../../chrome-extension/connect.js";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { pendingSaves } from "../../chrome-extension/src/offline-saves.mjs";
+import {
+  savedPageRequest,
+  stripPicture,
+} from "../../../tests/fixtures/saved-page.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import {
   ACCESS_JWT_HEADER,
@@ -1118,3 +1126,141 @@ it("replays offline captures once with their original author and time, refusing 
       ]);
   }
 });
+
+// The extension's own queue and request code against the real server, so the
+// refusal it reacts to is the one the server really gives.
+it.each(["archived", "access lost"])(
+  "moves a whole page to another project after its quick save arrived: %s",
+  async (closed) => {
+    const owner = await user("Project Owner");
+    const alice = await user("Page Alice");
+    const bob = await user("Page Bob");
+    const [first, second] = [
+      await project(owner.headers, "Original"),
+      await project(owner.headers, "Alternative"),
+    ];
+    for (const { id } of [first, second])
+      for (const member of [alice, bob])
+        await db.query(
+          "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+          [id, member.id],
+        );
+    const paired = async (person: typeof alice) => ({
+      origin: "https://vera.test",
+      key: (await connect(person.headers)).client["x-vera-capture-key"],
+      accountId: person.id,
+    });
+    const original = await paired(alice);
+    const other = await paired(bob);
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string; problem?: string }>();
+      let current = original;
+      let time = "2026-01-01T12:00:00.000Z";
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          putMany: async (entries: { id: string }[]) => {
+            for (const entry of entries)
+              kept.set(entry.id, structuredClone(entry));
+          },
+          remove: async (id: string) => void kept.delete(id),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => current,
+        verify: async () => current,
+        send: sendFromChrome,
+        now: () => time,
+      });
+      const quick = {
+        kind: "quote",
+        requestId: randomUUID(),
+        url: "https://fixture.example/whole-page",
+        metadata: { title: "Story" },
+        quote: { text: "Original words" },
+        notes: "Original note",
+        topics: ["Harbor"],
+        top: { data: await stripPicture(4, 2), width: 4, height: 2 },
+      };
+      const receipt = await queue.submit(
+        original,
+        first.id,
+        first.name,
+        quick,
+        "quote",
+        true,
+      );
+      expect(receipt.captureId).toBe(quick.requestId);
+      expect(kept.size).toBe(0);
+
+      if (closed === "archived") {
+        const answer = await post(
+          `/api/projects/${first.id}/state/archive`,
+          owner.headers,
+          { idempotencyKey: randomUUID(), expectedVersion: 1 },
+        );
+        expect(answer.statusCode, answer.body).toBe(200);
+      } else
+        await db.query(
+          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [first.id, alice.id],
+        );
+      time = "2026-01-01T12:01:00.000Z";
+      expect(
+        await queue.submitWholePage(
+          { ...original, parentIntent: receipt.parentIntent },
+          first.id,
+          receipt.captureId,
+          await savedPageRequest(),
+          false,
+        ),
+      ).toMatchObject({ queued: true, problem: "project" });
+      const [waiting] = await queue.list();
+
+      current = other;
+      await expect(
+        queue.move(waiting.id, second.id, second.name),
+      ).rejects.toThrow("original account");
+      await queue.replay();
+      expect(await queue.list()).toEqual([waiting]);
+
+      current = original;
+      await queue.move(waiting.id, second.id, second.name);
+      await queue.replay();
+      await queue.replay();
+      expect(await queue.list()).toEqual([]);
+
+      const quotes = (id: string) =>
+        db.query(
+          "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+          [id],
+        );
+      const saved = {
+        created_by: alice.id,
+        created_at: new Date("2026-01-01T12:00:00.000Z"),
+        notes: "Original note",
+      };
+      expect((await quotes(first.id)).rows).toEqual([saved]);
+      expect((await quotes(second.id)).rows).toEqual([saved]);
+      const pages = await db.query(
+        "SELECT project_id,capture_id FROM library_saved_pages WHERE project_id=ANY($1)",
+        [[first.id, second.id]],
+      );
+      expect(pages.rows).toEqual([
+        { project_id: second.id, capture_id: quick.requestId },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
