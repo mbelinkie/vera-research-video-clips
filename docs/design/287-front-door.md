@@ -55,7 +55,8 @@ that is not listed is 404 and never reaches Authoring.
 | 4   | `/authoring/account`                                                       | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
 | 5   | `/authoring/account/sign-out`                                              | POST                  | required            | required            | Answered by the front door itself                                   |
 | 6   | `/authoring/projects/<project>[/…]`                                        | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
-| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>` | DELETE                | required            | required            | Revoke a pairing offer or a paired agent. Nothing else is deleted   |
+| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>` | DELETE                | required            | required            | Revoke a pairing offer or a paired agent                            |
+| 6b  | `/authoring/projects/<project>/dictionary/words/<word>`                    | DELETE                | required            | required            | Remove a dictionary word                                            |
 | 7   | `/authoring/projects/<project>/collaboration-ticket`                       | POST                  | required            | required            | One-use ticket                                                      |
 | 8   | `/authoring/research/<project>/…`                                          | GET                   | if sent, must match | –                   | Library reads                                                       |
 | 9   | `/authoring/<command>`                                                     | POST                  | required            | required            | Editing commands                                                    |
@@ -302,6 +303,23 @@ browser had not sent yet, as with any unsaved page.
 | Session-end signal                       | `browser-auth/{sessions,routes,owner}.ts`                                    |
 | `/p/<project>/research` and the redirect | `front-door/web-app.ts`, `apps/web/src/project-address.ts`                   |
 | Whole path over both real services       | `scripts/front-door/`                                                        |
+
+From Research, regenerate the snapshot using a current Script to Timeline
+checkout with its npm dependencies installed:
+
+```sh
+node scripts/front-door/authoring-routes.mjs /path/to/vera-script-to-timeline \
+  > apps/cloud-api/src/front-door/authoring-routes.json
+```
+
+The script reads the service's path literals and patterns, including its raw
+API and control routes. It expands finite alternatives into address templates
+and retains general patterns for comparison. The snapshot was generated at
+Authoring commit `755bc473489bb612de0ebee3947c6433b3cb0f72`. Review additions
+against the address table before updating the snapshot. With
+`VERA_AUTHORING_CHECKOUT` set, `addresses.test.ts` names every addition and
+removal against that checkout. `shared-host.postgres.test.ts` files a
+synthetic report through both services and checks that it reaches fake GitHub once.
 
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both
