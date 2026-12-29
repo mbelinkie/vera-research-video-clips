@@ -39,7 +39,7 @@ const that = (day: number) => Date.parse(`2026-12-${day}T16:00:00.000Z`);
 describe("approximate clip times", () => {
   it("says a clip tightens overnight", () => {
     expect(approximateTimes(picked, logged, that(28))).toBe(
-      "Approximate times. This clip tightens overnight.",
+      "Approximate times. This clip tightens overnight, when the Mac isn’t busy.",
     );
     expect(approximateTimes(picked)).toBe(
       "Approximate times. Clips from English videos tighten overnight.",
@@ -66,6 +66,18 @@ describe("approximate clip times", () => {
         "Approximate times. Set In and Out by ear.",
       );
     expect(approximateTimes(picked, logged, that(31))).toMatch(/by ear/);
+  });
+
+  it("follows what the night's work found", () => {
+    const at = (wordTiming: "waiting" | "running" | "settled", day: number) =>
+      approximateTimes(picked, { ...logged, wordTiming }, that(day));
+    // A failed try is taken again, even past the usual two nights.
+    expect(at("waiting", 31)).toMatch(/tightens overnight/);
+    expect(at("running", 28)).toBe(
+      "Approximate times. This clip is tightening now.",
+    );
+    // Looked at on its first night, and its words were not found.
+    expect(at("settled", 28)).toMatch(/by ear/);
   });
 
   it("says nothing about exact times or a range someone set", () => {

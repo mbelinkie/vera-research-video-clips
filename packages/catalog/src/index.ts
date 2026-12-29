@@ -276,6 +276,7 @@ import {
   ReviewInboxItemSchema,
   ReviewInboxResponseSchema,
   ClaimedWordTimingJobSchema,
+  ClipWordTimingSchema,
   TranscriptManifestSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
@@ -541,6 +542,7 @@ import {
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerTranslateTranscriptResponse,
   type ClaimedWordTimingJob,
+  type ClipWordTiming,
   type CompleteWordTimingRequest,
   type FailWordTimingRequest,
   type TranscriptManifest,
@@ -6621,6 +6623,36 @@ export class SharedProjectCatalog {
       },
       { repeatableRead: true },
     );
+  }
+
+  /** Where timing this clip's words stands, or nothing before the first try. */
+  async getClipWordTiming(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clipId: string,
+  ): Promise<ClipWordTiming | undefined> {
+    await this.authorize(actor, projectId, "read");
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT CASE
+           WHEN j.state IN ('complete', 'failed') THEN 'settled'
+           WHEN j.state = 'claimed' AND EXISTS (
+             SELECT 1 FROM worker_leases lease
+             WHERE lease.job_id = j.id AND lease.expires_at > $3)
+             THEN 'running'
+           ELSE 'waiting' END AS word_timing
+       FROM clip_candidates c
+       JOIN jobs j ON j.project_id = c.project_id AND j.kind = 'word_timing'
+         AND j.state IN ('queued', 'claimed', 'complete', 'failed')
+         AND j.payload->'clips' @> jsonb_build_array(
+               jsonb_build_object('id', c.id::text,
+                                  'rangeRevision', c.range_revision))
+       WHERE c.project_id = $1 AND c.id = $2
+       ORDER BY j.created_at DESC, j.id LIMIT 1`,
+      [projectId, clipId, this.now().toISOString()],
+    );
+    return rows[0]
+      ? ClipWordTimingSchema.parse(rows[0].word_timing)
+      : undefined;
   }
 
   async updateClipCandidate(

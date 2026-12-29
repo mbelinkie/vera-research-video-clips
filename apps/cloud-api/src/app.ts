@@ -3432,11 +3432,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/clips/:clipId", async (request) => {
     const { projectId, clipId } = ProjectClipParamsSchema.parse(request.params);
-    return catalog.getClipCandidate(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    // Timing first: if it settles in between, the clip read is the newer one.
+    const wordTiming = await catalog.getClipWordTiming(
+      actor,
       projectId,
       clipId,
     );
+    const clip = await catalog.getClipCandidate(actor, projectId, clipId);
+    return wordTiming ? { ...clip, wordTiming } : clip;
   });
 
   app.get(

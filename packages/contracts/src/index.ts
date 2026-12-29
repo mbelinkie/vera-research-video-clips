@@ -4638,6 +4638,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
     clip: true,
   }).optional(),
 });
+/** `settled` is final for the range, whether or not its words were found. */
+export const ClipWordTimingSchema = z.enum(["waiting", "running", "settled"]);
+export type ClipWordTiming = z.infer<typeof ClipWordTimingSchema>;
 export const ClipCandidateSchema = z.object({
   id: IdSchema,
   projectId: IdSchema,
@@ -4655,12 +4658,16 @@ export const ClipCandidateSchema = z.object({
   version: z.number().int().positive(),
   /** Saved-range counter; absent on pre-revision payloads (read as 1). */
   rangeRevision: z.number().int().positive().optional(),
+  /** Where timing the words of this saved range stands, on the single-clip
+   * read. Absent until a night has looked at it. */
+  wordTiming: ClipWordTimingSchema.optional(),
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
 /** Compact, authorized Authoring read; immutable detail is fetched separately. */
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
+  wordTiming: true,
 }).strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()

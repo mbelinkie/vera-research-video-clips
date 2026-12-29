@@ -2567,7 +2567,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .toBeGreaterThan(0);
 });
 
-test("a clip with approximate times says it tightens overnight, then to set In and Out by ear", async ({
+test("a clip with approximate times follows the night: waiting, tightening, then set In and Out by ear", async ({
   page,
 }) => {
   const { items } = await research(page);
@@ -2581,7 +2581,8 @@ test("a clip with approximate times says it tightens overnight, then to set In a
     trackVersion: 1,
     timingPrecision: "cue",
   };
-  let createdAt = new Date().toISOString();
+  const createdAt = new Date().toISOString();
+  let wordTiming: "waiting" | "running" | "settled" | undefined;
   await page.route(`**/api/projects/${projectId}/clips/${clip.id}`, (route) =>
     route.fulfill({
       json: ClipCandidateSchema.parse({
@@ -2618,6 +2619,7 @@ test("a clip with approximate times says it tightens overnight, then to set In a
         exportStatus: "not_requested",
         createdBy: userId,
         version: 1,
+        ...(wordTiming ? { wordTiming } : {}),
         createdAt,
         updatedAt: createdAt,
       }),
@@ -2637,18 +2639,23 @@ test("a clip with approximate times says it tightens overnight, then to set In a
   const alert = page
     .getByRole("region", { name: "Library item detail" })
     .locator('[data-f="approximate-times"]');
-  await expect(alert).toHaveText(
-    "Approximate times. This clip tightens overnight.",
-  );
-  // Two nights on, its words were not going to be found.
-  createdAt = new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString();
-  await page.reload();
-  await page
-    .getByLabel("Development session credential")
-    .fill(`Bearer ${userId}|fixture:research`);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await open();
-  await expect(alert).toHaveText("Approximate times. Set In and Out by ear.");
+  const overnight =
+    "Approximate times. This clip tightens overnight, when the Mac isn’t busy.";
+  await expect(alert).toHaveText(overnight);
+  for (const [state, text] of [
+    ["running", "Approximate times. This clip is tightening now."],
+    ["waiting", overnight],
+    ["settled", "Approximate times. Set In and Out by ear."],
+  ] as const) {
+    wordTiming = state;
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await open();
+    await expect(alert).toHaveText(text);
+  }
 });
 
 test("retries the original once when the recheck confirms it is available at the same URL", async ({

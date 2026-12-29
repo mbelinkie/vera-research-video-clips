@@ -14,7 +14,7 @@ import {
 import type { ResearchRequest } from "./research-library-data.ts";
 import { useResearchRead } from "./research-refresh.ts";
 
-/** A night can be missed. After two, the words were not going to be found. */
+/** How long a clip nothing has tried yet is still expected to tighten. */
 const TIMED_WITHIN_MS = 2 * 24 * 60 * 60_000;
 
 export function approximateTimes(
@@ -22,7 +22,11 @@ export function approximateTimes(
   /** Absent while the clip is still being picked. */
   clip?: Pick<
     ClipCandidate,
-    "createdAt" | "exportStatus" | "languageEvidence" | "rangeRevision"
+    | "createdAt"
+    | "exportStatus"
+    | "languageEvidence"
+    | "rangeRevision"
+    | "wordTiming"
   >,
   now = Date.now(),
 ): string | undefined {
@@ -36,15 +40,20 @@ export function approximateTimes(
     return undefined;
   if (!clip)
     return "Approximate times. Clips from English videos tighten overnight.";
+  if (clip.wordTiming === "running")
+    return "Approximate times. This clip is tightening now.";
   const evidence = clip.languageEvidence;
-  return evidence?.schemaVersion === 2 &&
+  return clip.wordTiming !== "settled" &&
+    evidence?.schemaVersion === 2 &&
     // Only the captions' own English is timed, not a translation of them.
     evidence.native.trackId === evidence.english.trackId &&
     !evidence.preferred &&
     (clip.rangeRevision ?? 1) === 1 &&
     !["queued", "processing"].includes(clip.exportStatus) &&
-    now - Date.parse(clip.createdAt) < TIMED_WITHIN_MS
-    ? "Approximate times. This clip tightens overnight."
+    // A try that failed waits for the next quiet night, however long that is.
+    (clip.wordTiming === "waiting" ||
+      now - Date.parse(clip.createdAt) < TIMED_WITHIN_MS)
+    ? "Approximate times. This clip tightens overnight, when the Mac isn’t busy."
     : "Approximate times. Set In and Out by ear.";
 }
 

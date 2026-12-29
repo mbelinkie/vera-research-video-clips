@@ -278,6 +278,8 @@ const time = async (f: Fixture, unaligned: number[] = []) => {
 };
 const clip = (f: Fixture, id: string) =>
   f.catalog.getClipCandidate(f.worker, f.project.id, id);
+const timing = (f: Fixture, id: string) =>
+  f.catalog.getClipWordTiming(f.worker, f.project.id, id);
 const versions = async (f: Fixture) =>
   (await f.database.query("SELECT id FROM transcript_versions")).rows.length;
 
@@ -466,8 +468,10 @@ describe("timing the words of logged clips (#1180)", () => {
     const f = await fixture();
     await f.publishCaptions();
     const logged = await log(f);
+    expect(await timing(f, logged.id)).toBeUndefined();
     expect(await time(f, [0, 1, 2])).toEqual({ outcome: "published" });
     expect(await clip(f, logged.id)).toEqual(logged);
+    expect(await timing(f, logged.id)).toBe("settled");
     expect(await versions(f)).toBe(1);
     expect(await claim(f)).toBeUndefined();
   });
@@ -566,11 +570,15 @@ describe("timing the words of logged clips (#1180)", () => {
       f.advance(60_000);
       const job = (await claim(f, fourAm))!;
       expect(job.attempt).toBe(attempt);
+      expect(await timing(f, logged.id)).toBe("running");
       await f.catalog.failWordTimingJob(f.worker, job.jobId, {
         attempt,
         code: "word_timing_failed",
         retryable: true,
       });
+      expect(await timing(f, logged.id)).toBe(
+        attempt < 3 ? "waiting" : "settled",
+      );
       expect(await claim(f, fourAm)).toBeUndefined();
       fourAm = new Date(fourAm.getTime() + 60_000);
     }
@@ -659,6 +667,69 @@ describe("timing the words of logged clips (#1180)", () => {
     await time(f);
     expect((await clip(f, logged.id)).selection.exportStartMs).toBe(510);
     expect((await f.read()).transcriptVersionId).toBe(newer.versionId);
+  });
+
+  it("imports a timed clip whose version number the project already used", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    const first = await log(f);
+    const target = (
+      await f.catalog.createProject(f.worker, { name: "Copy", kind: "shared" })
+    ).id;
+    const bring = async (itemId: string) => {
+      const { version } = await clip(f, itemId);
+      const receipt = await f.catalog.importLibrary(f.worker, target, {
+        originProjectId: f.project.id,
+        operationId: randomUUID(),
+        items: [{ itemId, version }],
+      });
+      return receipt.items[0]!.targetItemId;
+    };
+    const untimed = await bring(first.id);
+    // Each project times its own clip, and both call the result version 2.
+    await time(f);
+    const job = (await claim(f))!;
+    await f.catalog.completeWordTiming(f.worker, job.jobId, {
+      ...measured(job.transcript, job.attempt),
+      artifactId: `sha256:${"b".repeat(64)}`,
+    });
+    const own = await f.catalog.getClipCandidate(f.worker, target, untimed);
+    const theirs = await clip(f, first.id);
+    expect(own.selection).toMatchObject({ transcriptVersion: 2 });
+    expect(theirs.selection).toMatchObject({ transcriptVersion: 2 });
+    const track = ({ selection }: typeof own) =>
+      "trackId" in selection ? selection.trackId : undefined;
+    expect(track(own)).not.toBe(track(theirs));
+
+    f.advance(60_000);
+    const second = await log(f, 1);
+    await time(f);
+    const copies = [await bring(first.id), await bring(second.id)];
+    for (const id of [untimed, ...copies]) {
+      const { selection } = await f.catalog.getClipCandidate(
+        f.worker,
+        target,
+        id,
+      );
+      const { manifest } = await f.catalog.getClipTranscript(
+        f.worker,
+        target,
+        id,
+      );
+      expect(selection).toMatchObject({
+        transcriptVersion: manifest.version,
+        timingPrecision: "word",
+      });
+    }
+    // Its own transcript is still the one its own clip reads.
+    const readOf = async (projectId: string, id: string) =>
+      (await f.catalog.getClipTranscript(f.worker, projectId, id)).manifest.id;
+    expect(await readOf(target, copies[0]!)).toBe(
+      await readOf(f.project.id, first.id),
+    );
+    expect(await readOf(target, untimed)).not.toBe(
+      await readOf(f.project.id, first.id),
+    );
   });
 
   it("lets only a member who can edit time a project's clips", async () => {
