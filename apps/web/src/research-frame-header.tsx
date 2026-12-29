@@ -1,3 +1,4 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import "./discord-settings.css";
 import { moveMenuFocus } from "./dialog-focus.ts";
@@ -82,6 +83,7 @@ export type ResearchFrameHeaderProps = Readonly<{
   sync: "synced" | "failed";
   signOutBusy?: boolean;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
@@ -156,10 +158,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     return () => observer.disconnect();
   }, [hasProjectSwitcher, compact, props.projectName]);
   const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  const accountSettingsKey =
+    props.accountReading?.scopeKey ?? props.discordSettings?.scopeKey;
   useLayoutEffect(() => {
-    if (accountSettingsScope !== props.discordSettings?.scopeKey)
+    if (accountSettingsScope !== accountSettingsKey)
       setAccountSettingsScope(undefined);
-  }, [accountSettingsScope, props.discordSettings?.scopeKey]);
+  }, [accountSettingsScope, accountSettingsKey]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
@@ -523,7 +527,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount || props.discordSettings ? (
+            props.nativeAccount || accountSettingsKey ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -542,13 +546,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     </span>
                   </div>
                 )}
-                {props.discordSettings && (
+                {accountSettingsKey && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setUi({ open: null });
-                      setAccountSettingsScope(props.discordSettings?.scopeKey);
+                      setAccountSettingsScope(accountSettingsKey);
                     }}
                   >
                     Your settings
@@ -602,25 +606,25 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
       />
       {!props.hideHelp && <HelpButton header={root} />}
-      {props.discordSettings &&
-        accountSettingsScope === props.discordSettings.scopeKey && (
-          <Suspense fallback={null}>
-            <DiscordSettings
-              key={accountSettingsScope}
-              source={props.discordSettings}
-              name={props.account.name}
-              hideHelp={props.hideHelp === true}
-              onClose={() => {
-                setAccountSettingsScope(undefined);
-                requestAnimationFrame(() =>
-                  root.current
-                    ?.querySelector<HTMLElement>("[data-acct-btn]")
-                    ?.focus(),
-                );
-              }}
-            />
-          </Suspense>
-        )}
+      {accountSettingsKey && accountSettingsScope === accountSettingsKey && (
+        <Suspense fallback={null}>
+          <DiscordSettings
+            key={accountSettingsScope}
+            source={props.discordSettings}
+            reading={props.accountReading}
+            name={props.account.name}
+            hideHelp={props.hideHelp === true}
+            onClose={() => {
+              setAccountSettingsScope(undefined);
+              requestAnimationFrame(() =>
+                root.current
+                  ?.querySelector<HTMLElement>("[data-acct-btn]")
+                  ?.focus(),
+              );
+            }}
+          />
+        </Suspense>
+      )}
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}

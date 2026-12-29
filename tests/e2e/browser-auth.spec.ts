@@ -227,8 +227,165 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
     await signedIn.locator("[data-acct-btn]").click();
     await expect(
       signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toBeVisible();
+    await signedIn.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = signedIn.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByLabel("Preferred transcript language"),
+    ).toBeEnabled();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
     ).toHaveCount(0);
   } finally {
+    await context.close();
+  }
+});
+
+test("1170 Reading settings save the real account language and select or clear a synthetic provider", async ({
+  browser,
+}) => {
+  test.skip(discordFixtureEnabled, "Exercise the independent account entry");
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const providerId = "fixture-translate";
+  const now = "2026-12-28T00:00:00.000Z";
+  let preference:
+    | {
+        service: "translation";
+        providerId: string;
+        version: number;
+        updatedAt: string;
+      }
+    | undefined = {
+    service: "translation",
+    providerId: "retired-translate",
+    version: 3,
+    updatedAt: now,
+  };
+  const writes: string[] = [];
+  let original: string | undefined;
+  try {
+    const page = await signIn(context, "alice");
+    original = (
+      await json<{ preferredLanguage: string }>(
+        await api(context, "/cloud-api/api/session/profile"),
+      )
+    ).preferredLanguage;
+    // Only the provider catalogue and selection are synthetic; the language
+    // uses the real browser session/profile API and survives a genuine reload.
+    await context.route(
+      "**/cloud-api/api/language-service-providers",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              id: providerId,
+              service: "translation",
+              displayName: "Fixture Translate",
+              adapterContractVersion: 1,
+              configurationRevision: "cfg-1",
+              capabilityRevision: "cap-1",
+              supportedLanguages: [
+                {
+                  language: "es",
+                  roles: ["target"],
+                  supportsAutoDetection: false,
+                },
+              ],
+              inputModes: ["text_segments"],
+              state: "enabled",
+              disclosure: {
+                version: 1,
+                title: "Transcript text",
+                summary: "Synthetic",
+                dataCategories: ["transcript_text"],
+                publishedAt: now,
+              },
+              pricing: {
+                currency: "USD",
+                unit: "characters",
+                amountMicros: 1,
+                quantity: 1,
+                effectiveAt: now,
+              },
+            },
+          ],
+        }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences",
+      (route) => route.fulfill({ json: preference ? [preference] : [] }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences/translation",
+      async (route) => {
+        const method = route.request().method();
+        const command = route.request().postDataJSON();
+        expect(command.expectedVersion).toBe(preference?.version ?? 0);
+        expect(command.idempotencyKey).toEqual(expect.any(String));
+        writes.push(method);
+        if (method === "DELETE") {
+          preference = undefined;
+          await route.fulfill({ status: 204 });
+        } else {
+          expect(method).toBe("PUT");
+          expect(command.providerId).toBe(providerId);
+          preference = {
+            service: "translation",
+            providerId,
+            version: (preference?.version ?? 0) + 1,
+            updatedAt: now,
+          };
+          await route.fulfill({ json: preference });
+        }
+      },
+    );
+    const unexpected: string[] = [];
+    page.on("request", (req) => {
+      if (
+        req.method() !== "GET" &&
+        /(?:launch-grant|access-request|translation-jobs)/u.test(req.url())
+      )
+        unexpected.push(req.url());
+    });
+    const open = async () => {
+      await page.locator("[data-acct-btn]").click();
+      await page.getByRole("menuitem", { name: "Your settings" }).click();
+      return page.getByRole("dialog", { name: "Your settings" });
+    };
+    let dialog = await open();
+    const language = () => dialog.getByLabel("Preferred transcript language");
+    const provider = () => dialog.getByLabel("Saved translation provider");
+    await expect(language()).toHaveValue(original);
+    await expect(provider()).toHaveValue("retired-translate");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "retired-translate — saved, unavailable",
+    );
+    await expect(provider().locator("option:checked")).toBeDisabled();
+    const nextLanguage = original === "es" ? "fr" : "es";
+    await language().selectOption(nextLanguage);
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(language()).toBeEnabled();
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await provider().selectOption(providerId);
+    await expect(provider()).toHaveValue(providerId);
+    await expect(provider()).toBeEnabled();
+    await dialog.getByRole("button", { name: "Close Your settings" }).click();
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
+    await page.reload();
+    dialog = await open();
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(provider()).toHaveValue(providerId);
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    expect(writes).toEqual(["DELETE", "PUT", "DELETE"]);
+    expect(unexpected).toEqual([]);
+  } finally {
+    if (original)
+      await api(context, "/cloud-api/api/session/profile", "PATCH", {
+        preferredLanguage: original,
+      });
     await context.close();
   }
 });

@@ -1,3 +1,4 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import {
   useEffect,
@@ -142,6 +143,7 @@ export function FirstProjectPage({
   accountNotice,
   accountControls,
   discordSettings,
+  accountReading,
   canStartProjects = true,
 }: {
   name: string;
@@ -163,6 +165,7 @@ export function FirstProjectPage({
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   canStartProjects?: boolean;
 }) {
   const compact = useCompact();
@@ -505,6 +508,7 @@ export function FirstProjectPage({
         role="viewer"
         account={{ name }}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         tab="sources"
         counts={{}}
         sync="synced"

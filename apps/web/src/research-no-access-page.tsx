@@ -1,3 +1,4 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 /**
  * "Not a member" (RS-DF-10, #253), from TL1104 VERA shell r2: someone signed
@@ -28,6 +29,7 @@ export type ResearchNoAccessPageProps = Readonly<{
   ownProjectNames: readonly string[];
   accountNotice?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy?: boolean;
   canStartProjects?: boolean;
   onGoHome(): void;
@@ -92,6 +94,7 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         role="viewer"
         account={account}
         discordSettings={props.discordSettings}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -141,6 +144,7 @@ export function ResearchAccessCheckPage(props: {
   failed: boolean;
   accountNotice?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy: boolean;
   onRetry(): void;
   onGoHome(): void;
@@ -154,6 +158,7 @@ export function ResearchAccessCheckPage(props: {
         role="viewer"
         account={props.account}
         discordSettings={props.discordSettings}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"
