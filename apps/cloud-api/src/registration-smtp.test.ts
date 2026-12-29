@@ -2,8 +2,23 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
-import { expect, it } from "vitest";
+import SMTPConnection from "nodemailer/lib/smtp-connection";
+import { expect, it, vi } from "vitest";
 import { smtpRegistrationMail } from "./registration-smtp.ts";
+
+const { construct } = vi.hoisted(() => ({ construct: vi.fn() }));
+vi.mock("nodemailer/lib/smtp-connection", async (importOriginal) => {
+  const { default: Connection } =
+    await importOriginal<typeof import("nodemailer/lib/smtp-connection")>();
+  return {
+    default: class extends Connection {
+      constructor(...args: ConstructorParameters<typeof Connection>) {
+        super(...args);
+        construct(...args);
+      }
+    },
+  };
+});
 
 const sender = "sender@example.test";
 const recipient = "recipient@example.test";
@@ -14,6 +29,38 @@ it("does not construct an SMTP sender without both private settings", () => {
   expect(
     smtpRegistrationMail({ VERA_SMTP_APP_PASSWORD: randomUUID() }),
   ).toBeUndefined();
+});
+
+it("selects Gmail with certificate-verified TLS by default", async () => {
+  construct.mockClear();
+  const connect = vi.spyOn(SMTPConnection.prototype, "connect");
+  connect.mockImplementation((callback) =>
+    callback?.(new Error("No network in this test")),
+  );
+  try {
+    const mail = smtpRegistrationMail({
+      VERA_SMTP_ADDRESS: sender,
+      VERA_SMTP_APP_PASSWORD: randomUUID(),
+    })!;
+    await expect(
+      mail.send({
+        id: randomUUID(),
+        to: recipient,
+        subject: "VERA fixture email",
+        text: "Delivery fixture.",
+      }),
+    ).rejects.toMatchObject({ retryable: true });
+    expect(construct).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+        tls: { rejectUnauthorized: true },
+      }),
+    );
+  } finally {
+    connect.mockRestore();
+  }
 });
 
 it.each(["accepted", "refused", "disconnected", "auth refused"] as const)(
