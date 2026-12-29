@@ -71,14 +71,16 @@ export async function liveEdit(
     await delay(50);
   const closedEarly = editors.map((editor) => editor.closedWith());
   const texts = editors.map((editor) => editor.text());
+  // Saved while both are still connected, not only once someone leaves.
+  const savedLive = await stack.savedText(signedIn[0]!);
   for (const editor of editors) editor.close();
   await Promise.all(editors.map((editor) => editor.closed));
-  // Read back after both writers disconnect, through each person's own path.
+  // And again after both writers disconnect, through each person's own path.
   const [saved, savedByEditor] = await Promise.all([
     stack.savedText(signedIn[0]!),
     stack.savedText(signedIn[1]!),
   ]);
-  const count = (word: string) => saved.split(word).length - 1;
+  const count = (word: string) => savedLive.split(word).length - 1;
   return {
     seconds: Math.round((Date.now() - started) / 1_000),
     edits: typed.length,
@@ -86,7 +88,9 @@ export async function liveEdit(
     missing: typed.filter((word) => count(word) === 0),
     repeated: typed.filter((word) => count(word) > 1),
     sameText: texts[0] === texts[1],
-    savedMatches: texts[0] === saved && saved === savedByEditor,
+    savedMatches: [savedLive, saved, savedByEditor].every(
+      (text) => text === texts[0],
+    ),
     closedEarly,
     slowestMs,
   };

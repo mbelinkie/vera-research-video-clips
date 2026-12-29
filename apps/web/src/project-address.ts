@@ -40,6 +40,14 @@ export function signInReturnTo(address: Address): string {
     : sourceReceiptReturnTo(address.pathname, address.search);
 }
 
+/** Authoring admits members only. The VERA Administrator may be visiting a
+ * project in Research without belonging to it, so offer no link there. */
+export const memberProjectId = (project: {
+  id: string;
+  administratorAccess?: { membershipRole: unknown } | undefined;
+}): string | undefined =>
+  project.administratorAccess?.membershipRole === null ? undefined : project.id;
+
 /** The owner entry or a verified named outside session may show the mode link.
  * The server independently admits the project on entry. */
 export function ownerAuthoringAddress(

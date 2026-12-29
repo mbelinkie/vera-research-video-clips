@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BrowserSessionSchema } from "./account-state.ts";
 import {
+  memberProjectId,
   ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
@@ -161,4 +162,29 @@ it("1191 enables the header only for a verified named outside session with an ad
       project,
     ),
   ).toBeUndefined();
+});
+
+it("1191 offers a listed Administrator no Authoring link in a project they haven't joined", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "administrator", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    authoringAvailable: true,
+    namedAuthoringAccess: true,
+  });
+  for (const ownerEntry of [false, true]) {
+    const offered = (administratorAccess?: { membershipRole: unknown }) =>
+      ownerAuthoringAddress(
+        ownerEntry,
+        session,
+        memberProjectId({ id: project, administratorAccess }),
+      );
+    expect(offered({ membershipRole: null })).toBeUndefined();
+    expect(offered({ membershipRole: "editor" })).toBe(
+      `/p/${project}/authoring`,
+    );
+    expect(offered()).toBe(`/p/${project}/authoring`);
+  }
 });
