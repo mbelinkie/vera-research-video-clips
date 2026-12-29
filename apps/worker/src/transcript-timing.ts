@@ -11,6 +11,8 @@ export type TranscriptTimingStage =
   | "retry-claim-age"
   | "caption-discovery"
   | "caption-acquisition"
+  /** The direct download failed, so yt-dlp had to be started again. */
+  | "caption-direct-download"
   | "caption-normalization"
   | "media-acquisition"
   | "audio-duration"
