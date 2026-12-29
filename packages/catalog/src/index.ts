@@ -17027,6 +17027,16 @@ export class SharedProjectCatalog {
         );
       }
 
+      // Heartbeat and completion lock the job before its items. A retry
+      // can relink the item while we wait, so check the link under both locks.
+      const job = await this.database.query<DbRow>(
+        `SELECT j.id FROM jobs j
+         JOIN transcription_batch_items bi ON bi.job_id = j.id
+         JOIN transcription_batches b ON b.id = bi.batch_id
+         WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
+         FOR UPDATE OF j`,
+        [itemId, batchId, projectId],
+      );
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*
          FROM transcription_batch_items bi
@@ -17038,6 +17048,12 @@ export class SharedProjectCatalog {
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+
+      if (item.job_id !== (job.rows[0]?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before canceling.",
+        );
+      }
 
       let outcome: "canceled" | "canceling" | "already_canceled";
       let jobCancellationRequested = false;
@@ -17935,9 +17951,7 @@ export class SharedProjectCatalog {
     return this.transaction(async () => {
       await this.lockPilotScheduler();
       const producerId = await this.requirePilotQueueProducer(subject);
-      // Use the same job-first order as worker heartbeat/finalize. Existing
-      // public item cancellation can lock the item first; NOWAIT on items
-      // rolls this entire command back rather than deadlocking that writer.
+      // Use the same job-first order as worker heartbeat and item cancellation.
       const selected = await this.database.query<DbRow>(
         `SELECT j.id, j.project_id, j.state, j.attempt, a.generation
          FROM jobs j JOIN projects p ON p.id=j.project_id
