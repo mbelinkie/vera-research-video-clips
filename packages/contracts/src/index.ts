@@ -1149,6 +1149,13 @@ export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
 export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
 export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
 
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
@@ -1166,6 +1173,8 @@ export const ProjectSummarySchema = z
     administratorAccess: z
       .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
       .optional(),
+    /** Names their work in a project whose member list they aren't on. */
+    veraAdministrator: VeraAdministratorSchema.optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
@@ -1260,13 +1269,6 @@ export const OwnProjectAccessSchema = z.object({
     version: z.number().int().positive(),
     state: z.enum(["active", "archived"]),
   }),
-});
-
-/** Who VERA's one Administrator is, told to everyone who can open a project.
- * Absent when no Administrator is configured or their account is disabled. */
-export const VeraAdministratorSchema = z.strictObject({
-  userId: IdSchema,
-  displayName: UserSchema.shape.displayName,
 });
 
 /** Research project access is not the same thing as project membership.
@@ -10839,6 +10841,7 @@ export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
 export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
+export type VeraAdministrator = z.infer<typeof VeraAdministratorSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;

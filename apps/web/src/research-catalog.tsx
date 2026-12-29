@@ -64,6 +64,7 @@ import {
   type SourceKeywordHitsQuery,
   type TranscriptionBatchItem,
   type ProjectMemberSummary,
+  type VeraAdministrator,
 } from "@research-video/contracts";
 import { LibraryClipTimes } from "./approximate-times.tsx";
 import {
@@ -158,6 +159,10 @@ import {
   matchesKind,
 } from "./lifted/sources-list-values.ts";
 import { sourceCreatorName, sourceRowData } from "./source-row-data.ts";
+import {
+  VeraAdministratorContext,
+  resolveMemberName,
+} from "./video-rail-records.ts";
 import {
   readSourceProcessing,
   processingStatus,
@@ -982,6 +987,7 @@ export function ResearchCatalog({
     useResearchRead(loadTopics, active, refresh + retry, true).data ?? [];
   const memberList = useResearchRead(loadMembers, active, refresh, true).data;
   const members = memberList ?? [];
+  const administrator = useContext(VeraAdministratorContext);
   // The Library count line (r14 shownLabel): every item, and the items the
   // filters match. A first page shorter than a page is its own count.
   const itemFilter: Record<string, string> = {};
@@ -2174,12 +2180,8 @@ export function ResearchCatalog({
   }
   function memberName(id: string) {
     if (id === userId) return "you";
-    // Until the member list has loaded (or when it cannot), name nobody.
-    if (!memberList) return "";
-    return (
-      memberList.find(({ user }) => user.id === id)?.user.displayName ??
-      "Former member"
-    );
+    // Until the member list has loaded (or when it cannot), this names nobody.
+    return resolveMemberName(memberList, id, administrator);
   }
 
   // Nothing has been added at all, which is not the same as nothing matching.
@@ -2466,6 +2468,7 @@ export function ResearchCatalog({
                             request={request}
                             userId={userId}
                             memberList={memberList}
+                            administrator={administrator}
                             enabled={active && visible && !error && !refused}
                             refresh={refresh + retry}
                             transcriptReady={
@@ -3686,6 +3689,7 @@ type VisibleSourceRowProps = {
   request: ResearchRequest;
   userId: string | undefined;
   memberList: ProjectMemberSummary[] | undefined;
+  administrator?: VeraAdministrator | undefined;
   enabled: boolean;
   refresh: number;
   transcriptReady: boolean;
@@ -3794,6 +3798,7 @@ function renderSourceRow(
     request,
     userId,
     memberList,
+    administrator,
     enabled,
     transcriptReady,
     item,
@@ -3811,7 +3816,7 @@ function renderSourceRow(
     source,
     sourceTitle(source),
     source.loggedCounts,
-    sourceCreatorName(source, userId, memberList),
+    sourceCreatorName(source, userId, memberList, administrator),
     {
       transcriptReady:
         enabled && (transcriptReady || data?.transcriptReady === true),

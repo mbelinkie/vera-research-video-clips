@@ -10,6 +10,7 @@ import {
   ProjectMemberSchema,
   ResearchProjectAccessSchema,
   type ProjectRole,
+  type ProjectSummary,
 } from "@research-video/contracts";
 import {
   membershipAdmission,
@@ -31,6 +32,20 @@ export type ScopedAccess = {
   scope: ProjectAccessScope;
   access: Exclude<ProjectAccess, "pending">;
 };
+
+/** Real ownership. The Administrator acts as owner of every project, but only
+ * their own projects' names are taken for a new one. */
+export function ownsProject(
+  project: Partial<
+    Pick<ProjectSummary, "currentUserRole" | "administratorAccess">
+  >,
+): boolean {
+  return (
+    (project.administratorAccess
+      ? project.administratorAccess.membershipRole
+      : project.currentUserRole) === "owner"
+  );
+}
 
 /** A nonmember visit has its own identity, never a fabricated admission epoch. */
 export type ResearchEntryRead =

@@ -767,6 +767,108 @@ test("Administrator bookmark actions retain creator-only edits and real attribut
   }
 });
 
+test("the Administrator's work in a project they aren't in is credited to them by name", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  const store = new MemoryTranscriptObjectStore();
+  const catalogFor = (policy?: { ownerSubject?: string }) =>
+    new SharedProjectCatalog(
+      database,
+      store,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      policy,
+    );
+  const local = catalogFor();
+  const hosted = catalogFor(hostedProjectCreationPolicy(browser, subject));
+  const administrator = { userId: randomUUID(), externalSubject: subject };
+  const owner = { userId: randomUUID(), externalSubject: subject + "-owner" };
+  const guest = { userId: randomUUID(), externalSubject: subject + "-guest" };
+  try {
+    await local.registerUser(administrator, "Robin Hale");
+    await local.registerUser(owner, "Owner");
+    await local.registerUser(guest, "Guest");
+    const project = await local.createProject(owner, { name: "Credited" });
+    await inviteAndAcceptFixtureMember(
+      local,
+      owner,
+      project.id,
+      guest.userId,
+      "viewer",
+    );
+    const source = await hosted.library.createSource(
+      administrator,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "offline",
+        bibliography: { title: { value: "Credited", state: "confirmed" } },
+        details: { subtype: "book" },
+      }),
+    );
+    expect(source.addedBy).toBe(administrator.userId);
+    const authoring = [
+      {
+        projectId: project.id,
+        actorId: administrator.userId,
+        at: new Date().toISOString(),
+      },
+    ];
+    const home = async (catalog: SharedProjectCatalog) =>
+      (await catalog.getOwnHomeState(owner, false, authoring)).projects[0]!;
+    const credited = { who: "member", name: "Robin Hale" };
+    expect(await home(hosted)).toMatchObject({
+      researchLastChange: credited,
+      authoringLastChange: credited,
+    });
+    // Sources, the Library and every reader name them from the project list.
+    for (const actor of [owner, guest])
+      expect((await hosted.listProjects(actor))[0]?.veraAdministrator).toEqual({
+        userId: administrator.userId,
+        displayName: "Robin Hale",
+      });
+    expect(
+      (await hosted.listProjectMembers(owner, project.id)).map(
+        (member) => member.userId,
+      ),
+    ).not.toContain(administrator.userId);
+
+    const before = (await hosted.listProjectMembers(owner, project.id)).find(
+      (member) => member.userId === guest.userId,
+    )!;
+    await hosted.changeMemberRole(
+      administrator,
+      project.id,
+      guest.userId,
+      "editor",
+      before.version,
+    );
+    expect(
+      await hosted.getOwnRoleChangedBy(guest, project.id, before.version + 1),
+    ).toEqual({ roleChangedBy: "Robin Hale" });
+
+    // A server without that setting, and a disabled account, name nobody.
+    const former = { who: "former" };
+    expect(await home(local)).toMatchObject({ researchLastChange: former });
+    expect((await local.listProjects(owner))[0]).not.toHaveProperty(
+      "veraAdministrator",
+    );
+    await database.query(
+      "UPDATE users SET admission_disabled = true WHERE id = $1",
+      [administrator.userId],
+    );
+    expect(await home(hosted)).toMatchObject({
+      researchLastChange: former,
+      authoringLastChange: former,
+    });
+    expect((await hosted.listProjects(owner))[0]).not.toHaveProperty(
+      "veraAdministrator",
+    );
+  } finally {
+    await database.close();
+  }
+});
+
 test("Administrator can coordinate project video work without a synthetic membership", async () => {
   const database = await createMigratedCloudTestDatabase();
   const store = new MemoryTranscriptObjectStore();

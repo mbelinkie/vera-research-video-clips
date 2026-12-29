@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   administratorEntry,
+  ownsProject,
   researchEntry,
   sameResearchEntry,
   linkedProjectAccess,
@@ -168,4 +169,20 @@ describe("administrator Research entry separate from membership", () => {
       ),
     ).toEqual({ status: "unavailable" });
   });
+});
+
+it("counts only the Administrator's own projects as theirs when naming a new one", () => {
+  expect(ownsProject({ currentUserRole: "owner" })).toBe(true);
+  expect(ownsProject({ currentUserRole: "editor" })).toBe(false);
+  for (const [membershipRole, owns] of [
+    ["owner", true],
+    ["viewer", false],
+    [null, false],
+  ] as const)
+    expect(
+      ownsProject({
+        currentUserRole: "owner",
+        administratorAccess: { membershipRole },
+      }),
+    ).toBe(owns);
 });

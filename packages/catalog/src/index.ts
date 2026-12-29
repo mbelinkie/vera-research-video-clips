@@ -4724,7 +4724,14 @@ export class SharedProjectCatalog {
         actor.externalSubject,
       ],
     );
-    return result.rows.map((row) => mapProjectSummary(row));
+    const veraAdministrator =
+      result.rows.length > 0
+        ? await readVeraAdministrator(this.sql, this.hostedProjectCreation)
+        : undefined;
+    return result.rows.map((row) => ({
+      ...mapProjectSummary(row),
+      ...(veraAdministrator && { veraAdministrator }),
+    }));
   }
 
   /** Own personal state only. A missing row is the normal fresh-admission case. */
@@ -4809,8 +4816,8 @@ export class SharedProjectCatalog {
 
   /** Last-used modes, and who last changed Research and whether that is new,
    * for this person's open projects only. What is new to them is named before
-   * their own later work. Only current members are named, as on every other
-   * screen. Authoring keeps its scripts where Research may not read them, so
+   * their own later work. Only current members and the VERA Administrator are
+   * named, as on every other screen. Authoring keeps its scripts where Research may not read them, so
    * `authoring` is what it reported about each script's latest change, or
    * undefined when that is unknown. A project it reported that is not this
    * person's own open one is dropped here. */
@@ -4851,12 +4858,16 @@ export class SharedProjectCatalog {
        ) research ON true
        LEFT JOIN project_members changer_member
          ON changer_member.project_id=p.id AND changer_member.user_id=research.actor
-       LEFT JOIN users changer ON changer.id=changer_member.user_id
+       LEFT JOIN users changer ON changer.id=research.actor
+         AND (changer_member.user_id IS NOT NULL OR (changer.external_subject=$6
+           AND NOT changer.admission_disabled AND NOT changer.profile_pending))
        LEFT JOIN unnest($3::uuid[], $4::uuid[], $5::timestamptz[])
          AS authoring(project_id, actor, at) ON authoring.project_id=p.id
        LEFT JOIN project_members author_member
          ON author_member.project_id=p.id AND author_member.user_id=authoring.actor
-       LEFT JOIN users author ON author.id=author_member.user_id
+       LEFT JOIN users author ON author.id=authoring.actor
+         AND (author_member.user_id IS NOT NULL OR (author.external_subject=$6
+           AND NOT author.admission_disabled AND NOT author.profile_pending))
        WHERE m.user_id=$1 AND u.external_subject=$2
          AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
        ORDER BY p.id`,
@@ -4866,6 +4877,7 @@ export class SharedProjectCatalog {
         reported.map((change) => change.projectId),
         reported.map((change) => change.actorId),
         reported.map((change) => change.at),
+        this.hostedProjectCreation?.ownerSubject ?? null,
       ],
     );
     const lastChange = (
@@ -10811,11 +10823,18 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members changer_member
          ON changer_member.project_id = member.project_id
         AND changer_member.user_id = event.actor_id
-       LEFT JOIN users changer ON changer.id = changer_member.user_id
+       LEFT JOIN users changer ON changer.id = event.actor_id
+         AND (changer_member.user_id IS NOT NULL OR changer.external_subject = $5)
          AND NOT changer.admission_disabled AND NOT changer.profile_pending
        WHERE member.project_id = $1 AND caller.id = $2 AND caller.external_subject = $3
          AND NOT caller.admission_disabled AND NOT caller.profile_pending`,
-      [projectId, actor.userId, actor.externalSubject, membershipVersion],
+      [
+        projectId,
+        actor.userId,
+        actor.externalSubject,
+        membershipVersion,
+        this.hostedProjectCreation?.ownerSubject ?? null,
+      ],
     );
     if (!rows[0])
       throw new AuthorizationError("You do not have access to this project.");
