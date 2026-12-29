@@ -100,6 +100,9 @@ test("lost upload response is retried with same request and pixels after worker 
   await assert.rejects(
     resumed.retry(id, tab, { ...binding, keyScope: "other" }),
   );
+  await assert.rejects(
+    resumed.retry(id, tab, { ...binding, origin: "https://other.example" }),
+  );
   await resumed.retry(id, tab, binding);
   await finish(resumed, id);
   assert.deepEqual(bodies[0], bodies[1]);
@@ -241,4 +244,58 @@ test("checked partial capture is retained and can be kept explicitly without rec
   assert.equal(f.jobs.get(id).state, "saved");
   assert.match(f.jobs.get(id).message, /Part of the page/);
   assert.equal((await resumed.status(tab, binding)).canKeepPart, false);
+});
+
+test("unrelated or incomplete upload receipts never mark a save complete", async () => {
+  for (const wrong of [
+    { ...receipt, captureId: "unrelated" },
+    { ...receipt, sourceId: undefined },
+  ]) {
+    const f = fixture({ upload: async () => wrong });
+    const id = await f.start();
+    await finish(f.worker, id);
+    assert.equal(f.jobs.get(id).state, "failed");
+    assert.equal(f.jobs.get(id).receipt, undefined);
+    assert.deepEqual(f.jobs.get(id).payload, payload);
+    assert.equal(f.jobs.get(id).notes, "my note");
+  }
+});
+
+test("a repair must return the exact original capture and source", async () => {
+  for (const wrong of [
+    { ...receipt, captureId: "unrelated" },
+    { ...receipt, sourceId: "unrelated" },
+  ]) {
+    const partial = { ...receipt, missingPictures: ["top"] };
+    let calls = 0;
+    const f = fixture({
+      upload: async () => (++calls === 1 ? partial : wrong),
+    });
+    const id = await f.start();
+    await finish(f.worker, id);
+    assert.equal(f.jobs.get(id).state, "failed");
+    await f.worker.retry(id, tab, binding);
+    await finish(f.worker, id);
+    assert.equal(f.jobs.get(id).state, "failed");
+    assert.deepEqual(f.jobs.get(id).receipt, partial);
+    assert.equal(f.jobs.get(id).notes, "my note");
+  }
+});
+
+test("a mismatched annotation response keeps the pending note for retry", async () => {
+  let calls = 0;
+  const f = fixture({
+    annotate: async (_paired, _job, body) => ({
+      notes: ++calls === 1 ? "unrelated" : body.note.value,
+    }),
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  await f.worker.annotate(id, tab, binding, { notes: "pending" });
+  await f.worker.edits.get(id);
+  const job = f.jobs.get(id);
+  assert.equal(job.state, "failed");
+  assert.equal(job.notes, "pending");
+  assert.equal(job.annotationPending.note.value, "pending");
+  assert.equal(job.confirmedNote, "my note");
 });
