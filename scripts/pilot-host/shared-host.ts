@@ -817,18 +817,18 @@ export async function recoverShared(
     }
     if (current !== record) await writeRecord(home, current);
     await ctx.writePlists(current);
-    if (
-      operation.kind === "undo" &&
-      operation.update &&
-      current.operation !== operation.operation
-    ) {
-      // The undo never began, so the update it belongs to is unfinished again.
-      await writeOperation(home, {
-        ...operation.update,
-        owner: operation.owner,
-      });
-      await startServices(ctx, current);
-      return { problems: ["The update is still unfinished."] };
+    if (operation.kind === "undo") {
+      // A failed undo can reopen the newer pair under the undo's own number.
+      if (operation.update && isPairOf(operation.update, current)) {
+        const result = await resumeUpdate(home, operation, current.operation);
+        await startServices(ctx, current);
+        return result;
+      }
+      if (
+        current.operation !== operation.operation ||
+        !isPairOf(operation, current)
+      )
+        throw unknownState();
     }
     if (
       operation.kind === "update" &&
@@ -979,6 +979,27 @@ async function renameOperation(
   return next;
 }
 
+async function resumeUpdate(
+  home: string,
+  undo: SharedOperation,
+  openedBy: string,
+) {
+  const { update } = undo;
+  if (!update || (openedBy !== undo.operation && openedBy !== update.operation))
+    throw unknownState();
+  await writeOperation(home, {
+    ...update,
+    owner: undo.owner,
+    operation: openedBy,
+    sourceOperation: undo.sourceOperation ?? update.operation,
+  });
+  return {
+    problems: [
+      "The undo did not finish. Saving is still closed. Run `update --recover` to finish the update or `update --undo` to go back.",
+    ],
+  };
+}
+
 async function reopen(
   ctx: SharedHostContext,
   record: SharedRecord,
@@ -987,20 +1008,8 @@ async function reopen(
   const run = await buildHost(ctx, record, operation);
   await reopenSharedOriginal(run.host);
   if (operation.kind === "drill") await dropDrillCopy(ctx, operation, record);
-  if (operation.kind === "undo" && operation.update) {
-    // The new pair is open again under a new number, still uncommitted.
-    await writeOperation(ctx.settings.home, {
-      ...operation.update,
-      owner: operation.owner,
-      operation: operation.operation,
-      sourceOperation: operation.sourceOperation ?? operation.update.operation,
-    });
-    return {
-      problems: [
-        "The undo did not finish; the update is still open and saving is closed.",
-      ],
-    };
-  }
+  if (operation.kind === "undo")
+    return resumeUpdate(ctx.settings.home, operation, operation.operation);
   await finishOperation(ctx, operation, run.host);
   await restoreTunnel(ctx);
   return { problems: run.started ?? [] };

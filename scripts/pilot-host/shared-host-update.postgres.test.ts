@@ -1,9 +1,16 @@
 // #287: updating both services together, and going back. See shared-host.postgres.test.ts.
-import { lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startSyntheticMac, type SyntheticMac } from "./testing/shared-mac.ts";
-import { jobs, noOperation, opened, run } from "./testing/shared-mac-suite.ts";
+import {
+  fenceOf,
+  jobs,
+  noOperation,
+  opened,
+  run,
+} from "./testing/shared-mac-suite.ts";
+import type { SharedOperation, SharedRecord } from "./shared-state.ts";
 
 run("an update of both services", () => {
   let mac: SyntheticMac;
@@ -13,13 +20,14 @@ run("an update of both services", () => {
   });
   afterAll(() => mac?.stop());
   /** What `update` does, with releases that are already built. */
-  const update = (pair: unknown) =>
+  const update = (pair: unknown, interrupt = "") =>
     mac.script(
       `import {requireShared, sharedContext, rehearsal} from "./scripts/pilot-host/cli.ts";
        import {sharedUpdate} from "./scripts/pilot-host/shared-host.ts";
        const loaded = await requireShared();
        const live = loaded.record.identity.database.databaseName;
        const context = {...await sharedContext(loaded), startTimeoutMs: 20_000};
+       ${interrupt}
        await sharedUpdate(context, async () => (${JSON.stringify(pair)}), (from, to) => rehearsal(loaded, live)(from.roots, to));
        process.exit(0);`,
     );
@@ -133,6 +141,61 @@ run("an update of both services", () => {
     expect((await mac.pilot("update", "--undo")).output).toContain(
       "no unfinished update",
     );
+  });
+
+  it("keeps the update undoable if recovery stops just after reopening the newer pair", async () => {
+    const before = await (await mac.signIn()).history();
+    const research = await mac.release("research", "8".repeat(40));
+    await expect(
+      update(
+        { research, authoring: mac.first.authoring },
+        "context.writePlists = async () => process.exit(42);",
+      ),
+    ).rejects.toMatchObject({ code: 42 });
+    const updateNote = await mac.state<SharedOperation>("shared-operation");
+    // An unreadable backup fails the undo after it closes the gate. Interrupt
+    // its automatic recovery after it records the reopening, before it starts.
+    const backup = mac.at(
+      "backups",
+      `vera-shared-${updateNote.operation}.verabk`,
+    );
+    await rename(backup, backup + ".saved");
+    await writeFile(backup, "incomplete", { mode: 0o600 });
+    await expect(
+      mac.script(
+        `import {requireShared, sharedContext} from "./scripts/pilot-host/cli.ts";
+         import {undoSharedUpdate} from "./scripts/pilot-host/shared-host.ts";
+         const context = await sharedContext(await requireShared());
+         context.writePlists = async () => process.exit(43);
+         await undoSharedUpdate(context);`,
+      ),
+    ).rejects.toMatchObject({ code: 43 });
+    await rename(backup + ".saved", backup);
+    const undo = await mac.state<SharedOperation>("shared-operation");
+    expect(undo.kind).toBe("undo");
+    expect(await fenceOf(mac)).toMatchObject({
+      mode: "open",
+      operation: undo.operation,
+    });
+    expect(await mac.state<SharedRecord>("shared-release")).toMatchObject({
+      operation: undo.operation,
+      roots: { research: research.root },
+    });
+
+    const recovered = await mac.pilot("update", "--recover");
+    expect(recovered.code, recovered.output).toBe(1);
+    expect(await mac.state<SharedOperation>("shared-operation")).toMatchObject({
+      kind: "update",
+      operation: undo.operation,
+      sourceOperation: updateNote.operation,
+    });
+    expect((await mac.ask(mac.ports.owner, "GET", "/api/session")).status).toBe(
+      503,
+    );
+    const retried = await mac.pilot("update", "--undo");
+    expect(retried.code, retried.output).toBe(0);
+    await noOperation(mac);
+    expect(await (await mac.signIn()).history()).toEqual(before);
   });
 
   it("installs both, runs both migrations on a copy, and opens for saving only then", async () => {
