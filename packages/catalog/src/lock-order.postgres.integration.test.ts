@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto";
+import {
+  type TranscriptManifest,
+  TranscriptionJobPayloadSchema,
+} from "@research-video/contracts";
+import { normalizeGeneratedTranscript } from "@research-video/transcript";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -161,6 +167,9 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       const item = items[0]!;
       expect(claim!.job.id).toBe(item.jobId);
       return {
+        languageDecision: TranscriptionJobPayloadSchema.parse(
+          claim!.job.payload,
+        ).languageDecision,
         projectId: project.id,
         batch,
         item,
@@ -199,5 +208,132 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       );
       expect(updated.items[0]!.state).toBe("canceled");
     });
+
+    async function stageTranscript(
+      fixture: Awaited<ReturnType<typeof claimedBatch>>,
+    ) {
+      const { jobId, attempt, projectId, item, languageDecision } = fixture;
+      const lineageId = randomUUID();
+      const grant = await catalog.createClaimedTranscriptUpload(
+        owner,
+        jobId,
+        attempt,
+        {
+          lineageId,
+          version: 1,
+          artifactTypes: ["english-normalized"],
+        },
+      );
+      const transcript = await normalizeGeneratedTranscript({
+        videoId: video.youtubeVideoId,
+        language: "en",
+        provider: "fixture",
+        model: "fixture",
+        segments: [{ text: "Fixture", startMs: 0, endMs: 1000 }],
+      });
+      async function put(
+        type: "manifest" | "english-normalized",
+        value: unknown,
+      ) {
+        const bytes = new TextEncoder().encode(JSON.stringify(value));
+        const stored = await store.put({
+          key: grant.targets.find((target) => target.type === type)!.objectKey,
+          bytes,
+          contentType: "application/json",
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        });
+        return {
+          objectKey: stored.key,
+          objectVersionId: stored.versionId,
+          byteSize: bytes.byteLength,
+          sha256: stored.sha256,
+        };
+      }
+      const manifest: TranscriptManifest = {
+        schemaVersion: 1,
+        id: randomUUID(),
+        projectId,
+        catalogVideoId: item.catalogVideoId!,
+        videoId: video.youtubeVideoId,
+        lineageId,
+        version: 1,
+        sourceLanguage: "en",
+        targetLanguage: "en",
+        timingPrecision: "cue",
+        provider: "fixture",
+        normalizationSchemaVersion: 1,
+        jobId,
+        createdBy: owner.userId,
+        createdAt: new Date().toISOString(),
+        ...(languageDecision ? { languageDecision } : {}),
+        artifacts: [
+          {
+            type: "english-normalized",
+            ...(await put("english-normalized", transcript)),
+          },
+        ],
+      };
+      const request = {
+        uploadId: grant.uploadId,
+        idempotencyKey: randomUUID(),
+        manifest: {
+          type: "manifest" as const,
+          ...(await put("manifest", manifest)),
+        },
+      };
+      return {
+        transcript,
+        finalize: () =>
+          other.finalizeTranscript(owner, request, { jobId, attempt }),
+      };
+    }
+
+    it.each(["finalize", "language"])(
+      "dismisses a video while its worker reports %s",
+      async (action) => {
+        const fixture = await claimedBatch();
+        const { projectId, jobId, attempt, item } = fixture;
+        const videoId = item.catalogVideoId!;
+        const list = await catalog.listProjectVideoWorklist(owner, projectId, {
+          view: "all",
+          limit: 25,
+        });
+        const expectedProjectVideoVersion = list.items[0]!.projectVideoVersion;
+        const worker =
+          action === "finalize"
+            ? (await stageTranscript(fixture)).finalize
+            : () =>
+                other.observeWorkerLanguageEvidence(owner, jobId, {
+                  attempt,
+                  evidence: {
+                    id: randomUUID(),
+                    projectId,
+                    videoId,
+                    jobId,
+                    attempt,
+                    source: "caption",
+                    provider: "caption-discovery",
+                    captionKind: "manual",
+                    reportedLanguage: "en",
+                    createdAt: new Date().toISOString(),
+                  },
+                });
+        const [dismissed, result] = await race(
+          /FOR UPDATE OF pv\b/,
+          (db) =>
+            db.updateProjectVideoTriage(owner, projectId, {
+              action: "dismiss",
+              idempotencyKey: randomUUID(),
+              items: [{ videoId, expectedProjectVideoVersion }],
+            }),
+          async () => worker(),
+        );
+        expect(dismissed.cancellation.activeJobsRequested).toBe(1);
+        expect(dismissed.items[0]!.triage.state).toBe("dismissed");
+        if (action === "finalize")
+          expect(result).toMatchObject({ manifest: { jobId } });
+        else expect(result).toMatchObject({ evidence: { jobId } });
+      },
+    );
   },
 );

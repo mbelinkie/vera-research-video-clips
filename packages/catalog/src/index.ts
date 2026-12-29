@@ -15339,6 +15339,24 @@ export class SharedProjectCatalog {
       }
 
       const videoIds = command.items.map((item) => item.videoId).sort();
+      // Workers lock jobs before publishing a transcript or language evidence.
+      // Keep bulk triage in that order, with a stable order within each set.
+      const linkedJobs = `SELECT j.id, j.state
+         FROM jobs j
+         WHERE j.kind = 'transcription'
+           AND j.id IN (
+             SELECT item.job_id
+             FROM transcription_batch_items item
+             JOIN transcription_batches batch ON batch.id = item.batch_id
+             WHERE batch.project_id = $1
+               AND item.catalog_video_id = ANY($2::uuid[])
+               AND item.job_id IS NOT NULL
+           )
+         ORDER BY j.id`;
+      const jobs = await this.database.query<DbRow>(
+        `${linkedJobs} FOR UPDATE OF j`,
+        [projectId, videoIds],
+      );
       const current = await this.database.query<DbRow>(
         `SELECT pv.*, dismissed.handle AS dismissed_handle,
                 dismissed.display_name AS dismissed_display_name
@@ -15371,6 +15389,21 @@ export class SharedProjectCatalog {
             `A project video is already ${command.action === "dismiss" ? "dismissed" : "active"}.`,
           );
         }
+      }
+
+      // A batch may have been submitted or retried while we waited for the
+      // videos. Never cancel a detached job or lock a new one out of order.
+      const linked = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      if (
+        linked.rows.length !== jobs.rows.length ||
+        linked.rows.some((row, index) => row.id !== jobs.rows[index]?.id)
+      ) {
+        throw new CatalogConflictError(
+          "The video's transcription jobs changed; reload before trying again.",
+        );
       }
 
       const updatedRows: DbRow[] = [];
@@ -15421,22 +15454,6 @@ export class SharedProjectCatalog {
       let queuedJobsCanceled = 0;
       let activeJobsRequested = 0;
       let requestsRevoked = 0;
-      const jobs = await this.database.query<DbRow>(
-        `SELECT j.id, j.state
-         FROM jobs j
-         WHERE j.kind = 'transcription'
-           AND j.id IN (
-             SELECT item.job_id
-             FROM transcription_batch_items item
-             JOIN transcription_batches batch ON batch.id = item.batch_id
-             WHERE batch.project_id = $1
-               AND item.catalog_video_id = ANY($2::uuid[])
-               AND item.job_id IS NOT NULL
-           )
-         ORDER BY j.id
-         FOR UPDATE OF j`,
-        [projectId, videoIds],
-      );
       for (const job of jobs.rows) {
         const activeDependency = Boolean(
           (
