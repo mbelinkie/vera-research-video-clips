@@ -10,7 +10,7 @@ related: library, add-source
 
 PLACEHOLDER. The approved text for this page comes from #841.
 
-If a saved web page doesn’t open, choose **Try again**.
+Parts of a saved web page’s picture may appear one at a time. If a part fails to load after several attempts, choose **Try again**. You can still select its words. If the page itself doesn’t open, choose **Try again**.
 
 ### PDF pages
 

@@ -1,0 +1,160 @@
+.research-sources-view .source-keyword-grid {
+  display: grid !important;
+  grid-template-columns: 76px minmax(0, 1fr) 110px 196px 92px 86px !important;
+  gap: 14px !important;
+  padding: 11px 14px !important;
+  align-items: start;
+}
+.research-sources-view .source-keyword-headings {
+  padding-block: 2px !important;
+  align-items: center;
+  border-bottom: 1px solid #262b33;
+  color: #c3c8d0;
+  font:
+    600 11.5px/1 Inter,
+    sans-serif;
+}
+.research-sources-view .source-keyword-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  min-height: 26px;
+  padding: 11px 14px;
+  border-bottom: 1px solid #262b33;
+  color: #c3c8d0;
+  font:
+    400 13px/1.4 Inter,
+    sans-serif;
+}
+.research-sources-view .source-keyword-heading {
+  font:
+    700 11px/1 Inter,
+    sans-serif;
+  letter-spacing: 0.08em;
+  margin-right: 4px;
+}
+/* The element names outrank the list's own button reset, which the built app
+   loads after this file. */
+.research-sources-view div.source-keyword-controls button,
+.research-sources-view div.source-keyword-headings button,
+.research-sources-view div button.source-keyword-hit-link {
+  cursor: pointer;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+  color: #c3c8d0;
+  background: transparent;
+  border: 0;
+  padding: 0 4px;
+  height: 26px;
+}
+.research-sources-view .source-keyword-controls .source-keyword-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 1px solid #4a3d1e;
+  border-radius: 999px;
+  background: #17120a;
+  color: #f4e1b9;
+}
+.source-keyword-chip span {
+  font:
+    600 11.5px/1 ui-monospace,
+    Menlo,
+    monospace;
+  color: #d1ad67;
+}
+.research-sources-view
+  .source-keyword-controls
+  .source-keyword-chip[data-zero="true"] {
+  color: #a3a9b4;
+  background: transparent;
+  border-color: #2f3540;
+}
+.source-keyword-chip[data-zero="true"] span {
+  color: #a3a9b4;
+}
+.research-sources-view
+  .source-keyword-controls
+  .source-keyword-chip[aria-pressed="true"] {
+  background: #c49b50;
+  border-color: #d1ad67;
+  color: #17120a;
+}
+.source-keyword-chip[aria-pressed="true"] span {
+  color: #17120a;
+}
+.source-keyword-spacer {
+  flex: 1;
+}
+.research-sources-view .source-keyword-controls .source-keyword-clear {
+  padding: 0 13px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+}
+.research-sources-view .source-keyword-controls .source-keyword-edit,
+.research-sources-view div button.source-keyword-hit-link {
+  color: #e8cf95;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.research-sources-view div.source-keyword-headings button {
+  text-align: left;
+  padding: 0;
+  height: 28px;
+  font-size: 11.5px;
+}
+.research-sources-view .source-keyword-headings button[data-current="true"] {
+  color: #e8cf95;
+}
+.source-keyword-cell {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #c3c8d0;
+  font:
+    400 12px/1.4 Inter,
+    sans-serif;
+}
+.research-sources-view div button.source-keyword-hit-link,
+.source-keyword-number {
+  justify-self: start;
+  height: auto;
+  padding: 0;
+  font:
+    700 13px/1.35 ui-monospace,
+    Menlo,
+    monospace;
+}
+.source-keyword-part {
+  white-space: normal;
+}
+.source-keyword-part b {
+  color: #e0bd78;
+  font-weight: 600;
+}
+.research-sources-view
+  :is(.source-keyword-controls, .source-keyword-headings, .source-keyword-cell)
+  button:focus-visible {
+  outline: 2px solid #d1ad67;
+  outline-offset: 2px;
+}
+@media (max-width: 1100px) {
+  .research-sources-view .source-keyword-grid {
+    grid-template-columns: 76px minmax(0, 1fr) 96px 198px 62px 74px !important;
+  }
+}
+/* Below the design's 900px a row stacks, so only the sort buttons remain. */
+@media (max-width: 899.98px) {
+  .research-sources-view .source-keyword-headings {
+    display: flex !important;
+    flex-wrap: wrap;
+  }
+  .source-keyword-headings > span {
+    display: none;
+  }
+}

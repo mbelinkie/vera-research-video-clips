@@ -969,8 +969,22 @@ export const RegisterUserRequestSchema = z.strictObject({
 });
 
 /** One rule for a project's name, whether it is being created or renamed. */
-export const ProjectNameSchema = z.string().trim().min(1).max(160);
-const ProjectDescriptionSchema = z.string().trim().max(2_000);
+export const ProjectNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  // Keep the UTF-16 limit used by the form and its maxlength attribute.
+  .refine(
+    (name) => name.length <= 160,
+    "Enter a name of 160 characters or fewer.",
+  );
+const ProjectDescriptionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (description) => description.length <= 2_000,
+    "Enter a description of 2,000 characters or fewer.",
+  );
 
 export const CreateProjectRequestSchema = z
   .object({
@@ -1050,7 +1064,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 const ProjectShape = {
   id: IdSchema,
   name: ProjectNameSchema,
-  description: z.string().trim().max(2_000).default(""),
+  description: ProjectDescriptionSchema.default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
   version: z.number().int().positive(),

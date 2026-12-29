@@ -119,6 +119,7 @@ export function AudioPlayer({
   player,
   onOriginalError,
   originalChecks = 0,
+  keywordSeek,
   hideOriginalNotice = false,
   onOriginalFallback,
   onRange,
@@ -144,6 +145,7 @@ export function AudioPlayer({
   originalUrl?: string | undefined;
   range?: AudioRange | undefined;
   player: RefObject<HTMLAudioElement | null>;
+  keywordSeek?: { intentId: string; seekMs: number } | undefined;
   onRange?: ((range: AudioRange) => void) | undefined;
   /** The Sound screen's own waveform, which the Library never downloads. */
   Waveform?: typeof SoundWaveform | undefined;
@@ -281,6 +283,28 @@ export function AudioPlayer({
       if (url) URL.revokeObjectURL(url);
     };
   }, [activeOriginal, file, path, request, retry]);
+
+  const appliedKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordSeek ||
+      !ready ||
+      !player.current ||
+      appliedKeyword.current === keywordSeek.intentId
+    )
+      return;
+    appliedKeyword.current = keywordSeek.intentId;
+    if (keywordSeek.seekMs >= playableMs) {
+      setNotice(
+        "The keyword hit is beyond the available preview. Relink the original to hear it.",
+      );
+      return;
+    }
+    cancelRange();
+    player.current.pause();
+    player.current.currentTime = keywordSeek.seekMs / 1000;
+    setPosition(keywordSeek.seekMs);
+  }, [keywordSeek, ready, player, playableMs]);
 
   useEffect(() => {
     if (
