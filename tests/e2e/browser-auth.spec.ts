@@ -425,7 +425,12 @@ test("1170 Reading settings save the real account language and select or clear a
     await expect(provider().locator("option:checked")).toHaveText(
       "retired-translate — saved, unavailable",
     );
-    await expect(provider().locator("option:checked")).toBeDisabled();
+    // Check the native option property: Playwright's disabled matcher can
+    // report a disabled option inside an enabled select as enabled.
+    await expect(provider().locator("option:checked")).toHaveJSProperty(
+      "disabled",
+      true,
+    );
     await expect(
       dialog.getByRole("button", { name: /(?:Request|Withdraw) access/u }),
     ).toHaveCount(0);
