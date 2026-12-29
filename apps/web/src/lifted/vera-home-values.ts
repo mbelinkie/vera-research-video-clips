@@ -36,6 +36,7 @@ export type HomeRoster =
   | { status: "ready"; members: readonly HomeMember[] };
 export type HomeStatus = "ready" | "loading" | "failed" | "offline";
 export type HomeSort = "updated" | "name";
+export const loadingProjects = "Loading your projects";
 type HomeInput = {
   projects: readonly HomeProject[];
   status: HomeStatus;
@@ -47,6 +48,7 @@ type HomeInput = {
   userId?: string | undefined;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  activityPending?: boolean | undefined;
   /** Tests only: the moment that "Today" is measured from. */
   now?: Date;
   tooltip: string | null;
@@ -88,9 +90,14 @@ function lastUpdate(
   change: HomeLastChange | null | undefined,
   nothing: string,
   now: Date,
+  pending: boolean,
 ) {
   if (!change) {
-    const who = change === null ? nothing : "Last update unavailable";
+    const who = pending
+      ? loadingProjects
+      : change === null
+        ? nothing
+        : "Last update unavailable";
     return { who, sep: "", when: "", line: who };
   }
   const who = change.who === "member" ? change.name : WHO[change.who];
@@ -168,12 +175,14 @@ export function veraHomeValues(
               ? "Loading roster…"
               : "Roster unavailable";
           const tipOn = input.tooltip === p.id;
-          const own = isOtherProject(p)
+          const otherProject = isOtherProject(p);
+          const own = otherProject
             ? undefined
             : input.own?.projects.find((o) => o.projectId === p.id);
           const membershipRole = p.administratorAccess
             ? p.administratorAccess.membershipRole
             : p.currentUserRole;
+          const pending = !otherProject && !own && input.activityPending === true;
           const gated = input.own?.authoringGated === true;
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
@@ -182,11 +191,13 @@ export function veraHomeValues(
             own?.researchLastChange,
             "Nothing logged yet",
             now,
+            pending,
           );
           const authoring = lastUpdate(
             own?.authoringLastChange,
             "No script yet",
             now,
+            pending,
           );
           const aNew = !gated && own?.authoringUpdated === true;
           return {

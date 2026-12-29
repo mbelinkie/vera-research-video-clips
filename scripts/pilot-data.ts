@@ -384,22 +384,29 @@ async function readDrainStatus(apiOrigin: string) {
   )
     throw new Error("Backup probe must use loopback");
   let detail = "invalid response";
-  try {
-    const response = await fetch(new URL("/__maintenance/status", origin), {
-      signal: AbortSignal.timeout(2_000),
-      redirect: "error",
-    });
-    if (response.ok)
-      return (await response.json()) as {
-        writesBlocked?: boolean;
-        inFlightWrites?: number;
-      };
-    detail = `HTTP ${response.status}`;
-  } catch (error) {
-    const code = (error as { cause?: NodeJS.ErrnoException }).cause?.code;
-    if (error instanceof Error && error.name === "TimeoutError")
-      detail = "timed out";
-    else if (typeof code === "string" && /^[A-Z_]+$/u.test(code)) detail = code;
+  // A busy Mac can take seconds to answer (nightly run, 3:15 am), so a
+  // timeout gets two more tries. Anything else is a real answer: fail now.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(new URL("/__maintenance/status", origin), {
+        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+      });
+      if (response.ok)
+        return (await response.json()) as {
+          writesBlocked?: boolean;
+          inFlightWrites?: number;
+        };
+      detail = `HTTP ${response.status}`;
+    } catch (error) {
+      const code = (error as { cause?: NodeJS.ErrnoException }).cause?.code;
+      if (error instanceof Error && error.name === "TimeoutError") {
+        detail = "timed out";
+        continue;
+      }
+      if (typeof code === "string" && /^[A-Z_]+$/u.test(code)) detail = code;
+    }
+    break;
   }
   throw new Error(
     `Pilot API drain status unreachable (${detail}); check the pilot API and loopback operator port`,

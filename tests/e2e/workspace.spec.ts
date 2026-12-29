@@ -1,3 +1,7 @@
+import {
+  isKeywordRead,
+  sourcesWithoutKeywords,
+} from "../fixtures/keyword-page-delta.ts";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { webOrigin } from "./web-origin.ts";
@@ -281,7 +285,20 @@ function desktopCatalogRead(
   items: readonly LibraryItem[] = [],
   batches: readonly unknown[] = [],
 ): DesktopFixtureResponse | undefined {
-  if (request.target !== "cloud" || request.method !== "GET") return undefined;
+  if (request.target !== "cloud") return undefined;
+  if (
+    request.method === "POST" &&
+    request.path === `/api/projects/${projectId}/sources/keyword-hits`
+  )
+    return desktopFixtureReply(
+      200,
+      sourcesWithoutKeywords(
+        projectId,
+        sources,
+        JSON.parse(request.body ?? "null"),
+      ),
+    );
+  if (request.method !== "GET") return undefined;
   const url = new URL(request.path, "http://fixture.invalid");
   const path = url.pathname;
   const prefix = `/api/projects/${projectId}`;
@@ -500,6 +517,14 @@ async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
     const path = url.pathname;
     const scope = path.split("/")[4];
     const scoped = rows.filter((row) => row.projectId === scope);
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          scope!,
+          scoped,
+          route.request().postDataJSON(),
+        ),
+      });
     if (route.request().method() !== "GET") return route.fallback();
     if (path.endsWith("/sources/youtube-lookup"))
       return route.fulfill({ json: youtubeLookupRows(url, scope!, scoped) });
@@ -722,6 +747,14 @@ test("Add source search checks real candidate inputs after Continue, requires cr
       return route.fulfill({ json: { items: [] } });
     if (path.endsWith("/item-count"))
       return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          path.split("/")[4]!,
+          [],
+          route.request().postDataJSON(),
+        ),
+      });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
@@ -1491,6 +1524,14 @@ test("resubmitting a failed video through Add source requires explicit Retry", a
     }
     if (path.endsWith("/item-count"))
       return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          path.split("/")[4]!,
+          [],
+          route.request().postDataJSON(),
+        ),
+      });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
@@ -3326,6 +3367,15 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
             memberCount: 1,
           },
         ]);
+      if (path === prefix + "/sources/keyword-hits")
+        return reply(
+          200,
+          sourcesWithoutKeywords(
+            liveProject,
+            admitted ? [source] : [],
+            JSON.parse(request.body ?? "null"),
+          ),
+        );
       if (request.method === "POST") {
         writes.push(path);
         const body = JSON.parse(request.body ?? "{}");
@@ -5627,7 +5677,10 @@ for (const candidateState of ["exact", "library-only", "stale"] as const) {
           });
         if (path === "/api/projects")
           return desktopFixtureReply(200, desktopProjectRows([liveProject]));
-        if (request.method === "GET" && request.target === "cloud") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/items/${liveItem}`)
             return desktopFixtureReply(200, clip);
           if (path === `${prefix}/clips/${liveItem}`) {
@@ -5846,7 +5899,10 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
             fetchedAt: liveTime,
           });
         }
-        if (request.method === "GET" && request.target === "cloud") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/items/${liveItem}`) {
             if (held) {
               heldRead = true;
@@ -6226,7 +6282,8 @@ for (const scenario of [
       {
         async request(request) {
           const path = new URL(request.path, "http://fixture.invalid").pathname;
-          if (request.method !== "GET") writes.push(request.path);
+          if (request.method !== "GET" && !isKeywordRead(request.path))
+            writes.push(request.path);
           if (
             scenario === "late-tab" &&
             request.target === "cloud" &&
@@ -6878,7 +6935,10 @@ for (const role of [
             );
           }
         }
-        if (request.target === "cloud" && request.method === "GET") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/worklist`)
             return desktopFixtureReply(200, { items: [worklist], total: 1 });
           if (path === `${prefix}/keywords`)
@@ -6996,7 +7056,10 @@ for (const ready of [false, true]) {
           return desktopFixtureReply(200, r625Profile);
         if (path === "/api/projects")
           return desktopFixtureReply(200, desktopProjectRows([liveProject]));
-        if (request.target === "cloud" && request.method === "GET") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
             return desktopFixtureReply(200, publication);
           const read = desktopCatalogRead(request, liveProject, [source]);

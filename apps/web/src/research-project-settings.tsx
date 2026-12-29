@@ -45,6 +45,7 @@ import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
   projectName: string;
+  initialKeywords?: boolean | undefined;
   projectDescription?: string | undefined;
   projectKind?: ProjectKind | undefined;
   selfUserId: string;

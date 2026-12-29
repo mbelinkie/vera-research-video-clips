@@ -2,7 +2,10 @@ import {
   budgetedYouTubeSearch,
   type SearchBudget,
 } from "./youtube-search-budget.ts";
-import type { PdfProcessor } from "@research-video/media/pdf-documents";
+import {
+  extractPdfText,
+  type PdfProcessor,
+} from "@research-video/media/pdf-documents";
 import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
@@ -34,6 +37,7 @@ import {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
+  sourceKeywordPageChanges,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
 } from "@research-video/catalog";
@@ -62,6 +66,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -232,6 +237,7 @@ import {
   type SourceSearchProviderOutcome,
   type NormalizedTranscript,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import {
   normalizeYouTubeUrl,
   normalizeReleaseYouTubeLink,
@@ -2932,6 +2938,40 @@ export function createCloudApi(
       CatalogKnownRowsSchema.parse(known),
     );
   });
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-hits",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+        request.body,
+      );
+      reply.header("cache-control", "private, no-store");
+      const page = await catalog.listSourceKeywordHits(actor, projectId, query);
+      // The response is a coherent snapshot; derive missing text counts off
+      // the request path. A later authorized refresh sees the new revision.
+      void catalog
+        .refreshSourceKeywordText(actor, projectId, extractPdfText)
+        .catch(() => {
+          request.log.warn("Source keyword text refresh failed");
+        });
+      return known === undefined ? page : sourceKeywordPageChanges(page, known);
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-first-hit",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const input = SourceKeywordResolveRequestSchema.parse(request.body);
+      reply.header("cache-control", "private, no-store");
+      return {
+        target: await catalog.resolveSourceKeywordHit(actor, projectId, input),
+      };
+    },
+  );
 
   app.get(
     "/api/projects/:projectId/sources/youtube-lookup",
