@@ -269,6 +269,10 @@ import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
+  registerAccountRegistrationRoutes,
+  type RegistrationAdmission,
+} from "./account-registration-routes.ts";
+import {
   registerWebPageReading,
   type PublicPageReader,
 } from "./web-page-reading.ts";
@@ -334,6 +338,12 @@ export interface CloudApiDependencies {
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
   accountCreatorSubject?: string;
+  /** Explicitly provisioned private account-admission adapter; absent by default. */
+  registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
+  /** Requires separate approval to enable; no production wiring yet. */
+  accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -875,6 +885,7 @@ export function createCloudApi(
   registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerAccountRegistrationRoutes(app, dependencies);
   registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.

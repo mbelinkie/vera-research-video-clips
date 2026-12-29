@@ -168,6 +168,12 @@ it("isolates the capture gateway from the managed browser credential", () => {
   const pdf = "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/pdf";
   expect(request({ ...options, path: pdf }).nextCalled).toBe(true);
   expect(request({ ...options, path: pdf, method: "GET" }).status).toBe(403);
+  // The whole page that follows a quick save (#905).
+  const savedPage = `/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/captures/5075b418-978c-4117-a2b3-798bbc9b1213/saved-page`;
+  expect(request({ ...options, path: savedPage }).nextCalled).toBe(true);
+  expect(request({ ...options, path: savedPage, method: "GET" }).status).toBe(
+    403,
+  );
   for (const headers of [
     { origin: "https://other.example" },
     { host: "other.example" },

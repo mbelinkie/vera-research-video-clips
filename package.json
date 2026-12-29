@@ -1,6 +1,6 @@
 {
   "name": "research-video-clip-tool",
-  "productName": "Research Video Clips",
+  "productName": "VERA",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -27,6 +27,7 @@
     "backfill:local-video-dimensions": "node --import tsx apps/local-agent/src/local-video-dimensions-backfill-cli.ts",
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
+    "desktop:fixture": "node --import tsx scripts/front-door/desktop-fixture.ts",
     "front-door:live-edit": "node --import tsx scripts/front-door/live-edit.ts",
     "front-door:busy-person": "node --import tsx scripts/front-door/busy-person.ts",
     "shared:migrate": "node --import tsx scripts/pilot-host/shared-migrate.ts",
@@ -104,6 +105,7 @@
     "test:source-dedup:mutations": "node scripts/verify-source-dedup-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
+    "test:account-registration:mutations": "node scripts/test-account-registration-mutations.mjs",
     "test:owner-session:mutations": "node scripts/test-owner-session-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
     "test:capture-topics:mutations": "node scripts/test-capture-topics-mutations.mjs",

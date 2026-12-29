@@ -3,10 +3,13 @@
  * and `?sourceId=` opens one source in it. The front door redirects the old
  * `/?projectId=…&sourceId=…`; this still reads it, for hosts without a redirect.
  */
+import type { AccountSession } from "./account-state.ts";
 import {
   parseYouTubeSourceReceipt,
   sourceReceiptReturnTo,
 } from "./youtube-source-view.tsx";
+
+import { accountReviewInAddress } from "./account-registration-address.ts";
 
 type Address = Pick<Location, "pathname" | "search">;
 const projectPath =
@@ -29,8 +32,32 @@ export const projectAddress = (projectId: string, sourceId?: string) =>
 
 /** Where sign-in should bring this browser back to. */
 export function signInReturnTo(address: Address): string {
+  const review = accountReviewInAddress(address);
+  if (review) return "/?account-review=" + review;
   const project = projectInAddress(address);
   return project
     ? projectAddress(project, sourceInAddress(address)?.sourceId)
     : sourceReceiptReturnTo(address.pathname, address.search);
+}
+
+/** Only a verified owner session on a configured shared front door shows the
+ * approved mode link. The server independently admits the project on entry. */
+export function ownerAuthoringAddress(
+  ownerEntry: boolean,
+  session: AccountSession | undefined,
+  admittedProjectId: string | undefined,
+): string | undefined {
+  if (
+    !ownerEntry ||
+    !session?.authenticated ||
+    !session.registered ||
+    session.authoringAvailable !== true ||
+    session.authoringGated !== false ||
+    !admittedProjectId
+  )
+    return undefined;
+  const research = projectAddress(admittedProjectId);
+  return projectPath.test(research)
+    ? research.replace(/research$/u, "authoring")
+    : undefined;
 }

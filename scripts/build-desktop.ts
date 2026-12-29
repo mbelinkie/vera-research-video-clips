@@ -59,6 +59,12 @@ await Promise.all([
   }),
 ]);
 
+// Copy the approved icon into the same scratch package input as the native bundles.
+await cp(
+  resolve(repositoryRoot, "design/logo/vera.icns"),
+  resolve(outputRoot, "vera.icns"),
+);
+
 await cp(
   resolve(repositoryRoot, "packages/db-local/migrations"),
   resolve(outputRoot, "migrations"),

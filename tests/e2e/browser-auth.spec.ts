@@ -2920,6 +2920,9 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
     expect(item.youtubeVideoId).toBe("VERA275fake");
     expect(item.catalogVideoId).toBeTruthy();
     expect(item.jobId).toBeTruthy();
+    await page
+      .locator(`[data-srow="${item.catalogVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect
       .poll(() => readPaths.includes(base + "/sources/" + item.catalogVideoId))
       .toBe(true);
@@ -2973,6 +2976,10 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       .getByLabel("Link", { exact: true })
       .fill("https://www.youtube.com/watch?v=VERA275fake");
     await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await page
+      .locator(`[data-srow="${item.catalogVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.locator(".video-rail-embed")).toHaveAttribute(
       "data-player-state",
       "ready",
@@ -6722,6 +6729,8 @@ test.describe("Research #274 native PostgreSQL", () => {
         }),
       );
       expect(responses.map((r) => r.status()).sort()).toEqual([200, 201]);
+      for (const actor of [a, b])
+        await actor.page.locator('[data-srow] [data-f="stitle"]').click();
       const loser = responses.findIndex((r) => r.status() === 200);
       await expect(
         [a, b][loser]!.page.getByLabel("Your submitted URL"),
@@ -13472,10 +13481,9 @@ for (const [state, preferred] of [
       batch: { sourcePolicy: policy },
     });
 
-    await page
-      .getByRole("region", { name: "Source workspace" })
-      .locator('[data-f="back"]')
-      .click();
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
     const addList = async (inputs: string, override?: "prefer-existing") => {
       await openAdd();
       const settingRead = responseFor(settings, "GET");
@@ -13982,8 +13990,16 @@ test("retrying the web reader keeps a Why note whose save was refused", async ({
         response.url().endsWith("/reason") &&
         response.request().method() === "PATCH",
     );
+    const added = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/sources") &&
+        response.request().method() === "POST",
+    );
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     expect((await denied).status()).toBe(403);
+    await expect(add).toHaveCount(0);
+    const { id } = (await (await added).json()) as { id: string };
+    await page.locator(`[data-srow="${id}"] [data-f="stitle"]`).click();
     await page
       .getByRole("alert")
       .getByRole("button", { name: "Try again" })
