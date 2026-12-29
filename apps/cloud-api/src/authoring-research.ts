@@ -48,6 +48,7 @@ const pictureAsset = `${picture}/:role`;
 const reads = new Set([
   "/api/projects",
   "/api/authoring/projects/:projectId/clip-catalog",
+  "/api/authoring/projects/:projectId/library-clips/:clipId",
   "/api/authoring/projects/:projectId/my-role-changed-by",
   `${project}/members`,
   `${project}/clips/:clipId`,
