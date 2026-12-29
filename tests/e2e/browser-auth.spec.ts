@@ -228,10 +228,350 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
     await signedIn.locator("[data-acct-btn]").click();
     await expect(
       signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toBeVisible();
+    await signedIn.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = signedIn.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByLabel("Preferred transcript language"),
+    ).toBeEnabled();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
     ).toHaveCount(0);
   } finally {
     await context.close();
   }
+});
+
+test("1170 Reading settings save the real account language and select or clear a synthetic provider", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+  const providerId = "fixture-translate";
+  const now = "2026-12-28T00:00:00.000Z";
+  let preference:
+    | {
+        service: "translation";
+        providerId: string;
+        version: number;
+        updatedAt: string;
+      }
+    | undefined = {
+    service: "translation",
+    providerId: "retired-translate",
+    version: 3,
+    updatedAt: now,
+  };
+  const writes: string[] = [];
+  let rejectNextSave = false;
+  let original: string | undefined;
+  try {
+    const page = await signIn(context, "alice");
+    async function capture(state: string) {
+      for (const viewport of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        if (state === "account-menu") {
+          await expect(
+            page.getByRole("menuitem", { name: "Your settings" }),
+          ).toBeInViewport();
+        } else {
+          const settings = page.getByRole("dialog", { name: "Your settings" });
+          await expect(
+            settings.getByRole("button", { name: "Close Your settings" }),
+          ).toBeInViewport();
+          if (state !== "discord-you") {
+            await expect(
+              settings.getByLabel("Preferred transcript language"),
+            ).toBeInViewport();
+            await expect(
+              settings.getByLabel("Saved translation provider"),
+            ).toBeInViewport();
+          }
+        }
+        const size = `${viewport.width}x${viewport.height}`;
+        const name = `1170-${state}-${size}`;
+        const path = testInfo.outputPath(`${name}.png`);
+        await page.screenshot({ path, animations: "disabled", caret: "hide" });
+        await testInfo.attach(name, { path, contentType: "image/png" });
+      }
+    }
+    original = (
+      await json<{ preferredLanguage: string }>(
+        await api(context, "/cloud-api/api/session/profile"),
+      )
+    ).preferredLanguage;
+    // Only the provider catalogue and selection are synthetic; the language
+    // uses the real browser session/profile API and survives a genuine reload.
+    await context.route(
+      "**/cloud-api/api/language-service-providers",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              id: providerId,
+              service: "translation",
+              displayName: "Fixture Translate",
+              adapterContractVersion: 1,
+              configurationRevision: "cfg-1",
+              capabilityRevision: "cap-1",
+              supportedLanguages: [
+                {
+                  language: "es",
+                  roles: ["target"],
+                  supportsAutoDetection: false,
+                },
+              ],
+              inputModes: ["text_segments"],
+              state: "enabled",
+              disclosure: {
+                version: 1,
+                title: "Transcript text",
+                summary: "Synthetic",
+                dataCategories: ["transcript_text"],
+                publishedAt: now,
+              },
+              pricing: {
+                currency: "USD",
+                unit: "characters",
+                amountMicros: 1,
+                quantity: 1,
+                effectiveAt: now,
+              },
+            },
+          ],
+        }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences",
+      (route) => route.fulfill({ json: preference ? [preference] : [] }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences/translation",
+      async (route) => {
+        const method = route.request().method();
+        const command = route.request().postDataJSON();
+        expect(command.expectedVersion).toBe(preference?.version ?? 0);
+        expect(command.idempotencyKey).toEqual(expect.any(String));
+        if (rejectNextSave) {
+          rejectNextSave = false;
+          await route.fulfill({
+            status: 409,
+            json: {
+              error: { code: "conflict", message: "Synthetic conflict" },
+            },
+          });
+          return;
+        }
+        writes.push(method);
+        if (method === "DELETE") {
+          preference = undefined;
+          await route.fulfill({ status: 204 });
+        } else {
+          expect(method).toBe("PUT");
+          expect(command.providerId).toBe(providerId);
+          preference = {
+            service: "translation",
+            providerId,
+            version: (preference?.version ?? 0) + 1,
+            updatedAt: now,
+          };
+          await route.fulfill({ json: preference });
+        }
+      },
+    );
+    const unexpected: string[] = [];
+    page.on("request", (req) => {
+      if (
+        req.method() !== "GET" &&
+        /(?:launch-grant|access-request|translation-jobs|consent|transcription-jobs)/u.test(
+          req.url(),
+        )
+      )
+        unexpected.push(req.url());
+    });
+    const open = async (first = false) => {
+      await page.locator("[data-acct-btn]").click();
+      const item = page.getByRole("menuitem", { name: "Your settings" });
+      await expect(item).toBeVisible();
+      if (first) await capture("account-menu");
+      await item.click();
+      const settings = page.getByRole("dialog", { name: "Your settings" });
+      if (discordFixtureEnabled) {
+        await expect(
+          settings.getByText("Email and password", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          settings.getByRole("button", { name: "Connect Discord" }),
+        ).toBeEnabled();
+        if (first) await capture("discord-you");
+        await settings
+          .getByRole("button", { name: "Reading", exact: true })
+          .click();
+      }
+      return settings;
+    };
+    let dialog = await open(true);
+    const language = () => dialog.getByLabel("Preferred transcript language");
+    const provider = () => dialog.getByLabel("Saved translation provider");
+    await expect(language()).toHaveValue(original);
+    await expect(provider()).toHaveValue("retired-translate");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "retired-translate — saved, unavailable",
+    );
+    // Check the native option property: Playwright's disabled matcher can
+    // report a disabled option inside an enabled select as enabled.
+    await expect(provider().locator("option:checked")).toHaveJSProperty(
+      "disabled",
+      true,
+    );
+    await expect(
+      dialog.getByRole("button", { name: /(?:Request|Withdraw) access/u }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByText(
+        "Saving a provider never starts paid work. You still pick a project, see the estimate and press Start.",
+      ),
+    ).toBeVisible();
+    await capture("unavailable");
+    // A narrow window keeps both settings reachable without sideways scroll.
+    await page.setViewportSize({ width: 480, height: 800 });
+    for (const field of [language(), provider()]) {
+      await field.scrollIntoViewIfNeeded();
+      await expect(field).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const narrow = testInfo.outputPath("1170-narrow-480x800.png");
+    await page.screenshot({ path: narrow, animations: "disabled" });
+    await testInfo.attach("1170-narrow-480x800", {
+      path: narrow,
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const nextLanguage = original === "es" ? "fr" : "es";
+    await language().selectOption(nextLanguage);
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(language()).toBeEnabled();
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "None (free only)",
+    );
+    await provider().selectOption(providerId);
+    await expect(provider()).toHaveValue(providerId);
+    await expect(provider()).toBeEnabled();
+    await capture("selected");
+    await dialog.getByRole("button", { name: "Close Your settings" }).click();
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
+    await page.reload();
+    dialog = await open();
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(provider()).toHaveValue(providerId);
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await capture("cleared");
+    await page.reload();
+    dialog = await open();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await capture("none");
+    rejectNextSave = true;
+    await provider().selectOption(providerId);
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Unable to confirm provider settings",
+    );
+    await expect(provider()).toBeDisabled();
+    await expect(provider()).toHaveValue("");
+    await capture("error");
+    await dialog.getByRole("button", { name: "Retry provider" }).click();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
+    expect(writes).toEqual(["DELETE", "PUT", "DELETE"]);
+    expect(unexpected).toEqual([]);
+  } finally {
+    if (original)
+      await api(context, "/cloud-api/api/session/profile", "PATCH", {
+        preferredLanguage: original,
+      });
+    await context.close();
+  }
+});
+
+test("981 Your settings has a YouTube comments line only where VERA checks comments", async ({
+  context,
+}, testInfo) => {
+  const page = await signIn(context, "alice");
+  const open = async () => {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    return page.getByRole("dialog", { name: "Your settings" });
+  };
+  let dialog = await open();
+  await expect(dialog.getByRole("button", { name: "Reading" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "YouTube comments" }),
+  ).toHaveCount(0);
+
+  // The fixture has no YouTube key, so say the server checks comments.
+  await page.route("**/cloud-api/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), youtubeComments: true },
+    });
+  });
+  let enabled = true;
+  await page.route(
+    "**/cloud-api/api/session/youtube-comments",
+    async (route) => {
+      if (route.request().method() === "PATCH")
+        enabled = route.request().postDataJSON().enabled;
+      await route.fulfill({ json: { enabled } });
+    },
+  );
+  await page.route("**/cloud-api/api/session/youtube-comments/claim", (route) =>
+    route.fulfill({ json: { card: null } }),
+  );
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  const choice = dialog.getByRole("switch", { name: "YouTube comments" });
+  await expect(choice).toBeChecked();
+  await expect(choice).toBeEnabled();
+  for (const width of [1280, 1024, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(choice).toBeInViewport({ ratio: 1 });
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const path = testInfo.outputPath(`981-settings-${width}.png`);
+    await page.screenshot({ path, animations: "disabled" });
+    await testInfo.attach(`981-settings-${width}`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  await choice.click();
+  await expect(choice).not.toBeChecked();
+  expect(enabled).toBe(false);
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  await expect(choice).not.toBeChecked();
 });
 
 test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
@@ -3070,23 +3410,38 @@ test("signed-in project actions live in the title switcher", async ({
 test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
   context,
 }) => {
-  // This is the single-item menu regression. Alice is the fixture's host
-  // administrator and can also manage planned downtime (#1171); Bob owns
-  // his project without that host permission.
+  // Bob has the menu everyone gets: Your settings and Sign out (#1170). Alice
+  // is the fixture's host administrator and also gets planned downtime (#1171).
   const page = await signIn(context, "bob");
   await createProjectInUi(page, "Account menu " + randomUUID());
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
+  const settings = menu.getByRole("menuitem", { name: "Your settings" });
   await button.press("Enter");
-  await expect(menu.getByRole("menuitem")).toHaveCount(1);
-  await expect(signOut).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await expect(
+    menu.getByText("Signed in to VERA as", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    signOut.getByText("Signs you out of VERA in this browser."),
+  ).toBeVisible();
+  await expect(settings).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
-  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+  for (const [key, item] of [
+    ["ArrowDown", signOut],
+    ["ArrowDown", settings],
+    ["ArrowUp", signOut],
+    ["ArrowUp", settings],
+    ["End", signOut],
+    ["Home", settings],
+  ] as const) {
     await page.keyboard.press(key);
-    await expect(signOut).toBeFocused();
+    await expect(item).toBeFocused();
   }
   expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.keyboard.press("Tab");
+  await expect(signOut).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   await expect(button).toHaveAttribute("aria-expanded", "false");
@@ -7882,7 +8237,7 @@ test("1171 host admin opens downtime from the VERA account menu", async ({
       ).toBeVisible();
       await expect(
         menu.getByRole("menuitem", { name: "Your settings" }),
-      ).toHaveCount(discordFixtureEnabled ? 1 : 0);
+      ).toHaveCount(1);
       await within(menu);
       expect(
         await current.evaluate(() => document.documentElement.scrollWidth),

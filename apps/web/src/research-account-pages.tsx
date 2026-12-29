@@ -1,3 +1,4 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import type { PlannedDowntimeSource } from "./planned-downtime.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import {
@@ -154,6 +155,7 @@ export function FirstProjectPage({
   plannedDowntime,
   renderInstead,
   discordSettings,
+  accountReading,
   canStartProjects = true,
 }: {
   drafts?: ProjectDraftRegistry | undefined;
@@ -180,6 +182,7 @@ export function FirstProjectPage({
   /** A page that takes the place of the project list, under the same header. */
   renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   canStartProjects?: boolean;
 }) {
   const compact = useCompact();
@@ -526,6 +529,7 @@ export function FirstProjectPage({
         account={{ name }}
         personalSettings={personalSettings}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         plannedDowntime={plannedDowntime}
         tab="sources"
         counts={{}}

@@ -1,5 +1,10 @@
 import { useYouTubeComments } from "./youtube-comment-card.tsx";
-import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import { createAccountReadingClient } from "./account-reading-settings.ts";
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
+import {
+  FallbackAccountSettings,
+  type DiscordSettingsSource,
+} from "./discord-settings.tsx";
 import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
@@ -3383,6 +3388,26 @@ function App() {
   );
   const activeProjectActionScope = useRef(projectActionScope);
   activeProjectActionScope.current = projectActionScope;
+  const accountReading: AccountReadingSource | undefined =
+    browserMode && !explicitFixture && !signInPaused && sessionUserId
+      ? {
+          scopeKey: JSON.stringify([generation, sessionUserId]),
+          client: createAccountReadingClient(
+            accountRequest,
+            sessionUserId,
+            () => {
+              const confirmed = previousSession.current;
+              return (
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.user.id === sessionUserId
+              );
+            },
+          ),
+        }
+      : undefined;
   const discordSettings: DiscordSettingsSource | undefined =
     browserMode &&
     !explicitFixture &&
@@ -3554,6 +3579,7 @@ function App() {
         }}
         personalSettings={youtubeComments.settings}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         account={{
           name: session.user.displayName,
         }}
@@ -3922,6 +3948,7 @@ function App() {
         userId={sessionUserId}
         plannedDowntime={plannedDowntime}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
         onCreate={async (command) => {
@@ -3990,6 +4017,7 @@ function App() {
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         failed={projectAccess !== "pending"}
         accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
@@ -4014,6 +4042,7 @@ function App() {
         drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
         discordSettings={discordSettings}
+        accountReading={accountReading}
         accountNotice={
           browserMode ? (
             <>
@@ -4088,6 +4117,14 @@ function App() {
             {!frameHeader && (
               <>
                 Signed in as {session.user?.displayName ?? "Invited member"}.
+                {accountReading && (
+                  <FallbackAccountSettings
+                    key={accountReading.scopeKey}
+                    reading={accountReading}
+                    source={discordSettings}
+                    name={session.user?.displayName ?? ""}
+                  />
+                )}
                 <button
                   type="button"
                   disabled={sessionBusy}
