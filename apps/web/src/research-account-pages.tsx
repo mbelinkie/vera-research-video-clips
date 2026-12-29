@@ -20,7 +20,14 @@ import {
 } from "./lifted/vera-home-values.ts";
 import { VeraLogo } from "./vera-logo.tsx";
 import { useCompact } from "./video-source-head.tsx";
-import { NewProjectDialog } from "./research-project-actions.tsx";
+import {
+  NEW_PROJECT_DRAFT,
+  NewProjectDialog,
+} from "./research-project-actions.tsx";
+import {
+  ProjectDraftContext,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ArchivedProjects, useHasArchived } from "./archived-projects.tsx";
@@ -124,6 +131,7 @@ let rowDialogs: RowDialogs | undefined;
 const noProjects: readonly HomeProject[] = [];
 
 export function FirstProjectPage({
+  drafts,
   name,
   userId,
   busy,
@@ -145,6 +153,7 @@ export function FirstProjectPage({
   discordSettings,
   canStartProjects = true,
 }: {
+  drafts?: ProjectDraftRegistry | undefined;
   name: string;
   userId?: string | undefined;
   busy: boolean;
@@ -173,9 +182,12 @@ export function FirstProjectPage({
   const [sort, setSort] = useState<HomeSort>("updated");
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() =>
+    Boolean(drafts?.peek(NEW_PROJECT_DRAFT)),
+  );
   // A press remembered from while the list loaded ends if the list fails.
-  if (open && status === "failed") setOpen(false);
+  if (open && status === "failed" && !drafts?.peek(NEW_PROJECT_DRAFT))
+    setOpen(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [releaseDialog, setReleaseDialog] = useState<ProjectSummary | null>(
     null,
@@ -728,11 +740,13 @@ export function FirstProjectPage({
         </div>
       )}
       {open && canStartProjects && status === "ready" && (
-        <NewProjectDialog
-          onCreate={onCreate}
-          ownProjectNames={ownProjectNames}
-          onClose={close}
-        />
+        <ProjectDraftContext.Provider value={drafts}>
+          <NewProjectDialog
+            onCreate={onCreate}
+            ownProjectNames={ownProjectNames}
+            onClose={close}
+          />
+        </ProjectDraftContext.Provider>
       )}
     </div>
   );

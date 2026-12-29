@@ -48,6 +48,7 @@ type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "renew1054owner"
   | "live276owner"
   | "rights335owner"
   | "expiry622owner"
@@ -3097,6 +3098,222 @@ test("the account menu closes when Tab leaves it, and arrows stay in it (#791)",
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(button).toBeFocused();
+});
+
+async function renewInAnotherTab(page: Page, code: FakeCode) {
+  const context = page.context();
+  const initial = await session(context);
+  await (await signIn(context, code)).close();
+  expect((await session(context)).csrfToken).not.toBe(initial.csrfToken);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+test("1054 same-account renewal keeps an unsaved clip note and tags", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Clip renewal " + randomUUID(),
+    }),
+  );
+  const { sourceId } = await json<{ sourceId: string }>(
+    await api(context, `/__fixture/projects/${id}/transcript`, "POST"),
+  );
+  await openCaptureSource(page, id, sourceId);
+  await selectCaptureRange(page);
+  const note = page.getByLabel("Context (optional)");
+  const tags = page.getByLabel("Topics", { exact: true });
+  await note.fill("Unsaved clip note");
+  await tags.fill("first, second");
+  const refreshed = page.waitForResponse(
+    `**/cloud-api/api/projects/${id}/my-membership`,
+  );
+  await renewInAnotherTab(page, "alice");
+  expect((await refreshed).ok()).toBe(true);
+  await expect(note).toHaveValue("Unsaved clip note");
+  await expect(tags).toHaveValue("first, second");
+
+  await renewInAnotherTab(page, "bob");
+  await expect(signedInAs(page, "bob")).toBeVisible();
+  await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  await expect(tags).toHaveCount(0);
+});
+
+for (const range of [
+  "In only",
+  "manual range",
+  "adjusted transcript range",
+  "manual range without a published transcript",
+]) {
+  test(`1054 same-account renewal keeps clip notes and tags with ${range}`, async ({
+    context,
+  }) => {
+    await context.route("https://www.youtube.com/**", (route) => route.abort());
+    const page = await signIn(context, "alice");
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Clip renewal " + randomUUID(),
+      }),
+    );
+    const withoutTranscript =
+      range === "manual range without a published transcript";
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        context,
+        `/__fixture/projects/${id}/transcript`,
+        "POST",
+        withoutTranscript ? { mode: "missing-english" } : undefined,
+      ),
+    );
+    if (withoutTranscript) {
+      await page.goto(`/?projectId=${id}&sourceId=${sourceId}`);
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText(
+        "This project has no published English transcript for this video yet.",
+      );
+    } else {
+      await openCaptureSource(page, id, sourceId);
+    }
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const inTime = rail.getByRole("textbox", { name: /^In time/ });
+    const outTime = rail.getByRole("textbox", { name: /^Out time/ });
+    if (range === "adjusted transcript range") {
+      await selectCaptureRange(page);
+    } else {
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    }
+    if (range !== "In only") {
+      await outTime.fill("0:05.0");
+      await outTime.press("Enter");
+    }
+    const expectedOut = range === "In only" ? "" : "0:05.0";
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+    const note = rail.getByLabel("Context (optional)");
+    const tags = rail.getByLabel("Topics", { exact: true });
+    await note.fill("Unsaved clip note");
+    await tags.fill("first, second");
+
+    const refreshed = page.waitForResponse(
+      `**/cloud-api/api/projects/${id}/my-membership`,
+    );
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(note).toHaveValue("Unsaved clip note");
+    await expect(tags).toHaveValue("first, second");
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+  });
+}
+
+for (const place of ["Home", "project header", "denied link"] as const) {
+  test(`1054 same-account renewal keeps the new project draft from ${place}`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    if (place === "project header") {
+      await createProjectInUi(page, "Header renewal " + randomUUID());
+      await page.getByLabel("Target project").selectOption("__new_project__");
+    } else {
+      if (place === "denied link") {
+        await page.goto("/?projectId=" + randomUUID());
+        await expect(
+          page.getByRole("heading", {
+            name: "You don’t have access to this project",
+          }),
+        ).toBeVisible();
+      }
+      await page.locator("[data-newp-btn]").click();
+    }
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const name = dialog.locator("[data-np-name]");
+    const description = dialog.locator("[data-np-desc]");
+    await name.fill("Unsaved project name");
+    await description.fill("Unsaved project description");
+    const refreshed = page.waitForResponse("**/cloud-api/api/projects");
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(name).toHaveValue("Unsaved project name");
+    await expect(description).toHaveValue("Unsaved project description");
+
+    await renewInAnotherTab(page, "bob");
+    await expect(signedInAs(page, "bob")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await page.locator("[data-newp-btn]").click();
+    await expect(name).toHaveValue("");
+    await expect(description).toHaveValue("");
+  });
+}
+
+test("1054 source link draft returns only after the same member is readmitted", async ({
+  browser,
+}) => {
+  const project = await sharedProject(browser, ["renew1054owner", "bob"]);
+  const [owner, editor] = project.actors;
+  const { page, context } = editor!;
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  const draft = "https://example.test/unsaved-source";
+  const membership = project.root + "/my-membership";
+  let release!: () => void;
+  const hold = () =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  let held = hold();
+  try {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await link.fill(draft);
+    const admission = page.waitForRequest("**" + membership);
+    await page.route("**" + membership, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await renewInAnotherTab(page, "bob");
+    await admission;
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    release();
+    await expect(link).toHaveValue(draft);
+
+    // Revoke after the refreshed list included the project, while its
+    // independent membership check still waits.
+    held = hold();
+    const recheck = page.waitForRequest("**" + membership);
+    await renewInAnotherTab(page, "bob");
+    await recheck;
+    const roster = await json<Member[]>(
+      await api(owner!.context, project.root + "/members"),
+    );
+    const member = roster.find(({ userId }) => userId === editor!.id)!;
+    expect(
+      (
+        await api(
+          owner!.context,
+          project.root + "/members/" + member.userId,
+          "DELETE",
+          {
+            expectedVersion: member.version,
+          },
+        )
+      ).status(),
+    ).toBe(204);
+    release();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.getByText(project.name, { exact: true })).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect((await api(context, membership)).status()).toBe(403);
+  } finally {
+    release();
+    await project.close();
+  }
 });
 
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
