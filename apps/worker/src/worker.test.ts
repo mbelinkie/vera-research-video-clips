@@ -128,8 +128,13 @@ describe("claiming transcription worker", () => {
   });
 
   it.each([
-    ["sent-to-speech", async () => undefined],
-    ["lease-lost", async () => Promise.reject(new Error("canceling"))],
+    ["sent-to-speech", async (): Promise<void> => {}],
+    [
+      "lease-lost",
+      async (): Promise<void> => {
+        throw new Error("canceling");
+      },
+    ],
   ] as const)(
     "hands a job that needs audio to the speech lane without failing it: %s",
     async (outcome, send) => {
