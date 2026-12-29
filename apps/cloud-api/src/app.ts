@@ -287,8 +287,10 @@ import {
 } from "./front-door/gate.ts";
 import { askLastChanges } from "./front-door/last-changes.ts";
 import {
+  authoringNotAvailable,
   authoringPlaces,
   isAuthoringPageFile,
+  isAuthoringProblemReport,
   isSharedSignOut,
   sharedSignOut,
   isLiveConnection,
@@ -684,6 +686,22 @@ export function createCloudApi(
     dependencies.plannedDowntime,
     authoringGated,
     researchSessions && signOut,
+    dependencies.authoring?.people?.length
+      ? async (request) => {
+          // The report route is both an Authoring address and an /api mutation.
+          // Refuse outsiders before the generic browser mutation check can give
+          // a different authentication response or charge a denied person's quota.
+          // Allowed requests still take every original Origin/CSRF and usage check.
+          if (
+            !isAuthoringProblemReport(request) ||
+            !needsNamedAuthoringSession(dependencies.authoring, request)
+          )
+            return;
+          const session = await dependencies.authoring?.sessions.find(request);
+          if (authoringGated(request, session?.actor.userId))
+            throw authoringNotAvailable();
+        }
+      : undefined,
   );
 
   if (dependencies.localArtifacts) {

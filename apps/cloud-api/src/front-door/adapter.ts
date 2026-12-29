@@ -122,6 +122,15 @@ const signedOut = () =>
   refusal(401, "authentication_required", "Sign in to continue.");
 const unavailable = () =>
   refusal(503, "authoring_unavailable", "Authoring is unavailable.");
+export const authoringNotAvailable = () =>
+  refusal(
+    403,
+    "authoring_not_available",
+    "Authoring is not available here yet.",
+  );
+// This one Authoring address also falls under Research's /api mutation rules.
+export const isAuthoringProblemReport = (request: FastifyRequest) =>
+  request.method === "POST" && request.routeOptions.url === PROBLEM_REPORTS;
 
 /** A page file holds nobody's data; legacy admission needs no database read. */
 export const isAuthoringPageFile = (request: FastifyRequest) =>
@@ -519,11 +528,7 @@ export function registerAuthoringFrontDoor(
       ? await findNamedSession(request)
       : undefined;
     if (isAuthoringGated(options, request, named?.actor.userId))
-      throw refusal(
-        403,
-        "authoring_not_available",
-        "Authoring is not available here yet.",
-      );
+      throw authoringNotAvailable();
     const target = request.raw.url ?? "";
     const address = matchAuthoringAddress(method, target);
     if (!address || (address.kind === "live") !== Boolean(upgrade))

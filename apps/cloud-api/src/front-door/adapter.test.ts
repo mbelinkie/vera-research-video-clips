@@ -1116,6 +1116,7 @@ describe("named Authoring admission (#1191)", () => {
       (await send(f.port, "GET", "/next/app.js", f.headers(who))).status,
     ).toBe(200);
     expect(lookup).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(active).toBe(0));
     const { "content-type": _json, ...signOut } = f.headers(
       who,
       true,
