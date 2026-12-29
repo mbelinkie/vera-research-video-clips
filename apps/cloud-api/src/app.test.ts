@@ -6857,7 +6857,11 @@ exec sleep 100
         async resolve(id) {
           resolved.push(id);
           if (!available || id === "FailedVid01")
-            throw new VideoMetadataLookupError("http", "private-provider-response", 503);
+            throw new VideoMetadataLookupError(
+              "http",
+              "private-provider-response",
+              503,
+            );
           return {
             videoId: id,
             title: "Synthetic video",

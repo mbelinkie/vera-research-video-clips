@@ -847,7 +847,8 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
       );
     })) as Record<string, unknown> | null;
     signal?.throwIfAborted();
-    const title = typeof payload?.title === "string" ? payload.title.trim() : "";
+    const title =
+      typeof payload?.title === "string" ? payload.title.trim() : "";
     const channel =
       typeof payload?.author_name === "string"
         ? payload.author_name.trim()

@@ -995,7 +995,9 @@ describe("direct Link admission and recovery", () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
-      .mockImplementation(async () => Response.json(typedRefusal, { status: 422 }));
+      .mockImplementation(async () =>
+        Response.json(typedRefusal, { status: 422 }),
+      );
     const input = direct(request);
     await expect(openSingleYouTube(input)).rejects.toThrow(
       "YouTube did not return this video. Try again. If it keeps happening, check the link.",

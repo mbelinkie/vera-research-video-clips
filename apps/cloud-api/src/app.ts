@@ -5161,7 +5161,8 @@ export async function preflightTranscriptionBatch(
         const lookupError =
           error instanceof VideoMetadataLookupError ? error : undefined;
         const cause = failure?.cause;
-        const rootCause = cause instanceof Error ? (cause.cause ?? cause) : cause;
+        const rootCause =
+          cause instanceof Error ? (cause.cause ?? cause) : cause;
         console.warn(
           JSON.stringify({
             event: "youtube_metadata_lookup_failed",
@@ -5169,7 +5170,9 @@ export async function preflightTranscriptionBatch(
             upstreamStatus: lookupError?.upstreamStatus,
             error: failure ? serverErrorDiagnostic(failure) : undefined,
             cause:
-              rootCause instanceof Error ? serverErrorDiagnostic(rootCause) : undefined,
+              rootCause instanceof Error
+                ? serverErrorDiagnostic(rootCause)
+                : undefined,
           }),
         );
         items[entry.inputIndex] = {

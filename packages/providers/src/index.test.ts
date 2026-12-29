@@ -782,9 +782,12 @@ describe("YouTubeOEmbedMetadataProvider", () => {
 
   it("retains the terminal transport error after retrying", async () => {
     const cause = new TypeError("fetch failed", {
-      cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+      cause: Object.assign(new Error("connection reset"), {
+        code: "ECONNRESET",
+      }),
     });
-    const fetcher = vi.fn<typeof fetch>()
+    const fetcher = vi
+      .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("", { status: 503 }))
       .mockRejectedValueOnce(cause);
     const provider = new YouTubeOEmbedMetadataProvider(fetcher, undefined, 0);
