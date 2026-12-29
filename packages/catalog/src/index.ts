@@ -36,7 +36,21 @@ export type {
   EvidenceScope,
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { AccountRegistrationRequests } from "./account-registration.ts";
+import {
+  AccountRegistrationRequests,
+  RegistrationRequestSchema,
+} from "./account-registration.ts";
+import {
+  ProjectEnrollment,
+  unavailableEnrollment,
+  queueEnrollmentMailLocked,
+  requireEnrollmentOwner,
+} from "./project-enrollment.ts";
+import {
+  EnrollmentInviteCommandSchema,
+  EnrollmentInviteReceiptSchema,
+  EnrollmentInvitationDecisionSchema,
+} from "@research-video/contracts";
 export {
   AccountRegistrationRequests,
   registrationThanks,
@@ -1314,6 +1328,7 @@ export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
   readonly accountRegistrationRequests: AccountRegistrationRequests;
+  private readonly enrollment: ProjectEnrollment;
   /** SqlDatabase view for the library modules; its transactions share this.database's connection. */
   private readonly sql: SqlDatabase;
 
@@ -1330,6 +1345,11 @@ export class SharedProjectCatalog {
   ) {
     this.database = asCloudDatabase(database);
     this.accountRegistrationRequests = new AccountRegistrationRequests(
+      this.database,
+      this.hostedProjectCreation?.ownerSubject,
+      this.now,
+    );
+    this.enrollment = new ProjectEnrollment(
       this.database,
       this.hostedProjectCreation?.ownerSubject,
       this.now,
@@ -9503,6 +9523,485 @@ export class SharedProjectCatalog {
         return rows[0].user_id;
       },
     );
+  }
+
+  /** The new flag-gated command does not change legacy pending invitations.
+   * Resolve all associations, including stale/disabled ones, under the same
+   * table lock as the existing email sharing path. */
+  private async enrollmentEmailTarget(tx: CatalogQuery, email: string) {
+    const { rows } = await tx.query<{
+      user_id: string;
+      fresh: boolean;
+      admission_disabled: boolean;
+      profile_pending: boolean;
+    }>(
+      `SELECT e.user_id,e.observed_at > $2 AS fresh,u.admission_disabled,u.profile_pending
+       FROM verified_member_emails e JOIN users u ON u.id=e.user_id
+       WHERE e.email=$1 ORDER BY e.user_id LIMIT 2`,
+      [email, this.memberEmailCutoff()],
+    );
+    if (!rows.length) return undefined;
+    if (
+      rows.length !== 1 ||
+      !rows[0]!.fresh ||
+      rows[0]!.admission_disabled ||
+      rows[0]!.profile_pending
+    )
+      throw new CatalogMemberAccountUnavailableError();
+    return rows[0]!.user_id;
+  }
+
+  async inviteEnrollmentByEmail(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: unknown,
+    takeAttempt: () => void,
+  ) {
+    const command = EnrollmentInviteCommandSchema.parse(input);
+    if (command.target.kind !== "email" || !this.accountRegistrationSupported)
+      throw new AuthorizationError("Email enrollment is unavailable.");
+    const email = command.target.email;
+    const kind = "enrollment.invite_email";
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project, targets) => {
+        await this.requireRegistered(actor);
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        requireActiveState(project);
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          command.idempotencyKey,
+          kind,
+          command,
+        );
+        if (replay) {
+          const receipt = EnrollmentInviteReceiptSchema.parse(replay);
+          if (receipt.kind === "email_invitation") {
+            const current = await this.enrollment.currentLocked(
+              receipt.invitation.id,
+            );
+            return EnrollmentInviteReceiptSchema.parse({
+              kind: "email_invitation",
+              invitation: current,
+            });
+          }
+          return receipt;
+        }
+        const targetId = await this.enrollmentEmailTarget(tx, email);
+        if (targetId !== targets[0])
+          throw new CatalogConflictError(
+            "Invitation target changed while locking authority.",
+          );
+        if (
+          targetId &&
+          (targetId === actor.userId ||
+            (await this.readMember(tx, projectId, targetId)))
+        )
+          throw new CatalogConflictError(
+            "This user is already a project member.",
+          );
+        requireProjectDecision({
+          operation: "invite",
+          actorRole,
+          targetRole: undefined,
+          proposedRole: command.role,
+          selfTarget: false,
+        });
+        const now = this.now().toISOString();
+        if (project.kind === "personal") {
+          await tx.query(
+            `UPDATE projects SET kind='shared',visibility='invitation_only',version=version+1,updated_at=$2 WHERE id=$1`,
+            [projectId, now],
+          );
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            "project_converted",
+            actor.userId,
+            undefined,
+            now,
+          );
+        }
+        if (targetId) {
+          // Do not silently override a different already-pending legacy role.
+          const pending = await tx.query(
+            "SELECT role FROM project_invitations WHERE project_id=$1 AND invitee_user_id=$2 AND state='pending' AND expires_at>$3",
+            [projectId, targetId, now],
+          );
+          if (pending.rows.length)
+            throw new CatalogConflictError(
+              "A legacy invitation is already pending.",
+            );
+          await this.grantMember(tx, projectId, targetId, command.role);
+          await tx.query(
+            "UPDATE revoked_project_member_versions SET open_join_blocked=false WHERE project_id=$1 AND user_id=$2",
+            [projectId, targetId],
+          );
+          await this.advanceMemberGovernance(
+            tx,
+            projectId,
+            actor.userId,
+            "invitation_accepted",
+            targetId,
+            now,
+          );
+          const receipt = EnrollmentInviteReceiptSchema.parse({
+            kind: "member_granted",
+            userId: targetId,
+            role: command.role,
+          });
+          await this.storeGovernanceCommand(
+            actor,
+            projectId,
+            command.idempotencyKey,
+            kind,
+            command,
+            receipt,
+            now,
+          );
+          await queueEnrollmentMailLocked(
+            this.database,
+            {
+              kind: "member_granted",
+              actorUserId: actor.userId,
+              commandKey: command.idempotencyKey,
+              email,
+            },
+            this.now(),
+          );
+          return receipt;
+        }
+        const { invitation } = await this.enrollment.createPendingLocked(
+          actor,
+          projectId,
+          command,
+        );
+        const receipt = EnrollmentInviteReceiptSchema.parse({
+          kind: "email_invitation",
+          invitation,
+        });
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          command.idempotencyKey,
+          kind,
+          command,
+          receipt,
+          now,
+        );
+        return receipt;
+      },
+      async (tx, actorRole) => {
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        if (
+          await this.readGovernanceReplay(
+            actor,
+            projectId,
+            command.idempotencyKey,
+            kind,
+            command,
+          )
+        )
+          return [];
+        takeAttempt();
+        await tx.query("LOCK TABLE verified_member_emails IN SHARE MODE");
+        const target = await this.enrollmentEmailTarget(tx, email);
+        return target ? [target] : [];
+      },
+    );
+  }
+
+  async listProjectEnrollment(actor: AuthenticatedActor, projectId: string) {
+    return this.memberWrite(actor, projectId, async (_tx, role) => {
+      await this.requireRegistered(actor);
+      requireProjectDecision({ operation: "manage_project", actorRole: role });
+      return this.enrollment.listProjectLocked(projectId);
+    });
+  }
+
+  async enrollmentPolicy(actor: AuthenticatedActor) {
+    return this.enrollment.readPolicy(actor);
+  }
+
+  async changeEnrollmentPolicy(actor: AuthenticatedActor, input: unknown) {
+    return this.enrollment.changePolicy(actor, input);
+  }
+
+  async cancelProjectEnrollment(
+    actor: AuthenticatedActor,
+    projectId: string,
+    id: string,
+    input: unknown,
+  ) {
+    const { expectedVersion } = EnrollmentInvitationDecisionSchema.parse(input);
+    return this.memberWrite(actor, projectId, async (_tx, role) => {
+      await this.requireRegistered(actor);
+      requireProjectDecision({ operation: "manage_project", actorRole: role });
+      return this.enrollment.cancelLocked(
+        actor,
+        projectId,
+        id,
+        expectedVersion,
+      );
+    });
+  }
+
+  async decideProjectEnrollment(
+    actor: AuthenticatedActor,
+    id: string,
+    input: unknown,
+    approve: boolean,
+  ) {
+    const { expectedVersion } = EnrollmentInvitationDecisionSchema.parse(input);
+    // Check the private owner before even disclosing whether an ID exists.
+    if (actor.externalSubject !== this.hostedProjectCreation?.ownerSubject)
+      throw new AuthorizationError(
+        "Only the VERA account owner can manage enrollment.",
+      );
+    await this.requireRegistered(actor);
+    const row = await this.enrollment.locate(id);
+    return this.memberWrite(
+      actor,
+      row.projectId,
+      async () => {
+        if (!approve)
+          return this.enrollment.declineLocked(actor, id, expectedVersion);
+        const result = await this.enrollment.approveLocked(
+          actor,
+          id,
+          expectedVersion,
+        );
+        if (result.target.kind === "email")
+          await queueEnrollmentMailLocked(
+            this.database,
+            {
+              kind: "email_ready",
+              invitationId: id,
+              email: result.target.email,
+            },
+            this.now(),
+          );
+        return result;
+      },
+      [row.inviterUserId],
+    );
+  }
+
+  async inspectEnrollment(token: string) {
+    return this.enrollment.inspect(token);
+  }
+
+  /** An email link is the mailbox proof, not a caller-selected account.
+   * Only the private provider can complete the frozen request. Pending
+   * approval never provisions an identity or persists the password. */
+  async claimEmailEnrollment(
+    input: { token: string; displayName: string; password: string },
+    provider: {
+      provision: (input: {
+        requestId: string;
+        email: string;
+        displayName: string;
+      }) => Promise<{ subject: string }>;
+      complete: (input: {
+        requestId: string;
+        email: string;
+        subject: string;
+        password: string;
+      }) => Promise<void>;
+    },
+  ) {
+    const locator = await this.enrollment.locateToken(input.token);
+    if (locator.target.kind !== "email") throw unavailableEnrollment();
+    const { displayName, email } = RegistrationRequestSchema.parse({
+      displayName: input.displayName,
+      email: locator.target.email,
+    });
+    const inviter = await this.database.query<{ external_subject: string }>(
+      "SELECT external_subject FROM users WHERE id=$1",
+      [locator.inviterUserId],
+    );
+    if (!inviter.rows[0]) throw unavailableEnrollment();
+    const authority = {
+      userId: locator.inviterUserId,
+      externalSubject: inviter.rows[0].external_subject,
+    };
+    const discover = async (
+      tx: CatalogQuery,
+      role: ProjectRole | undefined,
+    ) => {
+      requireProjectDecision({
+        operation: "invite",
+        actorRole: role,
+        targetRole: undefined,
+        proposedRole: locator.role,
+        selfTarget: false,
+      });
+      // Exclusive against association writers, before acquiring user locks.
+      await tx.query(
+        "LOCK TABLE verified_member_emails IN SHARE ROW EXCLUSIVE MODE",
+      );
+      return [];
+    };
+    const verifyAuthority = async (
+      actorRole: ProjectRole | undefined,
+      project: DbRow,
+    ) => {
+      await this.requireRegistered(authority);
+      requireActiveState(project);
+      requireProjectDecision({
+        operation: "invite",
+        actorRole,
+        targetRole: undefined,
+        proposedRole: locator.role,
+        selfTarget: false,
+      });
+    };
+    const validateSubject = (subject: string) => {
+      const owner = this.hostedProjectCreation?.ownerSubject;
+      const prefix = owner?.slice(0, owner.lastIndexOf("#") + 1);
+      if (
+        !owner ||
+        !prefix?.startsWith("cognito:") ||
+        !subject.startsWith(prefix) ||
+        !z.uuid().safeParse(subject.slice(prefix.length)).success ||
+        subject === owner ||
+        subject.length > 512
+      )
+        throw new AuthorizationError(
+          "Private account admission is unavailable.",
+        );
+    };
+    // Commit the exact unused provider subject before setting its password.
+    // A cancellation or expiry between transactions prevents any admission.
+    const reservation = await this.memberWrite(
+      authority,
+      locator.projectId,
+      async (tx, role, project) => {
+        await verifyAuthority(role, project);
+        const current = await this.enrollment.currentLocked(locator.id);
+        if (current.state === "awaiting_approval") return undefined;
+        if (await this.enrollmentEmailTarget(tx, email))
+          throw unavailableEnrollment();
+        const existing = await tx.query<{
+          provider_subject: string;
+          display_name: string;
+        }>(
+          "SELECT provider_subject,display_name FROM project_enrollment_email_provisions WHERE invitation_id=$1",
+          [locator.id],
+        );
+        if (existing.rows[0]) return existing.rows[0];
+        const identity = await provider.provision({
+          requestId: locator.id,
+          email,
+          displayName,
+        });
+        validateSubject(identity.subject);
+        const known = await tx.query(
+          "SELECT id FROM users WHERE external_subject=$1",
+          [identity.subject],
+        );
+        if (known.rows.length) throw unavailableEnrollment();
+        await tx.query(
+          "INSERT INTO project_enrollment_email_provisions(invitation_id,provider_subject,display_name,created_at) VALUES($1,$2,$3,$4)",
+          [locator.id, identity.subject, displayName, this.now().toISOString()],
+        );
+        return {
+          provider_subject: identity.subject,
+          display_name: displayName,
+        };
+      },
+      discover,
+    );
+    if (!reservation) return { state: "waiting" as const };
+    return this.memberWrite(
+      authority,
+      locator.projectId,
+      async (tx, actorRole, project) => {
+        await verifyAuthority(actorRole, project);
+        await this.enrollment.consumeLocked(
+          input.token,
+          { kind: "email", email },
+          async (invitation) => {
+            if (await this.enrollmentEmailTarget(tx, email))
+              throw unavailableEnrollment();
+            const subject = reservation.provider_subject;
+            validateSubject(subject);
+            const known = await tx.query(
+              "SELECT id FROM users WHERE external_subject=$1",
+              [subject],
+            );
+            if (known.rows.length) throw unavailableEnrollment();
+            await provider.complete({
+              requestId: invitation.id,
+              email,
+              subject,
+              password: input.password,
+            });
+            const clock = await tx.query<{ generation: string }>(
+              "UPDATE pilot_admission_clock SET generation=generation+1 WHERE singleton RETURNING generation",
+            );
+            const userId = randomUUID();
+            const handle = normalizeUserHandle(
+              `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+            );
+            const now = this.now();
+            const inserted = await tx.query(
+              `INSERT INTO users(id,external_subject,handle,normalized_handle,display_name,created_at,updated_at,admission_generation,can_start_projects,profile_pending)
+          VALUES($1,$2,$3,$3,$4,$5,$5,$6,false,false) ON CONFLICT(external_subject) DO NOTHING RETURNING id`,
+              [
+                userId,
+                subject,
+                handle,
+                reservation.display_name,
+                now.toISOString(),
+                clock.rows[0]!.generation,
+              ],
+            );
+            if (!inserted.rows.length) throw unavailableEnrollment();
+            await saveMemberEmail(tx, userId, { email, observedAt: now });
+            await this.grantMember(
+              tx,
+              invitation.projectId,
+              userId,
+              invitation.role,
+            );
+            await this.advanceMemberGovernance(
+              tx,
+              invitation.projectId,
+              authority.userId,
+              "invitation_accepted",
+              userId,
+              now.toISOString(),
+            );
+            return userId;
+          },
+        );
+        return { state: "joined" as const };
+      },
+      discover,
+    );
+  }
+
+  /** Private outbox drain, with the send and receipt in the same transaction. */
+  async deliverEnrollmentMail(
+    actor: AuthenticatedActor,
+    id: string,
+    token: string | undefined,
+    send: (
+      intent: import("./project-enrollment.ts").EnrollmentMailIntent,
+      token?: string,
+    ) => Promise<void>,
+  ) {
+    return this.database.transaction(async () => {
+      await requireEnrollmentOwner(
+        this.database,
+        this.hostedProjectCreation?.ownerSubject,
+        actor,
+      );
+      await this.enrollment.deliverMailLocked(actor, id, token, send);
+    });
   }
 
   private async createPendingInvitation(

@@ -69,6 +69,7 @@ it("adds topic associations without changing historical sources, moments or Libr
       "0126_source_keyword_text_hits",
       "0127_account_registration_requests",
       "0128_project_enrollment",
+      "0129_enrollment_email_provisions",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(

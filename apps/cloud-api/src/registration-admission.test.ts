@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import {
+  cognitoEnrollmentAdmission,
   cognitoRegistrationAdmission,
   cognitoRegistrationPassword,
   type RegistrationCognitoTransport,
@@ -148,4 +149,58 @@ it("retries after process loss and never resets an already initialized or foreig
     statusCode: 410,
   });
   expect(transport.adminSetUserPassword).toHaveBeenCalledTimes(1);
+});
+
+it("reconciles a confirmed enrollment only with its previously reserved exact subject", async () => {
+  const requestId = randomUUID(),
+    sub = randomUUID(),
+    email = "invite@example.test";
+  let account: Awaited<
+    ReturnType<RegistrationCognitoTransport["adminGetUser"]>
+  >;
+  const transport = {
+    adminGetUser: async () => account,
+    adminCreateUser: vi.fn<RegistrationCognitoTransport["adminCreateUser"]>(
+      async (request) => {
+        account = {
+          Enabled: true,
+          UserStatus: "FORCE_CHANGE_PASSWORD",
+          UserAttributes: [
+            ...request.UserAttributes,
+            { Name: "sub", Value: sub },
+          ],
+        };
+      },
+    ),
+    adminSetUserPassword: vi.fn(async () => {
+      account!.UserStatus = "CONFIRMED";
+      throw new Error("response lost");
+    }),
+  };
+  const adapter = cognitoEnrollmentAdmission("fixture", transport);
+  const input = { requestId, email, displayName: "New Person" };
+  const { subject } = await adapter.provision(input);
+  const completion = {
+    requestId,
+    email,
+    subject,
+    password: "syntheticPassword",
+  };
+  await expect(
+    adapter.complete({
+      ...completion,
+      subject: "cognito:fixture#" + randomUUID(),
+    }),
+  ).rejects.toMatchObject({ statusCode: 409 });
+  expect(transport.adminSetUserPassword).not.toHaveBeenCalled();
+  await adapter.complete(completion);
+  await adapter.complete(completion);
+  expect(transport.adminSetUserPassword).toHaveBeenCalledTimes(1);
+  await expect(adapter.provision(input)).rejects.toMatchObject({
+    statusCode: 409,
+  });
+  await expect(
+    adapter.complete({ ...completion, requestId: randomUUID() }),
+  ).rejects.toMatchObject({ statusCode: 409 });
+  expect(transport.adminCreateUser).toHaveBeenCalledTimes(1);
 });

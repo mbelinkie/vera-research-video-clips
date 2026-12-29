@@ -112,3 +112,101 @@ export function cognitoRegistrationPassword(
     },
   };
 }
+
+/** A mailbox link is already proven by the locked catalog claim. This adapter
+ * is distinct from #875; it accepts only this new invitation's immutable
+ * provider marker, and never resets a confirmed account. */
+export function cognitoEnrollmentAdmission(
+  issuer: string,
+  transport: RegistrationCognitoTransport & {
+    adminSetUserPassword(input: {
+      Username: string;
+      Password: string;
+      Permanent: true;
+    }): Promise<void>;
+  },
+): import("./project-enrollment-routes.ts").EnrollmentAdmission {
+  const conflict = () =>
+    Object.assign(new Error("Invitation account is unavailable."), {
+      statusCode: 409,
+    });
+  const exact = (
+    candidate: CognitoAccount | undefined,
+    requestId: string,
+    email: string,
+  ) => {
+    const attr = (name: string) =>
+      candidate?.UserAttributes?.find((a) => a.Name === name)?.Value;
+    const sub = attr("sub");
+    if (
+      candidate?.Enabled !== true ||
+      attr("nickname") !== requestId ||
+      attr("email") !== email ||
+      attr("email_verified") !== "true" ||
+      !z.uuid().safeParse(sub).success
+    )
+      throw conflict();
+    return `cognito:${issuer}#${sub}`;
+  };
+  return {
+    async provision({ requestId, email, displayName }) {
+      z.uuid().parse(requestId);
+      let account = await transport.adminGetUser(email);
+      if (!account) {
+        try {
+          await transport.adminCreateUser({
+            Username: email,
+            MessageAction: "SUPPRESS",
+            UserAttributes: [
+              { Name: "email", Value: email },
+              { Name: "email_verified", Value: "true" },
+              { Name: "name", Value: displayName },
+              { Name: "nickname", Value: requestId },
+            ],
+          });
+        } catch (error) {
+          account = await transport.adminGetUser(email);
+          if (!account) throw error;
+        }
+        account ??= await transport.adminGetUser(email);
+      }
+      // No confirmed identity can be adopted merely by matching a marker.
+      if (account?.UserStatus !== "FORCE_CHANGE_PASSWORD") throw conflict();
+      return { subject: exact(account, requestId, email) };
+    },
+    async complete({ requestId, email, subject, password }) {
+      z.uuid().parse(requestId);
+      const account = await transport.adminGetUser(email);
+      if (exact(account, requestId, email) !== subject) throw conflict();
+      if (account?.UserStatus === "FORCE_CHANGE_PASSWORD") {
+        try {
+          await transport.adminSetUserPassword({
+            Username: email,
+            Password: password,
+            Permanent: true,
+          });
+        } catch {
+          // Lost success is distinguishable using the durable exact subject.
+          // Never issue another password reset for an already confirmed user.
+          const after = await transport.adminGetUser(email);
+          if (
+            exact(after, requestId, email) !== subject ||
+            after?.UserStatus !== "CONFIRMED"
+          )
+            throw Object.assign(
+              new Error(
+                "Could not set the password. Check the requirements and try again.",
+              ),
+              { statusCode: 400 },
+            );
+        }
+      } else if (account?.UserStatus !== "CONFIRMED") throw conflict();
+      const confirmed = await transport.adminGetUser(email);
+      if (
+        exact(confirmed, requestId, email) !== subject ||
+        confirmed?.UserStatus !== "CONFIRMED"
+      )
+        throw conflict();
+    },
+  };
+}

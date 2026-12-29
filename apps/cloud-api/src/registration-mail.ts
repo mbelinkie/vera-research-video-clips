@@ -105,3 +105,69 @@ export async function deliverRegistrationMail(
     );
   }
 }
+
+/** Private drain only. The stable HMAC link prevents an ambiguous send from
+ * generating a second unusable token on retry. The key is separately supplied
+ * by the operator and must remain stable for live invitations. */
+export async function deliverProjectEnrollmentMail(
+  catalog: import("@research-video/catalog").SharedProjectCatalog,
+  owner: AuthenticatedActor,
+  ownerEmail: string,
+  origin: string,
+  mail: RegistrationMail,
+  deliveryKey: Uint8Array,
+) {
+  if (deliveryKey.byteLength < 32)
+    throw new Error("Enrollment delivery key is unavailable.");
+  const { createHmac } = await import("node:crypto");
+  for (const pending of await catalog.accountRegistrationRequests.pendingEnrollmentMail(
+    owner,
+  )) {
+    const intent = pending.intent;
+    const token =
+      intent.kind === "invitation" || intent.kind === "email_ready"
+        ? createHmac("sha256", deliveryKey)
+            .update("vera-project-enrollment:" + intent.invitationId)
+            .digest("base64url")
+        : undefined;
+    await catalog.deliverEnrollmentMail(
+      owner,
+      pending.id,
+      token,
+      async (current, secret) => {
+        if (current.kind === "owner_alert") {
+          await mail.send({
+            id: pending.id,
+            to: ownerEmail,
+            subject: "New people in VERA",
+            text:
+              "Review enrollment: " +
+              new URL("/?enrollment-review=" + current.source.id, origin).href,
+          });
+        } else if (current.kind === "member_granted") {
+          await mail.send({
+            id: pending.id,
+            to: current.email,
+            subject: "You've been added to a VERA project",
+            text: "Sign in to VERA: " + new URL("/", origin).href,
+          });
+        } else {
+          const link = new URL("/?enrollment", origin);
+          link.hash = secret!;
+          await mail.send({
+            id: pending.id,
+            to: current.email,
+            subject:
+              current.kind === "invitation"
+                ? "You're invited to VERA"
+                : "Your VERA invitation is approved",
+            text:
+              "Set up your account: " +
+              link.href +
+              "\n\nIf the link no longer works, ask the person who sent it for a new one.",
+          });
+        }
+      },
+    );
+  }
+}

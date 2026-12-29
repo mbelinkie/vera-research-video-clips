@@ -269,6 +269,10 @@ import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
+  registerProjectEnrollmentRoutes,
+  type EnrollmentAdmission,
+} from "./project-enrollment-routes.ts";
+import {
   registerAccountRegistrationRoutes,
   type RegistrationAdmission,
 } from "./account-registration-routes.ts";
@@ -344,6 +348,9 @@ export interface CloudApiDependencies {
   registrationMail?: import("./registration-mail.ts").RegistrationMail;
   /** Requires separate approval to enable; no production wiring yet. */
   accountRegistrationEnabled?: boolean;
+  /** Separate explicit opt-in; no production adapter or flag is installed. */
+  projectEnrollmentEnabled?: boolean;
+  enrollmentAdmission?: EnrollmentAdmission;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -886,6 +893,7 @@ export function createCloudApi(
   registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
   registerAccountRegistrationRoutes(app, dependencies);
+  registerProjectEnrollmentRoutes(app, dependencies);
   registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.

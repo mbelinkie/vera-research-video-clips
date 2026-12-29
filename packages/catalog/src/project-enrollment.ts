@@ -405,6 +405,45 @@ export class ProjectEnrollment {
     return { invitation: view(inserted.rows[0]), ...(token ? { token } : {}) };
   }
 
+  async locate(id: string) {
+    const row = (
+      await this.db.query<InvitationRow>(
+        "SELECT * FROM project_enrollment_invitations WHERE id=$1",
+        [z.uuid().parse(id)],
+      )
+    ).rows[0];
+    if (!row) throw unavailableEnrollment();
+    return view(row);
+  }
+
+  async locateToken(token: string) {
+    if (!EnrollmentTokenSchema.safeParse(token).success)
+      throw unavailableEnrollment();
+    const row = (
+      await this.db.query<InvitationRow>(
+        "SELECT * FROM project_enrollment_invitations WHERE token_hash=$1",
+        [enrollmentDigest(token)],
+      )
+    ).rows[0];
+    if (!row) throw unavailableEnrollment();
+    this.requireUsable(row, this.now());
+    return view(row);
+  }
+
+  async currentLocked(id: string) {
+    const row = await this.locked(id);
+    this.requireUsable(row, this.now());
+    return view(row);
+  }
+
+  async listProjectLocked(projectId: string) {
+    const rows = await this.db.query<InvitationRow>(
+      `SELECT * FROM project_enrollment_invitations WHERE project_id=$1 AND state IN ('awaiting_approval','approved') AND expires_at>$2 ORDER BY created_at,id`,
+      [projectId, this.now().toISOString()],
+    );
+    return rows.rows.map(view);
+  }
+
   private async locked(id: string) {
     const row = (
       await this.db.query<InvitationRow>(
@@ -483,20 +522,70 @@ export class ProjectEnrollment {
   /** Private delivery worker: issue exactly one hash inside the same locked
    * transaction as email delivery. A failed send must roll the transaction back.
    * Rotation/reissue is a separate authorized command, not a replay. */
-  async issueEmailTokenLocked(actor: AuthenticatedActor, id: string) {
+  async issueEmailTokenLocked(
+    actor: AuthenticatedActor,
+    id: string,
+    suppliedToken?: string,
+  ) {
     await requireEnrollmentOwner(this.db, this.ownerSubject, actor);
     const row = await this.locked(id);
     const now = this.now();
     this.requireUsable(row, now);
     if (row.target_kind !== "email" || row.token_hash !== null)
       throw enrollmentConflict("No new email invitation token is pending.");
-    const token = newEnrollmentSecret();
+    const token =
+      suppliedToken === undefined
+        ? newEnrollmentSecret()
+        : EnrollmentTokenSchema.parse(suppliedToken);
     await this.db.query(
       `UPDATE project_enrollment_invitations SET token_hash=$2,
        version=version+1,updated_at=$3 WHERE id=$1`,
       [id, enrollmentDigest(token), now.toISOString()],
     );
     return token;
+  }
+
+  /** Stable private delivery token is derived by the worker from its
+   * secret and invitation id; retry after ambiguous send uses the same link. */
+  async deliverMailLocked(
+    actor: AuthenticatedActor,
+    id: string,
+    token: string | undefined,
+    send: (intent: EnrollmentMailIntent, token?: string) => Promise<void>,
+  ) {
+    const pending = (await pendingEnrollmentMailLocked(this.db)).find(
+      (row) => row.id === id,
+    );
+    if (!pending) return;
+    const { intent } = pending;
+    const row =
+      intent.kind === "invitation" || intent.kind === "email_ready"
+        ? await this.locked(intent.invitationId)
+        : undefined;
+    const locked = await this.db.query(
+      "SELECT id FROM project_enrollment_mail WHERE id=$1 AND sent_at IS NULL FOR UPDATE",
+      [id],
+    );
+    if (!locked.rows.length) return;
+    if (row) {
+      if (invitationUsable(view(row), this.now())) {
+        if (!token)
+          throw enrollmentConflict(
+            "Private invitation delivery key is unavailable.",
+          );
+        if (row.token_hash === null)
+          await this.issueEmailTokenLocked(actor, row.id, token);
+        else if (row.token_hash !== enrollmentDigest(token))
+          throw enrollmentConflict("Private invitation delivery key changed.");
+        await send(intent, token);
+      }
+    } else {
+      await send(intent);
+    }
+    await this.db.query(
+      "UPDATE project_enrollment_mail SET sent_at=$2 WHERE id=$1 AND sent_at IS NULL",
+      [id, this.now().toISOString()],
+    );
   }
 
   private async tokenRowLocked(token: string) {
