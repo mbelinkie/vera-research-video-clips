@@ -642,7 +642,10 @@ export function PagePictureWorkspace({
   }
 
   function cancelBox() {
-    if (!editing.current) setBoxDraft(undefined);
+    if (editing.current) return;
+    setBoxDraft(undefined);
+    // The focused field goes with the draft, so keep the person's place.
+    root.current?.querySelector<HTMLElement>('[data-f="m-box"]')?.focus();
   }
 
   function revealRegion(rect: { x: number; y: number } | undefined) {
