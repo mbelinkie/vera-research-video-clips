@@ -1,3 +1,5 @@
+export const DEFAULT_VERA_ORIGIN = "http://127.0.0.1:43112";
+
 export function veraOrigin(value) {
   const url = new URL(value);
   const loopback = ["localhost", "127.0.0.1"].includes(url.hostname);
@@ -177,4 +179,43 @@ export async function sameCaptureAccount(binding, verified) {
   return binding.accountId
     ? binding.accountId === verified.accountId
     : binding.keyScope === (await preferenceScope(verified));
+}
+
+// A fresh installation has no host permission or pairing key. Only the public
+// boolean capability is requested, via exact-origin CORS with no credentials.
+export async function registrationLink(
+  origin = DEFAULT_VERA_ORIGIN,
+  fetcher = fetch,
+) {
+  try {
+    const address = veraOrigin(origin);
+    const response = await fetcher(
+      address + "/cloud-api/auth/registration-capability",
+      {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (response.ok && (await response.json())?.enabled === true)
+      return address + "/?account-request";
+  } catch {
+    // An unreachable or disabled server never exposes an Ask link.
+  }
+}
+export async function showRegistrationLink(
+  element,
+  origin = DEFAULT_VERA_ORIGIN,
+) {
+  element.hidden = true;
+  element.removeAttribute("href");
+  const href = await registrationLink(origin);
+  if (href) {
+    element.href = href;
+    element.hidden = false;
+  }
 }

@@ -96,6 +96,16 @@ export function registerChromeConnection(
       origin: pairing.origin,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * minute),
     });
+    // Completing the onboarding marker is only a convenience, never a prerequisite for pairing.
+    if (
+      deps.accountRegistrationEnabled === true &&
+      deps.registrationAdmission &&
+      deps.registrationPassword &&
+      deps.registrationMail
+    )
+      await catalog.accountRegistrationRequests
+        .finishFirstVisit(actor)
+        .catch(() => {});
     return { connected: true };
   });
   app.delete("/api/extension-connections", async (request) => {

@@ -5,6 +5,7 @@ import {
   rememberProject,
   captureBinding,
   sameCaptureAccount,
+  registrationLink,
   // @ts-expect-error Extension modules are plain JavaScript.
 } from "../connect.js";
 
@@ -92,4 +93,36 @@ it("says plainly when VERA can't be reached or the project is closed", async () 
   );
   // Handled as a lost project: the save window asks for another one.
   await expect(save()).rejects.toMatchObject({ status: 403 });
+});
+
+it("only offers the public registration link when the server explicitly enables it", async () => {
+  const origin = "https://vera.example";
+  const fetcher = vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ enabled: true }),
+  }));
+  expect(await registrationLink(origin, fetcher)).toBe(
+    origin + "/?account-request",
+  );
+  expect(fetcher).toHaveBeenCalledWith(
+    origin + "/cloud-api/auth/registration-capability",
+    expect.objectContaining({
+      credentials: "omit",
+      redirect: "error",
+      method: "GET",
+    }),
+  );
+  for (const enabled of [false, undefined, "true"]) {
+    expect(
+      await registrationLink(origin, async () => ({
+        ok: true,
+        json: async () => ({ enabled }),
+      })),
+    ).toBeUndefined();
+  }
+  expect(
+    await registrationLink(origin, async () => {
+      throw new Error("offline");
+    }),
+  ).toBeUndefined();
 });

@@ -1,5 +1,117 @@
 # Whole-screen recheck: sources that are not a video (#795)
 
+## December 28 recheck
+
+This adds the web page, saved Page, audio and PDF screens, which waited for
+#1068, #1075 and #1085, and runs the rest again. It started from main
+`7d4c235edb34f02ac60717f66140553323cd47a2`; two faults were fixed and their
+rows run again on the fix. After review, the saves of these four screens, the
+Page box and Review recapture were run again with main `5bba4d95` merged in. Built app, synthetic data, headless Chromium on
+Linux. The builder looked at the full-window pictures.
+
+| Screen                            | Look, 8 lanes at 5 sizes                 | Save, reload, open from Library                 |
+| --------------------------------- | ---------------------------------------- | ----------------------------------------------- |
+| Web page                          | PASS                                     | PASS after the fix below                        |
+| Saved Page                        | PASS                                     | PASS, with a box drawn, edited and reopened     |
+| Audio, with and without its words | PASS                                     | PASS, by keyboard alone                         |
+| PDF                               | PASS                                     | PASS, by keyboard alone, with a boxed still     |
+| Image                             | PASS                                     | PASS; Escape now closes the crop editor (#1143) |
+| Typed book and article            | PASS                                     | PASS                                            |
+| Page that could not be read       | PASS; the Viewer's wording is still #267 | PASS                                            |
+
+The eight lanes are Web and the Desktop page, each as Producer, Editor,
+Researcher and Viewer. Pictures of the first four screens:
+
+| Renderer     | Producer                                      | Editor                                      | Researcher                                      | Viewer                                      |
+| ------------ | --------------------------------------------- | ------------------------------------------- | ----------------------------------------------- | ------------------------------------------- |
+| Web          | [Windows](795/documents-web-producer.jpg)     | [Windows](795/documents-web-editor.jpg)     | [Windows](795/documents-web-researcher.jpg)     | [Windows](795/documents-web-viewer.jpg)     |
+| Desktop page | [Windows](795/documents-desktop-producer.jpg) | [Windows](795/documents-desktop-editor.jpg) | [Windows](795/documents-desktop-researcher.jpg) | [Windows](795/documents-desktop-viewer.jpg) |
+
+Saves were made by the Producer, Editor and Researcher. After a Producer's save
+a Viewer reads the item on the source, after a reload and from Library, and has
+no working save, log, crop or edit button.
+
+### What was done
+
+| Screen           | Action                                                                                                                                                                                                                                             | Seen                                                                                                                                                                                                                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web page         | Search and Escape; Show images on and off; log a quote with a speaker; change Publisher in Source details, Escape; post a comment, Escape; reload                                                                                                  | All kept. Focus returned to Source details and to Comments. [Pictures](795/article-saved.jpg)                                                                                                                                                                                                               |
+| Saved Page       | Fit, 100%, Spotlight and Escape; rename, remove and move groups and regions; Draw box, Escape, draw again into a new group, Edit it, reload, open it from Library                                                                                  | Escape put focus back on Draw box. Revision 11 reopened from Sources and from Library with the box at its edited place. [Drawing it](795/page-box.jpg), [from Library](795/page-box-library.jpg)                                                                                                            |
+| Audio            | Keys only: In, Out, Name, Topics, the Out handle with an arrow key, Play selection, C                                                                                                                                                              | Playback stopped at 0:05.5. Library's Open source brought back 0:02.0 to 0:05.5. [Pictures](795/audio-keyboard.jpg)                                                                                                                                                                                         |
+| Review recapture | A saved Page with a replacement picture: Review recapture, Remove a region, redraw another as a box, Escape, redraw, remove the rest, Use as revision 6, reopen. Then a second replacement: Discard recapture, reopen. Also a Page with no regions | PASS as Web Producer at 1280×800 and 1024×768 with `scripts/verify-page-review-hosted.mjs`. Nothing was written until Use as revision 6; the redrawn box and new picture came back; Discard left revision 6 alone. The last buttons are in larger type, look only, #771. [Pictures](795/page-recapture.jpg) |
+| PDF              | Every zoom; at 150%, Next page draws page 2; Find. Then keys only: select a sentence word by word, Copy with citation, add a note, log it. Box a still, Escape, then place, move, resize and save one                                              | The quote reopened on its saved page picture. The still opened from Library. [Pictures](795/pdf-keyboard.jpg)                                                                                                                                                                                               |
+
+The audio words come from a replaced answer, because the Mac app writes them.
+Everything else on that screen is the real app.
+
+### Fixed here, each with a test that failed first
+
+| Fault                                                                                                                                                  | Test in `research-catalog.spec.ts`                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| Sound screen: the word under the mouse or in keyboard focus turned pale gold on white, contrast 1.4 to 1. [Before and after](795/sound-word-hover.png) | "#795 a transcript word on the Sound screen stays readable under the mouse and in keyboard focus" |
+| Saved Page: Escape or Cancel on a box dropped keyboard focus. It returns to Draw box                                                                   | "RS-DF-24 slice 1 saved box workflow", Web and Desktop                                            |
+| Web page: after Save citation, Escape no longer closed Source details                                                                                  | "logs the exact article selection, confirms citation fields, and opens the quote from Library"    |
+
+### Still failing, with an owner
+
+| Fault                                                                                                   | Owner |
+| ------------------------------------------------------------------------------------------------------- | ----- |
+| Tab skips the four crop handles. Left, Top, Width and Height do the same job by keyboard                | #267  |
+| A Viewer of an unreadable page is told to add a typed quote, which a Viewer cannot do                   | #267  |
+| Edit on a Page region made of selected words is off                                                     | #267  |
+| Recognize text on a scanned PDF page is off                                                             | #1005 |
+| A Viewer of a saved Page is told that editing needs "Owner or Editor access". A Researcher can edit too | #771  |
+
+Seen once in four saves: on the Desktop page, opening a PDF quote from Library
+showed its saved picture, went back to "Opening PDF…" for a moment, and then
+showed it again (the second picture in the second row of the PDF pictures). It
+recovered by itself on a busy machine and the cause is not known. Noted on #1005.
+
+### Against the ticket
+
+| Criterion                                                         | Result                                                                                              |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Every inventory row has a result                                  | Yes: "Other sources" in `composition-review.md`. Review recapture has one for the Web Producer only |
+| Changes were saved, reloaded and seen again                       | Yes, on every screen                                                                                |
+| Keyboard, focus return, Escape and scrolling in menus and dialogs | Yes; the crop handles are the one failure                                                           |
+| Each defect has an owner                                          | Yes                                                                                                 |
+| `pendingIssue` names an open ticket                               | Yes: the seven areas stay with #795, which stays open for the Mac                                   |
+
+### Open: Review recapture beyond the Web Producer
+
+It was not run on the Desktop page, as Editor, Researcher or Viewer, or at
+1600×900 and 760×768. `RS-615 scoped replacement review` covers the same two
+sizes. These rows stay open on #795.
+
+### Left, in the real Mac app
+
+"Desktop page" above is the Desktop page in Chromium with a stand-in for the
+native side. None of these has a result yet:
+
+1. Add a PDF from this Mac, a long one with its own fonts, and one from a public
+   web address. In each, select a sentence, press Q, quit and reopen VERA, and
+   open the quote from Library.
+2. In the first PDF, press Box a still, draw a box, save it, and open it from Library.
+3. Add a sound with speech. Wait for its words, click a sentence, press C, quit
+   and reopen VERA, and open the clip from Library at the same In and Out.
+4. Move that sound to another folder and use **Find the file…** on its screen.
+5. Add an image from this Mac, crop it, and open the crop from Library.
+6. Open a saved web page. Turn on Show images, log a quote, switch to Page
+   picture, draw a box, and reopen both after a restart.
+7. On a page that could not be read, press Open original: it must open in the browser.
+
+### Repeat it
+
+```sh
+npm run build:web
+node --import tsx scripts/capture-other-sources.mjs             # Producer, with a Viewer reading back
+node --import tsx scripts/capture-other-sources.mjs --documents # web page, Page, audio and PDF, every role and size
+node scripts/verify-page-review-hosted.mjs                      # Review recapture, Web Producer
+node --import tsx scripts/capture-other-sources.mjs --remainder # image, typed and unreadable, every role and size
+```
+
+`--remainder` exits 1 for the 20 crop-handle rows that #267 owns.
+
 ## December 27 recheck
 
 App commit `0b811c2779d0d5e5c897c1d85beb7db487ed6c40`. The synthetic catalog ran

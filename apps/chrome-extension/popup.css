@@ -120,6 +120,12 @@ button:hover:not(:disabled) {
 .primary-link:hover {
   color: #17120a;
 }
+#welcome #ask-account:not([hidden]) + .primary-link {
+  background: var(--control);
+  color: var(--text);
+  border-color: var(--border);
+  font-weight: 400;
+}
 [hidden] {
   display: none !important;
 }

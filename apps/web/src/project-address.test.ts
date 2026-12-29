@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { BrowserSessionSchema } from "./account-state.ts";
 import {
+  ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
   sourceInAddress,
 } from "./project-address.ts";
+
+import { accountReviewInAddress } from "./account-registration-address.ts";
 
 const project = "11111111-1111-4111-8111-111111111111";
 const source = "22222222-2222-4222-8222-222222222222";
@@ -33,6 +37,23 @@ describe("Research addresses", () => {
       expect(projectInAddress(at(path)), path).toBeUndefined();
   });
 
+  it("preserves only a canonical review target through sign-in", () => {
+    const address = at("/", "?account-review=" + project + "&returnTo=//evil");
+    expect(accountReviewInAddress(address)).toBe(project);
+    expect(signInReturnTo(address)).toBe("/?account-review=" + project);
+    expect(
+      accountReviewInAddress(
+        at("/", "?account-review=" + project + "&account-review=" + source),
+      ),
+    ).toBeUndefined();
+    expect(signInReturnTo(at("/", "?account-review=//evil"))).toBe("/");
+    expect(
+      accountReviewInAddress(
+        at("/p/" + project + "/research", "?account-review=" + source),
+      ),
+    ).toBeUndefined();
+  });
+
   it("still reads the old address", () => {
     expect(
       sourceInAddress(at("/", `?projectId=${project}&sourceId=${source}`)),
@@ -53,4 +74,54 @@ describe("Research addresses", () => {
     );
     expect(signInReturnTo(at("/", "?signin=failed"))).toBe("/");
   });
+});
+
+it("offers the canonical Authoring address only for a configured owner session and admitted project", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "owner", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringAvailable: true,
+    authoringGated: false,
+  });
+  expect(ownerAuthoringAddress(true, session, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  for (const authoringGated of [true, undefined]) {
+    const gated = BrowserSessionSchema.parse({ ...session, authoringGated });
+    expect(ownerAuthoringAddress(true, gated, project)).toBeUndefined();
+  }
+  expect(ownerAuthoringAddress(false, session, project)).toBeUndefined();
+  expect(ownerAuthoringAddress(true, session, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(true, session, "//outside.invalid/"),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: false,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      { authenticated: false, registered: false },
+      project,
+    ),
+  ).toBeUndefined();
 });
