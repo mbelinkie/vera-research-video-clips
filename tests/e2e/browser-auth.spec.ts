@@ -243,9 +243,13 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
 
 test("1170 Reading settings save the real account language and select or clear a synthetic provider", async ({
   browser,
-}) => {
-  test.skip(discordFixtureEnabled, "Exercise the independent account entry");
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
   const providerId = "fixture-translate";
   const now = "2026-12-28T00:00:00.000Z";
   let preference:
@@ -262,9 +266,42 @@ test("1170 Reading settings save the real account language and select or clear a
     updatedAt: now,
   };
   const writes: string[] = [];
+  let rejectNextSave = false;
   let original: string | undefined;
   try {
     const page = await signIn(context, "alice");
+    async function capture(state: string) {
+      for (const viewport of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        if (state === "account-menu") {
+          await expect(
+            page.getByRole("menuitem", { name: "Your settings" }),
+          ).toBeInViewport();
+        } else {
+          const settings = page.getByRole("dialog", { name: "Your settings" });
+          await expect(
+            settings.getByRole("button", { name: "Close Your settings" }),
+          ).toBeInViewport();
+          if (state !== "discord-you") {
+            await expect(
+              settings.getByLabel("Preferred transcript language"),
+            ).toBeInViewport();
+            await expect(
+              settings.getByLabel("Saved translation provider"),
+            ).toBeInViewport();
+          }
+        }
+        const size = `${viewport.width}x${viewport.height}`;
+        const name = `1170-${state}-${size}`;
+        const path = testInfo.outputPath(`${name}.png`);
+        await page.screenshot({ path, animations: "disabled", caret: "hide" });
+        await testInfo.attach(name, { path, contentType: "image/png" });
+      }
+    }
     original = (
       await json<{ preferredLanguage: string }>(
         await api(context, "/cloud-api/api/session/profile"),
@@ -322,6 +359,16 @@ test("1170 Reading settings save the real account language and select or clear a
         const command = route.request().postDataJSON();
         expect(command.expectedVersion).toBe(preference?.version ?? 0);
         expect(command.idempotencyKey).toEqual(expect.any(String));
+        if (rejectNextSave) {
+          rejectNextSave = false;
+          await route.fulfill({
+            status: 409,
+            json: {
+              error: { code: "conflict", message: "Synthetic conflict" },
+            },
+          });
+          return;
+        }
         writes.push(method);
         if (method === "DELETE") {
           preference = undefined;
@@ -343,16 +390,34 @@ test("1170 Reading settings save the real account language and select or clear a
     page.on("request", (req) => {
       if (
         req.method() !== "GET" &&
-        /(?:launch-grant|access-request|translation-jobs)/u.test(req.url())
+        /(?:launch-grant|access-request|translation-jobs|consent|transcription-jobs)/u.test(
+          req.url(),
+        )
       )
         unexpected.push(req.url());
     });
-    const open = async () => {
+    const open = async (first = false) => {
       await page.locator("[data-acct-btn]").click();
-      await page.getByRole("menuitem", { name: "Your settings" }).click();
-      return page.getByRole("dialog", { name: "Your settings" });
+      const item = page.getByRole("menuitem", { name: "Your settings" });
+      await expect(item).toBeVisible();
+      if (first) await capture("account-menu");
+      await item.click();
+      const settings = page.getByRole("dialog", { name: "Your settings" });
+      if (discordFixtureEnabled) {
+        await expect(
+          settings.getByText("Email and password", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          settings.getByRole("button", { name: "Connect Discord" }),
+        ).toBeEnabled();
+        if (first) await capture("discord-you");
+        await settings
+          .getByRole("button", { name: "Reading", exact: true })
+          .click();
+      }
+      return settings;
     };
-    let dialog = await open();
+    let dialog = await open(true);
     const language = () => dialog.getByLabel("Preferred transcript language");
     const provider = () => dialog.getByLabel("Saved translation provider");
     await expect(language()).toHaveValue(original);
@@ -361,15 +426,29 @@ test("1170 Reading settings save the real account language and select or clear a
       "retired-translate — saved, unavailable",
     );
     await expect(provider().locator("option:checked")).toBeDisabled();
+    await expect(
+      dialog.getByRole("button", { name: /(?:Request|Withdraw) access/u }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByText(
+        "Saving a provider never starts paid work. You still pick a project, see the estimate and press Start.",
+      ),
+    ).toBeVisible();
+    await capture("unavailable");
     const nextLanguage = original === "es" ? "fr" : "es";
     await language().selectOption(nextLanguage);
     await expect(language()).toHaveValue(nextLanguage);
     await expect(language()).toBeEnabled();
     await provider().selectOption("");
     await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "None (free only)",
+    );
     await provider().selectOption(providerId);
     await expect(provider()).toHaveValue(providerId);
     await expect(provider()).toBeEnabled();
+    await capture("selected");
     await dialog.getByRole("button", { name: "Close Your settings" }).click();
     await expect(page.locator("[data-acct-btn]")).toBeFocused();
     await page.reload();
@@ -379,6 +458,26 @@ test("1170 Reading settings save the real account language and select or clear a
     await provider().selectOption("");
     await expect(provider()).toBeEnabled();
     await expect(provider()).toHaveValue("");
+    await capture("cleared");
+    await page.reload();
+    dialog = await open();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await capture("none");
+    rejectNextSave = true;
+    await provider().selectOption(providerId);
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Unable to confirm provider settings",
+    );
+    await expect(provider()).toBeDisabled();
+    await expect(provider()).toHaveValue("");
+    await capture("error");
+    await dialog.getByRole("button", { name: "Retry provider" }).click();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
     expect(writes).toEqual(["DELETE", "PUT", "DELETE"]);
     expect(unexpected).toEqual([]);
   } finally {
