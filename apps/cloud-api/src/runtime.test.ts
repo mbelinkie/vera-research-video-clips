@@ -19,6 +19,7 @@ import { loadConfig } from "@research-video/config";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { expect, it, vi } from "vitest";
 import { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
+import { loginCookieName, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import { startSharedCloudApi, startStandaloneCloudApi } from "./runtime.ts";
 import {
   RegistrationMailFailure,
@@ -324,6 +325,14 @@ it.each([false, true])(
           ).once("error", reject),
         );
       const signIn = async (code: string) => {
+        const cookieFor = (response: IncomingMessage, name: string) => {
+          const cookie = response.headers["set-cookie"]?.find((value) =>
+            value.startsWith(`${name}=`),
+          );
+          if (!cookie)
+            throw new Error("Sign-in fixture did not receive a cookie.");
+          return cookie.split(";", 1)[0]!;
+        };
         const login = await read("/auth/login");
         login.resume();
         expect(login.statusCode).toBe(303);
@@ -332,11 +341,11 @@ it.each([false, true])(
         )!;
         const callback = await read(
           `/auth/callback?${new URLSearchParams({ code, state })}`,
-          login.headers["set-cookie"]![0]!.split(";")[0],
+          cookieFor(login, loginCookieName(state)),
         );
         callback.resume();
         expect(callback.statusCode).toBe(303);
-        return callback.headers["set-cookie"]![0]!.split(";")[0]!;
+        return cookieFor(callback, SESSION_COOKIE);
       };
       const capability = await read("/auth/registration-capability");
       expect(capability.statusCode).toBe(200);
