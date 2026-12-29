@@ -13,6 +13,11 @@ import {
   pngDimensions,
 } from "./src/highlight-geometry.mjs";
 import { sendHeldPages } from "./src/held-page.mjs";
+import {
+  ensureRetryAlarm,
+  retryAlarm,
+  retryPendingSaves,
+} from "./src/offline-saves.mjs";
 import { stitchTallTop } from "./src/tall-top.mjs";
 
 const pending = new Map();
@@ -1406,3 +1411,18 @@ chromeApi().tabs.onRemoved?.addListener((tabId) => {
     }
   }
 });
+
+// Alarms are recreated at startup and whenever the worker wakes (Chrome may
+// clear them on restart). Reconnection also wakes the queue from Settings.
+if (chromeApi().alarms) {
+  const retry = () => {
+    void ensureRetryAlarm().catch(() => {});
+    void retryPendingSaves().catch(() => {});
+  };
+  chromeApi().alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === retryAlarm) retry();
+  });
+  chromeApi().runtime.onStartup?.addListener(retry);
+  chromeApi().runtime.onInstalled?.addListener(retry);
+  void ensureRetryAlarm().catch(() => {});
+}

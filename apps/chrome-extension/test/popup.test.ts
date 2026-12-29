@@ -158,6 +158,7 @@ it.each([
         key: "fixture",
       }),
       gateway,
+      captureProjects: () => gateway("https://vera.example", "projects"),
       rememberedProject: async () => "",
       rememberProject: async () => {},
       Option: class {},

@@ -26,6 +26,7 @@ describe("unpacked extension permissions", () => {
       expect(existsSync(resolve("apps/chrome-extension", icon))).toBe(true);
     expect(manifest.permissions).toEqual([
       "activeTab",
+      "alarms",
       "contextMenus",
       "scripting",
       "storage",
