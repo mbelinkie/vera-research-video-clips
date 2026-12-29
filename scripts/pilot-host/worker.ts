@@ -41,6 +41,11 @@ import {
   ClaimingWordTimingWorker,
   type WordTimingControlPlane,
 } from "../../apps/worker/src/word-timing.ts";
+import {
+  ClaimingProjectKeywordScanWorker,
+  ProjectKeywordScanWorkerError,
+  type ProjectKeywordScanControlPlane,
+} from "../../apps/worker/src/keyword-scan.ts";
 import { sweepAbandonedTranscriptionScratch } from "../../apps/worker/src/transcription-scratch-sweeper.ts";
 import { pilotApiIsOrigin } from "./reachability.ts";
 import { withPilotWorkerWrite } from "./worker-gate.ts";
@@ -170,6 +175,73 @@ export function createPilotWordTimingAdapter(
   };
 }
 
+/** Keyword scans in-process: artifacts are read and written in the local
+ * store, because the catalog's object URLs cannot be fetched from here. */
+export function createPilotKeywordScanAdapter(
+  catalog: SharedProjectCatalog,
+  store: LocalTranscriptObjectStore,
+  actor: AuthenticatedActor,
+  write: <T>(action: () => Promise<T>) => Promise<T>,
+  leaseSeconds: number,
+): ProjectKeywordScanControlPlane {
+  return {
+    claim: () =>
+      write(() =>
+        catalog.claimProjectKeywordScan(actor, undefined, { leaseSeconds }),
+      ),
+    getInput: ({ job, attempt }) =>
+      catalog.getProjectKeywordScanInput(actor, job.projectId, job.id, {
+        attempt,
+      }),
+    heartbeat: ({ job, attempt }) =>
+      write(() =>
+        catalog.heartbeatProjectKeywordScan(actor, job.projectId, job.id, {
+          attempt,
+          leaseSeconds,
+        }),
+      ),
+    createUpload: ({ job, attempt }) =>
+      write(() =>
+        catalog.createProjectKeywordScanArtifactUpload(
+          actor,
+          job.projectId,
+          job.id,
+          { attempt },
+        ),
+      ),
+    upload: (grant, bytes) =>
+      write(async () => {
+        const stored = await store.put({
+          key: grant.objectKey,
+          bytes,
+          contentType: "application/json",
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        });
+        return stored.versionId;
+      }),
+    finalize: ({ job }, input) =>
+      write(() =>
+        catalog.finalizeProjectKeywordScan(actor, job.projectId, job.id, input),
+      ),
+    fail: ({ job, attempt }, error) =>
+      write(() =>
+        catalog.failProjectKeywordScan(actor, job.projectId, job.id, {
+          attempt,
+          error,
+        }),
+      ),
+    async download(target) {
+      const stored = await store.get(target.objectKey, target.objectVersionId);
+      if (!stored)
+        throw new ProjectKeywordScanWorkerError(
+          "Transcript artifact download failed.",
+          { code: "keyword_scan_transcript_download_failed" },
+        );
+      return stored.bytes;
+    },
+  };
+}
+
 export async function checkPilotTools(config: Config) {
   const tools = [config.ytDlpPath];
   if (config.speechToTextProvider === "whisper-cpp")
@@ -260,9 +332,10 @@ export async function runPilotWorker(
   let terminal = false;
   try {
     if (pool) await assertStandalonePilotCatalog(pool);
+    const store = new LocalTranscriptObjectStore(root);
     const catalog = new SharedProjectCatalog(
       shared?.database ?? new ConnectionAffineDatabase(pool!),
-      new LocalTranscriptObjectStore(root),
+      store,
       undefined,
       undefined,
       pilotQueuePolicy(config, identity),
@@ -384,6 +457,23 @@ export async function runPilotWorker(
         }),
       );
     }
+    // Keyword scans need no media tools, so this lane always runs.
+    const scans = createPilotKeywordScanAdapter(
+      catalog,
+      store,
+      actor,
+      write,
+      config.workerLeaseSeconds,
+    );
+    lanes.push(
+      new ClaimingProjectKeywordScanWorker(
+        {
+          ...scans,
+          claim: async () => ((await ready()) ? scans.claim() : undefined),
+        },
+        { heartbeatIntervalMs },
+      ),
+    );
     await Promise.all(
       lanes.map((lane) =>
         new TranscriptionWorkerService(lane, {
