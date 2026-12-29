@@ -20,26 +20,26 @@ Run `python3 scripts/package-chrome-extension.py` from the repository root with 
 
 ## Reviewer steps
 
-1. Extract the ZIP. In a disposable Chrome profile, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder containing `manifest.json`, then pin VERA. Check that the welcome page opens.
-2. Use a disposable Research server with synthetic content and a writable test project. For local review, start the fixture below, open `http://127.0.0.1:43112/`, and use **Create a project** to make a test project. Choose **I have an account** on the extension's welcome page. The settings show the default loopback address. To connect elsewhere, select **Use a different address** and enter the test server's address. Select **Connect to VERA** and allow the requested host. In the **Connect Chrome** window, check the displayed account, enter the eight-digit code from the extension, and select **Connect**. Close the Research tabs and check that the toolbar still lists the test project.
-3. In a separate terminal, run the command below to print the synthetic article's sign-in URL. Open it in Chrome, select a sentence, and choose **Log quote**. In the capture window, check the text, pictures and destination, then choose **Cancel**. Repeat with a topic and note, choose **Log quote** in the capture window, and open the saved source to verify the passage and note.
-
-   ```sh
-   node --import tsx --input-type=module -e 'import { createSyntheticExtensionFixture } from "./tests/e2e/extension-fixture.ts"; const fixture = await createSyntheticExtensionFixture(); console.log(fixture.origin + "/login");'
-   ```
-
-4. Check **Save page** at `/tall-short` on the synthetic article host. On the article, use **Save still** on the image and **Save audio** on the synthetic audio link. Leave topics empty on the loopback audio save so Research saves the link without downloading it. Check the saved sources in the chosen project. Use the browser test below to verify whole-video and moment saves. A **Save PDF** check requires the synthetic PDF URL in the questions below. Research rejects loopback PDF links.
-5. Open the extension's settings and disconnect. Verify that the next capture asks you to connect again.
-
-### Run the synthetic YouTube check
-
-From the repository root, install the locked dependencies with `npm ci` and the test browser with `npx --no-install playwright install chromium`. Start the [disposable Research fixture](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse) and leave it running until it reports that it is ready.
+For local review, run `npm ci` and `npx --no-install playwright install chromium` from the repository root. Start the disposable Research fixture and wait for its ready message. Keep it running during the review. It uses a fresh catalog and synthetic video metadata.
 
 ```sh
 node --import tsx tests/e2e/extension-managed-fixture.ts
 ```
 
-In a second terminal, run the browser checks. The launcher provides synthetic video metadata. Playwright serves the synthetic watch page inside its disposable profile, then checks the saved whole-video source, playback times, and moment notes. This test uses a staged copy of the extension with the loopback permission already granted. Use the unpacked ZIP in step 1 to review the permission prompt.
+1. Extract the ZIP. In a disposable Chrome profile, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder containing `manifest.json`, then pin VERA. Check that the welcome page opens.
+2. Open `http://127.0.0.1:43112/`. Enter a test project name in **Create a project** and select **Create project**. Choose **I have an account** on the extension's welcome page. The settings show the default loopback address. To connect elsewhere, select **Use a different address** and enter the test server's address. Select **Connect to VERA** and allow the requested host. In the window headed **Connect Chrome**, check the displayed account, enter the eight-digit code under **Code from Chrome**, and select **Connect**. Wait for the connected confirmation, close the Research tabs, and check that the toolbar still lists the test project.
+3. In a separate terminal, run the command below to print the synthetic article's sign-in URL. Open it in Chrome, select a sentence, and choose **Log quote**. In the capture window, check the text and destination. Use **View** to check the pictures, then choose **Back** and **Cancel**. Repeat with a topic and note, choose **Log quote** in the capture window, and open the saved source to verify the passage and note.
+
+   ```sh
+   node --import tsx --input-type=module -e 'import { createSyntheticExtensionFixture } from "./tests/e2e/extension-fixture.ts"; const fixture = await createSyntheticExtensionFixture(); console.log(fixture.origin + "/login");'
+   ```
+
+4. Check **Save page** at `/tall-short` on the synthetic article host. On the article, use **Save still** on the image and **Save audio** on the synthetic audio link. Leave topics empty on the loopback audio save so Research saves the link without downloading it. Check the saved sources in the chosen project. Use the browser test below to verify whole-video and moment saves. Research rejects loopback PDF links. See Matthew's questions for the **Save PDF** fixture.
+5. In the extension's settings, select **Disconnect…**. Verify the disconnected status and check that the toolbar offers to connect again.
+
+### Run the synthetic YouTube check
+
+With the Research fixture still running, run this command from the repository root in another terminal. Playwright serves the synthetic watch page inside its disposable profile and checks the saved whole-video source, playback times, and moment notes. This test uses a staged copy of the extension with the loopback permission already granted. Review the permission prompt in step 2 with the unpacked ZIP. [Synthetic YouTube test details](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse)
 
 ```sh
 VERA_EXTENSION_DESTINATION_URL=http://127.0.0.1:43112 \
@@ -68,5 +68,5 @@ Code references for the data list are [connection and registration](../apps/chro
 ## Questions for Matthew
 
 - Which Research address, disposable reviewer account and synthetic project should the store reviewer use, and how should access be provided?
-- Which public synthetic PDF URL should the reviewer use for **Save PDF**? It needs to be reachable from the review Research server without credentials.
+- Which public synthetic PDF URL should the reviewer use for **Save PDF**? The URL must be reachable from the review Research server without credentials. Once selected, open it in Chrome, choose **Save PDF**, and verify the saved PDF in the test project.
 - Which public privacy policy should the listing link to, and what retention and deletion terms should it give for captures stored on a Research server?

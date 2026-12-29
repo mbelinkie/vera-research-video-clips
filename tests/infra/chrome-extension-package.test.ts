@@ -23,11 +23,7 @@ function manifestAt(directory: string): Manifest {
 }
 
 type ManifestRule =
-  | null
-  | "file"
-  | "icons"
-  | [ManifestRule]
-  | { [field: string]: ManifestRule };
+  null | "file" | "icons" | [ManifestRule] | { [field: string]: ManifestRule };
 
 // Null marks metadata with no extension file references. New fields must be
 // classified before the packaging check can pass.
@@ -69,7 +65,12 @@ const manifestRules: ManifestRule = {
     rule_resources: [{ id: null, enabled: null, path: "file" }],
   },
   web_accessible_resources: [
-    { resources: ["file"], matches: null, extension_ids: null, use_dynamic_url: null },
+    {
+      resources: ["file"],
+      matches: null,
+      extension_ids: null,
+      use_dynamic_url: null,
+    },
   ],
 };
 
@@ -87,15 +88,15 @@ function manifestFiles(
     files.add(value.replace(/^\//, ""));
     return;
   }
-  if (value === null || typeof value !== "object") {
-    throw new Error(`Cannot check manifest field ${field}`);
-  }
   if (Array.isArray(rule)) {
     if (!Array.isArray(value)) throw new Error(`Expected an array at ${field}`);
     value.forEach((item, index) =>
       manifestFiles(item, rule[0], `${field}[${index}]`, files),
     );
     return;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Expected an object at ${field}`);
   }
   for (const [key, item] of Object.entries(value)) {
     const path = `${field}.${key}`;
@@ -111,7 +112,12 @@ const extensionOrigin = "https://extension.invalid/";
 async function runtimeFiles(entries: string[], read: (file: string) => string) {
   const zipEntries = new Set(entries);
   const files = new Set(["manifest.json"]);
-  manifestFiles(JSON.parse(read("manifest.json")), manifestRules, "manifest", files);
+  manifestFiles(
+    JSON.parse(read("manifest.json")),
+    manifestRules,
+    "manifest",
+    files,
+  );
 
   // A Set iterator also visits entries added while walking these references.
   for (const file of files) {
@@ -154,10 +160,16 @@ async function runtimeFiles(entries: string[], read: (file: string) => string) {
               plugin.onResolve({ filter: /.*/ }, ({ path, kind }) => {
                 const css = kind === "import-rule" || kind === "url-token";
                 const link = new URL(path, page);
-                if (!css && (link.origin !== page.origin || !/^(?:\.\.?\/|\/)/.test(path))) {
-                  return { errors: [{ text: `Unsupported import ${path} in ${file}` }] };
+                if (
+                  !css &&
+                  (link.origin !== page.origin || !/^(?:\.\.?\/|\/)/.test(path))
+                ) {
+                  return {
+                    errors: [{ text: `Unsupported import ${path} in ${file}` }],
+                  };
                 }
-                if (link.origin === page.origin) files.add(link.pathname.slice(1));
+                if (link.origin === page.origin)
+                  files.add(link.pathname.slice(1));
                 // Walk the exact URL ourselves. esbuild is only the parser.
                 return { path, external: true };
               });
@@ -229,20 +241,68 @@ function fixtureFiles(manifest: object, files: Record<string, string> = {}) {
   );
 }
 
-it.each(["js", "css"])("requires manifest content_scripts %s in the ZIP", async (kind) => {
-  const file = `fixture-content.${kind}`;
-  const manifest = { content_scripts: [{ matches: ["https://example.test/*"], [kind]: [file] }] };
-  await expect(fixtureFiles(manifest)).rejects.toThrow(`ZIP is missing ${file}`);
-  await expect(fixtureFiles(manifest, { [file]: "" })).resolves.toEqual([file, "manifest.json"]);
+it.each([
+  [
+    "content script",
+    { content_scripts: [{ js: ["fixture.js"] }] },
+    "fixture.js",
+  ],
+  [
+    "content stylesheet",
+    { content_scripts: [{ css: ["fixture.css"] }] },
+    "fixture.css",
+  ],
+  ["action icon", { action: { default_icon: "fixture.png" } }, "fixture.png"],
+  ["options UI", { options_ui: { page: "fixture.html" } }, "fixture.html"],
+  [
+    "override page",
+    { chrome_url_overrides: { newtab: "fixture.html" } },
+    "fixture.html",
+  ],
+  [
+    "side panel",
+    { side_panel: { default_path: "fixture.html" } },
+    "fixture.html",
+  ],
+  ["sandbox page", { sandbox: { pages: ["fixture.html"] } }, "fixture.html"],
+  [
+    "ruleset",
+    { declarative_net_request: { rule_resources: [{ path: "fixture.json" }] } },
+    "fixture.json",
+  ],
+  [
+    "web-accessible resource",
+    { web_accessible_resources: [{ resources: ["fixture.png"] }] },
+    "fixture.png",
+  ],
+])("requires the manifest's %s in the ZIP", async (_, manifest, file) => {
+  await expect(fixtureFiles(manifest)).rejects.toThrow(
+    `ZIP is missing ${file}`,
+  );
+  await expect(fixtureFiles(manifest, { [file]: "" })).resolves.toEqual([
+    file,
+    "manifest.json",
+  ]);
 });
 
 it.each([
   [{ future_page: "fixture.html" }, "manifest.future_page"],
   [{ action: { future_page: "fixture.html" } }, "manifest.action.future_page"],
-  [{ web_accessible_resources: [{ resources: ["images/*"] }] }, "manifest.web_accessible_resources[0].resources[0]"],
-])("rejects manifest references it cannot check (%j)", async (manifest, field) => {
-  await expect(fixtureFiles(manifest)).rejects.toThrow(field);
-});
+  [
+    { content_scripts: [{ future_scripts: ["fixture.js"] }] },
+    "manifest.content_scripts[0].future_scripts",
+  ],
+  [{ side_panel: [] }, "manifest.side_panel"],
+  [
+    { web_accessible_resources: [{ resources: ["images/*"] }] },
+    "manifest.web_accessible_resources[0].resources[0]",
+  ],
+])(
+  "rejects manifest references it cannot check (%j)",
+  async (manifest, field) => {
+    await expect(fixtureFiles(manifest)).rejects.toThrow(field);
+  },
+);
 
 it.each([
   'import "./connect";',
@@ -254,11 +314,20 @@ it.each([
     "welcome.html": '<script type="module" src="welcome.js"></script>',
     "welcome.js": script,
     "connect.js": "export const connect = true;",
+    "connect/index.js": "export const connect = true;",
   };
-  await expect(fixtureFiles(manifest, files)).rejects.toThrow("ZIP is missing connect");
-  files["welcome.js"] = script.replace("./connect", "./connect.js?test#connect");
+  await expect(fixtureFiles(manifest, files)).rejects.toThrow(
+    "ZIP is missing connect",
+  );
+  files["welcome.js"] = script.replace(
+    "./connect",
+    "./connect.js?test#connect",
+  );
   await expect(fixtureFiles(manifest, files)).resolves.toEqual([
-    "connect.js", "manifest.json", "welcome.html", "welcome.js",
+    "connect.js",
+    "manifest.json",
+    "welcome.html",
+    "welcome.js",
   ]);
 });
 
