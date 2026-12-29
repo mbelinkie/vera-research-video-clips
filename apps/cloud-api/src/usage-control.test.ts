@@ -1065,7 +1065,7 @@ it("RS#292 shares the capture-row budget across origins and rolls back earlier c
     },
   );
   expect(response.statusCode, response.body).toBe(409);
-  expect(response.json().message).toContain("too many saved pictures");
+  expect(response.json().error.message).toContain("too many saved pictures");
   for (const table of [
     "library_sources",
     "library_items",
