@@ -160,8 +160,15 @@ export function createClipCutRunner(
         authorization,
         sourceLanguageClass,
       }) => {
+        const published = new HttpActiveTranscriptCatalogClient(
+          cloudApiUrl,
+          authorization,
+        );
         const resolution = await new SharedFirstTranscriptResolver(
-          new HttpActiveTranscriptCatalogClient(cloudApiUrl, authorization),
+          {
+            getActiveTranscript: () =>
+              published.getClipTranscript(clip.projectId, clip.id),
+          },
           typeof cache === "function" ? cache(authorization) : cache,
         ).resolve(clip.projectId, clip.catalogVideoId);
         return readVerifiedLoggedClipTracks({

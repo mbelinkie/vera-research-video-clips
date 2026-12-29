@@ -1,5 +1,10 @@
+import { readdir } from "node:fs/promises";
+import type { PostgresCloudDatabase } from "@research-video/db-cloud";
 import { expect, it } from "vitest";
-import { sharedResearchPool } from "./shared-research-database.ts";
+import {
+  sharedResearchPool,
+  verifySharedResearchStartup,
+} from "./shared-research-database.ts";
 
 const identity = {
   databaseName: "synthetic",
@@ -68,3 +73,28 @@ it.each([
     expect(releases).toEqual([true]);
   },
 );
+
+it("refuses to start on a database that is missing any of this release's migrations", async () => {
+  const files = await readdir(
+    new URL("../../packages/db-cloud/migrations/", import.meta.url),
+  );
+  const versions = files
+    .filter((name) => name.endsWith(".sql"))
+    .map((name) => name.slice(0, -4))
+    .sort();
+  const start = (applied: string[]) =>
+    verifySharedResearchStartup({
+      query: async (sql: string) => ({
+        rows: sql.includes("schema_migrations")
+          ? applied.map((version) => ({ version }))
+          : [{ safe: true }],
+      }),
+    } as unknown as PostgresCloudDatabase);
+  await expect(start(versions)).resolves.toBeUndefined();
+  for (const missing of ["0074_clip_range_revisions", versions.at(-1)!]) {
+    expect(versions).toContain(missing);
+    await expect(
+      start(versions.filter((version) => version !== missing)),
+    ).rejects.toThrow();
+  }
+});
