@@ -1,3 +1,4 @@
+import type { PlannedDowntimeSource } from "./planned-downtime.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import {
   useEffect,
@@ -149,6 +150,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  plannedDowntime,
   renderInstead,
   discordSettings,
   canStartProjects = true,
@@ -172,6 +174,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
   /** A page that takes the place of the project list, under the same header. */
   renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
@@ -520,6 +523,7 @@ export function FirstProjectPage({
         role="viewer"
         account={{ name }}
         discordSettings={discordSettings}
+        plannedDowntime={plannedDowntime}
         tab="sources"
         counts={{}}
         sync="synced"

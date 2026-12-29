@@ -93,7 +93,7 @@ import {
 import { ProjectLeftNotice } from "./archived-projects.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
-  PlannedDowntimeAccount,
+  type PlannedDowntimeSource,
   PlannedDowntimeBanner,
 } from "./planned-downtime.tsx";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
@@ -3411,6 +3411,41 @@ function App() {
           },
         }
       : undefined;
+  const downtimeAuth = {
+    authorization,
+    csrfToken,
+    onUnavailable: (reason?: AccountFailure) => {
+      if (accountScope.current(generation)) loseSession(reason);
+    },
+  };
+  const showDowntime = (updated: PlannedDowntimeProjection) => {
+    if (!accountScope.current(generation)) return;
+    sessionRead.current++;
+    setSession((current) =>
+      current?.authenticated &&
+      session?.authenticated &&
+      current.user?.id === session.user?.id &&
+      current.csrfToken === session.csrfToken
+        ? { ...current, plannedDowntime: updated }
+        : current,
+    );
+  };
+  const plannedDowntime: PlannedDowntimeSource | undefined =
+    session?.authenticated && session.registered && session.plannedDowntime
+      ? {
+          scopeKey: JSON.stringify([
+            generation,
+            session.user.id,
+            session.csrfToken,
+          ]),
+          projection: session.plannedDowntime,
+          save: async (command) => {
+            if (!accountScope.current(generation))
+              throw new Error("Account changed.");
+            showDowntime(await savePlannedDowntime(command, downtimeAuth));
+          },
+        }
+      : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -3422,6 +3457,7 @@ function App() {
             : undefined
         }
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
+        plannedDowntime={plannedDowntime}
         projectName={activeProject.name}
         authoringHref={ownerAuthoringAddress(
           ownerEntry,
@@ -3668,35 +3704,6 @@ function App() {
     }
   }
 
-  const downtimeAuth = {
-    authorization,
-    csrfToken,
-    onUnavailable: (reason?: AccountFailure) => {
-      if (accountScope.current(generation)) loseSession(reason);
-    },
-  };
-  const showDowntime = (updated: PlannedDowntimeProjection) => {
-    if (!accountScope.current(generation)) return;
-    sessionRead.current++;
-    setSession((current) =>
-      current?.authenticated &&
-      session?.authenticated &&
-      current.user?.id === session.user?.id &&
-      current.csrfToken === session.csrfToken
-        ? { ...current, plannedDowntime: updated }
-        : current,
-    );
-  };
-  const plannedDowntimeAccount =
-    session?.authenticated && session.user && session.plannedDowntime ? (
-      <PlannedDowntimeAccount
-        key={session.user.id}
-        projection={session.plannedDowntime}
-        save={async (command) =>
-          showDowntime(await savePlannedDowntime(command, downtimeAuth))
-        }
-      />
-    ) : null;
   const plannedDowntimeBanner =
     session?.authenticated && session.user && session.plannedDowntime ? (
       <PlannedDowntimeBanner
@@ -3899,6 +3906,7 @@ function App() {
         drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
         userId={sessionUserId}
+        plannedDowntime={plannedDowntime}
         discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
@@ -3947,9 +3955,8 @@ function App() {
           </>
         }
         accountControls={
-          session.plannedDowntime?.canManage || sessionIssue ? (
+          sessionIssue ? (
             <div className="session-panel" role="status">
-              {plannedDowntimeAccount}
               {sessionIssue && <p role="alert">{sessionIssue}</p>}
             </div>
           ) : null
@@ -4059,9 +4066,7 @@ function App() {
       </ProjectDraftContext.Provider>
       {browserMode &&
         session?.authenticated &&
-        (!frameHeader ||
-          (session.user && session.plannedDowntime?.canManage) ||
-          sessionIssue) && (
+        (!frameHeader || sessionIssue) && (
           <div className="session-panel" role="status">
             {!frameHeader && (
               <>
@@ -4075,7 +4080,6 @@ function App() {
                 </button>
               </>
             )}
-            {plannedDowntimeAccount}
             {sessionIssue && <p role="alert">{sessionIssue}</p>}
           </div>
         )}

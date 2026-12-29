@@ -3078,12 +3078,16 @@ test("signed-in project actions live in the title switcher", async ({
 test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  // This is the single-item menu regression. Alice is the fixture's host
+  // administrator and can also manage planned downtime (#1171); Bob owns
+  // his project without that host permission.
+  const page = await signIn(context, "bob");
   await createProjectInUi(page, "Account menu " + randomUUID());
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
   await button.press("Enter");
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await expect(signOut).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
   for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
@@ -7825,38 +7829,176 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
   }
 });
 
-// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
-// header's account menu has no "Planned downtime notice…" item yet; an
-// admin's existing control stays below the header.
-test("an admin's planned downtime control stays below the VERA header", async ({
+// Run with the default fixture and VERA1047_BROWSER_DISCORD=1 to exercise
+// both real account menu branches, not a separate duplicate admin menu.
+test("1171 host admin opens downtime from the VERA account menu", async ({
   browser,
-}) => {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+}, testInfo) => {
+  const viewport = { width: 760, height: 768 };
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  const memberContext = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
   try {
     const page = await signIn(context, "alice");
+    const member = await signIn(memberContext, "bob");
     const project = await json<{ id: string }>(
       await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Downtime below the header",
+        name: "1171 synthetic account menu",
+      }),
+    );
+    // A project owner is not necessarily the host administrator.
+    const memberProject = await json<{ id: string }>(
+      await api(memberContext, "/cloud-api/api/projects", "POST", {
+        name: "1171 synthetic member-owned project",
       }),
     );
     await page.reload();
+    await member.reload();
+    const check = async (current: Page, canManage: boolean, view: string) => {
+      const trigger = current.locator("[data-acct-btn]");
+      const menu = current.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = current.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      const within = async (locator: Locator) => {
+        const rect = await locator.boundingBox();
+        const size = current.viewportSize()!;
+        expect(rect).not.toBeNull();
+        expect(rect!.x).toBeGreaterThanOrEqual(0);
+        expect(rect!.y).toBeGreaterThanOrEqual(0);
+        expect(rect!.x + rect!.width).toBeLessThanOrEqual(size.width);
+        expect(rect!.y + rect!.height).toBeLessThanOrEqual(size.height);
+      };
+      await expect(trigger).toHaveCount(1);
+      await expect(
+        current.getByRole("button", { name: "Account options" }),
+      ).toHaveCount(0);
+      await expect(
+        current.locator(".planned-downtime-account, .session-panel"),
+      ).toHaveCount(0);
+      await trigger.focus();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(1);
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeVisible();
+      await expect(
+        menu.getByRole("menuitem", { name: "Your settings" }),
+      ).toHaveCount(discordFixtureEnabled ? 1 : 0);
+      await within(menu);
+      expect(
+        await current.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(current.viewportSize()!.width);
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await current.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        return;
+      }
+      await expect(item).toBeVisible();
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(menu);
+        await expect(item).toBeVisible();
+        await testInfo.attach(
+          `1171-${view}-menu-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Sign out remains last; move up to the downtime item in either branch.
+      await current.keyboard.press("End");
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeFocused();
+      await current.keyboard.press("ArrowUp");
+      await expect(item).toBeFocused();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await within(dialog);
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        { width: 760, height: 400 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(dialog);
+        await dialog
+          .getByRole("button", { name: "Show notice" })
+          .scrollIntoViewIfNeeded();
+        await within(dialog.getByRole("button", { name: "Show notice" }));
+        await testInfo.attach(
+          `1171-${view}-dialog-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Reject the synthetic write at the browser boundary; the draft stays
+      // open and no actual host state is touched.
+      let writes = 0;
+      const routePattern = "**/cloud-api/api/planned-downtime";
+      await current.route(routePattern, async (route) => {
+        expect(route.request().method()).toBe("PUT");
+        writes++;
+        await route.fulfill({
+          status: 409,
+          json: { error: "fixture rejection" },
+        });
+      });
+      try {
+        await message.fill("1171 synthetic failure");
+        await dialog
+          .getByLabel("Show until")
+          .fill(new Date(Date.now() + 3600000).toISOString());
+        await dialog.getByRole("button", { name: "Show notice" }).click();
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Unable to update",
+        );
+        await expect(message).toHaveValue("1171 synthetic failure");
+        await expect(
+          dialog.getByRole("button", { name: "Show notice" }),
+        ).toBeEnabled();
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(writes).toBe(1);
+      } finally {
+        await current.unroute(routePattern);
+      }
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await current.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    };
+    await check(page, true, "projects");
+    await check(member, false, "member-projects");
     await openProjectInUi(page, project.id);
-    const header = page.locator("[data-product-nav]");
-    await expect(header).toBeVisible();
-    const options = page.getByRole("button", { name: "Account options" });
-    await expect(options).toBeVisible();
-    const headerBox = (await header.boundingBox())!;
-    const optionsBox = (await options.boundingBox())!;
-    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
-    await page.locator("[data-acct-btn]").click();
-    const menu = page.getByRole("menu", { name: "Account" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(1);
-    await expect(
-      menu.getByRole("menuitem", { name: /^Sign out/ }),
-    ).toBeFocused();
-    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+    await openProjectInUi(member, memberProject.id);
+    await check(page, true, "project");
+    await check(member, false, "member-project");
   } finally {
     await context.close();
+    await memberContext.close();
   }
 });
 
@@ -10511,10 +10653,18 @@ for (const viewport of [
       await expect(
         bob.getByRole("button", { name: "Account options" }),
       ).toHaveCount(0);
+      await bob.locator("[data-acct-btn]").click();
+      await expect(
+        bob
+          .getByRole("menu", { name: "Account" })
+          .locator("[data-acct-downtime]"),
+      ).toHaveCount(0);
+      await bob.keyboard.press("Escape");
       const open = async () => {
-        await alice.getByRole("button", { name: "Account options" }).click();
+        await alice.locator("[data-acct-btn]").click();
         await alice
-          .getByRole("button", { name: /Planned downtime notice/ })
+          .getByRole("menu", { name: "Account" })
+          .getByRole("menuitem", { name: /^Planned downtime notice/ })
           .click();
       };
       await open();
@@ -10558,9 +10708,7 @@ for (const viewport of [
       expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
       await alice.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(
-        alice.getByRole("button", { name: "Account options" }),
-      ).toBeFocused();
+      await expect(alice.locator("[data-acct-btn]")).toBeFocused();
       await open();
       await alice.getByRole("button", { name: "Show notice" }).click();
       await expect(
@@ -10688,22 +10836,39 @@ for (const viewport of [
         alice.getByRole("button", { name: "Dismiss", exact: true }),
       ).toBeVisible();
       await open();
-      await alice.getByLabel("Message").fill("Updated downtime");
+      const longNotice = "x".repeat(300);
+      await alice.getByLabel("Message").fill(longNotice);
       await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(alice.getByText(longNotice, { exact: true })).toBeVisible();
+      const accountMenu = alice.getByRole("menu", { name: "Account" });
+      await alice.locator("[data-acct-btn]").click();
+      const downtimeItem = accountMenu.locator("[data-acct-downtime]");
+      await expect(downtimeItem).toContainText(longNotice);
+      const menuRect = await accountMenu.boundingBox();
+      expect(menuRect).not.toBeNull();
+      expect(menuRect!.x).toBeGreaterThanOrEqual(0);
+      expect(menuRect!.x + menuRect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(
+        await accountMenu.evaluate((el) => el.scrollWidth),
+      ).toBeLessThanOrEqual(await accountMenu.evaluate((el) => el.clientWidth));
+      await testInfo.attach(
+        `1171-long-notice-${viewport.width}x${viewport.height}`,
+        {
+          body: await alice.screenshot(),
+          contentType: "image/png",
+        },
+      );
+      await alice.keyboard.press("Escape");
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toBeVisible();
+      await expect(bob.getByText(longNotice, { exact: true })).toBeVisible();
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(1);
-      await expect(deniedStrip).toContainText("Updated downtime");
+      await expect(deniedStrip).toContainText(longNotice);
       await open();
       await alice.getByRole("button", { name: "Remove notice" }).click();
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toHaveCount(0);
+      await expect(bob.getByText(longNotice, { exact: true })).toHaveCount(0);
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(0);
