@@ -2,10 +2,17 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AuthorizationError } from "@research-video/auth";
 import {
+  DiscordIdentityObservationSchema,
   MemberEmailSchema,
   type AuthenticatedActor,
+  type DiscordIdentityObservation,
 } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
+import {
+  ProjectEnrollment,
+  pendingEnrollmentMailLocked,
+  queueEnrollmentMailLocked,
+} from "./project-enrollment.ts";
 
 export const RegistrationRequestSchema = z.strictObject({
   // The name goes into email subjects, so it is one line of ordinary text.
@@ -101,12 +108,280 @@ function view(row: RequestRow) {
   };
 }
 
+type DiscordRequestRow = {
+  id: string;
+  discord_subject: string;
+  username: string;
+  observed_at: Date | string;
+  state: RegistrationState;
+  created_at: Date | string;
+  approval: unknown;
+  admitted_user_id: string | null;
+};
+
+function discordRequestView(row: DiscordRequestRow) {
+  return {
+    id: row.id,
+    username: row.username,
+    state: row.state,
+    createdAt: new Date(row.created_at).toISOString(),
+    approval:
+      row.approval === null
+        ? null
+        : RegistrationApprovalSchema.parse(row.approval),
+  };
+}
+
 export class AccountRegistrationRequests {
   constructor(
     private readonly db: CloudDatabase,
     private readonly ownerSubject: string | undefined,
     private readonly now: () => Date,
   ) {}
+
+  /** This is a trusted OAuth continuation, not an HTTP body identity. A
+   * request is not an account; even a known disabled identity is never
+   * readmitted through this method. The legacy public thanks is unchanged. */
+  async submitDiscord(
+    observation: DiscordIdentityObservation,
+    sourceKey: string,
+  ) {
+    if (!this.ownerSubject)
+      throw new AuthorizationError("Account registration is unavailable.");
+    const proof = DiscordIdentityObservationSchema.parse(observation);
+    return this.db.transaction(async () => {
+      await this.db.query(
+        "SELECT singleton FROM account_registration_rate_lock WHERE singleton FOR UPDATE",
+      );
+      const now = this.now();
+      if (Date.parse(proof.observedAt) > now.getTime())
+        throw conflict("Discord identity observation is invalid.");
+      const cutoff = new Date(now.getTime() - hour).toISOString();
+      await this.db.query(
+        "DELETE FROM account_registration_attempts WHERE attempted_at <= $1",
+        [cutoff],
+      );
+      // Same global/source budget as #875, distinct identity namespace.
+      const identityKey = hash("discord-request:" + proof.subject);
+      const source = hash(sourceKey);
+      const counts = (
+        await this.db.query<{
+          identity_count: string;
+          source_count: string;
+          total: string;
+        }>(
+          `SELECT count(*) FILTER (WHERE email_key=$1) AS identity_count,
+           count(*) FILTER (WHERE source_key=$2) AS source_count,
+           count(*) AS total FROM account_registration_attempts`,
+          [identityKey, source],
+        )
+      ).rows[0]!;
+      if (
+        Number(counts.identity_count) >= 1 ||
+        Number(counts.source_count) >= 5 ||
+        Number(counts.total) >= 60
+      )
+        return { kind: "limited" as const };
+      await this.db.query(
+        "INSERT INTO account_registration_attempts VALUES ($1,$2,$3)",
+        [identityKey, source, now.toISOString()],
+      );
+      const existing = await this.db.query(
+        "SELECT user_id FROM discord_account_identities WHERE discord_id=$1",
+        [proof.subject.slice("discord:".length)],
+      );
+      if (existing.rows.length) return { kind: "known" as const };
+      const id = randomUUID();
+      const inserted = await this.db.query<{ id: string }>(
+        `INSERT INTO discord_registration_requests(id,discord_subject,username,observed_at,created_at)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (discord_subject) WHERE state <> 'declined' DO NOTHING RETURNING id`,
+        [
+          id,
+          proof.subject,
+          proof.username,
+          proof.observedAt,
+          now.toISOString(),
+        ],
+      );
+      if (!inserted.rows.length) return { kind: "waiting" as const };
+      await queueEnrollmentMailLocked(
+        this.db,
+        {
+          kind: "owner_alert",
+          source: { kind: "discord_request", id },
+        },
+        now,
+      );
+      return { kind: "new" as const, id };
+    });
+  }
+
+  /** New owner review projection. Keep list/get and the legacy email-only
+   * routes unchanged for existing clients. No subject IDs or raw tokens. */
+  async listEnrollmentReview(actor: AuthenticatedActor) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      const emails = await this.db.query<RequestRow>(
+        "SELECT * FROM account_registration_requests WHERE state IN ('pending','approving') OR (state='approved' AND NOT approval_mail_sent) ORDER BY created_at,id",
+      );
+      const discord = await this.db.query<DiscordRequestRow>(
+        "SELECT * FROM discord_registration_requests WHERE state IN ('pending','approving') ORDER BY created_at,id",
+      );
+      const invitations = await new ProjectEnrollment(
+        this.db,
+        this.ownerSubject,
+        this.now,
+      ).pendingReviewLocked(actor);
+      return [
+        ...emails.rows.map((row) => ({
+          kind: "email_request" as const,
+          request: view(row),
+        })),
+        ...discord.rows.map((row) => ({
+          kind: "discord_request" as const,
+          request: discordRequestView(row),
+        })),
+        ...invitations.map((request) => ({
+          kind: "invitation" as const,
+          request,
+        })),
+      ].sort(
+        (a, b) =>
+          a.request.createdAt.localeCompare(b.request.createdAt) ||
+          a.request.id.localeCompare(b.request.id),
+      );
+    });
+  }
+
+  /** Private sender, separate from #875's password mail queue. */
+  async pendingEnrollmentMail(actor: AuthenticatedActor) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      return pendingEnrollmentMailLocked(this.db);
+    });
+  }
+
+  private async lockedDiscord(id: string) {
+    const row = (
+      await this.db.query<DiscordRequestRow>(
+        "SELECT * FROM discord_registration_requests WHERE id=$1 FOR UPDATE",
+        [z.uuid().parse(id)],
+      )
+    ).rows[0];
+    if (!row) throw missing();
+    return row;
+  }
+
+  async prepareDiscordApproval(
+    actor: AuthenticatedActor,
+    id: string,
+    input: unknown,
+  ) {
+    const approval = RegistrationApprovalSchema.parse(input);
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      const row = await this.lockedDiscord(id);
+      if (row.state === "declined")
+        throw conflict("This request was declined.");
+      if (row.approval !== null) {
+        if (
+          JSON.stringify(RegistrationApprovalSchema.parse(row.approval)) !==
+          JSON.stringify(approval)
+        )
+          throw conflict(
+            "Approval has already started with different choices.",
+          );
+        if (row.state === "approving")
+          await this.checkProjects(actor, approval);
+        return discordRequestView(row);
+      }
+      await this.checkProjects(actor, approval);
+      const result = await this.db.query<DiscordRequestRow>(
+        "UPDATE discord_registration_requests SET state='approving',approval=$2::jsonb WHERE id=$1 RETURNING *",
+        [id, JSON.stringify(approval)],
+      );
+      return discordRequestView(result.rows[0]!);
+    });
+  }
+
+  /** Private phase-3 admission adapter receives only the frozen, verified
+   * observation and approval. Admission, identity mapping, grants and receipt
+   * must commit together. No email, password link or Cognito provisioning. */
+  async finishDiscordApproval(
+    actor: AuthenticatedActor,
+    id: string,
+    admit: (
+      proof: DiscordIdentityObservation,
+      approval: RegistrationApproval,
+    ) => Promise<string>,
+  ) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      const row = await this.lockedDiscord(id);
+      if (row.state === "approved") return discordRequestView(row);
+      if (row.state !== "approving")
+        throw conflict("Approve this request first.");
+      const approval = RegistrationApprovalSchema.parse(row.approval);
+      await this.checkProjects(actor, approval);
+      const proof = DiscordIdentityObservationSchema.parse({
+        subject: row.discord_subject,
+        username: row.username,
+        observedAt: new Date(row.observed_at).toISOString(),
+      });
+      const userId = z.uuid().parse(await admit(proof, approval));
+      const account = await this.db.query(
+        `SELECT u.id FROM users u JOIN discord_account_identities d ON d.user_id=u.id
+         WHERE u.id=$1 AND d.discord_id=$2 AND NOT u.admission_disabled
+           AND NOT u.profile_pending AND u.can_start_projects=$3 FOR SHARE OF u,d`,
+        [
+          userId,
+          proof.subject.slice("discord:".length),
+          approval.canStartProjects,
+        ],
+      );
+      if (!account.rows.length)
+        throw conflict("Discord admission was not established.");
+      for (const grant of approval.projects) {
+        const membership = await this.db.query(
+          "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 AND role=$3 FOR SHARE",
+          [grant.projectId, userId, grant.role],
+        );
+        if (!membership.rows.length)
+          throw conflict("Discord project grant was not established.");
+      }
+      const result = await this.db.query<DiscordRequestRow>(
+        "UPDATE discord_registration_requests SET state='approved',admitted_user_id=$2,decided_at=$3 WHERE id=$1 RETURNING *",
+        [id, userId, this.now().toISOString()],
+      );
+      return discordRequestView(result.rows[0]!);
+    });
+  }
+
+  async reopenDiscord(actor: AuthenticatedActor, id: string) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      await this.db.query(
+        "UPDATE discord_registration_requests SET state='pending',approval=NULL WHERE id=$1 AND state='approving'",
+        [id],
+      );
+    });
+  }
+
+  async declineDiscord(actor: AuthenticatedActor, id: string) {
+    return this.db.transaction(async () => {
+      await this.requireOwner(actor);
+      const row = await this.lockedDiscord(id);
+      if (row.state === "declined") return discordRequestView(row);
+      if (row.state !== "pending")
+        throw conflict("Approval has already started.");
+      const result = await this.db.query<DiscordRequestRow>(
+        "UPDATE discord_registration_requests SET state='declined',decided_at=$2 WHERE id=$1 RETURNING *",
+        [id, this.now().toISOString()],
+      );
+      return discordRequestView(result.rows[0]!);
+    });
+  }
 
   /** Private disposition for the mail/admission adapter, not the HTTP response.
    * The caller supplies a server-derived source key, never an untrusted header.

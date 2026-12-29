@@ -1025,6 +1025,108 @@ export const MemberEmailSchema = z
   .pipe(z.email())
   .transform((email) => email.toLowerCase());
 
+/** #1048: new enrollment contracts; legacy invitation receipts are unchanged. */
+export const EnrollmentDiscordNameSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9_.]{2,32}$/u)
+  .refine((name) => !name.includes(".."));
+
+export const EnrollmentInvitationTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("email"), email: MemberEmailSchema }),
+  z.strictObject({
+    kind: z.literal("discord"),
+    username: EnrollmentDiscordNameSchema,
+  }),
+]);
+export const EnrollmentInviteCommandSchema = z.strictObject({
+  target: EnrollmentInvitationTargetSchema,
+  role: AssignableProjectRoleSchema,
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+export const EnrollmentPolicySchema = z.enum(["owner", "producer"]);
+export const EnrollmentPolicyProjectionSchema = z.strictObject({
+  policy: EnrollmentPolicySchema,
+  version: z.number().int().positive(),
+});
+export const ChangeEnrollmentPolicySchema = z.strictObject({
+  policy: EnrollmentPolicySchema,
+  expectedVersion: z.number().int().positive(),
+});
+export const EnrollmentInvitationStateSchema = z.enum([
+  "awaiting_approval",
+  "approved",
+  "consumed",
+  "cancelled",
+  "expired",
+]);
+export const EnrollmentInvitationSchema = z.strictObject({
+  id: IdSchema,
+  projectId: IdSchema,
+  inviterUserId: IdSchema,
+  target: EnrollmentInvitationTargetSchema,
+  role: AssignableProjectRoleSchema,
+  state: EnrollmentInvitationStateSchema,
+  version: z.number().int().positive(),
+  createdAt: UtcTimestampSchema,
+  expiresAt: UtcTimestampSchema,
+});
+export const EnrollmentInvitationDecisionSchema = z.strictObject({
+  expectedVersion: z.number().int().positive(),
+});
+export const EnrollmentTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const EnrollmentClaimCommandSchema = z.strictObject({
+  token: EnrollmentTokenSchema,
+});
+/** Public token inspection never reveals project, role, provider ID or
+ * approval authority. Joined project navigation is a separate admitted call. */
+export const EnrollmentClaimProjectionSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("unavailable") }),
+  z.strictObject({
+    state: z.literal("setup"),
+    target: EnrollmentInvitationTargetSchema,
+  }),
+  z.strictObject({ state: z.literal("waiting") }),
+]);
+export const EnrollmentInviteReceiptSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("member_granted"),
+    userId: IdSchema,
+    role: AssignableProjectRoleSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("email_invitation"),
+    invitation: EnrollmentInvitationSchema.extend({
+      target: z.strictObject({
+        kind: z.literal("email"),
+        email: MemberEmailSchema,
+      }),
+    }),
+  }),
+  z.strictObject({
+    kind: z.literal("discord_invitation"),
+    invitation: EnrollmentInvitationSchema.extend({
+      target: z.strictObject({
+        kind: z.literal("discord"),
+        username: EnrollmentDiscordNameSchema,
+      }),
+    }),
+    // Returned at creation only. Do not store in governance replay JSON.
+    token: EnrollmentTokenSchema.optional(),
+  }),
+]);
+export type EnrollmentInvitationTarget = z.infer<
+  typeof EnrollmentInvitationTargetSchema
+>;
+export type EnrollmentInvitation = z.infer<typeof EnrollmentInvitationSchema>;
+export type EnrollmentInvitationState = z.infer<
+  typeof EnrollmentInvitationStateSchema
+>;
+export type EnrollmentPolicy = z.infer<typeof EnrollmentPolicySchema>;
+export type EnrollmentInviteCommand = z.infer<
+  typeof EnrollmentInviteCommandSchema
+>;
+
 // Legacy immediate grant: do not widen; replace with pending invitation in phase 3.
 export const GrantProjectMemberByEmailSchema = z.strictObject({
   email: MemberEmailSchema,
