@@ -896,3 +896,187 @@ it("286 lets an archived project be restored and deleted, still charging its mem
   expect((await state(alice, "archive")).statusCode).toBe(200);
   expect((await state(alice, "delete")).statusCode).toBe(200);
 });
+
+it("RS#292 charges one multi-origin batch and no second write allowance on replay or status", async () => {
+  const f = setup({ count: { perPerson: 3, perProject: 9, windowMs: minute } });
+  const secondOrigin = (
+    await catalog.createProject(bob, { name: "Dialog quota origin" })
+  ).id;
+  const items = [];
+  for (const originProjectId of [shared, secondOrigin]) {
+    const source = await catalog.library.createSource(bob, originProjectId, {
+      kind: "offline",
+      bibliography: {
+        title: { value: "Dialog quota book", state: "confirmed" },
+      },
+      details: { subtype: "book" },
+    });
+    const { id, version } = await catalog.library.createItem(
+      bob,
+      originProjectId,
+      {
+        kind: "quote",
+        sourceId: source.id,
+        content: { text: "Quota fixture" },
+        notes: "",
+        topics: [],
+      },
+    );
+    items.push({ originProjectId, itemId: id, version });
+  }
+  const url = `/api/projects/${other}/library/imports`;
+  const payload = { kind: "dialog", operationId: randomUUID(), items };
+  expect((await f.note(bob, other)).statusCode).toBe(201);
+  const first = await f.post(bob, url, payload);
+  expect(first.statusCode, first.body).toBe(200);
+  expect(first.json()).toMatchObject({ imported: 2, already: 0 });
+  const status = await f.app.inject({
+    method: "GET",
+    url: url + "/" + payload.operationId,
+    headers: bob.headers,
+  });
+  expect(status.statusCode, status.body).toBe(200);
+  expect(status.json()).toEqual({ status: "committed", receipt: first.json() });
+  const replay = await f.post(bob, url, {
+    ...payload,
+    items: [...items].reverse(),
+  });
+  expect(replay.statusCode, replay.body).toBe(200);
+  expect(replay.json()).toEqual(first.json());
+  const refused = await f.post(bob, url, {
+    ...payload,
+    operationId: randomUUID(),
+  });
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refusal(refused)).toMatchObject({ code: "person_write_limit" });
+});
+
+it("RS#292 applies the destination quota even if permission is gained after ingress", async () => {
+  const f = setup({ count: { perPerson: 9, perProject: 1, windowMs: minute } });
+  const target = (
+    await catalog.createProject(bob, { name: "Dialog quota target" })
+  ).id;
+  const source = await catalog.library.createSource(bob, shared, {
+    kind: "offline",
+    bibliography: { title: { value: "Dialog quota book", state: "confirmed" } },
+    details: { subtype: "book" },
+  });
+  const { id, version } = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Quota fixture" },
+    notes: "",
+    topics: [],
+  });
+  expect((await f.note(bob, target)).statusCode).toBe(201);
+  // Simulate the ingress view of the role before admission changes. The actual
+  // catalog write still checks both current memberships against the database.
+  const { AuthorizationError } = await import("@research-video/auth");
+  const ingress = vi
+    .spyOn(catalog, "authorizeSourceWrite")
+    .mockRejectedValueOnce(new AuthorizationError());
+  try {
+    const operationId = randomUUID();
+    const response = await f.post(
+      bob,
+      `/api/projects/${target}/library/imports`,
+      {
+        kind: "dialog",
+        operationId,
+        items: [{ originProjectId: shared, itemId: id, version }],
+      },
+    );
+    expect(response.statusCode, response.body).toBe(429);
+    expect(refusal(response)).toMatchObject({ code: "project_write_limit" });
+    expect(
+      (
+        await db.query(
+          "SELECT 1 FROM library_import_receipts WHERE project_id=$1 AND operation_id=$2",
+          [target, operationId],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    ingress.mockRestore();
+  }
+});
+
+it("RS#292 shares the capture-row budget across origins and rolls back earlier copies", async () => {
+  const f = setup({
+    count: { perPerson: 1_000, perProject: 2_000, windowMs: minute },
+  });
+  const otherOrigin = (
+    await catalog.createProject(bob, { name: "Dialog capture origin" })
+  ).id;
+  const target = (
+    await catalog.createProject(bob, { name: "Dialog capture target" })
+  ).id;
+  const items = [];
+  for (const originProjectId of [shared, otherOrigin]) {
+    const capture = await f.post(
+      bob,
+      `/api/projects/${originProjectId}/extension-captures`,
+      {
+        kind: "page",
+        requestId: randomUUID(),
+        url: `https://example.org/${randomUUID()}`,
+        metadata: { title: "Dialog capture fixture" },
+        top: { data: png.toString("base64"), width: 2, height: 2 },
+      },
+    );
+    expect(capture.statusCode, capture.body).toBe(201);
+    const { captureId, sourceId } = capture.json();
+    // 126 receipts + 126 assets per origin: each alone fits, both together
+    // exceed the shared 500-row budget. These synthetic rows need no live media.
+    await db.query(
+      `WITH added AS (
+        INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,page_url)
+        SELECT project_id,gen_random_uuid(),actor_id,kind,request_fingerprint,source_id,page_url
+        FROM extension_captures CROSS JOIN generate_series(1,125)
+        WHERE project_id=$1 AND capture_id=$2 RETURNING capture_id
+      )
+      INSERT INTO extension_capture_assets(project_id,capture_id,role,source_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,provenance)
+      SELECT project_id,added.capture_id,role,source_id,object_key || added.capture_id::text,object_version_id,sha256,byte_size,mime_type,width,height,provenance
+      FROM extension_capture_assets CROSS JOIN added
+      WHERE project_id=$1 AND extension_capture_assets.capture_id=$2`,
+      [originProjectId, captureId],
+    );
+    const { id, version } = await catalog.library.createItem(
+      bob,
+      originProjectId,
+      {
+        kind: "quote",
+        sourceId,
+        content: { text: "Saved picture history" },
+        notes: "",
+        topics: [],
+      },
+    );
+    items.push({ originProjectId, itemId: id, version });
+  }
+  const operationId = randomUUID();
+  const response = await f.post(
+    bob,
+    `/api/projects/${target}/library/imports`,
+    {
+      kind: "dialog",
+      operationId,
+      items,
+    },
+  );
+  expect(response.statusCode, response.body).toBe(409);
+  expect(response.json().message).toContain("too many saved pictures");
+  for (const table of [
+    "library_sources",
+    "library_items",
+    "extension_captures",
+    "extension_capture_assets",
+    "library_import_receipts",
+    "library_import_provenance",
+  ])
+    expect(
+      (await db.query(`SELECT 1 FROM ${table} WHERE project_id=$1`, [target]))
+        .rows,
+      table,
+    ).toEqual([]);
+});

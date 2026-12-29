@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { LibraryImportReceiptSchema } from "@research-video/contracts";
+import {
+  DialogImportReceiptSchema,
+  LibraryImportReceiptSchema,
+} from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
 import { inviteAndAcceptHttpFixtureMember } from "../../../tests/fixtures/project-membership.ts";
@@ -87,6 +90,99 @@ it("imports through the ordinary authenticated Library route and replays a durab
     const replay = await owner("POST", path, payload);
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json()).toEqual(receipt);
+    // RS#292 uses the same protected POST but a separate, actor-bound receipt.
+    const secondOrigin = await post("/api/projects", { name: "Second origin" });
+    const secondPath = "/api/projects/" + secondOrigin.id;
+    const secondSource = await post(secondPath + "/sources", {
+      kind: "offline",
+      bibliography: { title: { value: "Second book", state: "confirmed" } },
+      details: { subtype: "book" },
+    });
+    const second = await post(secondPath + "/items", {
+      kind: "quote",
+      sourceId: secondSource.id,
+      content: { text: "Second quote" },
+    });
+    await inviteAndAcceptHttpFixtureMember(owner, viewer, secondPath, "editor");
+    await inviteAndAcceptHttpFixtureMember(
+      owner,
+      targetViewer,
+      secondPath,
+      "editor",
+    );
+    const writer = await register("import-second-writer");
+    for (const projectPath of [originPath, secondPath, targetPath])
+      await inviteAndAcceptHttpFixtureMember(
+        owner,
+        writer,
+        projectPath,
+        "researcher",
+      );
+    const dialog = {
+      kind: "dialog",
+      operationId: randomUUID(),
+      items: [
+        { originProjectId: origin.id, itemId: item.id, version: item.version },
+        {
+          originProjectId: secondOrigin.id,
+          itemId: second.id,
+          version: second.version,
+        },
+      ],
+    };
+    const statusPath = path + "/" + dialog.operationId;
+    expect((await owner("GET", statusPath)).json()).toEqual({
+      status: "unknown",
+    });
+    expect((await viewer("POST", path, dialog)).statusCode).toBe(403);
+    expect((await targetViewer("POST", path, dialog)).statusCode).toBe(403);
+    const sent = await owner("POST", path, dialog);
+    expect(sent.statusCode, sent.body).toBe(200);
+    const dialogReceipt = DialogImportReceiptSchema.parse(sent.json());
+    expect(dialogReceipt).toMatchObject({
+      imported: 1,
+      already: 1,
+      changed: 0,
+    });
+    const status = await owner("GET", statusPath);
+    expect(status.statusCode, status.body).toBe(200);
+    expect(status.headers["cache-control"]).toBe("private, no-store");
+    expect(status.json()).toEqual({
+      status: "committed",
+      receipt: dialogReceipt,
+    });
+    expect(
+      (
+        await owner("POST", path, {
+          ...dialog,
+          items: [...dialog.items].reverse(),
+        })
+      ).json(),
+    ).toEqual(dialogReceipt);
+    expect((await writer("GET", statusPath)).json()).toEqual({
+      status: "unknown",
+    });
+    expect((await writer("POST", path, dialog)).statusCode).toBe(409);
+    expect((await targetViewer("GET", statusPath)).statusCode).toBe(403);
+    expect(
+      (await owner("GET", path + "/" + payload.operationId)).json(),
+    ).toEqual({ status: "unknown" });
+    expect(
+      (
+        await owner("POST", path, {
+          ...dialog,
+          operationId: payload.operationId,
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await owner("POST", path, {
+          ...payload,
+          operationId: dialog.operationId,
+        })
+      ).statusCode,
+    ).toBe(409);
     const read = await owner(
       "GET",
       targetPath + "/items/" + receipt.items[0]!.targetItemId,
@@ -201,8 +297,30 @@ it("refuses someone outside the origin without saying what exists, and keeps the
     const operationId = randomUUID();
     const imported = await importing(item, operationId);
     expect(imported.statusCode, imported.body).toBe(200);
+    const dialog = {
+      kind: "dialog",
+      operationId: randomUUID(),
+      items: [
+        {
+          originProjectId: origin.id,
+          itemId: later.id,
+          version: later.version,
+        },
+      ],
+    };
+    const sent = await person.request(
+      "POST",
+      targetPath + "/library/imports",
+      dialog,
+    );
+    expect(sent.statusCode, sent.body).toBe(200);
+    const statusPath = targetPath + "/library/imports/" + dialog.operationId;
+    expect((await person.request("GET", statusPath)).json()).toEqual({
+      status: "committed",
+      receipt: sent.json(),
+    });
     const before = await copies();
-    expect(before).toHaveLength(1);
+    expect(before).toHaveLength(2);
 
     const member = await database.query<{ version: number }>(
       "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
@@ -231,6 +349,11 @@ it("refuses someone outside the origin without saying what exists, and keeps the
       expect(refused.statusCode, refused.body).toBe(403);
       expect(refused.json()).toEqual(refusals[0]!.json());
     }
+    expect(
+      (await person.request("POST", targetPath + "/library/imports", dialog))
+        .statusCode,
+    ).toBe(403);
+    expect((await person.request("GET", statusPath)).statusCode).toBe(403);
     expect(await copies()).toEqual(before);
   } finally {
     await app.close();

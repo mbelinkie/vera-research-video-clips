@@ -57,7 +57,7 @@ original project A is a new copy of B's own identity; not a reverse
 provenance match. Do not disclose target copy IDs or counts. An older copy
 is importable if both current roles permit it. No phase-1 write path.
 
-## Phase 2: transactional writes (planned, not implemented here)
+## Phase 2: transactional writes
 
 The dialog selects composite origin/item UUIDs and originally observed
 versions, at most 500 raw selections across all origins. Normalize case,
@@ -80,6 +80,32 @@ deduplication, topic merge, media references, no comments. No partial commits
 or per-origin pseudo-atomic requests. Receipt reports exact durable outcomes
 and target IDs; actor-bound status read reauthorizes involved projects and
 never invents rollback from an absent receipt or connection error.
+
+Implemented API: the same private/no-store
+`POST /api/projects/:projectId/library/imports` accepts either the old strict
+single-origin body or `{ kind: "dialog", operationId, items: [{ originProjectId,
+itemId, version }] }`. The dialog response is `DialogImportReceiptSchema`:
+`kind`, `operationId`, `targetProjectId`, `importedBy`, `importedAt`,
+`imported`, `already`, `deleted`, `unavailable`, `changed` and `items`.
+Each outcome carries its composite origin identity and `requestedVersion`;
+`imported` and `already` also have `originVersion`, `targetItemId`,
+`targetVersion`. Only newly imported later versions contribute to `changed`.
+No actual version or target identity is emitted for unavailable/deleted rows.
+The receipt schema rejects duplicate identities and inconsistent counts; the
+client must also match every outcome to its frozen canonical request.
+
+`GET /api/projects/:projectId/library/imports/:operationId` returns
+`DialogImportStatusSchema`: `{ status: "committed", receipt }` or
+`{ status: "unknown" }`. Only the original actor, currently writable in
+the target and every recorded origin, may read a committed dialog receipt.
+An old-variant, other-actor, missing or still-in-flight operation is unknown.
+This read has no write charge. Both POST variants share the existing lookup
+limit and deferred record/byte charge; the destination is charged after
+transaction authorization even if ingress observed a previous non-write role.
+No migration is needed; both variants share the existing receipt key and
+provenance table. Item hide/show now takes the existing project identity lock
+to protect the absent-hide-row race; source visibility is read under its row
+lock, and active project state is held under a shared project row lock.
 
 ## Later phases and evidence
 

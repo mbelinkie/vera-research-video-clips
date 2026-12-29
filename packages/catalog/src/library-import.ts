@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   canonicalImportSelection,
+  canonicalDialogSelection,
+  DialogImportRequestSchema,
+  DialogImportReceiptSchema,
+  type DialogImportRequest,
+  type DialogImportReceipt,
+  type DialogImportStatus,
   LibraryImportReceiptSchema,
   LibraryImportRequestSchema,
   type AuthenticatedActor,
@@ -12,6 +18,7 @@ import type { SqlDatabase } from "@research-video/db-cloud";
 import {
   CatalogConflictError,
   CatalogNotFoundError,
+  CatalogProjectArchivedError,
 } from "./catalog-errors.ts";
 import { findArticle, lockSourceIdentity } from "./library-web-source.ts";
 import { addTopics } from "./topics.ts";
@@ -420,6 +427,69 @@ async function copyRecord(
 }
 
 /** Caller owns the connection-affine transaction and both membership locks. */
+async function copySelectedRecord(
+  tx: Session,
+  actor: AuthenticatedActor,
+  origin: string,
+  target: string,
+  name: string,
+  operationId: string,
+  now: string,
+  item: ItemRow,
+  attached: Map<string, string>,
+  readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
+  scanKeywords: KeywordScan,
+  captures: CaptureCopyBudget,
+): Promise<string> {
+  let sourceId = attached.get(JSON.stringify([origin, item.sourceId]));
+  if (!sourceId) {
+    sourceId = await attachSource(
+      tx,
+      origin,
+      target,
+      item.sourceId,
+      actor.userId,
+      now,
+      item.legacy,
+      scanKeywords,
+      captures,
+    );
+    attached.set(JSON.stringify([origin, item.sourceId]), sourceId);
+  }
+  const targetId = randomUUID();
+  await copyRecord(
+    tx,
+    origin,
+    target,
+    item,
+    targetId,
+    sourceId,
+    actor,
+    now,
+    readClip,
+    captures,
+  );
+  await tx.query(
+    `INSERT INTO library_import_provenance(project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,imported_by,imported_at,operation_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
+    origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
+    imported_at=excluded.imported_at,operation_id=excluded.operation_id`,
+    [
+      target,
+      origin,
+      name,
+      item.id,
+      item.version,
+      targetId,
+      actor.userId,
+      now,
+      operationId,
+    ],
+  );
+  return targetId;
+}
+
 export async function importLibraryRecords(
   tx: Session,
   actor: AuthenticatedActor,
@@ -510,51 +580,19 @@ export async function importLibraryRecords(
       throw new CatalogConflictError(
         "A selected Library item has changed; reload it before importing.",
       );
-    let sourceId = attached.get(item.sourceId);
-    if (!sourceId) {
-      sourceId = await attachSource(
-        tx,
-        origin,
-        target,
-        item.sourceId,
-        actor.userId,
-        now,
-        item.legacy,
-        scanKeywords,
-        captures,
-      );
-      attached.set(item.sourceId, sourceId);
-    }
-    const targetId = randomUUID();
-    await copyRecord(
+    const targetId = await copySelectedRecord(
       tx,
+      actor,
       origin,
       target,
-      item,
-      targetId,
-      sourceId,
-      actor,
+      name,
+      operationId,
       now,
+      item,
+      attached,
       readClip,
+      scanKeywords,
       captures,
-    );
-    await tx.query(
-      `INSERT INTO library_import_provenance(project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,imported_by,imported_at,operation_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
-      origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
-      imported_at=excluded.imported_at,operation_id=excluded.operation_id`,
-      [
-        target,
-        origin,
-        name,
-        item.id,
-        item.version,
-        targetId,
-        actor.userId,
-        now,
-        operationId,
-      ],
     );
     receipt.imported++;
     receipt.items.push({
@@ -571,4 +609,211 @@ export async function importLibraryRecords(
     [target, operationId, fingerprint, JSON.stringify(validated)],
   );
   return validated;
+}
+
+/** All selected origins and the destination share one transaction and budget. */
+export async function importDialogRecords(
+  tx: Session,
+  actor: AuthenticatedActor,
+  targetProjectId: string,
+  input: DialogImportRequest,
+  now: string,
+  authorizeLocked: (projectId: string) => Promise<void>,
+  readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
+  scanKeywords: KeywordScan,
+  chargeWrites?: (records: number) => void,
+): Promise<DialogImportReceipt> {
+  const request = DialogImportRequestSchema.parse(input);
+  const target = targetProjectId.toLowerCase();
+  const operationId = request.operationId.toLowerCase();
+  const canonical = canonicalDialogSelection(request.items);
+  if (!canonical.ok)
+    throw new CatalogInvalidRequestError("Choose one version per item.");
+  const origins = [
+    ...new Set(canonical.items.map((item) => item.originProjectId)),
+  ];
+  if (origins.includes(target))
+    throw new CatalogInvalidRequestError("Choose a different origin project.");
+  const projects = [...origins, target].sort();
+  for (const id of projects) await authorizeLocked(id);
+  for (const id of projects) await lockSourceIdentity(tx, id);
+  // The membership locks alone do not prevent archiving a project. Hold
+  // its state stable for the decision and any copies, including a replay.
+  const names = new Map<string, string>();
+  for (const id of projects) {
+    const project = (
+      await tx.query<{ name: string; state: string }>(
+        "SELECT name,state FROM projects WHERE id=$1 FOR SHARE",
+        [id],
+      )
+    ).rows[0];
+    if (!project || project.state !== "active")
+      throw new CatalogProjectArchivedError();
+    names.set(id, project.name);
+  }
+
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        kind: "dialog",
+        target,
+        actor: actor.userId.toLowerCase(),
+        items: canonical.items,
+      }),
+    )
+    .digest("hex");
+  const replay = (
+    await tx.query<Row>(
+      "SELECT request_fingerprint,receipt FROM library_import_receipts WHERE project_id=$1 AND operation_id=$2",
+      [target, operationId],
+    )
+  ).rows[0];
+  if (replay) {
+    if (replay.request_fingerprint !== fingerprint)
+      throw new CatalogIdempotencyConflictError(
+        "This import operation already belongs to a different selection.",
+      );
+    return DialogImportReceiptSchema.parse(replay.receipt);
+  }
+
+  chargeWrites?.(canonical.items.length);
+  const captures: CaptureCopyBudget = {
+    remaining: maxCaptureRowsPerImport,
+    chargeWrites,
+  };
+  const attached = new Map<string, string>();
+  const receipt: DialogImportReceipt = {
+    kind: "dialog",
+    operationId,
+    targetProjectId: target,
+    importedBy: actor.userId,
+    importedAt: now,
+    imported: 0,
+    already: 0,
+    deleted: 0,
+    unavailable: 0,
+    changed: 0,
+    items: [],
+  };
+  for (const selection of canonical.items) {
+    const origin = selection.originProjectId;
+    const identity = {
+      originProjectId: origin,
+      originItemId: selection.itemId,
+      requestedVersion: selection.version,
+    };
+    const item = await lockItem(tx, origin, selection.itemId);
+    if (!item) {
+      receipt.deleted++;
+      receipt.items.push({ ...identity, status: "deleted" });
+      continue;
+    }
+    // The physical item lock protects its version and deletion. Hide changes
+    // take the same project identity lock; source edits take its row lock.
+    const visibility = (
+      await tx.query<{ hidden: boolean; source_hidden: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM library_item_hides WHERE project_id=$1 AND item_id=$2) AS hidden,
+          hidden_at IS NOT NULL AS source_hidden
+          FROM library_sources WHERE project_id=$1 AND id=$3 FOR SHARE`,
+        [origin, item.id, item.sourceId],
+      )
+    ).rows[0];
+    if (!visibility)
+      throw new CatalogNotFoundError("Library source not found.");
+    if (visibility.hidden || visibility.source_hidden) {
+      receipt.unavailable++;
+      receipt.items.push({ ...identity, status: "unavailable" });
+      continue;
+    }
+    if (selection.version > item.version)
+      throw new CatalogConflictError(
+        "A selected Library item has an invalid future version.",
+      );
+    const previous = (
+      await tx.query<{ target_item_id: string }>(
+        `SELECT target_item_id FROM library_import_provenance
+          WHERE project_id=$1 AND origin_project_id=$2 AND origin_item_id=$3 AND origin_version=$4`,
+        [target, origin, item.id, item.version],
+      )
+    ).rows[0];
+    const live =
+      previous && (await lockItem(tx, target, previous.target_item_id));
+    if (live) {
+      receipt.already++;
+      receipt.items.push({
+        ...identity,
+        originVersion: item.version,
+        targetItemId: live.id,
+        targetVersion: live.version,
+        status: "already",
+      });
+      continue;
+    }
+    const targetItemId = await copySelectedRecord(
+      tx,
+      actor,
+      origin,
+      target,
+      names.get(origin)!,
+      operationId,
+      now,
+      item,
+      attached,
+      readClip,
+      scanKeywords,
+      captures,
+    );
+    receipt.imported++;
+    if (item.version !== selection.version) receipt.changed++;
+    receipt.items.push({
+      ...identity,
+      originVersion: item.version,
+      targetItemId,
+      targetVersion: 1,
+      status: "imported",
+    });
+  }
+  const validated = DialogImportReceiptSchema.parse(receipt);
+  await tx.query(
+    "INSERT INTO library_import_receipts(project_id,operation_id,request_fingerprint,receipt) VALUES($1,$2,$3,$4)",
+    [target, operationId, fingerprint, JSON.stringify(validated)],
+  );
+  return validated;
+}
+
+/** An absent receipt is not proof of rollback; it may be in flight. The
+ * caller supplies an authorization check within one read-only snapshot. */
+export async function readDialogImportStatus(
+  tx: Session,
+  actor: AuthenticatedActor,
+  targetProjectId: string,
+  operationId: string,
+  authorize: (projectId: string) => Promise<void>,
+): Promise<DialogImportStatus> {
+  const target = targetProjectId.toLowerCase();
+  await authorize(target);
+  const row = (
+    await tx.query<Row>(
+      "SELECT receipt FROM library_import_receipts WHERE project_id=$1 AND operation_id=$2",
+      [target, operationId],
+    )
+  ).rows[0];
+  // Do not reveal other actors' operations, including old untagged receipts.
+  const result = DialogImportReceiptSchema.safeParse(row?.receipt);
+  if (
+    !result.success ||
+    result.data.importedBy.toLowerCase() !== actor.userId.toLowerCase()
+  )
+    return { status: "unknown" };
+  const receipt = result.data;
+  if (
+    receipt.targetProjectId !== target ||
+    receipt.operationId !== operationId.toLowerCase()
+  )
+    throw new CatalogConflictError("Import receipt identity is inconsistent.");
+  for (const origin of [
+    ...new Set(receipt.items.map((item) => item.originProjectId)),
+  ].sort())
+    await authorize(origin);
+  return { status: "committed", receipt };
 }

@@ -77,6 +77,7 @@ import {
   type DialogImportSearchQuery,
   type SourceKeywordHitsQuery,
   type LibraryImportRequest,
+  type DialogImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -625,7 +626,11 @@ import {
 } from "./paid-service-requests.ts";
 import { isNewBatchWork, updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
-import { importLibraryRecords } from "./library-import.ts";
+import {
+  importLibraryRecords,
+  importDialogRecords,
+  readDialogImportStatus,
+} from "./library-import.ts";
 import { searchMemberResearch, searchDialogImport } from "./library-queries.ts";
 import {
   libraryClipBasis,
@@ -4657,6 +4662,47 @@ export class SharedProjectCatalog {
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
         chargeWrites,
       ),
+    );
+  }
+
+  async importDialog(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: DialogImportRequest,
+    chargeWrites?: (records: number) => void,
+  ) {
+    const now = this.now().toISOString();
+    return this.transaction(() =>
+      importDialogRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        now,
+        (id) => this.authorizeLocked(actor, id, "write"),
+        (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+        chargeWrites,
+      ),
+    );
+  }
+
+  async dialogImportStatus(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    operationId: string,
+  ) {
+    return this.transaction(
+      () =>
+        readDialogImportStatus(
+          this.sql,
+          actor,
+          targetProjectId,
+          operationId,
+          (id) => this.authorize(actor, id, "write"),
+        ),
+      { repeatableRead: true },
     );
   }
 

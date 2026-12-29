@@ -77,7 +77,7 @@ import {
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
   DialogImportSearchQuerySchema,
-  LibraryImportRequestSchema,
+  LibraryImportCommandSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -3274,11 +3274,22 @@ export function createCloudApi(
   app.post(libraryImportRoute, async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const input = LibraryImportRequestSchema.parse(request.body);
+    const input = LibraryImportCommandSchema.parse(request.body);
     reply.header("cache-control", "private, no-store");
-    return catalog.importLibrary(actor, projectId, input, (records) =>
-      usage?.chargeLibraryImport(request, records),
-    );
+    const charge = (records: number) =>
+      usage?.chargeLibraryImport(request, records, projectId);
+    return "kind" in input
+      ? catalog.importDialog(actor, projectId, input, charge)
+      : catalog.importLibrary(actor, projectId, input, charge);
+  });
+
+  app.get(libraryImportRoute + "/:operationId", async (request, reply) => {
+    const { projectId, operationId } = IdParamsSchema.extend({
+      operationId: z.uuid(),
+    }).parse(request.params);
+    const actor = await authenticate(request);
+    reply.header("cache-control", "private, no-store");
+    return catalog.dialogImportStatus(actor, projectId, operationId);
   });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {

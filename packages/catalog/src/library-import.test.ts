@@ -391,3 +391,270 @@ it("copies a clip made from transcript text with its evidence in both languages,
     await db.close();
   }
 });
+
+it("RS#292 resolves current versions across origins atomically, preserves durable outcomes and the strict import variant", async () => {
+  const db = await createMigratedCloudTestDatabase();
+  try {
+    const catalog = new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+    );
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:dialog-import",
+    };
+    await catalog.registerUser(actor, "Importer");
+    const origins = [
+      (await catalog.createProject(actor, { name: "First" })).id,
+      (await catalog.createProject(actor, { name: "Second" })).id,
+    ].sort();
+    const [a, b] = origins as [string, string];
+    const target = (await catalog.createProject(actor, { name: "Target" })).id;
+    const source = (project: string, title: string) =>
+      catalog.library.createSource(
+        actor,
+        project,
+        CreateSourceRequestSchema.parse({
+          kind: "offline",
+          bibliography: { title: { value: title, state: "confirmed" } },
+          details: { subtype: "book" },
+        }),
+      );
+    const sa = await source(a, "A");
+    const sb = await source(b, "B");
+    const sh = await source(b, "Hidden source");
+    const quote = (project: string, sourceId: string, text: string) =>
+      catalog.library.createItem(
+        actor,
+        project,
+        CreateItemRequestSchema.parse({
+          kind: "quote",
+          sourceId,
+          content: { text },
+        }),
+      );
+    const first = await quote(a, sa.id, "First");
+    const existing = await quote(a, sa.id, "Already");
+    const changed = await quote(b, sb.id, "Edited");
+    const deleted = await quote(b, sb.id, "Deleted");
+    const hidden = await quote(b, sb.id, "Hidden item");
+    const hiddenSource = await quote(b, sh.id, "Hidden source item");
+    const select = (
+      item: { id: string; version: number },
+      originProjectId: string,
+    ) => ({ originProjectId, itemId: item.id, version: item.version });
+    const old = await catalog.importLibrary(actor, target, {
+      originProjectId: a,
+      operationId: randomUUID(),
+      items: [{ itemId: existing.id, version: existing.version }],
+    });
+    const older = await catalog.importLibrary(actor, target, {
+      originProjectId: b,
+      operationId: randomUUID(),
+      items: [{ itemId: changed.id, version: changed.version }],
+    });
+    await catalog.library.updateItem(actor, b, changed.id, {
+      expectedVersion: changed.version,
+      notes: "latest",
+    });
+    await catalog.library.deleteItem(actor, b, deleted.id, deleted.version);
+    await catalog.library.setItemHidden(actor, b, hidden.id, true);
+    await catalog.library.updateSource(actor, b, sh.id, {
+      expectedVersion: sh.version,
+      hidden: true,
+    });
+
+    // The valid first-origin row is copied before the invalid second-origin
+    // row is resolved. Both the new source/record and receipt must roll back.
+    const failed = {
+      kind: "dialog" as const,
+      operationId: randomUUID(),
+      items: [
+        select(first, a),
+        { ...select(changed, b), version: changed.version + 2 },
+      ],
+    };
+    const inventory = async () => {
+      const result = [];
+      for (const table of [
+        "library_sources",
+        "library_items",
+        "library_import_provenance",
+        "library_import_receipts",
+      ])
+        result.push(
+          (
+            await db.query(
+              "SELECT * FROM " + table + " WHERE project_id=$1 ORDER BY 1,2",
+              [target],
+            )
+          ).rows,
+        );
+      return result;
+    };
+    const before = await inventory();
+    await expect(
+      catalog.importDialog(actor, target, failed),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await inventory()).toEqual(before);
+    expect(
+      await catalog.dialogImportStatus(actor, target, failed.operationId),
+    ).toEqual({ status: "unknown" });
+
+    const request = {
+      kind: "dialog" as const,
+      operationId: randomUUID(),
+      items: [
+        select(first, a),
+        select(existing, a),
+        select(changed, b),
+        select(deleted, b),
+        select(hidden, b),
+        select(hiddenSource, b),
+      ],
+    };
+    let charged = 0;
+    const charge = (n: number) => {
+      charged += n;
+    };
+    const receipt = await catalog.importDialog(actor, target, request, charge);
+    expect(receipt).toMatchObject({
+      imported: 2,
+      already: 1,
+      deleted: 1,
+      unavailable: 2,
+      changed: 1,
+    });
+    expect(charged).toBe(6);
+    const outcome = (item: { id: string }) =>
+      receipt.items.find((row) => row.originItemId === item.id)!;
+    expect(outcome(existing)).toMatchObject({
+      status: "already",
+      targetItemId: old.items[0]!.targetItemId,
+    });
+    expect(outcome(changed)).toMatchObject({
+      status: "imported",
+      requestedVersion: 1,
+      originVersion: 2,
+    });
+    expect(outcome(deleted)).toEqual({
+      originProjectId: b,
+      originItemId: deleted.id,
+      requestedVersion: 1,
+      status: "deleted",
+    });
+    expect(outcome(hidden)).toEqual({
+      originProjectId: b,
+      originItemId: hidden.id,
+      requestedVersion: 1,
+      status: "unavailable",
+    });
+    expect(outcome(hiddenSource)).toMatchObject({ status: "unavailable" });
+    const latest = outcome(changed);
+    if (latest.status !== "imported") throw new Error("Expected latest copy");
+    expect(
+      await catalog.library.getItem(actor, target, latest.targetItemId),
+    ).toMatchObject({
+      notes: "latest",
+      importProvenance: {
+        originProjectId: b,
+        originItemId: changed.id,
+        originVersion: 2,
+      },
+    });
+    expect(
+      await catalog.library.getItem(
+        actor,
+        target,
+        older.items[0]!.targetItemId,
+      ),
+    ).toMatchObject({ notes: "" });
+    expect(
+      await catalog.dialogImportStatus(actor, target, request.operationId),
+    ).toEqual({ status: "committed", receipt });
+
+    // Current and older copies coexist; old ticks resolve to the current one.
+    const again = await catalog.importDialog(actor, target, {
+      ...request,
+      operationId: randomUUID(),
+      items: [select(changed, b)],
+    });
+    expect(again).toMatchObject({
+      imported: 0,
+      already: 1,
+      changed: 0,
+      items: [{ originVersion: 2, targetItemId: latest.targetItemId }],
+    });
+    await catalog.library.deleteItem(
+      actor,
+      target,
+      latest.targetItemId,
+      latest.targetVersion,
+    );
+    const recreated = await catalog.importDialog(actor, target, {
+      ...request,
+      operationId: randomUUID(),
+      items: [select(changed, b)],
+    });
+    expect(recreated).toMatchObject({ imported: 1, already: 0, changed: 1 });
+    expect(recreated.items[0]).not.toMatchObject({
+      targetItemId: latest.targetItemId,
+    });
+    const recreatedRow = recreated.items[0]!;
+    if (recreatedRow.status !== "imported")
+      throw new Error("Expected replacement");
+    const reverse = await catalog.importDialog(actor, b, {
+      kind: "dialog",
+      operationId: randomUUID(),
+      items: [
+        {
+          originProjectId: target,
+          itemId: recreatedRow.targetItemId,
+          version: recreatedRow.targetVersion,
+        },
+      ],
+    });
+    expect(reverse).toMatchObject({ imported: 1, already: 0 });
+    await catalog.library.deleteItem(actor, b, changed.id, changed.version + 1);
+    expect(
+      await catalog.importDialog(
+        actor,
+        target,
+        {
+          ...request,
+          items: [...request.items].reverse(),
+        },
+        charge,
+      ),
+    ).toEqual(receipt);
+    expect(charged).toBe(6);
+    expect(
+      await catalog.dialogImportStatus(actor, target, request.operationId),
+    ).toEqual({ status: "committed", receipt });
+    await expect(
+      catalog.importDialog(actor, target, {
+        ...request,
+        items: [select(first, a)],
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      catalog.importLibrary(actor, target, {
+        originProjectId: a,
+        operationId: request.operationId,
+        items: [{ itemId: first.id, version: first.version }],
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      catalog.importDialog(actor, target, {
+        ...request,
+        operationId: old.operationId,
+        items: [select(existing, a)],
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      await catalog.dialogImportStatus(actor, target, old.operationId),
+    ).toEqual({ status: "unknown" });
+  } finally {
+    await db.close();
+  }
+});
