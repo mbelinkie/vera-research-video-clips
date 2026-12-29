@@ -317,7 +317,9 @@ export async function startStack(web?: string, usage?: UsageControl) {
       /** A project of this person's own, with a script, that nobody else is in. */
       async addProject(who: SignedIn) {
         const { id } = await expectOk(
-          await call(who, "POST", "/api/projects", { name: "Elsewhere" }),
+          await call(who, "POST", "/api/projects", {
+            name: `Elsewhere ${randomUUID()}`,
+          }),
         );
         await createScript(String(id), who);
         return String(id);
