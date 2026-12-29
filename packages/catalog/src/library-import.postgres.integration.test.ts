@@ -284,6 +284,7 @@ it.skipIf(!adminUrl || !pgBin)(
           originProjectId,
           CreateClipCandidateRequestSchema.parse({
             idempotencyKey: "dialog-native",
+            notes: "Transcript-unavailable clip for concurrent import",
             video: {
               youtubeVideoId: "M7lc1UVf-VE",
               canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
