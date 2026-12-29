@@ -42,7 +42,7 @@ async function runtimeFiles(directory: string, manifest: Manifest) {
     if (file.endsWith(".html")) {
       const page = new URL(file, "https://extension.invalid/");
       for (const [, reference] of contents.matchAll(
-        /\b(?:src|href)=["']([^"']+)["']/g,
+        /\b(?:src|href)\s*=\s*["']([^"']+)["']/g,
       )) {
         const link = new URL(reference!, page);
         if (link.origin === page.origin) files.add(link.pathname.slice(1));
@@ -100,6 +100,9 @@ it("builds a byte-identical ZIP containing exactly the extension's runtime files
     const expected = await runtimeFiles(unpacked, manifest);
     expect(entries.sort()).toEqual(expected);
     for (const file of expected) {
+      expect(file).not.toMatch(
+        /(?:^|\/)(?:tests?\/|readme\b|\.env(?:\.|$))|(?:\.d\.mts|\.map|\.pem|\.key)$/i,
+      );
       expect(
         readFileSync(join(unpacked, file)).equals(
           readFileSync(join(source, file)),
