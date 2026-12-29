@@ -7672,10 +7672,22 @@ test("1171 host admin opens downtime from the VERA account menu", async ({
         return;
       }
       await expect(item).toBeVisible();
-      await testInfo.attach(`1171-${view}-menu`, {
-        body: await current.screenshot(),
-        contentType: "image/png",
-      });
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(menu);
+        await expect(item).toBeVisible();
+        await testInfo.attach(
+          `1171-${view}-menu-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
       // Sign out remains last; move up to the downtime item in either branch.
       await current.keyboard.press("End");
       await expect(
@@ -7689,10 +7701,26 @@ test("1171 host admin opens downtime from the VERA account menu", async ({
       const message = dialog.getByLabel("Message");
       await expect(message).toBeFocused();
       await within(dialog);
-      await testInfo.attach(`1171-${view}-dialog`, {
-        body: await current.screenshot(),
-        contentType: "image/png",
-      });
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        { width: 760, height: 400 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(dialog);
+        await dialog
+          .getByRole("button", { name: "Show notice" })
+          .scrollIntoViewIfNeeded();
+        await within(dialog.getByRole("button", { name: "Show notice" }));
+        await testInfo.attach(
+          `1171-${view}-dialog-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
       // Reject the synthetic write at the browser boundary; the draft stays
       // open and no actual host state is touched.
       let writes = 0;
@@ -10565,22 +10593,39 @@ for (const viewport of [
         alice.getByRole("button", { name: "Dismiss", exact: true }),
       ).toBeVisible();
       await open();
-      await alice.getByLabel("Message").fill("Updated downtime");
+      const longNotice = "x".repeat(300);
+      await alice.getByLabel("Message").fill(longNotice);
       await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(alice.getByText(longNotice, { exact: true })).toBeVisible();
+      const accountMenu = alice.getByRole("menu", { name: "Account" });
+      await alice.locator("[data-acct-btn]").click();
+      const downtimeItem = accountMenu.locator("[data-acct-downtime]");
+      await expect(downtimeItem).toContainText(longNotice);
+      const menuRect = await accountMenu.boundingBox();
+      expect(menuRect).not.toBeNull();
+      expect(menuRect!.x).toBeGreaterThanOrEqual(0);
+      expect(menuRect!.x + menuRect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(
+        await accountMenu.evaluate((el) => el.scrollWidth),
+      ).toBeLessThanOrEqual(await accountMenu.evaluate((el) => el.clientWidth));
+      await testInfo.attach(
+        `1171-long-notice-${viewport.width}x${viewport.height}`,
+        {
+          body: await alice.screenshot(),
+          contentType: "image/png",
+        },
+      );
+      await alice.keyboard.press("Escape");
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toBeVisible();
+      await expect(bob.getByText(longNotice, { exact: true })).toBeVisible();
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(1);
-      await expect(deniedStrip).toContainText("Updated downtime");
+      await expect(deniedStrip).toContainText(longNotice);
       await open();
       await alice.getByRole("button", { name: "Remove notice" }).click();
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toHaveCount(0);
+      await expect(bob.getByText(longNotice, { exact: true })).toHaveCount(0);
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(0);

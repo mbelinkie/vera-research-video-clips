@@ -20269,6 +20269,12 @@ test("1171 fixture account menu uses only host authority and keeps the editor mo
             }),
           );
           main.addEventListener("fixture-restore", () => fixture.render(props));
+          main.addEventListener("fixture-switch-account", () =>
+            fixture.render({
+              ...props,
+              downtime: { ...props.downtime, scopeKey: "different-account" },
+            }),
+          );
         },
         { discord, canManage },
       );
@@ -20325,6 +20331,16 @@ test("1171 fixture account menu uses only host authority and keeps the editor mo
       await expect(dialog).toHaveCount(0);
       await trigger.click();
       await expect(item).toBeVisible();
+      await item.click();
+      await message.fill("Previous account draft");
+      await main.dispatchEvent("fixture-switch-account");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await item.click();
+      await expect(message).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
     }
   }
 });
