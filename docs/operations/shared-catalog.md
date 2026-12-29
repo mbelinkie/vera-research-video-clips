@@ -193,20 +193,87 @@ cannot be set back to `off` after the first opening.
 
 ### Short check on the Mac, before the switch
 
-Linux tests used a small stand-in for launchd. With test data, a copy of the pilot home
-and nothing live, confirm:
+Run this in a Terminal on the Mac as the pilot's login user, from the Research
+checkout. Use Node 24.19 or later in the Node 24 series. Install dependencies
+in Research and in a separate Script to Timeline checkout first.
 
-- [ ] `install --dry-run`, and `plutil -lint` on all seven files.
-- [ ] `launchctl print` shows `pid = N` and `print-disabled` lists the two new labels.
-- [ ] `ps -o lstart=` gives the same time twice for one process.
-- [ ] `stop` waits for a slow drain; `bootout` does not report an error the host does
-      not know.
-- [ ] Killing a supervisor also ends its child (launchd does this by process group).
-- [ ] `shared-activate`, `backup`, `drill` and `restore` on that PostgreSQL version. The
-      tests ran on 16; the Mac may have 18.
-- [ ] `update` end to end from both real `main` branches.
-- [ ] A restart of the Mac in the middle of a backup, then `shared-recover`.
-- [ ] How long a night's backup closes both services with real amounts of data.
+1. Set the Authoring checkout and run the default checks.
+
+   ```sh
+   export VERA_AUTHORING_CHECKOUT=/absolute/path/to/vera-script-to-timeline
+   npm run pilot:mac-check
+   ```
+
+   The command prints its checks and estimated disk use before creating scratch.
+   It uses invented people and scripts, the newest installed PostgreSQL server
+   tools including Postgres.app, and a separate cluster with password
+   authentication. It runs at reduced priority with a private home under
+   `/var/tmp`, the `com.vera-research.mac-check.` label prefix, loopback ports
+   27171–27176 and a 64 MiB disk image for the second journal. Ordinary runs
+   remove the image and scratch on exit. macOS retains disabled overrides for
+   the run's unique labels.
+
+2. To repeat a single check, use the matching command. Each starts from a
+   fresh catalog and runs its prerequisites.
+
+   ```sh
+   npm run pilot:mac-check -- --only activate
+   npm run pilot:mac-check -- --only install
+   npm run pilot:mac-check -- --only launchctl
+   npm run pilot:mac-check -- --only ps
+   npm run pilot:mac-check -- --only stop
+   npm run pilot:mac-check -- --only kill
+   npm run pilot:mac-check -- --only backup
+   npm run pilot:mac-check -- --only drill
+   npm run pilot:mac-check -- --only restore
+   npm run pilot:mac-check -- --only backup-time
+   ```
+
+   The install check runs `install --dry-run` then `plutil -lint` on all
+   seven plists. The launchd check reads `print` and `print-disabled`. The
+   stop check delays a Research child's drain by three seconds. The kill
+   check observes that child's exit and the front door's return. The timing
+   check measures when both synthetic listeners are down.
+
+3. For the update, prepare two release folders. Use Research from current main
+   with dependencies and built `dist/web`, and Authoring from current main with
+   dependencies. Each folder needs a release manifest or Git HEAD. The command
+   stages copies of those folders.
+
+   ```sh
+   npm run pilot:mac-check -- --only update \
+     --research-release /absolute/path/to/research-release \
+     --authoring-release /absolute/path/to/authoring-release
+   ```
+
+4. With the Producer ready to restart the Mac, interrupt the synthetic backup
+   during its dump. Wait for `before-restart PASSED` and the command's exit.
+   Restart the Mac, then log back in as the same user and return to the same
+   Research checkout. The second command reloads the rehearsal jobs, runs
+   `shared-recover`, and checks the reopened front door.
+
+   ```sh
+   npm run pilot:mac-check -- --before-restart
+   # Restart the Mac and log back in.
+   npm run pilot:mac-check -- --after-restart
+   ```
+
+5. To discard a paused rehearsal or clean up after an interrupted run, use
+   the cleanup command from the same checkout and login.
+
+   ```sh
+   npm run pilot:mac-check -- --clean
+   ```
+
+The PostgreSQL CI job runs the full flow with the Linux launchd stand-in,
+`/dev/shm` and a simulated restart. The public GitHub Mac job runs
+`npm run pilot:mac-check -- --platform-only` to check plist syntax, process
+start times, and disk image mount and detach without a service login. The
+Producer's Mac run still needs to record the actual GUI-domain output,
+graceful bootout and process-group cleanup, real reboot recovery, and the
+operations on the Mac's installed PostgreSQL version and the two supplied
+releases. The timing applies to the synthetic fixture. The live catalog's
+backup duration still needs its own measurement.
 
 ## Rehearsal
 
@@ -223,7 +290,7 @@ needs only this repository.
 `shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
 `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
-LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24, so they
-are skipped in Research's own CI:
+LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24. The
+three `shared-host` files also run in the PostgreSQL verifier job:
 
     VERA_AUTHORING_CHECKOUT=/path/to/timeline node node_modules/vitest/vitest.mjs run scripts/pilot-host/shared-host scripts/pilot-host/shared-lost scripts/pilot-host/shared-opening
