@@ -6,6 +6,7 @@ import {
   TopicsSchema,
   StillUploadSchema,
   SavedPageMaxRequestBytes,
+  EnrollmentTokenSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -20,6 +21,8 @@ import { ingestChromeCapture, type CaptureSlots } from "./extension-capture.ts";
 import { extensionAudioLoader } from "./audio-import.ts";
 import { saveChromePage } from "./saved-pages.ts";
 import type { PdfImporter } from "./pdf-import.ts";
+import { projectEnrollmentAvailable } from "./project-enrollment-routes.ts";
+import { digestSecret } from "./browser-auth/flow.ts";
 
 const originPattern = /^chrome-extension:\/\/[a-p]{32}$/u;
 const hexKey = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -50,6 +53,9 @@ export function registerChromeConnection(
   pdfImporter: PdfImporter,
 ) {
   const { catalog } = deps;
+  const enrollment = projectEnrollmentAvailable(deps)
+    ? deps.browserAuth?.extensionEnrollment
+    : undefined;
   const limits = usageLimits.pairing;
   const publicPairings = new PublicWindowLimit(
     limits.perNetwork,
@@ -67,6 +73,7 @@ export function registerChromeConnection(
       expires: number;
       attempts: number;
       owner: string;
+      enrollmentDigest?: string;
     }
   >();
   const prune = () => {
@@ -89,6 +96,24 @@ export function registerChromeConnection(
     }
     // Consume before the first await so two approvals cannot bind different accounts.
     pending.delete(requestId);
+    if (pairing.enrollmentDigest) {
+      const source = enrollment?.lookup(
+        pairing.origin,
+        pairing.enrollmentDigest,
+      );
+      const receipt =
+        source && source !== "pending"
+          ? await catalog.enrollmentReceipt(source)
+          : undefined;
+      if (
+        receipt?.state !== "ready" ||
+        receipt.accountId !== actor.userId ||
+        !source ||
+        source === "pending" ||
+        !enrollment?.consume(pairing.origin, pairing.enrollmentDigest, source)
+      )
+        fail(403, "Sign in with the account that accepted the invitation.");
+    }
     await catalog.connectChrome(actor, {
       id: requestId,
       digest: pairing.digest,
@@ -128,10 +153,95 @@ export function registerChromeConnection(
             "Only the paired Chrome extension can use this connection.",
           );
       });
+      if (enrollment) {
+        const starts = new PublicWindowLimit(
+          limits.perNetwork,
+          limits.total,
+          limits.windowMs,
+        );
+        gateway.post(
+          "/enrollment-start",
+          { bodyLimit: 512 },
+          async (request, reply) => {
+            const { digest } = z
+              .strictObject({ digest: hexKey })
+              .parse(request.body);
+            const wait = starts.take(
+              deps.publicClientKey?.(request) ?? pairingOwner(request),
+            );
+            if (wait) {
+              reply.header("retry-after", Math.ceil(wait / 1000));
+              fail(429, "Too many pending connections. Try again shortly.");
+            }
+            const handoff = enrollment.start(
+              String(request.headers.origin),
+              digest,
+            );
+            if (!handoff) fail(409, "Start a new enrollment from Chrome.");
+            return { handoff };
+          },
+        );
+        gateway.post(
+          "/enrollment-status",
+          { bodyLimit: 512 },
+          async (request) => {
+            const { key } = z
+              .strictObject({ key: EnrollmentTokenSchema })
+              .parse(request.body);
+            const source = enrollment.lookup(
+              String(request.headers.origin),
+              digestSecret(key),
+            );
+            if (!source || source === "pending")
+              return {
+                state: source === "pending" ? "pending" : "unavailable",
+              };
+            const receipt = await catalog.enrollmentReceipt(source);
+            if (receipt.state === "unavailable")
+              enrollment.revoke(
+                String(request.headers.origin),
+                digestSecret(key),
+              );
+            return { state: receipt.state };
+          },
+        );
+        gateway.post(
+          "/enrollment-cancel",
+          { bodyLimit: 512 },
+          async (request) => {
+            const { key } = z
+              .strictObject({ key: EnrollmentTokenSchema })
+              .parse(request.body);
+            enrollment.revoke(
+              String(request.headers.origin),
+              digestSecret(key),
+            );
+            return { cancelled: true };
+          },
+        );
+      }
       gateway.post("/pair", { bodyLimit: 512 }, async (request, reply) => {
-        const { digest } = z
-          .strictObject({ digest: hexKey })
+        const { digest, enrollmentKey } = z
+          .strictObject({
+            digest: hexKey,
+            enrollmentKey: EnrollmentTokenSchema.optional(),
+          })
           .parse(request.body);
+        const enrollmentDigest = enrollmentKey
+          ? digestSecret(enrollmentKey)
+          : undefined;
+        if (enrollmentDigest) {
+          const source = enrollment?.lookup(
+            String(request.headers.origin),
+            enrollmentDigest,
+          );
+          if (
+            !source ||
+            source === "pending" ||
+            (await catalog.enrollmentReceipt(source)).state !== "ready"
+          )
+            fail(403, "Finish account enrollment before connecting Chrome.");
+        }
         prune();
         const owner = deps.publicClientKey?.(request) ?? pairingOwner(request);
         if (
@@ -162,6 +272,7 @@ export function registerChromeConnection(
           expires: Date.now() + 5 * minute,
           attempts: 0,
           owner,
+          ...(enrollmentDigest ? { enrollmentDigest } : {}),
         });
         return { requestId, code };
       });

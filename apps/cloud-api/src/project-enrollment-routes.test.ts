@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import Fastify from "fastify";
 import { ZodError } from "zod";
@@ -17,6 +17,10 @@ import type { CloudApiDependencies } from "./app.ts";
 import { createBrowserAuth } from "./browser-auth/routes.ts";
 import { loginCookieName, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import { ENROLLMENT_STATUS_COOKIE } from "./browser-auth/enrollment-status.ts";
+import { registerChromeConnection } from "./chrome-connection.ts";
+import { mediaSlots } from "./usage-control.ts";
+import { createPdfImporter } from "./pdf-import.ts";
+import { digestSecret, secret } from "./browser-auth/flow.ts";
 import type {
   IdentityProvider,
   DiscordVerifiedTokens,
@@ -444,10 +448,6 @@ it("admits email-free Discord identities through real invite, OAuth, request and
       return reply.code(400).send({ error: "Invalid request" });
     return reply.send(error);
   });
-  registerProjectEnrollmentRoutes(enrollment, {
-    ...deps,
-    browserAuth: { ...deps.browserAuth!, discordSignInEnabled: true },
-  });
   let subject: `discord:${string}` = "discord:9007199254740994";
   let username = "person_0";
   const tokens = (): DiscordVerifiedTokens => ({
@@ -465,14 +465,36 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     revoke: vi.fn(async () => {}),
     logoutUrl: () => site,
   };
-  createBrowserAuth({
+  const auth = createBrowserAuth({
     publicOrigin: site,
     trustedProxyPeers: [],
     catalog,
     provider: discord,
     discordProvider: discord,
     now: () => time,
-  }).routes(browser, undefined, undefined, undefined, true);
+  });
+  auth.routes(browser, undefined, undefined, undefined, true);
+  const enrollmentDeps = { ...deps, browserAuth: auth };
+  registerProjectEnrollmentRoutes(enrollment, enrollmentDeps);
+  registerChromeConnection(
+    enrollment,
+    enrollmentDeps,
+    { picture: mediaSlots(), savedPage: mediaSlots() },
+    createPdfImporter(enrollmentDeps),
+  );
+  const extensionOrigin = "chrome-extension://" + "a".repeat(32);
+  const otherExtension = "chrome-extension://" + "b".repeat(32);
+  const extensionPost = (
+    route: string,
+    payload: object,
+    origin = extensionOrigin,
+  ) =>
+    enrollment.inject({
+      method: "POST",
+      url: "/extension/v1/" + route,
+      payload,
+      headers: { origin },
+    });
   const send = (url: string, payload: object) =>
     enrollment.inject({
       method: "POST",
@@ -480,13 +502,13 @@ it("admits email-free Discord identities through real invite, OAuth, request and
       payload,
       headers: { origin: site },
     });
-  const start = async (token?: string) => {
+  const start = async (token?: string, handoff?: string) => {
     const response = await browser.inject(
       token
         ? {
             method: "POST",
             url: "/auth/discord/enrollment",
-            payload: { token },
+            payload: { token, ...(handoff ? { handoff } : {}) },
             headers: { host: "vera.example", origin: site },
           }
         : { url: "/auth/discord/login", headers: { host: "vera.example" } },
@@ -568,13 +590,42 @@ it("admits email-free Discord identities through real invite, OAuth, request and
       ).toBe(200);
     const pending = await create("person_0");
     expect(pending.invitation.state).toBe("awaiting_approval");
+    const statusKey = secret();
+    const installation = await extensionPost("enrollment-start", {
+      digest: digestSecret(statusKey),
+    });
+    expect(installation.statusCode).toBe(200);
+    const handoff = installation.json().handoff;
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "pending" });
+    expect(
+      (
+        await extensionPost(
+          "enrollment-status",
+          { key: statusKey },
+          otherExtension,
+        )
+      ).json(),
+    ).toEqual({ state: "unavailable" });
+    expect(
+      (
+        await extensionPost("pair", {
+          digest: digestSecret(secret()),
+          enrollmentKey: statusKey,
+        })
+      ).statusCode,
+    ).toBe(403);
     username = "wrong.account";
-    expect((await callback(await start(pending.token))).json().error.code).toBe(
-      "discord_wrong_account",
-    );
+    expect(
+      (await callback(await start(pending.token, handoff))).json().error.code,
+    ).toBe("discord_wrong_account");
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "pending" });
     expect(await find()).toBeUndefined();
     username = "person_0";
-    const first = await start(pending.token);
+    const first = await start(pending.token, handoff);
     const waiting = await callback(first);
     expect(
       new URL(waiting.headers.location!, site).searchParams.get("signin"),
@@ -601,6 +652,9 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     expect((await statusPoll(waitingSelector, waitingCookie)).json()).toEqual({
       state: "waiting",
     });
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "waiting" });
     expect((await callback(first)).statusCode).toBe(400);
     expect(await find()).toBeUndefined();
     const wrongSubject = subject;
@@ -618,6 +672,39 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     });
     const admitted = await find();
     expect(admitted).toBeDefined();
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "ready" });
+    const captureKey = randomBytes(32);
+    const captureDigest = createHash("sha256").update(captureKey).digest("hex");
+    const pair = async () => {
+      const response = await extensionPost("pair", {
+        digest: captureDigest,
+        enrollmentKey: statusKey,
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    actor = owner;
+    expect(
+      (await send("/api/extension-connections", await pair())).statusCode,
+    ).toBe(403);
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "ready" });
+    actor = {
+      userId: String(admitted!.id) as typeof actor.userId,
+      externalSubject: subject,
+    };
+    expect(
+      (await send("/api/extension-connections", await pair())).statusCode,
+    ).toBe(200);
+    expect(
+      (await extensionPost("enrollment-status", { key: statusKey })).json(),
+    ).toEqual({ state: "unavailable" });
+    expect(await catalog.chromeActor(extensionOrigin, captureDigest)).toEqual(
+      actor,
+    );
     expect(admitted!.handle).not.toBe("person_0");
     expect(await roleFor(String(admitted!.id))).toBe("viewer");
     expect((await callback(stale)).json().error.code).toBe(

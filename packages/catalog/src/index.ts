@@ -10082,56 +10082,90 @@ export class SharedProjectCatalog {
     );
   }
 
-  /** Status is a read-only projection of the exact verified OAuth receipt.
-   * Call only with the private status credential's source, never HTTP input.
-   * A different invitation or later request for the same person is not a match. */
+  /** Only trusted server-side enrollment receipts reach this lookup. It
+   * returns the precise admitted account for pairing; public polling exposes
+   * the state only, never the ID. */
+  async enrollmentReceipt(
+    source:
+      | {
+          kind: "invitation" | "discord_request";
+          id: string;
+          subject: string;
+        }
+      | { kind: "email_invitation"; id: string; email: string },
+  ): Promise<
+    { state: "waiting" | "unavailable" } | { state: "ready"; accountId: string }
+  > {
+    let row: { state: string; account_id: string | null } | undefined;
+    if (source.kind === "invitation") {
+      row = (
+        await this.database.query<{ state: string; account_id: string | null }>(
+          `SELECT i.state,
+           (SELECT u.id FROM users u
+             JOIN discord_account_identities d ON d.user_id=u.id
+             JOIN project_members m ON m.user_id=u.id AND m.project_id=i.project_id
+             WHERE u.id=i.consumed_user_id AND d.discord_id=$3
+               AND NOT u.admission_disabled AND NOT u.profile_pending) AS account_id
+         FROM project_enrollment_invitations i JOIN projects p ON p.id=i.project_id
+         WHERE i.id=$1 AND i.target_kind='discord' AND i.discord_subject=$2
+           AND i.proof_at IS NOT NULL AND p.state='active'
+           AND (i.state='consumed' OR i.expires_at>$4)`,
+          [
+            source.id,
+            source.subject,
+            source.subject.slice("discord:".length),
+            this.now().toISOString(),
+          ],
+        )
+      ).rows[0];
+    } else if (source.kind === "email_invitation") {
+      row = (
+        await this.database.query<{ state: string; account_id: string | null }>(
+          `SELECT i.state,
+           (SELECT u.id FROM users u
+             JOIN project_enrollment_email_provisions e ON e.invitation_id=i.id AND e.provider_subject=u.external_subject
+             JOIN project_members m ON m.user_id=u.id AND m.project_id=i.project_id
+             WHERE u.id=i.consumed_user_id AND NOT u.admission_disabled AND NOT u.profile_pending) AS account_id
+         FROM project_enrollment_invitations i JOIN projects p ON p.id=i.project_id
+         WHERE i.id=$1 AND i.target_kind='email' AND i.target=$2
+           AND p.state='active' AND (i.state='consumed' OR i.expires_at>$3)`,
+          [source.id, source.email, this.now().toISOString()],
+        )
+      ).rows[0];
+    } else {
+      row = (
+        await this.database.query<{ state: string; account_id: string | null }>(
+          `SELECT r.state,
+           (SELECT u.id FROM users u JOIN discord_account_identities d ON d.user_id=u.id
+             WHERE u.id=r.admitted_user_id AND d.discord_id=$3
+               AND NOT u.admission_disabled AND NOT u.profile_pending) AS account_id
+         FROM discord_registration_requests r WHERE r.id=$1 AND r.discord_subject=$2`,
+          [source.id, source.subject, source.subject.slice("discord:".length)],
+        )
+      ).rows[0];
+    }
+    const admittedState =
+      source.kind === "discord_request" ? "approved" : "consumed";
+    if (row?.state === admittedState)
+      return row.account_id
+        ? { state: "ready", accountId: row.account_id }
+        : { state: "unavailable" };
+    const waiting =
+      source.kind === "discord_request"
+        ? ["pending", "approving"]
+        : ["awaiting_approval", "approved"];
+    return {
+      state: row && waiting.includes(row.state) ? "waiting" : "unavailable",
+    };
+  }
+
+  /** A different invitation or later request for the same person is not a match. */
   async discordEnrollmentStatus(source: {
     kind: "invitation" | "discord_request";
     id: string;
     subject: string;
   }): Promise<"waiting" | "ready" | "unavailable"> {
-    if (source.kind === "invitation") {
-      const result = await this.database.query<{
-        state: string;
-        ready: boolean;
-      }>(
-        `SELECT i.state,
-           EXISTS (SELECT 1 FROM users u
-             JOIN discord_account_identities d ON d.user_id=u.id
-             JOIN project_members m ON m.user_id=u.id AND m.project_id=i.project_id
-             WHERE u.id=i.consumed_user_id AND d.discord_id=$3
-               AND NOT u.admission_disabled AND NOT u.profile_pending) AS ready
-         FROM project_enrollment_invitations i JOIN projects p ON p.id=i.project_id
-         WHERE i.id=$1 AND i.target_kind='discord' AND i.discord_subject=$2
-           AND i.proof_at IS NOT NULL AND p.state='active'
-           AND (i.state='consumed' OR i.expires_at>$4)`,
-        [
-          source.id,
-          source.subject,
-          source.subject.slice("discord:".length),
-          this.now().toISOString(),
-        ],
-      );
-      const row = result.rows[0];
-      if (row?.state === "consumed" && row.ready) return "ready";
-      if (row?.state === "awaiting_approval" || row?.state === "approved")
-        return "waiting";
-      return "unavailable";
-    }
-    const result = await this.database.query<{ state: string; ready: boolean }>(
-      `SELECT r.state,
-         EXISTS (SELECT 1 FROM users u
-           JOIN discord_account_identities d ON d.user_id=u.id
-           WHERE u.id=r.admitted_user_id AND d.discord_id=$3
-             AND NOT u.admission_disabled AND NOT u.profile_pending) AS ready
-       FROM discord_registration_requests r WHERE r.id=$1 AND r.discord_subject=$2`,
-      [source.id, source.subject, source.subject.slice("discord:".length)],
-    );
-    const row = result.rows[0];
-    if (row?.state === "approved" && row.ready) return "ready";
-    if (row?.state === "pending" || row?.state === "approving")
-      return "waiting";
-    return "unavailable";
+    return (await this.enrollmentReceipt(source)).state;
   }
 
   async inspectEnrollment(token: string) {
@@ -10156,6 +10190,11 @@ export class SharedProjectCatalog {
         password: string;
       }) => Promise<void>;
     },
+    onReceipt?: (source: {
+      kind: "email_invitation";
+      id: string;
+      email: string;
+    }) => void,
   ) {
     const locator = await this.enrollment.locateToken(input.token);
     if (locator.target.kind !== "email") throw unavailableEnrollment();
@@ -10259,8 +10298,11 @@ export class SharedProjectCatalog {
       },
       discover,
     );
-    if (!reservation) return { state: "waiting" as const };
-    return this.memberWrite(
+    if (!reservation) {
+      onReceipt?.({ kind: "email_invitation", id: locator.id, email });
+      return { state: "waiting" as const };
+    }
+    const result = await this.memberWrite(
       authority,
       locator.projectId,
       async (tx, actorRole, project) => {
@@ -10327,6 +10369,8 @@ export class SharedProjectCatalog {
       },
       discover,
     );
+    onReceipt?.({ kind: "email_invitation", id: locator.id, email });
+    return result;
   }
 
   /** Private outbox drain, with the send and receipt in the same transaction. */

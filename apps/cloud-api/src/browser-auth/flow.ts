@@ -48,6 +48,7 @@ export type PendingLogin = Readonly<{
   provider?: "cognito" | "discord";
   purpose?: "login" | "link" | "enrollment" | "request-proof";
   enrollmentToken?: string;
+  enrollmentHandoff?: string;
   requestProof?: DiscordIdentityObservation;
   link?: Readonly<{
     keyDigest: string;

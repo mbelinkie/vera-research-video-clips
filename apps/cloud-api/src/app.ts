@@ -332,6 +332,7 @@ export interface CloudApiDependencies {
         | "admitPublicLogin"
         | "frontDoor"
         | "discordSignInEnabled"
+        | "extensionEnrollment"
       >
     >;
   /** Only the configured public VERA tunnel listener may set this. */

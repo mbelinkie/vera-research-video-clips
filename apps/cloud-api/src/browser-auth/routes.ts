@@ -48,6 +48,7 @@ import {
   MemoryEnrollmentStatusStore,
   type EnrollmentStatusSource,
 } from "./enrollment-status.ts";
+import { MemoryExtensionEnrollmentStore } from "./extension-enrollment.ts";
 
 /** One signed-in browser, as the Authoring adapter may use it (#287). */
 export type FrontDoorSession = Readonly<{
@@ -87,6 +88,7 @@ export interface FrontDoorSessions {
 
 export interface BrowserAuth {
   readonly discordSignInEnabled: boolean;
+  readonly extensionEnrollment: MemoryExtensionEnrollmentStore;
   frontDoor: FrontDoorSessions;
   routes(
     app: FastifyInstance,
@@ -191,6 +193,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
   const now = options.now ?? Date.now;
   const attempts = options.attempts ?? new MemoryLoginAttemptStore(now);
   const enrollmentStatuses = new MemoryEnrollmentStatusStore(now);
+  const extensionEnrollment = new MemoryExtensionEnrollmentStore(now);
   const statusCredential = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, ENROLLMENT_STATUS_COOKIE);
   const clearEnrollmentStatus = (
@@ -405,6 +408,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
   };
   return {
     discordSignInEnabled: Boolean(options.discordProvider),
+    extensionEnrollment,
     frontDoor: {
       origin: options.publicOrigin,
       macOnly: false,
@@ -675,6 +679,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           reply: FastifyReply,
           link: boolean,
           enrollmentToken?: string,
+          enrollmentHandoff?: string,
         ) => {
           const identity = accessIdentity(request);
           const waitMs = options.publicClientKey
@@ -731,6 +736,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             purpose: link ? "link" : enrollmentToken ? "enrollment" : "login",
             admissionClock,
             ...(enrollmentToken ? { enrollmentToken } : {}),
+            ...(enrollmentHandoff ? { enrollmentHandoff } : {}),
             ...(binding ? { link: binding } : {}),
           });
           reply.header("set-cookie", [
@@ -761,6 +767,37 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         // The invitation secret is submitted in a same-origin POST, never
         // placed in an OAuth URL. Only the provider callback can bind it.
         if (enrollmentEnabled) {
+          app.post(
+            "/auth/discord/extension-enrollment",
+            { bodyLimit: 512 },
+            async (request, reply) => {
+              reply.header("cache-control", "no-store");
+              if (
+                !matchesExactOrigin(
+                  request.headers.origin,
+                  options.publicOrigin,
+                )
+              )
+                throw forbidden();
+              const { selector, handoff } = z
+                .strictObject({
+                  selector: z.uuid(),
+                  handoff: EnrollmentTokenSchema,
+                })
+                .parse(request.body);
+              const source = enrollmentStatuses.lookup(
+                statusCredential(request),
+                selector,
+              );
+              if (
+                !source ||
+                (await options.catalog.discordEnrollmentStatus(source)) ===
+                  "unavailable"
+              )
+                throw forbidden();
+              return { bound: extensionEnrollment.bind(handoff, source) };
+            },
+          );
           app.post(
             "/auth/discord/enrollment-status",
             { bodyLimit: 512 },
@@ -798,10 +835,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 )
               )
                 throw forbidden();
-              const { token } = z
-                .strictObject({ token: EnrollmentTokenSchema })
+              const { token, handoff } = z
+                .strictObject({
+                  token: EnrollmentTokenSchema,
+                  handoff: EnrollmentTokenSchema.optional(),
+                })
                 .parse(request.body);
-              return startDiscord(request, reply, false, token);
+              return startDiscord(request, reply, false, token, handoff);
             },
           );
           app.post(
@@ -815,8 +855,11 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 )
               )
                 throw forbidden();
-              const { state } = z
-                .strictObject({ state: EnrollmentTokenSchema })
+              const { state, handoff } = z
+                .strictObject({
+                  state: EnrollmentTokenSchema,
+                  handoff: EnrollmentTokenSchema.optional(),
+                })
                 .parse(request.body);
               reply.header("set-cookie", clearCookie(loginCookieName(state)));
               const proof = await attempts.take(digestSecret(state));
@@ -853,11 +896,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 return reply.code(429).send({ state: "limited" });
               if (submitted.kind === "known")
                 return reply.code(409).send({ state: "unavailable" });
-              const selector = issueEnrollmentStatus(request, reply, {
-                kind: "discord_request",
+              const source = {
+                kind: "discord_request" as const,
                 id: submitted.id,
                 subject: proof.requestProof.subject,
-              });
+              };
+              if (handoff) extensionEnrollment.bind(handoff, source);
+              const selector = issueEnrollmentStatus(request, reply, source);
               return reply
                 .code(202)
                 .send({ state: "waiting", ...(selector ? { selector } : {}) });
@@ -1024,11 +1069,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 pending.enrollmentToken,
                 observation,
               );
-              const selector = issueEnrollmentStatus(request, reply, {
-                kind: "invitation",
+              const source = {
+                kind: "invitation" as const,
                 id: claim.invitationId,
                 subject: observation.subject,
-              });
+              };
+              if (pending.enrollmentHandoff)
+                extensionEnrollment.bind(pending.enrollmentHandoff, source);
+              const selector = issueEnrollmentStatus(request, reply, source);
               return reply
                 .code(303)
                 .redirect(

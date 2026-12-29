@@ -218,10 +218,14 @@ export function registerProjectEnrollmentRoutes(
             .max(160)
             .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u),
           password: z.string().min(8).max(256),
+          handoff: EnrollmentTokenSchema.optional(),
         })
         .parse(request.body);
       try {
-        return await catalog.claimEmailEnrollment(body, admission);
+        return await catalog.claimEmailEnrollment(body, admission, (source) => {
+          if (body.handoff)
+            deps.browserAuth?.extensionEnrollment?.bind(body.handoff, source);
+        });
       } catch (error) {
         // Public token routes never disclose an unrelated account, project,
         // or provider conflict. Input/password errors remain actionable.
