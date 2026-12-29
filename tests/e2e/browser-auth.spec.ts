@@ -136,6 +136,8 @@ async function signIn(
 }
 
 const discordFixtureEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+const enrollmentFixtureEnabled =
+  process.env.VERA1048_BROWSER_ENROLLMENT === "1";
 
 async function beginFakeDiscord(context: BrowserContext, link = false) {
   const response = link
@@ -195,6 +197,188 @@ async function clickFakeDiscord(page: Page, result: string) {
     await page.unroute(login);
   }
 }
+
+test("1048 enrollment is default-off in the mounted app", async ({
+  browser,
+}) => {
+  test.skip(enrollmentFixtureEnabled, "Run with the enrollment fixture off");
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const capability = await context.request.get(
+      "/cloud-api/auth/enrollment-capability",
+    );
+    expect(await capability.json()).toEqual({ enabled: false });
+    const page = await context.newPage();
+    await page.goto("/?enrollment#" + "a".repeat(43));
+    await expect(
+      page.getByRole("heading", {
+        name: "This invitation doesn’t work anymore",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Add to Chrome" }),
+    ).toHaveCount(0);
+    expect(new URL(page.url()).hash).toBe("");
+  } finally {
+    await context.close();
+  }
+});
+
+test("1048 mounted Discord invitation verifies the actual account before joining", async ({
+  browser,
+}) => {
+  test.skip(!enrollmentFixtureEnabled, "Requires synthetic enrollment fixture");
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, "alice");
+    const project = await json<{ id: string }>(
+      await api(owner, "/cloud-api/api/projects", "POST", {
+        name: "1048 invitation fixture",
+      }),
+    );
+    const receipt = await json<{
+      token: string;
+      invitation: { state: string };
+    }>(
+      await api(
+        owner,
+        `/cloud-api/api/projects/${project.id}/enrollment`,
+        "POST",
+        {
+          target: { kind: "discord", username: "invite1048.discord" },
+          role: "viewer",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+    expect(receipt.invitation.state).toBe("approved");
+    const page = await guest.newPage();
+    const invitation = "/?enrollment#" + receipt.token;
+    async function claim(code: string) {
+      await page.goto(invitation);
+      await expect(
+        page.getByRole("heading", { name: "You’ve been invited to VERA" }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Set up your account without it" })
+        .click();
+      await expect(
+        page.getByText("invite1048.discord", { exact: true }),
+      ).toBeVisible();
+      await guest.route("https://discord.com/**", async (route) => {
+        const authorize = new URL(route.request().url());
+        const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+        expect(callback.origin).toBe("https://127.0.0.1:43177");
+        callback.search = new URLSearchParams({
+          state: authorize.searchParams.get("state")!,
+          code,
+        }).toString();
+        await route.fulfill({
+          status: 303,
+          headers: { location: callback.href },
+        });
+      });
+      await page.getByRole("button", { name: "Continue with Discord" }).click();
+      await page.waitForURL(/\/\?signin=discord_/u);
+      await guest.unroute("https://discord.com/**");
+    }
+    await claim("request1048");
+    await expect(
+      page.getByRole("heading", {
+        name: "This invitation is for someone else",
+      }),
+    ).toBeVisible();
+    expect((await guest.request.get("/cloud-api/api/projects")).status()).toBe(
+      401,
+    );
+    await claim("invite1048");
+    await expect(
+      page.getByRole("heading", { name: "You’re in" }),
+    ).toBeVisible();
+    expect((await guest.request.get("/cloud-api/api/projects")).status()).toBe(
+      401,
+    );
+    await page.getByRole("link", { name: "Open VERA" }).click();
+    await clickFakeDiscord(page, "code=invite1048");
+    await expect(signedInAs(page, "invite1048.discord")).toBeVisible();
+    const projects = await json<Array<{ id: string }>>(
+      await api(guest, "/cloud-api/api/projects"),
+    );
+    expect(projects.map((entry) => entry.id)).toEqual([project.id]);
+    const members = await json<Array<{ userId: string; role: string }>>(
+      await api(owner, `/cloud-api/api/projects/${project.id}/members`),
+    );
+    const admitted = await session(guest);
+    expect(
+      members.find((member) => member.userId === admitted.user?.id)?.role,
+    ).toBe("viewer");
+  } finally {
+    await guest.close();
+    await owner.close();
+  }
+});
+
+test("1048 mounted Discord request waits for owner approval and fresh login", async ({
+  browser,
+}) => {
+  test.skip(!enrollmentFixtureEnabled, "Requires synthetic enrollment fixture");
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await signIn(owner, "alice");
+    const page = await guest.newPage();
+    await page.goto("/");
+    await clickFakeDiscord(page, "code=request1048");
+    await expect(
+      page.getByRole("heading", { name: "You aren’t on VERA yet" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Send request" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Your request is in" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Matthew still needs to approve you/u),
+    ).toBeVisible();
+    expect((await guest.request.get("/cloud-api/api/projects")).status()).toBe(
+      401,
+    );
+    const review = await json<{
+      requests: Array<{
+        kind: string;
+        request: { id: string; username: string };
+      }>;
+    }>(await api(owner, "/cloud-api/api/enrollment/review"));
+    const pending = review.requests.find(
+      (entry) =>
+        entry.kind === "discord_request" &&
+        entry.request.username === "request1048.discord",
+    );
+    expect(pending).toBeDefined();
+    const approval = await api(
+      owner,
+      `/cloud-api/api/enrollment/discord-requests/${pending!.request.id}/approve`,
+      "POST",
+      { projects: [], canStartProjects: true },
+    );
+    expect(approval.ok()).toBeTruthy();
+    // Reload exercises the real scoped receipt cookie and status route without
+    // waiting for the next polling interval; it must not manufacture a session.
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "You’re in" }),
+    ).toBeVisible();
+    expect((await guest.request.get("/cloud-api/api/projects")).status()).toBe(
+      401,
+    );
+    await page.getByRole("link", { name: "Open VERA" }).click();
+    await clickFakeDiscord(page, "code=request1048");
+    await expect(signedInAs(page, "request1048.discord")).toBeVisible();
+  } finally {
+    await guest.close();
+    await owner.close();
+  }
+});
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
   browser,

@@ -112,12 +112,6 @@ const issuer = new LocalStagedUploadUrlIssuer(
   `${publicOrigin}/cloud-api/`,
   "synthetic-fixture-signing-key-32-bytes-minimum",
 );
-const catalog = new SharedProjectCatalog(
-  database,
-  store,
-  () => new Date(),
-  issuer,
-);
 const codes = [
   "alice",
   "bob",
@@ -188,6 +182,18 @@ const subjectFor = (code: (typeof codes)[number]) => {
   if (!subject) throw new Error("Unknown fake subject");
   return `cognito:https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test#${subject}`;
 };
+// Separately opt in to enrollment. Other browser suites retain their original
+// catalog authority and default-off registration configuration.
+const fakeEnrollmentEnabled = process.env.VERA1048_BROWSER_ENROLLMENT === "1";
+const catalog = new SharedProjectCatalog(
+  database,
+  store,
+  () => new Date(),
+  issuer,
+  undefined,
+  undefined,
+  fakeEnrollmentEnabled ? { ownerSubject: subjectFor("alice") } : undefined,
+);
 const codeForSubject = (subject: string) =>
   codes.find((code) => subject === subjectFor(code));
 // Its tokens always need renewing, so a test can take the identity provider
@@ -234,12 +240,15 @@ const provider: IdentityProvider = {
 };
 // Explicitly enabled only in this synthetic TLS fixture. Never read a live
 // Discord configuration, use its network, or change the production flag.
-const fakeDiscordEnabled = process.env.VERA1047_BROWSER_DISCORD === "1";
+const fakeDiscordEnabled =
+  process.env.VERA1047_BROWSER_DISCORD === "1" || fakeEnrollmentEnabled;
 const fakeDiscordSubjects = {
   approved: "discord:9007199254741001",
   renamed: "discord:9007199254741001",
   linked: "discord:9007199254741002",
   unknown: "discord:9007199254741003",
+  invite1048: "discord:9007199254741004",
+  request1048: "discord:9007199254741005",
 } as const;
 function fakeDiscordToken(
   code: keyof typeof fakeDiscordSubjects,
@@ -354,6 +363,42 @@ const app = createCloudApi({
   authenticate: (request) => auth.authenticate(request),
   browserAuth: auth,
   accountCreatorSubject: subjectFor("alice"),
+  ...(fakeEnrollmentEnabled
+    ? {
+        publicApiOrigin: publicOrigin,
+        projectEnrollmentEnabled: true,
+        accountRegistrationEnabled: true,
+        // This fixture exercises Discord only. Fail closed if it unexpectedly
+        // attempts to provision or reset an email account; no live provider.
+        enrollmentAdmission: {
+          async provision() {
+            throw new Error(
+              "Email enrollment is not configured in this fixture",
+            );
+          },
+          async complete() {
+            throw new Error(
+              "Email enrollment is not configured in this fixture",
+            );
+          },
+        },
+        registrationAdmission: {
+          async provision() {
+            throw new Error(
+              "Email registration is not configured in this fixture",
+            );
+          },
+        },
+        registrationPassword: {
+          async setPassword() {
+            throw new Error(
+              "Email registration is not configured in this fixture",
+            );
+          },
+        },
+        registrationMail: { async send() {} },
+      }
+    : {}),
   // Synthetic metadata only; all capture persistence uses the real catalog.
   videoMetadataProvider: {
     resolve: async (videoId) => ({
