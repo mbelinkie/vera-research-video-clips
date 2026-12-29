@@ -2643,6 +2643,10 @@ test("a clip with approximate times says it tightens overnight, then to set In a
   // Two nights on, its words were not going to be found.
   createdAt = new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString();
   await page.reload();
+  await page
+    .getByLabel("Development session credential")
+    .fill(`Bearer ${userId}|fixture:research`);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
   await open();
   await expect(alert).toHaveText("Approximate times. Set In and Out by ear.");
 });
