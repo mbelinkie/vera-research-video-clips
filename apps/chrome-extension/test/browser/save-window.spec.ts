@@ -642,33 +642,54 @@ for (const wait of [0, 500, 1000])
     expect(await page.evaluate(() => scrollY)).toBe(640);
   });
 
-test("saved again from the same page: the newer save wins, and both say so", async ({
-  real,
-}) => {
-  await connect(real, true);
-  const page = await openPage(real.context, real.server.url("a-news"));
-  await page.evaluate(() => scrollTo(0, 900));
-  const helper = await openHelper(real, page);
-  const first = await press(real, page, "page", helper);
-  await page.waitForTimeout(2000);
-  const second = await press(real, page, "page", helper);
-  await expect(first.locator("#whole-page-detail")).toContainText(
-    "You saved from this page again.",
-  );
-  await expect(second.locator("#whole-page-title")).toHaveText(
-    "✓ Whole page captured",
-    { timeout: 30_000 },
-  );
-  const closed = second.waitForEvent("close", { timeout: 30_000 });
-  await second.locator("#submit").click();
-  await closed;
-  expect(real.server.sent.at(-1)!.path).toMatch(/\/saved-page$/u);
-  const { wrong, missing } = await judge(
-    accepted({ page: real.server.sent.at(-1)!.body as never, ms: 0 }),
-    await wordsOn(page),
-  );
-  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
-  expect(await page.evaluate(() => scrollY)).toBe(900);
+test("saved again from the same page: the newer save wins, and both say so", async () => {
+  const real = await openLab({
+    engine: false,
+    faults: [
+      [
+        "page-agent.js",
+        "const began = performance.now();",
+        `const root = document.documentElement;
+        if (root.dataset.firstCapture !== "waiting") {
+          root.dataset.firstCapture = "waiting";
+          await new Promise(() => {});
+        }
+        const began = performance.now();`,
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("a-news"));
+    await page.evaluate(() => scrollTo(0, 900));
+    const helper = await openHelper(real, page);
+    const first = await press(real, page, "page", helper);
+    // Start the second save while the first still owns the page.
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-first-capture",
+      "waiting",
+    );
+    const second = await press(real, page, "page", helper);
+    await expect(first.locator("#whole-page-detail")).toContainText(
+      "You saved from this page again.",
+    );
+    await expect(second.locator("#whole-page-title")).toHaveText(
+      "✓ Whole page captured",
+      { timeout: 30_000 },
+    );
+    const closed = second.waitForEvent("close", { timeout: 30_000 });
+    await second.locator("#submit").click();
+    await closed;
+    expect(real.server.sent.at(-1)!.path).toMatch(/\/saved-page$/u);
+    const { wrong, missing } = await judge(
+      accepted({ page: real.server.sent.at(-1)!.body as never, ms: 0 }),
+      await wordsOn(page),
+    );
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+    expect(await page.evaluate(() => scrollY)).toBe(900);
+  } finally {
+    await real.close();
+  }
 });
 
 test("Save stays in view in a quote's window, and so does the source line", async ({
