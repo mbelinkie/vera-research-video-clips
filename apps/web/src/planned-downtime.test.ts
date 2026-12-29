@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   activeNotice,
+  downtimeMenuSubtitle,
   noticeCommand,
   visibleNotice,
 } from "./planned-downtime.tsx";
@@ -42,4 +43,40 @@ it("hides only the notice this person dismissed, and expires at the exact instan
   expect(mine("revision1")).toBeNull();
   // Dismissing an earlier notice does not hide this one.
   expect(mine("revision0")).toBe(notice);
+});
+
+it("only the host-authorized projection exposes the downtime item", () => {
+  const notice = {
+    message: "offline",
+    endsAt: "2026-12-10T12:00:00Z",
+    revision: "revision1",
+  };
+  expect(downtimeMenuSubtitle(undefined, now)).toBeUndefined();
+  expect(
+    downtimeMenuSubtitle({ canManage: false, notice }, now),
+  ).toBeUndefined();
+  expect(
+    downtimeMenuSubtitle(
+      { canManage: false, notice: null, unavailable: true },
+      now,
+    ),
+  ).toBeUndefined();
+  expect(
+    downtimeMenuSubtitle(
+      { canManage: true, notice, dismissedRevision: notice.revision },
+      now,
+    ),
+  ).toBe("On now: offline");
+  expect(
+    downtimeMenuSubtitle({ canManage: true, notice, unavailable: true }, now),
+  ).toBe("Notice unavailable.");
+  expect(
+    downtimeMenuSubtitle(
+      { canManage: true, notice },
+      Date.parse(notice.endsAt),
+    ),
+  ).toBe("Shown to everyone in VERA. Only you see this item.");
+  expect(downtimeMenuSubtitle({ canManage: true, notice: null }, now)).toBe(
+    "Shown to everyone in VERA. Only you see this item.",
+  );
 });
