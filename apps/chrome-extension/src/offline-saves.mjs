@@ -193,12 +193,15 @@ export function pendingSaves({
           ? "connection"
           : [403, 404].includes(error.status)
             ? "project"
-            : "review";
+            : error.slowSite
+              ? "site"
+              : "review";
       // In the live form, preserve the existing editable conflict and
       // validation handling. A delayed refusal must never discard a save.
       if (
         foreground &&
-        (problem === "review" || (foreground === true && problem === "project"))
+        (["review", "site"].includes(problem) ||
+          (foreground === true && problem === "project"))
       ) {
         await store.remove(entry.id);
         if (error.status === 404) error.status = 403;
@@ -423,6 +426,35 @@ export function pendingSaves({
     });
   }
 
+  // A file whose website was too slow is only sent again when someone asks.
+  const waitingOnSite = async (id) => {
+    const entry = (await store.all()).find((value) => value.id === id);
+    if (entry && entry.problem !== "site")
+      throw new Error("This save changed. Look at it again.");
+    return entry;
+  };
+
+  async function retry(id) {
+    return lock(async () => {
+      const paired = await verify(await current());
+      const entry = await waitingOnSite(id);
+      if (!entry) return;
+      if (!belongsTo(entry, paired))
+        throw new Error("Connect to the original account to try again.");
+      // An ordinary waiting save again: sent by itself if VERA goes away now,
+      // and stopped again if the website is still too slow.
+      const { problem, ...again } = entry;
+      await store.put(again);
+      return deliver(again, paired);
+    });
+  }
+
+  async function discard(id) {
+    return lock(async () => {
+      if (await waitingOnSite(id)) await store.remove(id);
+    });
+  }
+
   async function submitWholePage(
     paired,
     projectId,
@@ -491,7 +523,15 @@ export function pendingSaves({
     });
   }
 
-  return { submit, replay, move, submitWholePage, list: () => store.all() };
+  return {
+    submit,
+    replay,
+    move,
+    retry,
+    discard,
+    submitWholePage,
+    list: () => store.all(),
+  };
 }
 
 export const saves = pendingSaves();

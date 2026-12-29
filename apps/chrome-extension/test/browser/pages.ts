@@ -500,16 +500,22 @@ export type PageServer = {
     savedPage: number;
     unavailable: boolean;
     alternateProject: boolean;
+    /** What a waiting PDF gets: 504 is VERA saying its website was too slow. */
+    pdf: 201 | 504;
+    /** How long VERA takes to say who is connected. */
+    connectionMs: number;
   };
   close: () => Promise<void>;
 };
 
 export async function servePages(): Promise<PageServer> {
   const sent: PageServer["sent"] = [];
-  const answer = {
+  const answer: PageServer["answer"] = {
     savedPage: 201,
     unavailable: false,
     alternateProject: false,
+    pdf: 201,
+    connectionMs: 0,
   };
   const project = "11111111-1111-4111-8111-111111111111";
   const alternate = "55555555-5555-4555-8555-555555555555";
@@ -538,11 +544,31 @@ export async function servePages(): Promise<PageServer> {
               : []),
           ]);
         else if (path === "connection-info")
-          reply(200, {
-            accountId: "44444444-4444-4444-8444-444444444444",
-            account: "Synthetic account",
-            expiresAt: "2099-01-01T00:00:00.000Z",
-          });
+          setTimeout(
+            () =>
+              reply(200, {
+                accountId: "44444444-4444-4444-8444-444444444444",
+                account: "Synthetic account",
+                expiresAt: "2099-01-01T00:00:00.000Z",
+              }),
+            answer.connectionMs,
+          );
+        else if (path === `projects/${project}/pdf`)
+          reply(
+            answer.pdf,
+            answer.pdf === 504
+              ? {
+                  error: {
+                    code: "pdf_request_failed",
+                    message: "The PDF download timed out.",
+                    retryable: true,
+                  },
+                }
+              : {
+                  sourceId: "33333333-3333-4333-8333-333333333333",
+                  sourceDisposition: "created",
+                },
+          );
         else if (path === `projects/${project}/capture-source`)
           reply(200, { sourceId: null, quoteCount: 0 });
         else if (path === `projects/${project}/capture-topics`) reply(200, []);

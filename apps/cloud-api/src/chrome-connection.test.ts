@@ -15,6 +15,8 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { createPublicAudioReader } from "./audio-import.ts";
+import { createPublicPdfReader } from "./pdf-import.ts";
 // @ts-expect-error Extension JavaScript runs directly in Chrome.
 import { gateway as sendFromChrome } from "../../chrome-extension/connect.js";
 // @ts-expect-error Extension JavaScript runs directly in Chrome.
@@ -1306,6 +1308,103 @@ it.each(["archived", "access lost"])(
       );
       expect(pages.rows).toEqual([
         { project_id: second.id, capture_id: quick.requestId },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+// The real download timeout, through the real server, to the extension's own
+// request code and queue (#948).
+it.each([
+  [
+    "pdf",
+    createPublicPdfReader,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+  [
+    "audio",
+    createPublicAudioReader,
+    "VERA could not save this request. Check the server and try again.",
+  ],
+] as const)(
+  "shows a slow website's %s as an error at once, and stops one already waiting",
+  async (kind, createReader, message) => {
+    vi.useFakeTimers();
+    let slow: unknown;
+    try {
+      const reading = createReader({ fetch: () => new Promise(() => {}) })(
+        "https://files.example.org/slow",
+      ).catch((reason: unknown) => reason);
+      await vi.advanceTimersByTimeAsync(20_000);
+      slow = await reading;
+    } finally {
+      vi.useRealTimers();
+    }
+    const read = vi.fn(async () => Promise.reject(slow));
+    await app.close();
+    app = createCloudApi({
+      catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+      authenticate: authenticateDevBearer,
+      publicPdfReader: read,
+      publicAudioReader: read,
+    });
+    const alice = await user(`Slow ${kind}`);
+    const { id } = await project(alice.headers, `Slow ${kind}`);
+    const paired = {
+      origin: "https://vera.test",
+      key: (await connect(alice.headers)).client["x-vera-capture-key"],
+      accountId: alice.id,
+    };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string }>();
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          remove: async (key: string) => void kept.delete(key),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => paired,
+        verify: async () => paired,
+        send: sendFromChrome,
+      });
+      const save = (offline: boolean) =>
+        queue.submit(
+          { ...paired, offline },
+          id,
+          "Slow",
+          {
+            requestId: randomUUID(),
+            url: `https://files.example.org/slow.${kind}`,
+            topics: ["Harbor"],
+            ...(kind === "audio" && {
+              kind,
+              pageUrl: "https://files.example.org/page",
+            }),
+          },
+          kind,
+        );
+      await expect(save(false)).rejects.toMatchObject({ message, status: 504 });
+      expect(kept.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      expect(await save(true)).toMatchObject({ queued: true });
+      for (let minute = 0; minute < 3; minute++) await queue.replay();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await queue.list()).toEqual([
+        expect.objectContaining({ problem: "site" }),
       ]);
     } finally {
       vi.unstubAllGlobals();

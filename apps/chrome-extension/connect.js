@@ -20,6 +20,13 @@ export async function connection() {
   });
   return (await chrome.storage.local.get("connection")).connection;
 }
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
 export async function gateway(origin, path, body, key) {
   const response = await fetch(veraOrigin(origin) + "/extension/v1/" + path, {
     method: "POST",
@@ -72,6 +79,12 @@ export async function gateway(origin, path, body, key) {
           { status: 403 },
         );
     }
+    // VERA itself answers 504 only when the website holding the file was too
+    // slow, and says so in its own JSON. A gateway's 504 page has none, and
+    // means VERA could not be reached.
+    const slowSite =
+      response.status === 504 &&
+      typeof (await readJson(response))?.error?.code === "string";
     const pdf = path.endsWith("/pdf");
     const audio = body?.kind === "audio";
     const messages = {
@@ -97,7 +110,7 @@ export async function gateway(origin, path, body, key) {
         messages[response.status] ??
           "VERA could not save this request. Check the server and try again.",
       ),
-      { status: response.status },
+      { status: response.status, ...(slowSite && { slowSite }) },
     );
   }
   return response.json().catch(() => {
@@ -209,6 +222,9 @@ export async function sameCaptureAccount(binding, verified) {
 // account. The cached identity is only a destination for durable local saves;
 // all actual writes still authenticate and reauthorize on the server.
 export function isTemporary(error) {
+  // VERA answered: it is another website that is slow. Waiting for VERA would
+  // not help, and the person can do something about it now.
+  if (error?.slowSite) return false;
   return (
     error?.temporary === true ||
     error?.status === 408 ||

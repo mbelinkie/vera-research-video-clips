@@ -18,4 +18,6 @@ If VERA cannot be reached when you save from Chrome, the extension keeps
 your save and sends it when VERA is available again. Open the extension's
 Settings to see waiting saves. If your connection has expired, reconnect
 to the original account. If the original project is no longer available,
-choose another project in Settings.
+choose another project in Settings. If a website is too slow to
+send a PDF or audio file, VERA stops trying and says so there. Try again, or
+download the file and add it in Research.

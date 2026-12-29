@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error Extension JavaScript runs directly in Chrome.
 import { pendingSaves, saves } from "../src/offline-saves.mjs";
 
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { gateway, isTemporary } from "../connect.js";
 import { sendPage } from "../src/held-page.mjs";
 
 const original = {
@@ -539,4 +541,87 @@ it("never transmits a quota-reduced child after its parent is moved", async () =
       problem: "picture",
     }),
   ]);
+});
+
+describe("a website that is too slow, while VERA answers (#948)", () => {
+  const pdf = { requestId: "stable", url: "https://example.test/paper.pdf" };
+  const slow = () => ({ status: 504, slowSite: true });
+
+  it("tells it apart from VERA being unreachable", async () => {
+    const answer = async (body: string, status: number, path: string) => {
+      vi.stubGlobal("fetch", async () => new Response(body, { status }));
+      try {
+        return await gateway("https://vera.test", path, {}, "key").then(
+          () => undefined,
+          (error: Error) => error,
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    const said = JSON.stringify({
+      error: {
+        code: "pdf_request_failed",
+        message: "The PDF download timed out.",
+      },
+    });
+    const refused = await answer(said, 504, "projects/p/pdf");
+    expect(isTemporary(refused)).toBe(false);
+    expect(refused?.message).toBe(
+      "VERA couldn't open this PDF. Download it, then add the file in Research.",
+    );
+    // A gateway in front of VERA, when VERA is asleep.
+    for (const [body, status] of [
+      ["<html>Gateway time-out</html>", 504],
+      ["", 504],
+      ["{}", 504],
+      ["<html>Bad gateway</html>", 502],
+      [JSON.stringify({ error: { code: "pilot_updating" } }), 503],
+    ] as const)
+      expect(isTemporary(await answer(body, status, "projects/p/pdf"))).toBe(
+        true,
+      );
+  });
+
+  it("stops a waiting file until someone tries again", async () => {
+    const f = fixture();
+    await f.queue.submit({ ...original, offline: true }, "p", "P", pdf, "pdf");
+    f.send.mockRejectedValue(slow());
+    await f.restart().replay();
+    f.time("2026-12-03T10:00:00.000Z");
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(1);
+    const [entry] = await f.queue.list();
+    expect(entry).toMatchObject({ problem: "site", body: pdf, savedAt });
+    expect(entry.retryAt).toBeUndefined();
+
+    expect(await f.queue.retry(entry.id)).toMatchObject({ problem: "site" });
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(2);
+
+    // VERA goes away during another try: an ordinary waiting save again.
+    f.send.mockReset();
+    f.send.mockRejectedValueOnce({ temporary: true });
+    expect(await f.queue.retry(entry.id)).toMatchObject({ queued: true });
+    await f.restart().replay();
+    expect(f.send).toHaveBeenCalledTimes(2);
+    expect(f.send.mock.calls[1]).toEqual(f.send.mock.calls[0]);
+    expect(await f.queue.list()).toEqual([]);
+  });
+
+  it("lets another account neither send nor hide it, and removes only what is stuck", async () => {
+    const f = fixture();
+    await f.queue.submit({ ...original, offline: true }, "p", "P", pdf, "pdf");
+    const [waiting] = await f.queue.list();
+    await expect(f.queue.discard(waiting.id)).rejects.toThrow("changed");
+    f.send.mockRejectedValueOnce(slow());
+    await f.queue.replay();
+    f.pair({ ...original, accountId: "bob" });
+    await expect(f.queue.retry(waiting.id)).rejects.toThrow("original account");
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await f.queue.list()).toHaveLength(1);
+    f.pair(original);
+    await f.queue.discard(waiting.id);
+    expect(await f.queue.list()).toEqual([]);
+  });
 });

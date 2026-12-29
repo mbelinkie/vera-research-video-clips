@@ -713,6 +713,162 @@ test("Settings shows the account, when it ends, the real shortcuts and Disconnec
   ).toBeVisible();
 });
 
+/** Keeps saves waiting, as a window does while VERA can't be reached. */
+async function waitOffline(
+  { server, id, context }: Lab,
+  saves: { kind: string; requestId: string; url: string; problem?: string }[],
+) {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${id}/popup.html`);
+  await page.evaluate(
+    async ([origin, waiting]) => {
+      const { saves: queue } = await import(
+        (window as any).chrome.runtime.getURL("src/offline-saves.mjs")
+      );
+      const paired = {
+        origin,
+        key: "a".repeat(64),
+        accountId: "44444444-4444-4444-8444-444444444444",
+        offline: true,
+      };
+      for (const { kind, ...body } of waiting)
+        await queue.submit(
+          paired,
+          "11111111-1111-4111-8111-111111111111",
+          "Harbor Lights",
+          kind === "pdf" ? body : { kind, ...body },
+          kind,
+        );
+    },
+    [server.origin, saves] as const,
+  );
+  await page.close();
+}
+
+const pdfsSent = (lab: Lab) =>
+  lab.server.sent.filter(({ path }) => path.endsWith("/pdf")).length;
+
+test("a waiting PDF whose website is too slow stops, says why, and can be tried again or removed", async ({
+  real,
+}) => {
+  await connect(real);
+  real.server.answer.pdf = 504;
+  const url = "https://files.example.org/slow.pdf";
+  await waitOffline(real, [
+    { kind: "pdf", requestId: "77777777-7777-4777-8777-777777777777", url },
+    { kind: "pdf", requestId: "88888888-8888-4888-8888-888888888888", url },
+  ]);
+  const settings = await real.context.newPage();
+  await settings.goto(`chrome-extension://${real.id}/options.html`);
+  const waiting = settings.locator("#waiting-list li");
+  const reason =
+    "The website was too slow to send this PDF. Try again, or download it and add the file in Research.";
+  await expect(waiting).toHaveCount(2);
+  await expect(waiting.nth(0)).toContainText(reason);
+  await expect(waiting.nth(1)).toContainText(reason);
+  await expect(waiting.nth(0).getByRole("link")).toHaveAttribute("href", url);
+  // Each was sent once. Neither the alarm nor Settings sends it again.
+  expect(pdfsSent(real)).toBe(2);
+  await settings.evaluate(async () => {
+    const { retryPendingSaves } = await import(
+      (window as any).chrome.runtime.getURL("src/offline-saves.mjs")
+    );
+    await retryPendingSaves();
+  });
+  expect(pdfsSent(real)).toBe(2);
+
+  const status = settings.locator("#status");
+  const again = () =>
+    waiting.nth(0).getByRole("button", { name: "Try again" }).click();
+  await again();
+  await expect(status).toHaveText("The website is still too slow.");
+  expect(pdfsSent(real)).toBe(3);
+  await expect(waiting).toHaveCount(2);
+  real.server.answer.pdf = 201;
+  await again();
+  await expect(status).toHaveText("Saved.");
+  await expect(waiting).toHaveCount(1);
+
+  settings.once("dialog", (dialog) => void dialog.dismiss());
+  await waiting.getByRole("button", { name: "Remove" }).click();
+  await expect(waiting).toHaveCount(1);
+  settings.once("dialog", (dialog) => void dialog.accept());
+  await waiting.getByRole("button", { name: "Remove" }).click();
+  await expect(settings.locator("#waiting-saves")).toBeHidden();
+  expect(await pendingCount(real.worker)).toBe(0);
+  expect(pdfsSent(real)).toBe(4);
+});
+
+test("refreshing Settings leaves an open project menu alone and never doubles a row", async ({
+  real,
+}) => {
+  await connect(real);
+  await waitOffline(real, [
+    {
+      kind: "page",
+      requestId: "77777777-7777-4777-8777-777777777777",
+      url: "https://files.example.org/page",
+    },
+  ]);
+  await real.worker.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("vera.pending-saves", 1);
+        open.onsuccess = () => {
+          const tx = open.result.transaction("saves", "readwrite");
+          const store = tx.objectStore("saves");
+          const all = store.getAll();
+          all.onsuccess = () => {
+            for (const entry of all.result)
+              store.put({ ...entry, problem: "project" });
+          };
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+  real.server.answer.alternateProject = true;
+  const settings = await real.context.newPage();
+  await settings.clock.install();
+  await settings.goto(`chrome-extension://${real.id}/options.html`);
+  const waiting = settings.locator("#waiting-list li");
+  const menu = waiting.locator("select");
+  await expect(waiting).toHaveCount(1);
+  await menu.selectOption({ label: "Other Project" });
+  await menu.focus();
+  const before = await menu.elementHandle();
+  await settings.evaluate(() => {
+    const list = document.querySelector("#waiting-list")!;
+    (window as any).most = list.children.length;
+    new MutationObserver(() => {
+      (window as any).most = Math.max(
+        (window as any).most,
+        list.children.length,
+      );
+    }).observe(list, { childList: true });
+  });
+
+  // Three refreshes fall due while VERA is still answering the first.
+  real.server.answer.connectionMs = 400;
+  const asked = () =>
+    real.server.sent.filter(({ path }) => path === "connection-info").length;
+  const start = asked();
+  await settings.clock.runFor(46_000);
+  await expect.poll(() => asked() - start).toBeGreaterThanOrEqual(2);
+  await settings.waitForTimeout(1_500);
+  await expect(waiting).toHaveCount(1);
+  expect(await settings.evaluate(() => (window as any).most)).toBe(1);
+  await expect(menu.locator("option:checked")).toHaveText("Other Project");
+  await expect(menu).toBeFocused();
+  expect(
+    await menu.evaluate((now, then) => now === then, before),
+    "the same menu, still open",
+  ).toBe(true);
+});
+
 test("once connected, the welcome page lists what can be saved and opens the project", async ({
   real,
 }) => {
