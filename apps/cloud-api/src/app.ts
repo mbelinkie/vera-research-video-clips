@@ -249,6 +249,7 @@ import {
   type SourceSearchProvider,
   type TranslationProvider,
   type VideoMetadata,
+  VideoMetadataLookupError,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -268,6 +269,10 @@ import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
+import {
+  registerAccountRegistrationRoutes,
+  type RegistrationAdmission,
+} from "./account-registration-routes.ts";
 import {
   registerWebPageReading,
   type PublicPageReader,
@@ -334,6 +339,12 @@ export interface CloudApiDependencies {
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
   accountCreatorSubject?: string;
+  /** Explicitly provisioned private account-admission adapter; absent by default. */
+  registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
+  /** Requires separate approval to enable; no production wiring yet. */
+  accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -496,6 +507,24 @@ export function transcriptWorkspaceResponse(
   });
 }
 
+function serverErrorDiagnostic(error: Error & { code?: string }) {
+  // Database and provider messages can include input values. Keep the error
+  // type, machine code and call sites, without the message or other fields.
+  const heading = Error.prototype.toString.call(error);
+  const stack = error.stack;
+  const code = error.code ?? "";
+  return {
+    type: error.constructor.name,
+    code:
+      /^[a-z][a-z0-9_]{0,63}$/i.test(code) || /^[A-Z0-9]{5}$/.test(code)
+        ? code
+        : undefined,
+    stack: stack?.startsWith(`${heading}\n`)
+      ? stack.slice(heading.length + 1)
+      : undefined,
+  };
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
@@ -569,7 +598,28 @@ export function createCloudApi(
         isSharedSignOut(request) ||
         (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
-  app.setErrorHandler((error, _request, reply) => {
+  const serverErrors = new WeakMap<
+    FastifyRequest,
+    ReturnType<typeof serverErrorDiagnostic>
+  >();
+  const loggedServerErrors = new WeakSet<FastifyRequest>();
+  // A streamed response can reach the client without ever finishing.
+  app.addHook("onSend", (request, reply, _payload, done) => {
+    if (reply.statusCode === 500 && !loggedServerErrors.has(request)) {
+      loggedServerErrors.add(request);
+      console.error(
+        JSON.stringify({
+          event: "cloud_api_error",
+          method: request.method,
+          route: request.routeOptions.url ?? "<unmatched>",
+          statusCode: reply.statusCode,
+          error: serverErrors.get(request) ?? { code: "internal_error" },
+        }),
+      );
+    }
+    done();
+  });
+  app.setErrorHandler((error, request, reply) => {
     const candidate = error as Error & {
       statusCode?: number;
       code?: string;
@@ -582,6 +632,8 @@ export function createCloudApi(
     }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (statusCode === 500)
+      serverErrors.set(request, serverErrorDiagnostic(candidate));
     if (error instanceof UsageLimitError)
       reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
@@ -875,6 +927,7 @@ export function createCloudApi(
   registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerAccountRegistrationRoutes(app, dependencies);
   registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.
@@ -5109,7 +5162,25 @@ export async function preflightTranscriptionBatch(
             ? { catalogVideoId: projectState.catalogVideoId }
             : {}),
         };
-      } catch {
+      } catch (error) {
+        const failure = error instanceof Error ? error : undefined;
+        const lookupError =
+          error instanceof VideoMetadataLookupError ? error : undefined;
+        const cause = failure?.cause;
+        const rootCause =
+          cause instanceof Error ? (cause.cause ?? cause) : cause;
+        console.warn(
+          JSON.stringify({
+            event: "youtube_metadata_lookup_failed",
+            reason: lookupError?.reason ?? "unexpected",
+            upstreamStatus: lookupError?.upstreamStatus,
+            error: failure ? serverErrorDiagnostic(failure) : undefined,
+            cause:
+              rootCause instanceof Error
+                ? serverErrorDiagnostic(rootCause)
+                : undefined,
+          }),
+        );
         items[entry.inputIndex] = {
           inputIndex: entry.inputIndex,
           input: entry.input,

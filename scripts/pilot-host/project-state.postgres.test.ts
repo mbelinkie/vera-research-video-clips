@@ -309,6 +309,11 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
 
   it("guards every table that hangs off a project, or names why not", async () => {
     const exempt: Record<string, string> = {
+      account_registration_requests:
+        "a request for an account; its project is only a later invitation",
+      account_registration_mail: "email about an account request",
+      account_registration_password_links:
+        "a new account's password link, not a project's",
       project_members: "access",
       project_invitations: "access",
       revoked_project_member_versions: "access",

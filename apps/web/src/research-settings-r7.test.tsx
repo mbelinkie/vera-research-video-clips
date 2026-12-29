@@ -326,6 +326,30 @@ describe("r7 Rights basis", () => {
     await act(async () => panel!.click(radio));
   };
 
+  it("moves focus when the change form opens and closes without waiting for a frame", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(confirmedRights)),
+    );
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    panel = await renderPanel(render("owner"));
+    await select("general");
+    const focus = vi.spyOn(window.HTMLElement.prototype, "focus");
+    try {
+      await clickButton("Change basis…");
+      const firstChoice = panel.find<HTMLInputElement>(
+        '[data-rt-opt="licensed_or_public_domain"] input',
+      );
+      expect(firstChoice.disabled).toBe(false);
+      expect(focus.mock.contexts.at(-1)).toBe(firstChoice);
+
+      await clickButton("Cancel");
+      expect(focus.mock.contexts.at(-1)).toBe(panel.button("Change basis…"));
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
   it("confirms a selected basis and asks before a later change", async () => {
     const fetch = vi
       .fn()
