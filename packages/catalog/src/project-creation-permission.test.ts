@@ -241,6 +241,64 @@ it("enforces a live account permission across project roles, with the configured
   }
 });
 
+it("refuses whole-account removal against a stale revision", async () => {
+  const database = await createMigratedCloudTestDatabase();
+  try {
+    const producerSubject = "cognito:fixture#owner";
+    const hosted = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ownerSubject: producerSubject },
+    );
+    const owner = { userId: randomUUID(), externalSubject: producerSubject };
+    const guest = {
+      userId: randomUUID(),
+      externalSubject: "cognito:fixture#guest",
+    };
+    await hosted.registerUser(owner, "Owner");
+    await hosted.registerUser(guest, "Guest");
+    const home = await hosted.createProject(owner, { name: "Home" });
+    const base = {
+      producerSubject,
+      projectId: home.id,
+      subject: guest.externalSubject,
+      role: "viewer" as const,
+    };
+    const read = () =>
+      hosted.pilotPeopleState(producerSubject, home.id, guest.externalSubject);
+    const initial = await read();
+    const granted = await hosted.changePilotPerson({
+      ...base,
+      action: "grant",
+      expectedRevision: initial.revision,
+    });
+    expect(granted.revision).not.toBe(initial.revision);
+    const remove = (expectedRevision: string) =>
+      hosted.changePilotPerson({
+        ...base,
+        action: "remove",
+        wholeAccount: true,
+        expectedRevision,
+      });
+    const staleOutcome = await remove(initial.revision).then(
+      () => ({ statusCode: 200 }),
+      (error: unknown) => error,
+    );
+    expect(staleOutcome).toMatchObject({ statusCode: 409 });
+    expect(await read()).toEqual(granted);
+    expect(await remove(granted.revision)).toMatchObject({
+      disabled: true,
+      role: null,
+    });
+  } finally {
+    await database.close();
+  }
+});
+
 it("lets nobody back in while their removal is unfinished, and clears someone who never signed in", async () => {
   const database = await createMigratedCloudTestDatabase();
   try {

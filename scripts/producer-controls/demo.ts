@@ -44,7 +44,7 @@ const hoursAgo = (now: Date, hours: number) =>
 
 const ALL_CONFIRMED = (now: Date): Snapshot["confirmations"] => ({
   "domain-approved": hoursAgo(now, 30),
-  "access-invite-list": hoursAgo(now, 29),
+  "public-vera-boundary": hoursAgo(now, 29),
   "cognito-admin-only": hoursAgo(now, 29),
   "cache-bypass": hoursAgo(now, 29),
   "backup-key-saved": hoursAgo(now, 28),
@@ -63,7 +63,6 @@ export function readySnapshot(now = new Date()): Snapshot {
     settings: {
       publicOrigin: "https://research.example-producer.test",
       cognitoDomain: "https://example-pilot.auth.us-east-1.amazoncognito.com",
-      accessTeamDomain: "https://example-team.cloudflareaccess.com",
       tunnelConfigured: true,
       drillRoleConfigured: true,
       destinationDisplay:
@@ -86,6 +85,7 @@ export function readySnapshot(now = new Date()): Snapshot {
     },
     service: {
       apiRunning: true,
+      exactPilot: true,
       apiSince: hoursAgo(now, 5),
       databaseReachable: true,
       remoteLoaded: false,
@@ -115,9 +115,11 @@ export function readySnapshot(now = new Date()): Snapshot {
     recovery: { lastDrillAt: hoursAgo(now, 6) },
     edge: {
       checkedAt: hoursAgo(now, 0.2),
-      access: "ok",
-      accessDetail:
-        "research.example-producer.test sends visitors to Cloudflare Access first.",
+      mode: "vera",
+      origin: "https://research.example-producer.test",
+      publicSession: "unknown",
+      publicSessionDetail:
+        "Outside access is paused; public response is unverified.",
       signIn: "ok",
       signInDetail: "Cognito sends sign-in back to this address.",
       signOut: "ok",
@@ -161,7 +163,11 @@ export function scenario(id: ScenarioId, now = new Date()): Snapshot {
         },
         backup: {},
         recovery: {},
-        edge: { access: "unknown", signIn: "unknown", signOut: "unknown" },
+        edge: {
+          publicSession: "unknown",
+          signIn: "unknown",
+          signOut: "unknown",
+        },
         confirmations: {},
       };
     case "recovery-needed":
@@ -311,10 +317,10 @@ export class DemoProvider implements Provider {
           remoteOn: false,
           evidence: "All nine setup steps passed.",
         },
-        "edge-checked": {
+        "vera-address-checked": {
           at: hoursAgo(now, 3),
           remoteOn: false,
-          evidence: "Access, sign-in and sign-out checked.",
+          evidence: "Sign-in and sign-out checked.",
         },
       };
     }
@@ -416,10 +422,15 @@ export class DemoProvider implements Provider {
           expectedRemote: "open",
           remoteConnected: true,
           reachableByFriends: true,
+          monitoring: {
+            ...this.current.service.monitoring!,
+            publicProof: true,
+          },
         });
         return {
           ok: true,
-          message: "Tunnel requested: check status for observed reachability.",
+          message:
+            "Example public VERA session response observed; individual sign-in is not verified.",
         };
       }
       case "pause-access":
@@ -437,6 +448,7 @@ export class DemoProvider implements Provider {
       case "start-research":
         service({
           apiRunning: true,
+          exactPilot: true,
           expectedApi: "on",
           apiSince: now,
           databaseReachable: true,
@@ -513,7 +525,11 @@ export class DemoProvider implements Provider {
           backup: {},
           recovery: {},
           backupKey: { exists: false, private: false },
-          edge: { access: "unknown", signIn: "unknown", signOut: "unknown" },
+          edge: {
+            publicSession: "unknown",
+            signIn: "unknown",
+            signOut: "unknown",
+          },
         };
         return {
           ok: true,
@@ -576,7 +592,12 @@ export class DemoProvider implements Provider {
           ...s,
           tools: { ...s.tools, servicesInstalled: "yes" },
         }));
-        service({ apiRunning: true, apiSince: now, databaseReachable: true });
+        service({
+          apiRunning: true,
+          exactPilot: true,
+          apiSince: now,
+          databaseReachable: true,
+        });
         return {
           ok: true,
           message: "Services installed; Research started on this Mac only.",

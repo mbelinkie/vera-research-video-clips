@@ -685,6 +685,17 @@ for (const desktop of [false, true])
       await check("Local video: plays, no form", async () => {
         await openLocal(page, app, desktop);
         assert.equal(await page.getByText("Log a clip").count(), 0);
+        const video = page.getByLabel("Shared video preview", { exact: true });
+        const time = () => video.evaluate((element) => element.currentTime);
+        assert.equal(await video.evaluate((element) => element.paused), true);
+        const before = await time();
+        // The player's own Play button: a press at its lower left corner.
+        await video.scrollIntoViewIfNeeded();
+        const { height } = await video.boundingBox();
+        await video.click({ position: { x: 24, y: height - 32 } });
+        await until(time, (now) => now > before + 0.5, "the clock advances");
+        await snap("viewer-local-playing");
+        return `${before.toFixed(1)} s to ${(await time()).toFixed(1)} s`;
       });
     },
   );

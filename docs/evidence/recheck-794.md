@@ -1,5 +1,58 @@
 # Video source and logging a clip: whole-screen recheck (#794)
 
+## December 28 recheck
+
+Every row was run again on main `7d4c235edb34f02ac60717f66140553323cd47a2`,
+built app, synthetic data, headless Chromium on Linux. **298 of 298 passed**
+with `npm run build:web && node scripts/capture-video-recheck.mjs --all`:
+
+| Part                                                                           | Lanes                                                                 | Rows       |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------- |
+| The screen, selected words, the clip form and a local video, at all five sizes | Web and Desktop page, Producer and Viewer                             | 104 of 104 |
+| Every control, saved, reloaded and reopened from Library                       | Web Producer, Editor and Researcher; Desktop page Producer and Editor | 120 of 120 |
+| Transcript pending, loading and unavailable                                    | Web and Desktop page, Producer and Viewer                             | 44 of 44   |
+| Local video: play, log, reload, reopen at the exact range                      | Web and Desktop page, Producer                                        | 16 of 16   |
+| What a Viewer can and cannot do                                                | Web and Desktop page                                                  | 14 of 14   |
+
+After review, a Viewer's local video was run again with main `5bba4d95` merged
+in. The earlier check only waited for the preview. It now presses Play on the
+player, and the clock went from 0.0 s to 1.0 s on Web and 1.1 s on the Desktop
+page. [Playing](794/viewer-local-playing.jpg). All 86 Viewer rows passed.
+
+No row recorded as FAIL below still fails: #825, #826, #827 and Escape on Why
+this? are fixed on main. The builder looked at the full-window pictures again.
+[The clip form at each size, Producer and Viewer](794/clip-form-sizes.jpg).
+
+### Against the ticket
+
+| Criterion                                                         | Result                                                                                                                         |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Every inventory row has a result                                  | Yes: the nine rows under "Video source and new clip" in `composition-review.md`                                                |
+| Changes were saved, reloaded and seen again                       | Yes: the Why note, clips with and without speech, a local clip, comments                                                       |
+| Keyboard, focus return, Escape and scrolling in menus and dialogs | Yes: Why this?, search, word selection, Comments; the wheel at all five sizes                                                  |
+| Each defect has an owner                                          | Yes. What is left is look only: the white Context box, larger type under New clip and the local form's white outline, all #771 |
+| `pendingIssue` names an open ticket                               | Yes: `source-video` and `capture-tools` stay with #794, which stays open for the Mac                                           |
+
+### Left, in the real Mac app
+
+"Desktop page" above is the Desktop page in Chromium with a stand-in for the
+native side, and YouTube was a stand-in player. None of these has a result yet:
+
+1. Open a YouTube source. Play, pause, and drag the seek bar. Then hold Right
+   Arrow on the seek bar for three seconds: the time must keep up and not jump back.
+2. Select a sentence, press Preview (it stops at Out), then press C. Quit VERA,
+   open it again, open the clip from Library and press Open source. In, Out and
+   the words must be the same.
+3. Add a local video by reference that is longer than the 15-second shared
+   preview. Log a clip past 0:15 and press Play saved range: it must play from
+   the original.
+4. Move that video to another folder. Reopen the source, use the button that
+   finds the file again, and play the same clip.
+5. Add a video with speech and no captions. Transcript pending must turn into
+   the words without reopening the source.
+6. At the narrowest window the app allows, scroll the clip form with a trackpad
+   to Log clip and Comments.
+
 ## December 27 recheck
 
 The app was built from `0b811c2779d0d5e5c897c1d85beb7db487ed6c40` with

@@ -1,5 +1,6 @@
 import {
   connection,
+  DEFAULT_VERA_ORIGIN,
   gateway,
   veraOrigin,
   verifiedConnection,
@@ -15,7 +16,7 @@ let waitingSince;
 const origin = byId("origin");
 const status = byId("status");
 function refresh() {
-  origin.value = saved?.origin ?? "http://127.0.0.1:43112";
+  origin.value = saved?.origin ?? DEFAULT_VERA_ORIGIN;
   byId("server-address").textContent = origin.value;
   byId("check").hidden = !saved;
   byId("disconnect").hidden = !saved;

@@ -8,6 +8,7 @@ import {
   captureConnection,
   captureProjects,
   verifiedConnection,
+  registrationLink,
   // @ts-expect-error Extension modules are plain JavaScript.
 } from "../connect.js";
 
@@ -141,4 +142,36 @@ it("uses only the last verified project list and identity when the server is unr
   store.connection = replacement;
   await expect(captureConnection(replacement)).rejects.toThrow();
   await expect(captureProjects(replacement)).rejects.toThrow();
+});
+
+it("only offers the public registration link when the server explicitly enables it", async () => {
+  const origin = "https://vera.example";
+  const fetcher = vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ enabled: true }),
+  }));
+  expect(await registrationLink(origin, fetcher)).toBe(
+    origin + "/?account-request",
+  );
+  expect(fetcher).toHaveBeenCalledWith(
+    origin + "/cloud-api/auth/registration-capability",
+    expect.objectContaining({
+      credentials: "omit",
+      redirect: "error",
+      method: "GET",
+    }),
+  );
+  for (const enabled of [false, undefined, "true"]) {
+    expect(
+      await registrationLink(origin, async () => ({
+        ok: true,
+        json: async () => ({ enabled }),
+      })),
+    ).toBeUndefined();
+  }
+  expect(
+    await registrationLink(origin, async () => {
+      throw new Error("offline");
+    }),
+  ).toBeUndefined();
 });

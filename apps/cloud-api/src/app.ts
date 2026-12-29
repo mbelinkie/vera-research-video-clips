@@ -263,10 +263,15 @@ import {
 } from "./audio-import.ts";
 import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
+import type { PublicClientKey } from "./public-client-limit.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
+import {
+  registerAccountRegistrationRoutes,
+  type RegistrationAdmission,
+} from "./account-registration-routes.ts";
 import {
   registerWebPageReading,
   type PublicPageReader,
@@ -313,7 +318,17 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
-    Partial<Pick<BrowserAuth, "frontDoor" | "discordSignInEnabled">>;
+    Partial<
+      Pick<
+        BrowserAuth,
+        | "verifiedSubject"
+        | "admitPublicLogin"
+        | "frontDoor"
+        | "discordSignInEnabled"
+      >
+    >;
+  /** Only the configured public VERA tunnel listener may set this. */
+  publicClientKey?: PublicClientKey | undefined;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
@@ -323,6 +338,12 @@ export interface CloudApiDependencies {
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
   accountCreatorSubject?: string;
+  /** Explicitly provisioned private account-admission adapter; absent by default. */
+  registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
+  /** Requires separate approval to enable; no production wiring yet. */
+  accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -514,6 +535,11 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const browserBoundary = dependencies?.browserAuth;
+  if (browserBoundary?.admitPublicLogin)
+    app.addHook("onRequest", (request, reply) =>
+      browserBoundary.admitPublicLogin!(request, reply),
+    );
   const researchSessions = dependencies?.browserAuth?.frontDoor;
   const authoringSessions = dependencies?.authoring?.sessions;
   const frontDoor = authoringSessions ?? researchSessions;
@@ -533,6 +559,7 @@ export function createCloudApi(
       ? authoringPlaces(usage, frontDoor, {
           authoring: Boolean(dependencies.authoring),
           shared: Boolean(dependencies.sharedAdmission),
+          publicClientKey: dependencies.publicClientKey,
         })
       : undefined;
   trackRequestWork(
@@ -807,7 +834,12 @@ export function createCloudApi(
   // The front door charges Authoring's requests and live edits to the same
   // allowance itself, after its own checks (#890). Sign-in limits hold for both.
   if (usage && browserAuth)
-    installUsageLimits(app, { usage, catalog, authenticate });
+    installUsageLimits(app, {
+      usage,
+      catalog,
+      authenticate,
+      verifiedSubject: browserAuth.verifiedSubject,
+    });
 
   // A gated person's Authoring address opens the project in Research, which
   // also explains having no access or no such project (#306).
@@ -853,6 +885,7 @@ export function createCloudApi(
   registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
   registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerAccountRegistrationRoutes(app, dependencies);
   registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.

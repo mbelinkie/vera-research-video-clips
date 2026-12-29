@@ -53,6 +53,19 @@ import {
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
 import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import {
+  AccountRegistrationPage,
+  ChooseRegistrationPasswordPage,
+  RegistrationWelcome,
+  useAccountRegistrationEnabled,
+  useRegistrationFirstVisit,
+} from "./account-registration.tsx";
+import {
+  AccountRegistrationNotice,
+  AccountRequestsReview,
+  useAccountRequests,
+} from "./account-registration-review.tsx";
+import { accountReviewInAddress } from "./account-registration-address.ts";
 import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
@@ -188,6 +201,7 @@ import {
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
 import {
+  ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -234,6 +248,9 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
+  const [reviewRequestId] = useState(() =>
+    accountReviewInAddress(window.location),
+  );
   const [researchTextSize, setResearchTextSize] = useState(100);
   const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
   const [tabCounts, setTabCounts] = useState<{
@@ -241,7 +258,7 @@ function App() {
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => sourceInAddress(window.location),
+    () => (reviewRequestId ? undefined : sourceInAddress(window.location)),
   );
   // A saved clip's range, for the one open it was asked for. It never outlives
   // that open: any other receipt, even for the same source, starts without it.
@@ -253,7 +270,9 @@ function App() {
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
     browserMode && !explicitFixture
-      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      ? reviewRequestId
+        ? undefined
+        : (sourceReceipt?.projectId ?? projectInAddress(window.location))
       : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
@@ -264,7 +283,7 @@ function App() {
   // session, and only if it is the same person. An open link comes first.
   const placeBeforeReload = useRef(
     useState(() =>
-      browserMode && !explicitFixture && !sourceReceipt
+      browserMode && !explicitFixture && !sourceReceipt && !reviewRequestId
         ? reloadedPlace()
         : undefined,
     )[0],
@@ -3197,6 +3216,22 @@ function App() {
     (!activeProject || homeStatus !== "ready");
   const openProjectId = activeProject?.id;
   const homeShown = atHome && homeStatus === "ready";
+  const homeSession =
+    atHome && session?.authenticated && session.registered
+      ? session.csrfToken
+      : undefined;
+  const registrationEnabled = useAccountRegistrationEnabled(
+    homeSession !== undefined,
+  );
+  const registrationVisit = useRegistrationFirstVisit(
+    registrationEnabled,
+    homeSession,
+  );
+  const accountRequests = useAccountRequests(
+    registrationEnabled,
+    homeSession,
+    reviewRequestId,
+  );
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (openProjectId)
@@ -3335,6 +3370,13 @@ function App() {
         }
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
+        authoringHref={ownerAuthoringAddress(
+          ownerEntry,
+          session,
+          !explicitFixture && !signInPaused && projectRequestCurrent()
+            ? activeProject.id
+            : undefined,
+        )}
         projectSwitcher={{
           currentId: activeProject.id,
           projects,
@@ -3771,18 +3813,48 @@ function App() {
     return (
       <FirstProjectPage
         canStartProjects={canStartProjects}
+        renderInstead={
+          accountRequests.reviewing
+            ? () => (
+                <AccountRequestsReview
+                  requests={accountRequests.waiting}
+                  projects={accountRequests.projects}
+                  csrf={session.csrfToken}
+                  onRefresh={accountRequests.refresh}
+                  onClose={accountRequests.close}
+                />
+              )
+            : registrationVisit.firstVisit
+              ? ({ openNew }) => (
+                  <RegistrationWelcome
+                    name={session.user!.displayName}
+                    addedBy={registrationVisit.addedBy}
+                    projects={homeProjects}
+                    status={homeStatus}
+                    canStartProjects={canStartProjects}
+                    onOpen={(id) => {
+                      registrationVisit.finish();
+                      void openHomeProject(id);
+                    }}
+                    onNew={openNew}
+                    onRetry={() => void refreshAccountProjects()}
+                  />
+                )
+              : undefined
+        }
         key={generation}
         name={session.user.displayName}
         userId={sessionUserId}
         discordSettings={discordSettings}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
-        onCreate={(command) =>
-          createProjectFromHeader(
+        onCreate={async (command) => {
+          await createProjectFromHeader(
             command,
             () => !currentSettingsProject.current && !latestLinkedScope.current,
-          )
-        }
+          );
+          if (registrationVisit.firstVisit) registrationVisit.finish();
+        }}
         request={accountRequest}
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
@@ -3797,6 +3869,12 @@ function App() {
         }}
         accountNotice={
           <>
+            {!accountRequests.reviewing && (
+              <AccountRegistrationNotice
+                count={accountRequests.waiting.length}
+                onReview={accountRequests.review}
+              />
+            )}
             {plannedDowntimeBanner}
             {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (
@@ -4980,7 +5058,11 @@ function App() {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
+    {location.search === "?account-request" ? (
+      <AccountRegistrationPage />
+    ) : location.search === "?choose-registration-password" ? (
+      <ChooseRegistrationPasswordPage />
+    ) : ["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
       <ChromePairing />
     ) : (
       <App />

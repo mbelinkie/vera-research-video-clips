@@ -631,7 +631,7 @@ const operator = createOperatorApi({
   people: {
     issuer: peopleFixture.issuer,
     publicOrigin,
-    audience: peopleFixture.audience,
+    protocol: peopleFixture.protocol,
     token: peopleFixture.operatorToken,
     producerSubject: subjectFor("producer280"),
     catalog,

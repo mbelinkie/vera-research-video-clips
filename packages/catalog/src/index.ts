@@ -36,6 +36,11 @@ export type {
   EvidenceScope,
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { AccountRegistrationRequests } from "./account-registration.ts";
+export {
+  AccountRegistrationRequests,
+  registrationThanks,
+} from "./account-registration.ts";
 import { gunzipSync } from "node:zlib";
 import {
   withAuthorityWriter,
@@ -1309,6 +1314,7 @@ const RESEARCH_REVISION = `(
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
+  readonly accountRegistrationRequests: AccountRegistrationRequests;
   /** SqlDatabase view for the library modules; its transactions share this.database's connection. */
   private readonly sql: SqlDatabase;
 
@@ -1324,6 +1330,11 @@ export class SharedProjectCatalog {
     private readonly hostedProjectCreation?: { ownerSubject?: string },
   ) {
     this.database = asCloudDatabase(database);
+    this.accountRegistrationRequests = new AccountRegistrationRequests(
+      this.database,
+      this.hostedProjectCreation?.ownerSubject,
+      this.now,
+    );
     const cloud = this.database;
     this.sql = {
       query: (statement, parameters) => cloud.query(statement, parameters),
@@ -2335,6 +2346,82 @@ export class SharedProjectCatalog {
           subject,
           userId,
         );
+      },
+    );
+  }
+
+  /** Public registration is never an alternative to reviewed shared admission.
+   * Only a separately configured private provider may finish a frozen request.
+   */
+  get accountRegistrationSupported(): boolean {
+    return Boolean(this.hostedProjectCreation?.ownerSubject);
+  }
+
+  async finishAccountRegistration(
+    actor: AuthenticatedActor,
+    requestId: string,
+    verifiedNewSubject: string,
+  ) {
+    const owner = this.hostedProjectCreation?.ownerSubject;
+    const prefix = owner?.slice(0, owner.lastIndexOf("#") + 1);
+    if (
+      !this.accountRegistrationSupported ||
+      !owner ||
+      !prefix?.startsWith("cognito:") ||
+      !verifiedNewSubject.startsWith(prefix) ||
+      !z.uuid().safeParse(verifiedNewSubject.slice(prefix.length)).success ||
+      verifiedNewSubject === owner ||
+      verifiedNewSubject.length > 512
+    )
+      throw new AuthorizationError("Private account admission is unavailable.");
+    return this.accountRegistrationRequests.finishApproval(
+      actor,
+      requestId,
+      verifiedNewSubject,
+      async (request, approval) => {
+        // Never repurpose an existing catalog account or treat a supplied
+        // email address as verified. The private identity adapter verifies
+        // a new Cognito subject before invoking this method.
+        const known = await this.database.query(
+          "SELECT 1 FROM verified_member_emails WHERE email = $1 LIMIT 1",
+          [request.email],
+        );
+        if (known.rows.length)
+          throw new CatalogConflictError("That email already has an account.");
+        const clock = await this.database.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        const userId = randomUUID();
+        const handle = normalizeUserHandle(
+          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+        );
+        const inserted = await this.database.query(
+          `INSERT INTO users(id, external_subject, handle, normalized_handle,
+            display_name, created_at, updated_at, admission_generation,
+            can_start_projects, profile_pending)
+           VALUES ($1,$2,$3,$3,$4,$5,$5,$6,$7,false)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+          [
+            userId,
+            verifiedNewSubject,
+            handle,
+            request.displayName,
+            this.now().toISOString(),
+            clock.rows[0]!.generation,
+            approval.canStartProjects,
+          ],
+        );
+        if (!inserted.rows.length)
+          throw new CatalogConflictError(
+            "That identity already has an account.",
+          );
+        for (const project of approval.projects)
+          await this.grantMember(
+            this.database,
+            project.projectId,
+            userId,
+            project.role,
+          );
       },
     );
   }
