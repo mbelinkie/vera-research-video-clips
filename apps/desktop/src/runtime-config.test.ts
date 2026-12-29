@@ -1,10 +1,13 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { loadDesktopRuntimeConfiguration } from "./runtime-config.ts";
+import {
+  loadDesktopLaunchProfile,
+  loadDesktopRuntimeConfiguration,
+} from "./runtime-config.ts";
 import { approvedWhisperModelPin } from "./release-config.ts";
 
 const directories = new Set<string>();
@@ -159,3 +162,52 @@ function localOnlyConfiguration() {
     argosRuntimeVersions: ["1.9"],
   };
 }
+
+describe("desktop launch profile", () => {
+  it("preserves the native profile when neither owner setting is supplied", async () => {
+    await expect(loadDesktopLaunchProfile({})).resolves.toEqual({
+      kind: "native",
+    });
+  });
+
+  it("fails closed for explicitly incomplete or invalid owner settings", async () => {
+    const origin = "http://127.0.0.1:42317";
+    for (const environment of [
+      { VERA_DESKTOP_OWNER_ORIGIN: origin },
+      { VERA_DESKTOP_OWNER_HOME: "/missing" },
+      { VERA_DESKTOP_OWNER_ORIGIN: "", VERA_DESKTOP_OWNER_HOME: "" },
+      {
+        VERA_DESKTOP_OWNER_ORIGIN: "https://example.invalid",
+        VERA_DESKTOP_OWNER_HOME: "/missing",
+      },
+      {
+        VERA_DESKTOP_OWNER_ORIGIN: origin,
+        VERA_DESKTOP_OWNER_HOME: "/missing",
+      },
+    ]) {
+      await expect(loadDesktopLaunchProfile(environment)).rejects.toThrow();
+    }
+  });
+
+  it("selects owner only with a valid private launcher, independently of native cloud config", async () => {
+    const home = await realpath(
+      await mkdtemp(join(tmpdir(), "vera-owner-config-")),
+    );
+    directories.add(home);
+    await chmod(home, 0o700);
+    await writeFile(join(home, "VERA Research.html"), "synthetic", {
+      mode: 0o600,
+    });
+    const environment = {
+      VERA_DESKTOP_OWNER_ORIGIN: "http://127.0.0.1:42317",
+      VERA_DESKTOP_OWNER_HOME: home,
+    };
+    await expect(loadDesktopLaunchProfile(environment)).resolves.toMatchObject({
+      kind: "owner",
+      origin: environment.VERA_DESKTOP_OWNER_ORIGIN,
+    });
+    await expect(
+      loadDesktopRuntimeConfiguration(home, environment),
+    ).resolves.toEqual(localOnlyConfiguration());
+  });
+});
