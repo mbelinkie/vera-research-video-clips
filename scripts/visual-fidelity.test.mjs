@@ -65,6 +65,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
     "tl1104-shell-r2-research-848",
+    "tl1104-shell-r2-research-1170",
     "tl1106-settings-r7",
     "rs248-pdf-sources-r3",
     "tl1258-import-r3",
@@ -656,7 +657,9 @@ test("the VERA header is locked with only the original five and #644 differences
               region.id,
             )
           ? "tl1104-shell-r2-research-848"
-          : "tl1104-shell-r2",
+          : region.id === "research.frame.account-menu"
+            ? "tl1104-shell-r2-research-1170"
+            : "tl1104-shell-r2",
       region.id,
     );
   }
@@ -3097,6 +3100,47 @@ test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest
   assert.throws(
     () => validateRegionMap(map, inputs.references),
     /browserViewport/,
+  );
+});
+
+test("the 1170 revision changes only the account menu's Your settings row", async () => {
+  const design = (id) => inputs.references.designs.find((d) => d.id === id);
+  const lines = async (d) =>
+    (
+      await readFile(
+        path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+        "utf8",
+      )
+    ).split("\n");
+  const menu = design("tl1104-shell-r2-research-1170");
+  const before = await lines(design("tl1104-shell-r2-research-848"));
+  const after = await lines(menu);
+  const row = after.findIndex((line) => line.includes('data-acct-ys="1"'));
+  const [added] = after.splice(row, 1);
+  const values = after.findIndex((line) => line.includes("hasSettings: true"));
+  const [script] = after.splice(values, 1);
+  assert.deepEqual(after, before);
+  assert.equal(
+    script.trim(),
+    "hasSettings: true, openYs: () => this.setState({ open: null }),",
+  );
+  // The row is r7's own, without the line that names sections the website
+  // does not have.
+  const approved = (await lines(design("tl1106-settings-r7"))).find((line) =>
+    line.includes('data-acct-ys="1"'),
+  );
+  assert.equal(
+    added,
+    `<sc-if value="{{ hasSettings }}" hint-placeholder-val="{{ true }}">${approved.replace(
+      '<span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab">Reading language, this computer, paid services you can use. Yours on every project.</span>',
+      "",
+    )}</sc-if>`,
+  );
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.authority === menu.id || r.reference.design === menu.id)
+      .map((r) => r.id),
+    ["research.frame.account-menu"],
   );
 });
 
