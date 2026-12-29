@@ -417,6 +417,10 @@ export interface SpeechToTextProvider {
     inputPath: string;
     signal?: AbortSignal;
   }): Promise<string | undefined>;
+  /** A bound recovery that can only finish work the provider already has. */
+  recoveryFor?(
+    workId: string,
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;

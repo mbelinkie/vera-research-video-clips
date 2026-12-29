@@ -28,7 +28,10 @@ import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import type { SpeechToTextProvider } from "@research-video/providers";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import type { TranslationProvider } from "@research-video/providers";
-import { DatabaseAwsTranscribeOperationStore } from "@research-video/providers/speech-aws-transcribe";
+import {
+  AwsTranscribeSpeechToTextProvider,
+  DatabaseAwsTranscribeOperationStore,
+} from "@research-video/providers/speech-aws-transcribe";
 import { normalizeGeneratedTranscript } from "@research-video/transcript";
 
 import { createCloudSpeechToTextResolver } from "../../worker/src/cloud-speech.ts";
@@ -222,6 +225,7 @@ const inject: typeof fetch = async (url, init) => {
 const work = (
   options: {
     freeTranslator?: false;
+    recognizer?: SpeechToTextProvider;
     fetcher?: typeof fetch;
     /** Runs in place of the paid transcription, until it settles. */
     duringTranscription?: (signal: AbortSignal) => Promise<unknown>;
@@ -300,7 +304,7 @@ const work = (
         database: asCloudDatabase(db),
         operations: control,
         defaultRegion: "fixture",
-        resolveProvider: paidRecognizer,
+        resolveProvider: (id) => options.recognizer ?? paidRecognizer(id),
         savedResult: (jobId) => savedResults.savedResult(jobId),
       }),
       finishCloudSpeechToText: (outcome) =>
@@ -469,6 +473,106 @@ const clearTranslationEstimate = (item: Item) =>
      WHERE id = (SELECT translation_grant_id FROM transcription_batches WHERE id = $1)`,
     [item.batchId],
   );
+
+function fakeTranscribe() {
+  const send = vi.fn(async () => undefined);
+  const get = vi.fn(async (): Promise<{ status: "running" | "completed" }> => ({
+    status: "completed",
+  }));
+  const recognizer = Object.assign(
+    new AwsTranscribeSpeechToTextProvider({
+      region: "fixture",
+      storageBucket: "fixture-bucket",
+      operationStore: savedResults,
+      maxPollAttempts: 1,
+      transcribeSender: { start: send, get, delete: async () => undefined },
+      s3Sender: {
+        put: async () => undefined,
+        delete: async () => undefined,
+        get: async () =>
+          new TextEncoder().encode(
+            JSON.stringify({
+              results: {
+                language_code: "en",
+                items: [
+                  {
+                    type: "pronunciation",
+                    start_time: "0",
+                    end_time: "60",
+                    alternatives: [{ content: "Hello" }],
+                  },
+                ],
+              },
+            }),
+          ),
+      },
+    }),
+    {
+      checkLanguageSupport: (sourceLanguage: string) => ({
+        state: "supported" as const,
+        provider: "fixture-transcription",
+        operation: "speech_to_text" as const,
+        sourceLanguage,
+        version: "fixture-v1",
+      }),
+    },
+  );
+  return { recognizer, send, get };
+}
+
+it.each([
+  "reserved",
+  "staged only",
+  "accepted before crash",
+  "running",
+] as const)(
+  "after Off, retries only work Amazon already has (%s)",
+  async (stage) => {
+    const fake = fakeTranscribe();
+    const item = await start(await newSource("en"), ["transcription"]);
+    if (stage === "reserved") {
+      const begin = control.beginProviderOperation.bind(control);
+      vi.spyOn(control, "beginProviderOperation").mockImplementationOnce(
+        async (input) => {
+          await begin(input);
+          throw new Error("Worker stopped after reservation.");
+        },
+      );
+    } else {
+      fake.get.mockResolvedValueOnce({ status: "running" });
+    }
+    try {
+      await expect(work(fake)).resolves.toBe("failed");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(await held()).toBe(transcriptionMicros);
+    if (stage === "staged only" || stage === "accepted before crash") {
+      // The last durable write was the upload. Only a status read can
+      // distinguish a crash just before Start from one just after it.
+      await db.query(
+        "UPDATE amazon_transcribe_operations SET state='staged' WHERE work_id=$1",
+        [item.jobId],
+      );
+      if (stage === "staged only")
+        fake.get.mockRejectedValueOnce({ name: "NotFoundException" });
+    }
+    const failed = await read(item);
+    const retried = await post(
+      `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+      { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+    );
+    expect(retried.status).toBe(200);
+    await setPolicy("transcription", "off");
+    const outcome = await work(fake);
+    const recover = stage === "running" || stage === "accepted before crash";
+    expect(fake.send).toHaveBeenCalledTimes(stage === "reserved" ? 0 : 1);
+    expect(outcome).toBe(recover ? "processed" : "failed");
+    expect(await charged(item, "transcription")).toEqual(
+      recover ? [transcriptionMicros] : [],
+    );
+  },
+);
 
 it("settles at the reserved price even if the provider price changes mid-call", async () => {
   const item = await start(await newSource(), ["translation"]);

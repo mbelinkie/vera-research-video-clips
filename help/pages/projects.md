@@ -78,6 +78,10 @@ Other project members can read the settings but cannot change them. A service
 without a configured provider cannot start jobs here; narration provider setup
 is managed by Authoring. Changing a setting does not start a job.
 
+Turning transcription **Off** stops queued jobs and retries from starting new
+paid transcriptions. If the provider already has a job, VERA can still collect
+its result. The project may still be charged for that work.
+
 If another Producer changed the setting first, VERA shows their current
 setting and your attempted change. Choose **Keep current** or **Apply again**
 after reviewing both.

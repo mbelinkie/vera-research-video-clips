@@ -76,6 +76,7 @@ export interface AwsTranscribeOperationStore {
     operation: AwsTranscribeOperation,
   ): Promise<Readonly<{ operation: AwsTranscribeOperation; created: boolean }>>;
   save(operation: AwsTranscribeOperation): Promise<void>;
+  findForWork?(workId: string): Promise<AwsTranscribeOperation | undefined>;
 }
 
 export interface AwsTranscribeOperationDatabase {
@@ -142,6 +143,15 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
     }
   }
 
+  async findForWork(workId: string) {
+    const { rows } = await this.#database.query(
+      `SELECT * FROM amazon_transcribe_operations WHERE work_id = $1
+       ORDER BY updated_at DESC LIMIT 1`,
+      [workId],
+    );
+    return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
+  }
+
   /** The transcript this exact VERA job already paid for, if it was saved. */
   async savedResult(workId: string): Promise<NormalizedTranscript | undefined> {
     const saved = await this.#database.query(
@@ -170,6 +180,10 @@ export class InMemoryAwsTranscribeOperationStore implements AwsTranscribeOperati
 
   async save(operation: AwsTranscribeOperation) {
     this.#operations.set(operation.id, operation);
+  }
+
+  async findForWork(workId: string) {
+    return [...this.#operations.values()].find((op) => op.workId === workId);
   }
 }
 
@@ -341,6 +355,28 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     this.#wait = options.wait ?? waitFor;
   }
 
+  async recoveryFor(
+    workId: string,
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined> {
+    const stored = await this.#store.findForWork?.(workId);
+    if (!stored || stored.state === "created") return undefined;
+    // The worker may have died on either side of Start. A status read is
+    // safe even after Off. An inconclusive read never authorizes another Start.
+    if (stored.state === "staged") {
+      try {
+        await this.#transcribe.get({ jobName: stored.jobName });
+      } catch (error) {
+        if (isMissingError(error)) return undefined;
+        throw new AwsTranscribeOperationPendingError();
+      }
+    }
+    const operation =
+      stored.state === "staged"
+        ? { ...stored, state: "running" as const }
+        : stored;
+    return ({ signal }) => this.#execute(operation, undefined, signal);
+  }
+
   async transcribe(input: {
     videoId: string;
     inputPath: string;
@@ -376,13 +412,18 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
           seedFor(shortHash(`${identity}\0${workId}`, 48)),
         ));
     }
+    return this.#execute(operation, prepared.body, input.signal);
+  }
+
+  async #execute(
+    operation: AwsTranscribeOperation,
+    body: Uint8Array | undefined,
+    signal?: AbortSignal,
+  ) {
     try {
-      return await this.#run(operation, prepared.body, input.signal);
+      return await this.#run(operation, body, signal);
     } catch (error) {
-      if (
-        error instanceof ProviderFinalFailureError ||
-        !isWorkCanceled(input.signal)
-      )
+      if (error instanceof ProviderFinalFailureError || !isWorkCanceled(signal))
         throw error;
       return this.#settleCanceled(
         (await this.#store.getOrCreate(operation)).operation,
@@ -392,7 +433,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
 
   async #run(
     operation: AwsTranscribeOperation,
-    body: Uint8Array,
+    body: Uint8Array | undefined,
     signal?: AbortSignal,
   ): Promise<NormalizedTranscript> {
     if (operation.state === "succeeded" && operation.result) {
@@ -406,12 +447,17 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       return this.#finishFailure(operation, signal);
     }
 
+    if (
+      !body &&
+      (operation.state === "created" || operation.state === "staged")
+    )
+      throw executionFailure();
     let billed = false;
     try {
       if (operation.state === "created") {
         await this.#storage.putInput({
           reference: operation.input,
-          body,
+          body: body!,
           mediaFormat: operation.mediaFormat,
           ...(signal ? { signal } : {}),
         });

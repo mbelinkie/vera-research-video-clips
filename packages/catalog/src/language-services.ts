@@ -163,6 +163,8 @@ type ProviderOperationStart = {
   /** The quantity was counted from the audio or text about to be sent. An
    * approved maximum cannot be checked against a guess. */
   quantityMeasured?: boolean;
+  /** The worker has a bound provider recovery that cannot start new work. */
+  recoveryOnly?: boolean;
   policySnapshot: unknown;
   inputMode:
     | "text_segments"
@@ -1294,7 +1296,7 @@ export class LanguageServiceControlPlane {
       const readOperation = async () =>
         (
           await this.#database.query<Row>(
-            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state,
+            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state, pricing_snapshot, hold_micros,
                 ${callEndsAt} > $2::timestamptz AS call_running
          FROM cloud_provider_operations o WHERE id = $1 FOR UPDATE`,
             [input.operationId, this.now().toISOString()],
@@ -1353,12 +1355,16 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
-      // Work queued before a basis was confirmed must not start spending.
-      if (!existing)
-        await requireConfirmedRightsBasis(this.#database, input.projectId);
+      // A transcription reservation alone does not prove the provider has
+      // the job. A translation retry can only wait for its one call.
+      const recovering =
+        activeRetry && (input.service === "translation" || input.recoveryOnly);
+      if (input.recoveryOnly && !activeRetry) throw conflict();
       let holdMicros: number | null = null;
       let approval: JobPaidRequest | undefined;
-      if (!activeRetry) {
+      if (!recovering) {
+        if (!existing || activeRetry)
+          await requireConfirmedRightsBasis(this.#database, input.projectId);
         approval = await findJobPaidRequest(this.#database, {
           ...input,
           jobId: input.jobId,
@@ -1377,15 +1383,16 @@ export class LanguageServiceControlPlane {
         // which may then wait in the queue. Revoking it still stops the job.
         if (!row.active || !(row.unexpired || approval))
           throw new PaidTermsChangedError();
-        requireProviderPrice(input.providerId, json(row.pricing));
+        const pricing = json(existing?.pricing_snapshot ?? row.pricing);
+        requireProviderPrice(input.providerId, pricing);
         // A completed provider operation cannot be restarted with the same
         // durable ID; only a verified publication receipt may replay its result.
-        if (approval && existing && existing.state !== "succeeded")
-          throw approvalUsed();
-        if (existing)
+        if (existing && !activeRetry) {
+          if (approval && existing.state !== "succeeded") throw approvalUsed();
           throw new LanguageServiceConflictError(
             "The provider operation is already terminal.",
           );
+        }
         if (start) {
           // A legacy grant proves consent to transfer text, but cannot prove
           // acceptance of a translation estimate. Keep recovery for active calls.
@@ -1399,7 +1406,7 @@ export class LanguageServiceControlPlane {
               null,
             );
           holdMicros = estimateMicros(
-            json(row.pricing),
+            pricing,
             input.estimatedQuantity,
             input.service,
           );
@@ -1422,7 +1429,12 @@ export class LanguageServiceControlPlane {
             this.now(),
             approval?.id,
           );
-          if (!fitsEstimate(spending, holdMicros)) {
+          // The original reservation is already included in held money.
+          const additional =
+            activeRetry && holdMicros !== null
+              ? Math.max(0, holdMicros - Number(existing.hold_micros))
+              : holdMicros;
+          if (!fitsEstimate(spending, additional)) {
             throw new MonthlyLimitReachedError(
               holdMicros === null || spending.uncertainOutstanding
                 ? "paid_estimate_unavailable"

@@ -116,7 +116,6 @@ export function createCloudSpeechToTextResolver(options: {
         context.audioSeconds ?? durationSeconds(Number(row.duration_ms)),
       quantityMeasured: context.audioSeconds !== undefined,
     };
-    await operations.checkProviderOperation(startOperation);
     let adapter;
     try {
       adapter = options.resolveProvider(providerId, {
@@ -130,8 +129,21 @@ export function createCloudSpeechToTextResolver(options: {
     } catch {
       return undefined;
     }
-    if (context.start) await operations.beginProviderOperation(startOperation);
-    return adapter;
+    const recover =
+      row.operation_state &&
+      ["staging", "submitted", "running"].includes(row.operation_state)
+        ? await adapter.recoveryFor?.(context.operationId)
+        : undefined;
+    const admission = { ...startOperation, recoveryOnly: Boolean(recover) };
+    await operations.checkProviderOperation(admission);
+    if (context.start) await operations.beginProviderOperation(admission);
+    if (!recover) return adapter;
+    return {
+      transcribe: recover,
+      ...(adapter.checkLanguageSupport
+        ? { checkLanguageSupport: adapter.checkLanguageSupport.bind(adapter) }
+        : {}),
+    };
   };
 }
 
