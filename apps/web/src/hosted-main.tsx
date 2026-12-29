@@ -1216,7 +1216,10 @@ function App() {
     browserMode && session?.authenticated && session.registered
       ? sessionUserId
       : undefined,
-    accountRequest,
+    // A failed optional notification read must not take the signed-in
+    // workspace offline. An actual expired session still follows the
+    // normal account boundary.
+    (path, init) => accountRequest(path, init, true),
   );
   const currentHome =
     homeState?.generation === generation ? homeState : undefined;
