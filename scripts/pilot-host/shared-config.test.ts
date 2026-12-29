@@ -19,6 +19,7 @@ import {
   initializeAuthorityJournal,
 } from "./authority-journal.ts";
 import { hasEnabledOverride, PILOT_JOBS, renderPlist } from "./launchd.ts";
+import { collectStatus, formatStatus, hostSettings } from "./operations.ts";
 import {
   readSharedSecret,
   readSharedSettings,
@@ -26,6 +27,7 @@ import {
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { isPairOf, sharedBackupsToPrune } from "./shared-host.ts";
+import { addSharedStatus } from "./shared-status.ts";
 import {
   beginOperation,
   leaseholderIsGone,
@@ -77,6 +79,38 @@ const write = (values: Record<string, string | undefined>) =>
     { mode: 0o600 },
   );
 const pilot = () => ({ PILOT_BACKUP_DESTINATION: join(root, "backups") });
+
+it("shows the report setup in pilot status without disclosing the intake token", async () => {
+  await write(settings());
+  const shared = await readSharedSettings(home, pilot());
+  const host = hostSettings({
+    ...pilot(),
+    PILOT_HOME: home,
+    PILOT_PG_URL: "postgresql://unused@127.0.0.1:1/unused",
+    PILOT_OBJECT_ROOT: join(root, "objects"),
+    PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+    OPERATOR_PORT: "1",
+    PILOT_TUNNEL_METRICS_PORT: "1",
+  });
+  const stopped = async () => ({ running: false, loaded: false });
+  const status = {
+    ...(await collectStatus(host, new Date(), stopped, async () => undefined)),
+    lines: [] as string[],
+  };
+  const config = { shared, settings: host };
+  await addSharedStatus(status, config, stopped);
+  expect(formatStatus(status)).toContain("Report a problem: needs setup");
+
+  const token = "synthetic_" + randomBytes(24).toString("hex");
+  const file = join(root, "secrets/intake.token");
+  await writeFile(file, token + "\n", { mode: 0o600 });
+  await addSharedStatus(status, config, stopped);
+  expect(formatStatus(status)).toContain("Report a problem: set up");
+  expect(JSON.stringify(status).includes(token)).toBe(false);
+  await chmod(file, 0o644);
+  await addSharedStatus(status, config, stopped);
+  expect(formatStatus(status)).toContain("Report a problem: needs setup");
+});
 
 describe("the one switch", () => {
   it("is off unless it says on, and accepts no other word", async () => {

@@ -76,6 +76,7 @@ export type SyntheticMac = Awaited<ReturnType<typeof startSyntheticMac>>;
 
 export async function startSyntheticMac(
   options: {
+    prepareAuthoring?: (releaseRoot: string, scratch: string) => Promise<void>;
     secondRoot?: string;
     researchWeb?: string;
   } = {},
@@ -284,6 +285,8 @@ export async function startSyntheticMac(
         }
         await writeFile(join(folder, ".pilot-pending"), "", { mode: 0o600 });
       }
+      if (product === "authoring")
+        await options.prepareAuthoring?.(folder, root);
       await change?.(folder);
       await writeFile(
         join(folder, ".pilot-release.json"),
