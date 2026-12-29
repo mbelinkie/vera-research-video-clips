@@ -1,0 +1,393 @@
+import { act } from "react";
+import { expect, test, vi } from "vitest";
+import {
+  ResearchImportDialog,
+  initialImportFilters,
+} from "./research-import-dialog.tsx";
+import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
+import {
+  actorId,
+  targetProjectId,
+  id,
+  makePage,
+  makeRow,
+  makeReceipt,
+} from "./research-import-test-fixtures.ts";
+import type { DialogImportRequest } from "@research-video/contracts";
+
+const base = {
+  actorId,
+  targetProjectId,
+  projectName: "Target film",
+  filters: initialImportFilters,
+  onFilters: vi.fn(),
+  onClose: vi.fn(),
+};
+test("viewer can preview but cannot tick or import; no other projects has its own state", async () => {
+  const request = vi.fn(async () =>
+    Response.json(
+      makePage([makeRow(10, { canImport: false })], { targetRole: "viewer" }),
+    ),
+  );
+  const panel = await renderPanel(
+    <ResearchImportDialog {...base} request={request} onImported={vi.fn()} />,
+  );
+  try {
+    expect(document.querySelector("[data-tick]")).toBeNull();
+    expect(document.body.textContent).toContain("You’re a Viewer here");
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    expect(document.body.textContent).toContain("Exact quotation 10");
+    expect(document.body.textContent).toContain("Back to results");
+    const empty = vi.fn(async () =>
+      Response.json(makePage([], { projects: [] })),
+    );
+    await panel.rerender(
+      <ResearchImportDialog {...base} request={empty} onImported={vi.fn()} />,
+    );
+    expect(document.body.textContent).toContain(
+      "You aren’t a member of any other project",
+    );
+  } finally {
+    await panel.unmount();
+  }
+});
+test("unknown outcome check and retry reuse exact frozen body; only verified receipt triggers success", async () => {
+  const posts: string[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts.push(String(init.body));
+      if (posts.length === 1) throw new Error("connection lost");
+      return Response.json(
+        makeReceipt(JSON.parse(posts[0]!) as DialogImportRequest),
+      );
+    }
+    if (path.includes("/imports/")) return Response.json({ status: "unknown" });
+    return Response.json(makePage());
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    await act(async () => panel.click(panel.button("Import 1 item")));
+    expect(document.body.textContent).toContain("The import may have finished");
+    expect(onImported).not.toHaveBeenCalled();
+    await act(async () => panel.click(panel.button("Check again")));
+    expect(document.body.textContent).toContain(
+      "No completed import was found yet",
+    );
+    await act(async () => panel.click(panel.button("Try again")));
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toBe(posts[1]);
+    expect(onImported).toHaveBeenCalledTimes(1);
+  } finally {
+    await panel.unmount();
+  }
+});
+test("late read from previous actor cannot populate new dialog", async () => {
+  const old = deferredResponse();
+  const oldRequest = vi.fn(() => old.promise);
+  const request = vi.fn(async () =>
+    Response.json(makePage([], { projects: [] })),
+  );
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={oldRequest}
+      onImported={vi.fn()}
+    />,
+  );
+  try {
+    await panel.rerender(
+      <ResearchImportDialog
+        {...base}
+        actorId={id(87)}
+        request={request}
+        onImported={vi.fn()}
+      />,
+    );
+    await act(async () => old.resolve(Response.json(makePage())));
+    expect(document.body.textContent).not.toContain("Exact quotation");
+    expect(document.body.textContent).toContain(
+      "You aren’t a member of any other project",
+    );
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("already-here result stays in the dialog with truthful counts", async () => {
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === "POST")
+      return Response.json(
+        makeReceipt(JSON.parse(String(init.body)), "already"),
+      );
+    return Response.json(makePage());
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    await act(async () => panel.click(panel.button("Import 1 item")));
+    expect(document.body.textContent).toContain(
+      "All 1 items are already in this Library.",
+    );
+    expect(onImported).not.toHaveBeenCalled();
+    expect(document.querySelector("dialog[open]")).not.toBeNull();
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("a post-confirmation authorization failure cannot be reported as rollback", async () => {
+  let posted = false;
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posted = true;
+      return Response.json(makeReceipt(JSON.parse(String(init.body))));
+    }
+    if (posted)
+      return Response.json(
+        {
+          error: { code: "not_found", message: "Not found", retryable: false },
+        },
+        { status: 404 },
+      );
+    return Response.json(makePage());
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    await act(async () => panel.click(panel.button("Import 1 item")));
+    expect(document.body.textContent).toContain("The import may have finished");
+    expect(document.body.textContent).not.toContain("Nothing was imported");
+    expect(document.querySelector("[data-res-open]")).toBeNull();
+    expect(panel.button("Check again")).not.toBeNull();
+    expect(onImported).not.toHaveBeenCalled();
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("revoking one origin removes its ticks and results without removing another origin's tick", async () => {
+  const a = makeRow(10);
+  const other = { id: id(55), name: "Second film", role: "editor" as const };
+  const b = makeRow(11, { project: other });
+  let revoked = false;
+  const request = vi.fn(async () =>
+    Response.json(
+      revoked
+        ? makePage([b], { projects: [other] })
+        : makePage([a, b], { projects: [a.project, other] }),
+    ),
+  );
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    for (const button of [
+      ...document.querySelectorAll<HTMLElement>("[data-res-open]"),
+    ]) {
+      await act(async () => panel.click(button));
+      await act(async () => panel.click(panel.button("Tick for import")));
+    }
+    expect(panel.button("Import 2 items")).not.toBeNull();
+    revoked = true;
+    await panel.rerender(
+      <ResearchImportDialog
+        {...base}
+        request={request}
+        onImported={onImported}
+        refreshRevision={1}
+      />,
+    );
+    expect(document.body.textContent).toContain(
+      "You no longer have access to Other film",
+    );
+    expect(document.body.textContent).not.toContain("Exact quotation 10");
+    expect(panel.button("Import 1 item")).not.toBeNull();
+    expect(document.querySelectorAll("[data-res-open]")).toHaveLength(1);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("a pending write freezes inputs and duplicate clicks, and Check again can confirm receipt", async () => {
+  const pending = deferredResponse();
+  let body: DialogImportRequest | undefined;
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      body = JSON.parse(String(init.body)) as DialogImportRequest;
+      return pending.promise;
+    }
+    if (path.includes("/imports/"))
+      return Response.json({
+        status: "committed",
+        receipt: makeReceipt(body!),
+      });
+    return Response.json(makePage());
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    const go = panel.button("Import 1 item");
+    await act(async () => {
+      panel.click(go);
+      panel.click(go);
+    });
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+    expect(document.querySelector("dialog")?.getAttribute("aria-busy")).toBe(
+      "true",
+    );
+    expect(
+      document.querySelector("[data-imp-q]")?.hasAttribute("disabled"),
+    ).toBe(true);
+    await act(async () => pending.resolve(Response.json({ unexpected: true })));
+    expect(document.body.textContent).toContain("The import may have finished");
+    await act(async () => panel.click(panel.button("Check again")));
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(
+      request.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("a definitive refusal keeps ticks and allows a fresh operation", async () => {
+  const posts: string[] = [];
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts.push(String(init.body));
+      if (posts.length === 1)
+        return Response.json(
+          {
+            error: {
+              code: "invalid_request",
+              message: "Refused",
+              retryable: false,
+            },
+          },
+          { status: 400 },
+        );
+      return Response.json(makeReceipt(JSON.parse(posts[1]!)));
+    }
+    return Response.json(makePage());
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    await act(async () => panel.click(panel.button("Tick for import")));
+    await act(async () => panel.click(panel.button("Import 1 item")));
+    expect(document.body.textContent).toContain("Nothing was imported");
+    expect(onImported).not.toHaveBeenCalled();
+    await act(async () => panel.click(panel.button("Try again")));
+    expect(JSON.parse(posts[0]!).items).toEqual(JSON.parse(posts[1]!).items);
+    expect(JSON.parse(posts[0]!).operationId).not.toBe(
+      JSON.parse(posts[1]!).operationId,
+    );
+    expect(onImported).toHaveBeenCalledTimes(1);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("refresh keeps the authorized preview, and paging deduplicates overlapping results", async () => {
+  const request = vi.fn(async (path: string) => {
+    const offset = new URL(path, "https://fixture.test").searchParams.get(
+      "offset",
+    );
+    return Response.json(
+      offset === "100"
+        ? makePage([makeRow(10), makeRow(11)])
+        : makePage([makeRow(10)], { hasMore: true }),
+    );
+  });
+  const onImported = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={onImported}
+    />,
+  );
+  try {
+    expect(document.querySelectorAll("[data-res-open]")).toHaveLength(2);
+    await act(async () =>
+      panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+    );
+    expect(document.querySelector("[data-pv-title]")).not.toBeNull();
+    await panel.rerender(
+      <ResearchImportDialog
+        {...base}
+        request={request}
+        onImported={onImported}
+        refreshRevision={1}
+      />,
+    );
+    expect(document.querySelector("[data-pv-title]")).not.toBeNull();
+    expect(document.querySelectorAll("[data-res-open]")).toHaveLength(2);
+    expect(
+      request.mock.calls.map(([p]) =>
+        new URL(p, "https://fixture.test").searchParams.get("offset"),
+      ),
+    ).toEqual(["0", "100", "0", "100"]);
+  } finally {
+    await panel.unmount();
+  }
+});
