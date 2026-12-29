@@ -313,13 +313,16 @@ node scripts/front-door/authoring-routes.mjs /path/to/vera-script-to-timeline \
 ```
 
 The script reads the service's path literals and patterns, including its raw
-API and control routes. It expands finite alternatives into address templates
-and retains general patterns for comparison. The snapshot was generated at
-Authoring commit `755bc473489bb612de0ebee3947c6433b3cb0f72`. Review additions
-against the address table before updating the snapshot. With
-`VERA_AUTHORING_CHECKOUT` set, `addresses.test.ts` names every addition and
-removal against that checkout. `shared-host.postgres.test.ts` files a
-synthetic report through both services and checks that it reaches fake GitHub once.
+API and control routes. It asks Authoring's asset handler which files,
+generated assets and bundled fonts it serves. It expands finite alternatives
+into address templates. Every retained pattern has explicit front-door
+examples in `addresses.test.ts`. The snapshot was generated from Authoring main
+at `755bc473489bb612de0ebee3947c6433b3cb0f72`. Review additions against the
+address table before updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set,
+the tests name every addition and removal against that checkout.
+`shared-host.postgres.test.ts` confirms a retry reports success after fake
+GitHub files the issue and loses the reply. It also checks report readiness
+before and after restarting Authoring.
 
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both

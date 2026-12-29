@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
 // These packages define the shared browser, agent, and control entry points.
 const packages = [
@@ -129,8 +130,16 @@ function declarations(file) {
         [node.right, node.left],
       ]) {
         const compared = side.getText(source);
-        if (!pathExpression.test(compared)) continue;
         const path = literal(value);
+        // Generated assets have names but no corresponding file in browser/next.
+        if (
+          file.endsWith("/next-assets.ts") &&
+          compared === "name" &&
+          path &&
+          /^[\w.-]+\.(?:js|css)$/u.test(path)
+        )
+          found.add(`/next/${path}`);
+        if (!pathExpression.test(compared)) continue;
         if (path && plain.test(path)) {
           // The authoring dispatcher compares commands after removing its prefix.
           const prefix =
@@ -191,5 +200,35 @@ for (const name of packages) {
         inventory.add("/authoring" + path.slice(3));
     }
   }
+}
+
+// The next editor serves files by directory lookup. Ask Authoring's actual
+// handler which candidates exist, including virtual assets and bundled faces.
+const { tsImport } = require("tsx/esm/api");
+const host = resolve(checkout, "packages/project-service-host");
+const next = join(host, "browser/next");
+const directory = pathToFileURL(`${next}/`);
+const { serveNextAsset } = await tsImport(
+  pathToFileURL(join(host, "src/next-assets.ts")).href,
+  import.meta.url,
+);
+const { INTER_FACES } = await tsImport(
+  pathToFileURL(join(host, "src/next-font.ts")).href,
+  import.meta.url,
+);
+const candidates = new Set([
+  ...readdirSync(next, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => `/next/${encodeURIComponent(entry.name)}`),
+  ...INTER_FACES.map(({ name }) => `/next/fonts/${name}.ttf`),
+  ...[...inventory].filter((path) => path.startsWith("/next/")),
+]);
+for (const path of candidates) {
+  const response = await serveNextAsset(
+    new Request(`http://127.0.0.1${path}`),
+    directory,
+  );
+  if (response?.ok) inventory.add(path);
+  else if (path !== "/next/") inventory.delete(path);
 }
 process.stdout.write(JSON.stringify([...inventory].sort(), null, 2) + "\n");

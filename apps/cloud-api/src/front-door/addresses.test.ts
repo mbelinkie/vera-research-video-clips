@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { matchAuthoringAddress } from "./addresses.ts";
@@ -8,6 +17,8 @@ const addresses = JSON.parse(
   readFileSync(new URL("./authoring-routes.json", import.meta.url), "utf8"),
 ) as string[];
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const id = "92bc1832-bd6c-4abb-bcb1-22fbe211fdec";
+const dataMethods = ["GET", "POST", "PUT", "PATCH"];
 const pairingDeletions = [
   "/authoring/projects/:id/agent-pairing-offers/:id",
   "/authoring/projects/:id/agents/:id",
@@ -20,8 +31,9 @@ function methodsAtFrontDoor(address: string): string[] {
     if (tail === "collaboration") return ["UPGRADE"];
     if (tail === "collaboration-ticket") return ["POST"];
     if (pairingDeletions.includes(address)) return ["DELETE"];
-    const data = ["GET", "POST", "PUT", "PATCH"];
-    return address === dictionaryDeletion ? [...data, "DELETE"] : data;
+    return address === dictionaryDeletion
+      ? [...dataMethods, "DELETE"]
+      : dataMethods;
   }
   if (scope === "authoring" && section === "research" && project === ":id")
     return ["GET"];
@@ -40,10 +52,125 @@ function methodsAtFrontDoor(address: string): string[] {
     return address.endsWith("/") ? [] : ["POST"];
   if (
     address === "/contracts/browser/authoring-v2-json.js" ||
+    (/^\/next\//u.test(address) && /\.(?:js|css|ttf)$/u.test(address)) ||
     (/\.(js|css)$/u.test(address) && !section)
   )
     return ["GET"];
   return [];
+}
+
+// The unresolved patterns include route families, internal controls, and
+// incidental path validators. Every pattern has concrete policy expectations.
+const apiProject = `/v1/projects/${id}`;
+const agentProject = `/v1/agent/projects/${id}`;
+const patternCases: Record<
+  string,
+  (readonly [path: string, allowed: readonly string[]])[]
+> = {
+  "^/[a-z0-9_]+$": [["/vera_stt_qa_account", []]],
+  "^/authoring/(?:projects|research)/([^/]+)": [
+    [`/authoring/projects/${id}/document`, dataMethods],
+    [`/authoring/research/${id}/notes`, ["GET"]],
+    ["/authoring/projects/not-a-project/document", []],
+  ],
+  "^/authoring/script-preview-media/bytes/([a-f0-9]{64})/(original|video|sound|photo)$":
+    ["original", "video", "sound", "photo"].map((kind) => [
+      `/authoring/script-preview-media/bytes/${"a".repeat(64)}/${kind}`,
+      [],
+    ]),
+  [String.raw`^/front-door/last-changes\?person=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
+    [[`/front-door/last-changes?person=${id}`, []]],
+  [String.raw`^/front-door/library-item-use\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
+    [[`/front-door/library-item-use?item=${id}`, []]],
+  "^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:.[a-zA-Z0-9_-]+)*.(js|css))$": [
+    ["/next/regions-index.js", ["GET"]],
+    ["/next/editor.theme.css", ["GET"]],
+  ],
+  "^/next/fonts/([A-Za-z-]+).ttf$": [["/next/fonts/Inter-Bold.ttf", ["GET"]]],
+  "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$":
+    [
+      [`/projects/${id}/preview-narration/generated/${id}`, []],
+      [`/projects/${id}/preview-narration/computer/${"a".repeat(64)}`, []],
+    ],
+  "^/v1": [
+    ["/v1/problem-reports", []],
+    ["/v1/agent-pairing/consume", []],
+  ],
+  "^/v1/agent/projects/": [[`${agentProject}/queue`, []]],
+  "^/v1/agent/projects/[^/]+/(?:jobs(?:/|$)|heartbeat$|queue$|resolve-inventory$)":
+    [
+      [`${agentProject}/jobs`, []],
+      [`${agentProject}/heartbeat`, []],
+      [`${agentProject}/queue`, []],
+      [`${agentProject}/resolve-inventory`, []],
+    ],
+  "^/v1/agent/projects/[^/]+/(jobs/|queue$|resolve-inventory$)": [
+    [`${agentProject}/jobs/${id}`, []],
+    [`${agentProject}/queue`, []],
+    [`${agentProject}/resolve-inventory`, []],
+  ],
+  "^/v1/projects/([^/]+)/build-requests(?:$|/[^/]+/(?:edit|review|take-back)$)":
+    [
+      [`${apiProject}/build-requests`, []],
+      ...["edit", "review", "take-back"].map(
+        (action) =>
+          [`${apiProject}/build-requests/${id}/${action}`, []] as const,
+      ),
+    ],
+  "^/v1/projects/([a-fA-F0-9-]{36})(?:/|$)": [
+    [apiProject, []],
+    [`${apiProject}/document`, []],
+  ],
+  "^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|write-session|quote-template-options|countdown|presenter-image|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$":
+    [
+      [apiProject, []],
+      [`${apiProject}/presenter-recordings/${id}`, []],
+      [`${apiProject}/history/1`, []],
+      [`${apiProject}/checkpoints/${id}`, []],
+    ],
+  "^/v1/projects/[^/]+/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:/|$)":
+    [
+      [`${apiProject}/agent-pairing-offers/${id}`, []],
+      [`${apiProject}/music-warnings`, []],
+    ],
+  "^/v1/projects/[^/]+/(?:builds(?:/|$)|build-requests(?:/|$)|music-warnings$|resolve-inventory$)":
+    [
+      [`${apiProject}/builds`, []],
+      [`${apiProject}/build-requests`, []],
+      [`${apiProject}/music-warnings`, []],
+      [`${apiProject}/resolve-inventory`, []],
+    ],
+  "^/v1/projects/[^/]+/(?:builds|build-requests)(?:/|$)": [
+    [`${apiProject}/builds/${id}`, []],
+  ],
+  "^/v1/projects/[^/]+/(agent-pairing-offers|agent-readiness|agents/)": [
+    [`${apiProject}/agent-readiness`, []],
+    [`${apiProject}/agents/${id}`, []],
+  ],
+  "^/v1/projects/[^/]+/build-requests(?:/|$)": [
+    [`${apiProject}/build-requests/${id}`, []],
+  ],
+  "^/vera_page_capture(?:_[a-z0-9_]{1,40})?$": [
+    ["/vera_page_capture", []],
+    ["/vera_page_capture_qa", []],
+  ],
+};
+
+function methodMismatches(path: string, expected: readonly string[]): string[] {
+  return methods.flatMap((method) => {
+    const match = matchAuthoringAddress(method, path);
+    const actual =
+      match?.kind === "live" ? "UPGRADE" : match ? method : "refusal";
+    const wanted =
+      expected.includes("UPGRADE") && method === "GET"
+        ? "UPGRADE"
+        : expected.includes(method)
+          ? method
+          : "refusal";
+    return actual === wanted
+      ? []
+      : [`${method} ${path}: expected ${wanted}, got ${actual}`];
+  });
 }
 
 it("applies the front-door rules to Authoring's address inventory", () => {
@@ -51,56 +178,101 @@ it("applies the front-door rules to Authoring's address inventory", () => {
   expect(addresses).toEqual(
     expect.arrayContaining([...pairingDeletions, dictionaryDeletion]),
   );
-  const mismatches = addresses.flatMap((address) => {
-    // Prefix checks and the generic asset patterns also track source drift.
-    // Concrete page-file and upgrade examples are exercised in adapter.test.ts.
-    if (address.startsWith("^")) return [];
-    const path = address
-      .replaceAll(":id", "92bc1832-bd6c-4abb-bcb1-22fbe211fdec")
-      .replaceAll(":n", "1");
-    const expected = methodsAtFrontDoor(address);
-    return methods.flatMap((method) => {
-      const match = matchAuthoringAddress(method, path);
-      const actual =
-        match?.kind === "live" ? "UPGRADE" : match ? method : undefined;
-      const wanted =
-        expected.includes("UPGRADE") && method === "GET"
-          ? "UPGRADE"
-          : expected.includes(method)
-            ? method
-            : undefined;
-      return actual === wanted
-        ? []
-        : [
-            `${method} ${address}: expected ${wanted ?? "refusal"}, got ${actual ?? "refusal"}`,
-          ];
-    });
-  });
+  const mismatches = addresses
+    .filter((address) => !address.startsWith("^"))
+    .flatMap((address) =>
+      methodMismatches(
+        address.replaceAll(":id", id).replaceAll(":n", "1"),
+        methodsAtFrontDoor(address),
+      ),
+    );
   expect(mismatches).toEqual([]);
 });
+
+it("checks every retained Authoring pattern against the front door", () => {
+  expect(Object.keys(patternCases).sort()).toEqual(
+    addresses.filter((address) => address.startsWith("^")),
+  );
+  const mismatches = Object.entries(patternCases).flatMap(
+    ([pattern, samples]) =>
+      samples.flatMap(([path, expected]) => {
+        expect(path, pattern).toMatch(new RegExp(pattern, "u"));
+        return methodMismatches(path, expected);
+      }),
+  );
+  expect(mismatches).toEqual([]);
+});
+
+const script = fileURLToPath(
+  new URL(
+    "../../../../scripts/front-door/authoring-routes.mjs",
+    import.meta.url,
+  ),
+);
+function drift(checkout: string): string[] {
+  const live = JSON.parse(
+    execFileSync(process.execPath, [script, checkout], { encoding: "utf8" }),
+  ) as string[];
+  const snapshot = new Set(addresses);
+  const current = new Set(live);
+  return [
+    ...live
+      .filter((address) => !snapshot.has(address))
+      .map((address) => `New in Authoring: ${address}`),
+    ...addresses
+      .filter((address) => !current.has(address))
+      .map((address) => `Missing from Authoring: ${address}`),
+  ];
+}
 
 const checkout = process.env.VERA_AUTHORING_CHECKOUT;
 it.skipIf(!checkout)(
   "names every address added to or missing from the Authoring snapshot",
   () => {
-    const script = fileURLToPath(
-      new URL(
-        "../../../../scripts/front-door/authoring-routes.mjs",
-        import.meta.url,
-      ),
-    );
-    const live = JSON.parse(
-      execFileSync(process.execPath, [script, checkout!], { encoding: "utf8" }),
-    ) as string[];
-    const snapshot = new Set(addresses);
-    const current = new Set(live);
-    expect([
-      ...live
-        .filter((address) => !snapshot.has(address))
-        .map((address) => `New in Authoring: ${address}`),
-      ...addresses
-        .filter((address) => !current.has(address))
-        .map((address) => `Missing from Authoring: ${address}`),
-    ]).toEqual([]);
+    expect(drift(checkout!)).toEqual([]);
+  },
+);
+
+it.skipIf(!checkout)(
+  "names a new file served by Authoring even without a route declaration",
+  () => {
+    const scratch = mkdtempSync(join(tmpdir(), "vera-authoring-inventory-"));
+    try {
+      symlinkSync(
+        resolve(checkout!, "node_modules"),
+        join(scratch, "node_modules"),
+        "dir",
+      );
+      const host = "packages/project-service-host";
+      const next = join(scratch, host, "browser/next");
+      mkdirSync(next, { recursive: true });
+      symlinkSync(
+        resolve(checkout!, host, "src"),
+        join(scratch, host, "src"),
+        "dir",
+      );
+      for (const name of [
+        "project-documents",
+        "project-builds",
+        "project-collaboration",
+      ]) {
+        const relative = join("packages", name);
+        symlinkSync(
+          resolve(checkout!, relative),
+          join(scratch, relative),
+          "dir",
+        );
+      }
+      writeFileSync(join(next, "review-probe.js"), "export {};\n");
+      writeFileSync(join(next, "private.txt"), "not served\n");
+      symlinkSync("review-probe.js", join(next, "linked.js"));
+      expect(
+        drift(scratch).filter((message) =>
+          message.startsWith("New in Authoring:"),
+        ),
+      ).toEqual(["New in Authoring: /next/review-probe.js"]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   },
 );
