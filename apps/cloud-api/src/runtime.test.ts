@@ -232,7 +232,7 @@ it.each([false, true])(
       const config = loadConfig({
         VERA_RUNTIME_MODE: "mac-pilot",
         DATABASE_MODE: "postgres",
-        PILOT_PG_URL: "postgresql://fixture@127.0.0.1:5432/vera_fixture",
+        PILOT_PG_URL: `postgresql://fixture:${randomUUID()}@127.0.0.1:5432/vera_fixture`,
         OBJECT_STORE_MODE: "local",
         PILOT_OBJECT_ROOT: join(root, "objects"),
         LOCAL_UPLOAD_SIGNING_SECRET: randomUUID(),
