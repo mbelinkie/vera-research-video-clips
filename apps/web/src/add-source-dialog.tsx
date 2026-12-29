@@ -515,9 +515,9 @@ export function AddSourceDialog({
   onBatchCreated(): void;
   onClose(): void;
   onChooseTypedSource(): void;
-  /** A web page, image, audio or PDF is saved: open it. */
+  /** A web page, image, audio or PDF is saved. */
   onAdded(source: AddedSource): void;
-  /** `another`: Save and add another, which continues in the source's panel. */
+  /** Only `another` (Save and add another) opens the source's panel. */
   onSaved(
     id?: string,
     quote?: QuoteItem,
@@ -1157,8 +1157,8 @@ export function AddSourceDialog({
         onSource: setExistingSourceId,
       });
       if (!item || controller.signal.aborted) return;
-      // r14: both close Add and open the new source; Save and add another
-      // opens its Type a quote panel there.
+      // Both close Add. Only Save and add another opens the new source, in its
+      // Type a quote panel (#1176).
       onSaved(item.sourceId, item, another);
     } catch (cause) {
       if (!controller.signal.aborted)

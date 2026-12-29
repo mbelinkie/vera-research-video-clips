@@ -51,6 +51,7 @@ export const BrowserSessionSchema = z
       user: z.object({ id: z.string().min(1), displayName: z.string() }),
       canStartProjects: z.boolean().optional(),
       plannedDowntime: downtime.optional(),
+      authoringAvailable: z.boolean().optional(),
       /** Authoring is closed to this person for now (#306). */
       authoringGated: z.boolean().optional(),
     }),

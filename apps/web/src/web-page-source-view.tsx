@@ -1,4 +1,10 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 
 import type { ResearchRequest } from "./research-library-data.ts";
 
@@ -104,6 +110,25 @@ export function WebPageSourceView({
     onDetails(false);
     trigger.current?.focus({ preventScroll: true });
   }
+
+  useEffect(() => {
+    if (!detailsOpen) return;
+    // Saving the citation switches off the button that has focus, so the next
+    // key goes to the page instead of the panel.
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        event.target === document.body
+      ) {
+        event.preventDefault();
+        onDetails(false);
+        trigger.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [detailsOpen, onDetails]);
 
   return (
     <div className="web-page-source-view">

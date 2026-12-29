@@ -95,6 +95,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     actions?: ProjectActions;
   };
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -351,11 +352,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
+  const authoringDisabled = !props.authoringHref || props.authoringGated;
   const reasonFor = (control: Element) => {
     if (control.matches("[data-newp-btn]"))
       return props.home?.newProjectUnavailableReason;
     return control.matches('[data-mode="authoring"]')
-      ? headerControlReason("authoring", false, props.authoringGated)
+      ? headerControlReason(
+          "authoring",
+          Boolean(props.authoringHref && !props.home),
+          props.authoringGated,
+        )
       : control.matches("[data-vs-btn]")
         ? headerControlReason("view", !!props.viewSettings)
         : control.matches("[data-gear]")
@@ -714,46 +720,48 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && (
+      {!tip?.authoring && !props.home && authoringDisabled && (
         <span id="na-tip" className="visually-hidden">
           {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (!tip.newProject || props.home?.newProjectUnavailableReason) && (
-        <span
-          role="tooltip"
-          id={tip.authoring ? "na-tip" : undefined}
-          className="not-available-tip"
-          // The Authoring tooltip retains the generated design's dimensions and alignment.
-          style={
-            tip.authoring
-              ? {
-                  right: tip.right,
-                  top: tip.top,
-                  zIndex: 100,
-                  width: "max-content",
-                  maxWidth: 260,
-                  padding: "8px 10px",
-                  border: "1px solid #4a5260",
-                  borderRadius: 6,
-                  background: "#0f1116",
-                  color: "#f2efe8",
-                  font: "500 12.5px/1.45 Inter,sans-serif",
-                  whiteSpace: "normal",
-                  boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
-                }
-              : {
-                  ...(tip.newProject
-                    ? { right: tip.right }
-                    : { left: tip.left }),
-                  top: tip.top,
-                  zIndex: 100,
-                }
-          }
-        >
-          {tip.reason}
-        </span>
-      )}
+      {tip &&
+        (!tip.authoring || authoringDisabled) &&
+        (!tip.newProject || props.home?.newProjectUnavailableReason) && (
+          <span
+            role="tooltip"
+            id={tip.authoring ? "na-tip" : undefined}
+            className="not-available-tip"
+            // The Authoring tooltip retains the generated design's dimensions and alignment.
+            style={
+              tip.authoring
+                ? {
+                    right: tip.right,
+                    top: tip.top,
+                    zIndex: 100,
+                    width: "max-content",
+                    maxWidth: 260,
+                    padding: "8px 10px",
+                    border: "1px solid #4a5260",
+                    borderRadius: 6,
+                    background: "#0f1116",
+                    color: "#f2efe8",
+                    font: "500 12.5px/1.45 Inter,sans-serif",
+                    whiteSpace: "normal",
+                    boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
+                  }
+                : {
+                    ...(tip.newProject
+                      ? { right: tip.right }
+                      : { left: tip.left }),
+                    top: tip.top,
+                    zIndex: 100,
+                  }
+            }
+          >
+            {tip.reason}
+          </span>
+        )}
     </div>
   );
 }

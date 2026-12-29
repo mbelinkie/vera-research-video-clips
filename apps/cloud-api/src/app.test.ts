@@ -5,7 +5,15 @@ import {
 } from "../../../tests/fixtures/project-membership.ts";
 import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,6 +28,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   ClipCandidateSchema,
+  type ClipCandidate,
   ClipRangeRevisionListSchema,
   HealthResponseSchema,
   SessionProfileSchema,
@@ -38,6 +47,7 @@ import {
   FfprobeVideoInspector,
   hashMediaFile,
   SpawnMediaCommandRunner,
+  YtDlpFullVideoAcquirer,
 } from "@research-video/media";
 import { createLocalAgent } from "../../local-agent/src/app.ts";
 import {
@@ -954,28 +964,35 @@ describe("cloud API", () => {
       const released = new Promise<void>((resolve) => {
         releaseAcquisition = resolve;
       });
+      // Replaced below by a real process that never finishes downloading.
+      let slowDownload: YtDlpFullVideoAcquirer | undefined;
       const acquireAuthorizedVideo = vi.fn(
         async (
-          input: Parameters<typeof media.acquirer.acquireAuthorizedVideo>[0],
+          input: Parameters<
+            YtDlpFullVideoAcquirer["acquireAuthorizedVideo"]
+          >[0],
         ) => {
+          if (slowDownload) return slowDownload.acquireAuthorizedVideo(input);
           signalStarted();
           await released;
           return media.acquirer.acquireAuthorizedVideo(input);
         },
       );
       let proofTime = Date.now();
-      privateResearch = createAuthoringResearchApi({
-        catalog,
-        database: asCloudDatabase(database),
-        secret,
-        cutMedia: {
-          ...media,
-          exportDirectory: privateExports,
-          acquirer: { acquireAuthorizedVideo },
-        },
-        now: () => proofTime,
-      });
-      const privateUrl = await privateResearch.listen({
+      const createPrivateResearch = () =>
+        createAuthoringResearchApi({
+          catalog,
+          database: asCloudDatabase(database),
+          secret,
+          cutMedia: {
+            ...media,
+            exportDirectory: privateExports,
+            acquirer: { acquireAuthorizedVideo },
+          },
+          now: () => proofTime,
+        });
+      privateResearch = createPrivateResearch();
+      let privateUrl = await privateResearch.listen({
         host: "127.0.0.1",
         port: 0,
       });
@@ -1053,15 +1070,18 @@ describe("cloud API", () => {
       const authoringCut = (
         expectedClipVersion: number,
         bearer = authorization,
+        clipId = revised.id,
+        signal?: AbortSignal,
       ) =>
         fetch(privateUrl + clipsPath + "/cut", {
           method: "POST",
+          ...(signal ? { signal } : {}),
           headers: {
             authorization: bearer,
             "content-type": "application/json",
           },
           body: JSON.stringify({
-            clipIds: [revised.id],
+            clipIds: [clipId],
             expectedClipVersion,
             authorizationConfirmed: true,
           }),
@@ -1105,6 +1125,157 @@ describe("cloud API", () => {
           },
         ],
       });
+
+      // Every role may read the clip; only the ones that can edit may cut it.
+      for (const [role, status] of [
+        ["administrator", 422],
+        ["editor", 422],
+        ["researcher", 422],
+        ["viewer", 403],
+      ] as const) {
+        const person = {
+          userId: randomUUID(),
+          externalSubject: `fixture:range-role-${role}`,
+        };
+        await catalog.registerUser(person, role, `range_role_${role}`);
+        await inviteAndAcceptFixtureMember(
+          catalog,
+          owner,
+          project.id,
+          person.userId,
+          role,
+        );
+        const bearer = await mint(person);
+        const read = await fetch(privateUrl + clipPath, {
+          headers: { authorization: bearer },
+        });
+        expect(read.status, role).toBe(200);
+        // The clip is already cut, so a permitted request gets as far as that.
+        const response = await authoringCut(revised.version, bearer);
+        expect(response.status, role).toBe(status);
+        expect((await response.json()).error, role).toMatchObject(
+          status === 403
+            ? { code: "project_access_denied" }
+            : { message: expect.stringContaining("already exists") },
+        );
+      }
+      expect((await authoringCut(revised.version)).status).toBe(422); // Owner.
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+
+      const more = [];
+      for (const name of ["left", "second", "third"]) {
+        const response = await call(cloudUrl, clipsPath, {
+          idempotencyKey: `synthetic-http-${name}`,
+          video,
+          ...range(0),
+          notes: name,
+          tags: [],
+        });
+        expect(response.status, await response.clone().text()).toBe(201);
+        more.push(ClipCandidateSchema.parse(await response.json()));
+      }
+      const [leftClip, secondClip, thirdClip] = more as [
+        ClipCandidate,
+        ClipCandidate,
+        ClipCandidate,
+      ];
+      const downloadLog = join(root, "downloads.txt");
+      const fakeYtDlp = join(root, "yt-dlp");
+      await writeFile(
+        fakeYtDlp,
+        `#!/bin/sh
+while [ "$1" != "--output" ]; do shift; done
+echo partial > "$(dirname "$2")/partial.mp4"
+echo $$ >> '${downloadLog}'
+exec sleep 100
+`,
+        { mode: 0o700 },
+      );
+      const downloads = async () =>
+        (await readFile(downloadLog, "utf8").catch(() => ""))
+          .split("\n")
+          .filter(Boolean)
+          .map(Number);
+      const downloading = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const partialFiles = async () => [
+        ...(await readdir(privateExports)).filter(
+          (name) => name.startsWith(".scratch-") || name.startsWith(".stage-"),
+        ),
+        ...(await readdir(join(privateExports, ".locks"))),
+      ];
+      const cutClip = (
+        clip: ClipCandidate,
+        bearer = authorization,
+        signal?: AbortSignal,
+      ) => authoringCut(clip.version, bearer, clip.id, signal);
+      slowDownload = new YtDlpFullVideoAcquirer({ executable: fakeYtDlp });
+
+      // A shared cut goes on until the last person waiting for it leaves.
+      const firstCaller = new AbortController();
+      const secondCaller = new AbortController();
+      const gone = [
+        cutClip(leftClip, authorization, firstCaller.signal),
+        cutClip(leftClip, editorAuthorization, secondCaller.signal),
+      ].map((cut) => cut.catch((error: Error) => error.name));
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      const [abandoned] = (await downloads()) as [number];
+      expect(await partialFiles()).toHaveLength(2);
+      await delay(150); // Both callers are in before one leaves.
+      firstCaller.abort();
+      await delay(150);
+      expect(downloading(abandoned)).toBe(true);
+      secondCaller.abort();
+      expect(await Promise.all(gone)).toEqual(["AbortError", "AbortError"]);
+      await vi.waitFor(
+        async () => {
+          expect(downloading(abandoned)).toBe(false);
+          expect(await partialFiles()).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Two cuts at once, and a third is told to try again.
+      const running = [cutClip(leftClip), cutClip(secondClip)];
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(3), {
+        timeout: 5_000,
+      });
+      const refusedCut = await cutClip(thirdClip);
+      expect(refusedCut.status).toBe(503);
+      expect(refusedCut.headers.get("retry-after")).toBe("30");
+      expect((await refusedCut.json()).error).toMatchObject({
+        code: "clip_cuts_busy",
+        message: expect.stringContaining("Try again"),
+        retryable: true,
+      });
+      expect(await downloads()).toHaveLength(3);
+
+      // Closing the service stops both and answers the people still waiting.
+      await privateResearch.close();
+      for (const response of await Promise.all(running)) {
+        expect(response.status).toBe(503);
+        expect((await response.json()).error.code).toBe("clip_cut_stopped");
+      }
+      expect((await downloads()).some(downloading)).toBe(false);
+      expect(await partialFiles()).toEqual([]);
+      expect(
+        (await readdir(privateExports)).filter((name) => !name.startsWith(".")),
+      ).toEqual([`${revised.id}-v${revised.version}`]);
+
+      // The next start can cut the clip whose download was stopped.
+      slowDownload = undefined;
+      privateResearch = createPrivateResearch();
+      privateUrl = await privateResearch.listen({ host: "127.0.0.1", port: 0 });
+      const again = await cutClip(leftClip, await mint(owner));
+      expect(again.status, await again.clone().text()).toBe(200);
     } finally {
       await privateResearch?.close();
       await local?.close();

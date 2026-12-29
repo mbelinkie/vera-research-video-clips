@@ -614,7 +614,7 @@ test("once connected, the welcome page lists what can be saved and opens the pro
   await expect(
     welcome.getByRole("link", { name: "I have an account" }),
   ).toBeVisible();
-  await expect(welcome.getByText("Ask for an account")).toHaveCount(0);
+  await expect(welcome.getByText("Ask for an account")).toBeHidden();
   await connect(real);
   await welcome.goto(`chrome-extension://${real.id}/welcome.html?connected`);
   await expect(welcome.locator("#ready li")).toHaveText([
