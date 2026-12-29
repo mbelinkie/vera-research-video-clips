@@ -42,6 +42,19 @@ export function isOwnerNavigation(origin: string, candidate: string): boolean {
   }
 }
 
+/** The address to hand to the system browser for a link that asks for a new
+ * window, or undefined to refuse it. Web pages over HTTPS only. */
+export function ownerExternalLink(candidate: string): string | undefined {
+  try {
+    const target = new URL(candidate);
+    return target.protocol === "https:" && !target.username && !target.password
+      ? target.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 declare const ownerLauncher: unique symbol;
 type OwnerLauncherUrl = string & { readonly [ownerLauncher]: true };
 

@@ -3,11 +3,15 @@ import type { BrowserWindow } from "electron";
 import {
   decideOwnerNavigation,
   initialOwnerLauncher,
+  ownerExternalLink,
   type OwnerLaunchState,
 } from "./front-door-launch.ts";
 import type { DesktopLaunchProfile } from "./runtime-config.ts";
 
 type OwnerProfile = Extract<DesktopLaunchProfile, { kind: "owner" }>;
+
+/** Longest wait between a person's click or key and the link it opens. */
+const clickLifetimeMs = 1_000;
 
 /** One launch decision per application process, including Mac activation.
  * Only the main process calls open; no renderer can request a new file load. */
@@ -16,10 +20,12 @@ export class OwnerFrontDoorWindow {
 
   /** `failed` runs when the owner service could not be reached during the first
    * entry. That failure comes after open has resolved, because the launcher
-   * file itself did load, and would otherwise leave a blank window. */
+   * file itself did load, and would otherwise leave a blank window.
+   * `openExternal` hands an approved address to the system browser. */
   constructor(
     private readonly profile: OwnerProfile,
     private readonly failed: () => void,
+    private readonly openExternal: (url: string) => Promise<void>,
   ) {}
 
   canOpen(): boolean {
@@ -48,6 +54,7 @@ export class OwnerFrontDoorWindow {
     // the existing video player) are not top-level mode navigation.
     window.webContents.on("will-navigate", decide);
     window.webContents.on("will-redirect", decide);
+    this.sendClickedLinksToBrowser(window);
     if (initial)
       window.webContents.on(
         "did-fail-load",
@@ -74,5 +81,35 @@ export class OwnerFrontDoorWindow {
         return;
       throw new Error("VERA owner front door could not be opened.");
     }
+  }
+
+  /** This window has no preload, so its links cannot use the native bridge.
+   * VERA never opens a second window. A new-tab link goes to the system
+   * browser instead, once for each click or key press, so a page cannot open
+   * addresses by itself. */
+  private sendClickedLinksToBrowser(window: BrowserWindow): void {
+    let clickedAt: number | undefined;
+    window.webContents.on("input-event", (_event, input) => {
+      if (
+        input.type === "mouseUp" ||
+        input.type === "rawKeyDown" ||
+        input.type === "keyDown"
+      )
+        clickedAt = performance.now();
+    });
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      const link = ownerExternalLink(url);
+      if (
+        link &&
+        this.state === "entered" &&
+        clickedAt !== undefined &&
+        performance.now() - clickedAt <= clickLifetimeMs
+      ) {
+        clickedAt = undefined;
+        // The address can be private, so a failure must not log it.
+        void this.openExternal(link).catch(() => {});
+      }
+      return { action: "deny" };
+    });
   }
 }

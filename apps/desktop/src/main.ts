@@ -239,7 +239,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     if (!launchProfile) return;
     if (launchProfile.kind === "owner") {
-      ownerWindow = new OwnerFrontDoorWindow(launchProfile, startupFailed);
+      ownerWindow = new OwnerFrontDoorWindow(
+        launchProfile,
+        startupFailed,
+        (url) => shell.openExternal(url),
+      );
       pendingCallbacks.splice(0);
       const openOwnerWindow = async () => {
         if (mainWindow || !ownerWindow) return;

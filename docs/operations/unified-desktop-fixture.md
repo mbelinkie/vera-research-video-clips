@@ -48,7 +48,8 @@ on Mac; configuration tests alone are not packaged acceptance.
 
 Record exact SHAs, package/fixture receipts, one-window Home/Research/Authoring
 and identity/project evidence, real navigation denials and separate native
-media/worker/auth regression in phase 4. Owner-hosted native operations remain
+media/worker/auth regression in phase 4. Click one `https:` link, such as Open
+in YouTube: it must open in the system browser while VERA stays on its page. Owner-hosted native operations remain
 unaccepted: the owner session has no native bridge. Do not weaken that boundary.
 
 Help impact: the existing Research help page inventory does not mention the
