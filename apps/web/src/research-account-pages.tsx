@@ -597,13 +597,30 @@ export function FirstProjectPage({
                   aria-label="Other projects"
                   style={{ display: "grid", gap: 8 }}
                 >
-                  <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
-                    Other projects
-                  </h2>
+                  <div style={{ display: "grid", gap: 3 }}>
+                    <h2
+                      style={css(
+                        "margin:0;font:700 14px/1.3 Inter,sans-serif;color:#f2efe8",
+                      )}
+                    >
+                      Other projects
+                    </h2>
+                    <span
+                      style={css(
+                        "font:400 12px/1.45 Inter,sans-serif;color:#9aa1ab",
+                      )}
+                    >
+                      You’re not a member of these. You can open and change them
+                      as VERA’s administrator.
+                    </span>
+                  </div>
+                  {/* Same look as the lifted "Your projects" rows above. */}
                   <div
                     role="table"
                     aria-label="Other projects"
-                    style={{ border: "1px solid #262b33", borderRadius: 8 }}
+                    style={css(
+                      "display:grid;border:1px solid #262b33;border-radius:8px",
+                    )}
                   >
                     <div role="row" style={css(homeValues.headRowStyle)}>
                       <span role="columnheader">Project</span>
@@ -626,7 +643,9 @@ export function FirstProjectPage({
                           data-popen={row.id}
                           aria-label={row.aria}
                           onClick={row.open}
-                          style={{ position: "absolute", inset: 0, zIndex: 1 }}
+                          style={css(
+                            "position:absolute;inset:0;z-index:1;outline-offset:-2px",
+                          )}
                         />
                         <div
                           role="cell"
@@ -634,51 +653,57 @@ export function FirstProjectPage({
                         >
                           <span
                             title={row.name}
-                            style={{
-                              fontWeight: 600,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
+                            style={css(
+                              "font:600 13.5px/1.3 Inter,sans-serif;color:#f2efe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
+                            )}
                           >
                             {row.name}
                           </span>
                           {row.released ? (
-                            <span style={{ color: "#9ed6b4", fontSize: 12 }}>
+                            <span
+                              style={css(
+                                "display:inline-flex;align-items:center;gap:6px;font:600 12px/1.35 Inter,sans-serif;color:#9ed6b4;white-space:nowrap",
+                              )}
+                            >
+                              <span aria-hidden="true">✓</span>
                               {row.releaseLabel}
                             </span>
                           ) : null}
                           <span
                             title={row.desc}
-                            style={{
-                              color: "#8d949e",
-                              fontSize: 11.5,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
+                            style={css(
+                              "font:400 11.5px/1.3 Inter,sans-serif;color:#8d949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis",
+                            )}
                           >
-                            {row.opensLabel} · {row.desc}
+                            <span style={css("font-weight:600;color:#c3c8d0")}>
+                              {row.opensLabel}
+                            </span>
+                            {" · "}
+                            {row.desc}
                           </span>
                         </div>
                         <span
                           role="cell"
-                          style={{ color: "#c3c8d0", fontSize: 12 }}
+                          style={css(
+                            "font:400 12px/1.3 Inter,sans-serif;color:#9aa1ab",
+                          )}
                         >
                           {row.role}
                         </span>
-                        <span
-                          role="cell"
-                          style={{ color: "#8d949e", fontSize: 12 }}
-                        >
-                          {row.rLine}
-                        </span>
-                        <span
-                          role="cell"
-                          style={{ color: "#8d949e", fontSize: 12 }}
-                        >
-                          {row.aNA ? "Not available yet" : row.aLine}
-                        </span>
+                        {[
+                          row.rLine,
+                          row.aNA ? "Not available yet" : row.aLine,
+                        ].map((line, i) => (
+                          <span
+                            key={i}
+                            role="cell"
+                            style={css(
+                              "min-width:0;padding-left:14px;font:400 12px/1.3 Inter,sans-serif;color:#8d949e",
+                            )}
+                          >
+                            {line}
+                          </span>
+                        ))}
                         <div
                           role="cell"
                           style={css(row.memCellStyle)}
@@ -693,44 +718,40 @@ export function FirstProjectPage({
                             onBlur={row.memOut}
                             onClick={row.memClick}
                             onKeyDown={row.memKey}
-                            style={{
-                              border: 0,
-                              background: "transparent",
-                              color: "#c3c8d0",
-                              textAlign: "left",
-                            }}
+                            style={css(
+                              "min-width:0;display:flex;align-items:center;gap:3px;padding:2px;border:none;border-radius:4px;background:transparent;cursor:default",
+                            )}
                           >
                             {row.writers.map((writer, i) => (
                               <span
                                 key={i}
                                 aria-hidden="true"
-                                style={{
-                                  display: "inline-block",
-                                  borderRadius: 999,
-                                  padding: 4,
-                                  marginRight: 3,
-                                  background: "#3a4b63",
-                                }}
+                                style={css(
+                                  "flex:0 0 auto;width:22px;height:22px;border-radius:999px;display:inline-grid;place-items:center;background:#3a4b63;color:#e8eef7;font:700 9px/1 Inter,sans-serif",
+                                )}
                               >
                                 {writer.i}
                               </span>
-                            ))}{" "}
-                            {row.hasReaders ? row.readers : null}
+                            ))}
+                            {row.hasReaders ? (
+                              <span
+                                aria-hidden="true"
+                                title={row.readers}
+                                style={css(
+                                  "flex:0 1 auto;min-width:0;margin-left:6px;padding-left:8px;border-left:1px solid #2f353e;overflow:hidden;text-overflow:ellipsis;font:500 11.5px/1.2 Inter,sans-serif;color:#8d949e;white-space:nowrap",
+                                )}
+                              >
+                                {row.readers}
+                              </span>
+                            ) : null}
                           </button>
                           {row.tipOn ? (
                             <div
                               role="tooltip"
                               id={row.tipId}
-                              style={{
-                                position: "absolute",
-                                top: "100%",
-                                right: 0,
-                                zIndex: 95,
-                                background: "#171a20",
-                                border: "1px solid #2a2f38",
-                                padding: 10,
-                                minWidth: 180,
-                              }}
+                              style={css(
+                                "position:absolute;top:100%;right:0;z-index:95;width:max-content;max-width:320px;display:grid;gap:8px;padding:10px 12px;border:1px solid #2a2f38;border-radius:8px;background:#171a20;color:#f2efe8;white-space:normal;box-shadow:0 18px 44px rgb(0 0 0 / 55%);font:400 12px/1.45 Inter,sans-serif",
+                              )}
                             >
                               {row.tipGroups.map((group, i) => (
                                 <div key={i}>
