@@ -4,6 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { SharedProjectCatalog } from "@research-video/catalog";
+import {
+  AuthoringClipCatalogWithLibraryPageSchema,
+  CreateItemRequestSchema,
+  CreateSourceRequestSchema,
+  UpdateItemRequestSchema,
+} from "@research-video/contracts";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { prepareStill } from "@research-video/media/still-images";
 import {
@@ -423,6 +429,7 @@ describe("private Research access for Authoring", () => {
     for (const path of [
       "/api/projects",
       `/api/authoring/projects/${aliceProject}/clip-catalog`,
+      `/api/authoring/projects/${aliceProject}/library-clips/${id}?version=1`,
       `/api/authoring/projects/${aliceProject}/my-role-changed-by?membershipVersion=1`,
       `${project}/members`,
       `${project}/clips/${id}`,
@@ -519,5 +526,89 @@ describe("private Research access for Authoring", () => {
         })
       ).status,
     ).toBe(403);
+  });
+
+  it("reads an exact Library clip version and lists hidden clips and untitled sources for Authoring", async () => {
+    const { id: projectId } = await catalog.createProject(alice, {
+      name: "Library clips",
+    });
+    const authorization = await mint();
+    const authoringUrl = `${origin}/api/authoring/projects/${projectId}`;
+    const read = (path: string) =>
+      fetch(authoringUrl + path, { headers: { authorization } });
+    const range = { startMs: 1_000, endMs: 2_500 };
+    async function saveClip(sha256: string, title?: string) {
+      const source = await catalog.library.publishLocalVisual(
+        alice,
+        projectId,
+        CreateSourceRequestSchema.parse({
+          kind: "local_video",
+          bibliography: title
+            ? { title: { value: title, state: "confirmed" } }
+            : {},
+          details: {
+            durationMs: 10_000,
+            localFile: { sha256, byteSize: 4_000, format: "mp4" },
+          },
+        }),
+        Uint8Array.of(1),
+        Uint8Array.of(2),
+      );
+      return catalog.library.createItem(
+        alice,
+        projectId,
+        CreateItemRequestSchema.parse({
+          kind: "clip",
+          sourceId: source.id,
+          content: range,
+        }),
+      );
+    }
+
+    const sha256 = "a".repeat(64);
+    const clip = await saveClip(sha256, "Harbor reel");
+    const exactPath = `/library-clips/${clip.id}?version=${clip.version}`;
+    const exact = await read(exactPath);
+    expect(exact.status, await exact.clone().text()).toBe(200);
+    expect(await exact.json()).toMatchObject({
+      form: "library_item",
+      id: clip.id,
+      projectId,
+      version: clip.version,
+      source: { id: clip.sourceId, localFile: { sha256, byteSize: 4_000 } },
+      ...range,
+    });
+
+    await catalog.library.updateItem(
+      alice,
+      projectId,
+      clip.id,
+      UpdateItemRequestSchema.parse({
+        expectedVersion: clip.version,
+        notes: "Use in the opening.",
+      }),
+    );
+    const stale = await read(exactPath);
+    expect(stale.status, await stale.clone().text()).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: "conflict" } });
+
+    await catalog.library.setItemHidden(alice, projectId, clip.id, true);
+    const untitled = await saveClip("b".repeat(64));
+    const listed = await read("/clip-catalog?includeLibraryClips=true");
+    expect(listed.status, await listed.clone().text()).toBe(200);
+    const { clips } = AuthoringClipCatalogWithLibraryPageSchema.parse(
+      await listed.json(),
+    );
+    expect(clips.find(({ id }) => id === clip.id)).toMatchObject({
+      form: "library_item",
+      hidden: true,
+    });
+    const untitledEntry = clips.find(({ id }) => id === untitled.id);
+    expect(untitledEntry).toMatchObject({
+      form: "library_item",
+      source: { id: untitled.sourceId },
+      hidden: false,
+    });
+    expect(untitledEntry).not.toHaveProperty("source.title");
   });
 });
