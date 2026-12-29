@@ -1,3 +1,9 @@
+import {
+  keywordTranscriptDigest,
+  keywordTimedSegment,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
@@ -331,6 +337,7 @@ export function AudioWorkspace({
   request,
   source,
   canWrite,
+  keywordTarget,
   userId,
   refreshFromProject = 0,
   file,
@@ -345,6 +352,7 @@ export function AudioWorkspace({
   request: ResearchRequest;
   source: LibrarySource;
   canWrite: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   userId?: string | undefined;
   refreshFromProject?: number;
   file: File | undefined;
@@ -505,13 +513,16 @@ export function AudioWorkspace({
         { signal },
       );
       return transcript
-        ? normalizeGeneratedTranscript({
-            videoId: id,
-            language: transcript.language,
-            model: transcript.model,
-            provider: "whisper.cpp",
-            segments: transcript.segments,
-          })
+        ? {
+            ...(await normalizeGeneratedTranscript({
+              videoId: id,
+              language: transcript.language,
+              model: transcript.model,
+              provider: "whisper.cpp",
+              segments: transcript.segments,
+            })),
+            keywordDigest: await keywordTranscriptDigest(transcript.segments),
+          }
         : null;
     },
     [id, request, transcriptPath],
@@ -583,6 +594,36 @@ export function AudioWorkspace({
       startTranscript?.(jobTarget, true);
     setTranscriptRefresh((value) => value + 1);
   }
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const audioHit =
+    keywordTarget?.kind === "audio_keyword" &&
+    transcript.data &&
+    manifest &&
+    keywordTarget.transcriptSha256 === transcript.data.keywordDigest &&
+    keywordTarget.seekMs < manifest.durationMs
+      ? keywordTarget
+      : undefined;
+  const keywordSegment =
+    audioHit &&
+    transcript.data &&
+    keywordTimedSegment(transcript.data.segments, audioHit);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "audio_keyword" &&
+      (transcript.loaded || transcript.error)
+    )
+      setKeywordNotice(
+        audioHit && keywordSegment
+          ? "Opened first keyword hit."
+          : staleKeywordNotice,
+      );
+  }, [
+    keywordTarget,
+    transcript.loaded,
+    transcript.error,
+    audioHit,
+    keywordSegment,
+  ]);
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
       readAudioSelections(request, projectId, id, page, signal),
@@ -969,6 +1010,7 @@ export function AudioWorkspace({
         }
       }}
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       <header className="audio-screen-heading">
         {onBack && (
           <>
@@ -1093,6 +1135,14 @@ export function AudioWorkspace({
               <SpeechTranscript
                 segments={transcript.data.segments}
                 tokens={transcript.data.tokens}
+                keywordReveal={
+                  keywordSegment && audioHit
+                    ? {
+                        intentId: audioHit.intentId,
+                        segmentId: keywordSegment.id,
+                      }
+                    : undefined
+                }
                 follow={false}
                 wrapCues
                 searchMatches={highlights}
@@ -1161,6 +1211,7 @@ export function AudioWorkspace({
                 onRange={editBounds}
                 Waveform={SoundWaveform}
                 seekTarget={seekTarget}
+                keywordSeek={keywordSegment ? audioHit : undefined}
                 onMark={mark}
                 missingOriginal={missingOriginal}
                 savedPlaybackRef={savedPlayback}

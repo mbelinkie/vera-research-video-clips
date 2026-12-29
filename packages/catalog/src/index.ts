@@ -1,3 +1,15 @@
+export { sourceKeywordPageChanges } from "./source-keyword-hits.ts";
+import {
+  discoverSourceTextInputs,
+  sourceTextAliases,
+  countSourceText,
+  publishSourceTextHits,
+  type PdfTextReader,
+} from "./source-keyword-text-cache.ts";
+import {
+  readSourceKeywordHits,
+  resolveSourceKeywordHit,
+} from "./source-keyword-hits.ts";
 import {
   ObservedShellModeSchema,
   OwnProjectShellStateSchema,
@@ -57,6 +69,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type SourceKeywordHitsQuery,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
@@ -542,6 +555,7 @@ import {
   type ManualTimedTranscriptCandidateReviewPage,
   type ManualTimedTranscriptCandidateReviewQuery,
 } from "@research-video/contracts";
+import { type SourceKeywordResolveRequest } from "@research-video/contracts/source-keyword-target";
 import {
   canonicalJson,
   artifactVersionMatchesRequirements,
@@ -1243,19 +1257,38 @@ const RESEARCH_CHANGES = `(
     GROUP BY 1
   UNION ALL SELECT created_by, max(created_at)
     FROM clip_candidates WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT editorial_actor_id, max(updated_at)
-    FROM clip_candidates WHERE project_id=p.id AND editorial_version=version GROUP BY 1
-  -- An export since the last edit: the edit's own event still has its time.
+  -- Starting an export can change updated_at without advancing the version.
   UNION ALL SELECT clip.editorial_actor_id, max(edit.created_at)
     FROM clip_candidates clip
     JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
       AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
-    WHERE clip.project_id=p.id AND clip.editorial_version<clip.version GROUP BY 1
+    WHERE clip.project_id=p.id GROUP BY 1
+  -- A later manual edit replaces the earlier one; timing does not.
+  UNION ALL SELECT latest.actor, max(latest.created_at)
+    FROM (
+      SELECT DISTINCT ON (edit.entity_id)
+        (edit.payload->>'editorId')::uuid AS actor, edit.created_at
+      FROM sync_events edit WHERE edit.project_id=p.id
+        AND edit.event_type='clip_candidate.range_revised'
+        AND edit.payload->>'editorId' IS NOT NULL
+      ORDER BY edit.entity_id, edit.server_version DESC
+    ) latest GROUP BY 1
+  -- Older range events have no editorId. Only a completed timing job on
+  -- this video can have tightened a transcript range.
   UNION ALL SELECT range_revised_by, max(range_revised_at)
     FROM clip_candidates clip
-    WHERE project_id=p.id AND range_revised_by IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
-        AND timing.kind='word_timing' AND timing.updated_at=clip.range_revised_at)
+    WHERE clip.project_id=p.id AND range_revised_by IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM sync_events edit
+        WHERE edit.project_id=clip.project_id AND edit.entity_id=clip.id
+          AND edit.event_type='clip_candidate.range_revised'
+          AND edit.server_version=clip.range_revision_first_version
+          AND edit.payload ? 'editorId')
+      AND (clip.selection_kind <> 'transcript_range' OR NOT EXISTS (
+        SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
+          AND timing.kind='word_timing' AND timing.state='complete'
+          AND timing.payload->>'catalogVideoId'=clip.video_id::text
+          AND timing.updated_at=clip.range_revised_at))
     GROUP BY 1
   -- A Producer may delete somebody else's comment.
   UNION ALL SELECT COALESCE(deleted_by, author_id), max(updated_at)
@@ -6826,7 +6859,15 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      await this.saveClipRange(actor, projectId, row, selection, verified, now);
+      await this.saveClipRange(
+        actor,
+        projectId,
+        row,
+        selection,
+        verified,
+        now,
+        "manual",
+      );
     });
     return this.getClipCandidate(actor, projectId, clipId);
   }
@@ -6842,6 +6883,7 @@ export class SharedProjectCatalog {
       | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
       | undefined,
     now: string,
+    origin: "manual" | "word_timing",
   ): Promise<void> {
     const clipId = String(row.id);
     const [tags, evidence] = await Promise.all([
@@ -6982,6 +7024,7 @@ export class SharedProjectCatalog {
         JSON.stringify({
           clipId,
           rangeRevision: Number(updated.rows[0]!.range_revision),
+          editorId: origin === "manual" ? actor.userId : null,
         }),
         now,
       ],
@@ -7051,6 +7094,7 @@ export class SharedProjectCatalog {
               }),
             },
             now,
+            "word_timing",
           );
       } catch {
         await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
@@ -11203,6 +11247,86 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  private sourceTextRefresh: Promise<void> | undefined;
+
+  /** Bounded read-through lane: no paid work, and no request waits for PDF
+   * parsing. Missing exact cache rows survive restart and are rediscovered
+   * on the next authorized Sources read. */
+  refreshSourceKeywordText(
+    actor: AuthenticatedActor,
+    projectId: string,
+    readPdf: PdfTextReader,
+  ): Promise<void> {
+    if (this.sourceTextRefresh) return this.sourceTextRefresh;
+    const refresh = async () => {
+      const snapshot = await this.transaction(
+        async () => {
+          await this.authorize(actor, projectId, "read");
+          const inputs = await discoverSourceTextInputs(this.sql, projectId);
+          const aliases = inputs.length
+            ? await sourceTextAliases(this.sql, projectId)
+            : [];
+          return { inputs, aliases };
+        },
+        { repeatableRead: true },
+      );
+      for (const input of snapshot.inputs) {
+        let result:
+          | Awaited<ReturnType<typeof countSourceText>>
+          | { state: "error"; counts: [] };
+        try {
+          result = await countSourceText(
+            this.sql,
+            this.store,
+            input,
+            snapshot.aliases,
+            readPdf,
+          );
+        } catch {
+          result = { state: "error", counts: [] };
+        }
+        await this.transaction(async () => {
+          await this.authorize(actor, projectId, "read");
+          await publishSourceTextHits(this.sql, input, result);
+        });
+      }
+    };
+    this.sourceTextRefresh = refresh().finally(() => {
+      this.sourceTextRefresh = undefined;
+    });
+    return this.sourceTextRefresh;
+  }
+
+  /** Authorization, enabled vocabulary and current hit projection share one
+   * consistent read snapshot. Keep the legacy Sources query untouched. */
+  async listSourceKeywordHits(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: SourceKeywordHitsQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return readSourceKeywordHits(this.sql, projectId, query);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async resolveSourceKeywordHit(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: SourceKeywordResolveRequest,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return resolveSourceKeywordHit(this.sql, this.store, projectId, input);
+      },
+      { repeatableRead: true },
+    );
   }
 
   async getProjectRightsBasis(

@@ -102,7 +102,8 @@ comment that covers it, stop before step 2.
    record.
 
 Don't add or widen a mask, size or ignored property to make an improvement pass,
-and don't set a locked region back to `pending`. The old entry stays, because
+and don't set a locked region back to `pending` without Matthew's own word for
+that region ([the only three so far](#sources-pictures-not-compared-for-now)). The old entry stays, because
 other regions still use it. A later improvement to the same part starts from the
 newest entry. Research has no committed example; Authoring's is
 [the row menu](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/prototypes/issue-1934/README.md).
@@ -125,11 +126,20 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-The full-width Sources locks use the r14 `review` frames (`#F1280` and
+### Sources pictures not compared for now
+
+`research.sources.list`, `research.sources.row` and
+`research.sources.hidden-row` are `pending` since #1046, because its approved
+keyword row and Hits column replace what they show. Matthew agreed on December
+28, 2026, 1:37 pm: "Yes, accept the recommendation." The gate still measures
+them but they can't fail it. A ticket in the polish pass locks them again with
+the new look. Every other locked region stays locked.
+
+The full-width Sources references use the r14 `review` frames (`#F1280` and
 `#F1024`) under Producer decision rs519-sources-geometry (#519).
 `research.sources.row` checks "Shade: A Civic History" in the unfiltered list
 (#251). It focuses the next row's Hide, then Shade's, to scroll the row into
-view on both sides. `research.sources.list` locks the Book-filtered toolbar,
+view on both sides. `research.sources.list` covers the Book-filtered toolbar,
 headings and row (#325). Playwright checks the full list height below the
 live controls. `research.sources.hide-status` measures the full Undo notice,
 including the r14 canvas behind its rounded corners, but remains `pending`
@@ -356,8 +366,8 @@ Undo content region uses r14 `app`. The review page's frames draw the
 view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
 margin (Producer, 2026-12-07, #251), so in the review frames the app is
 always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
-in Show hidden, with "Show in Sources" (Owner and Producers only). It is
-`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+in Show hidden, with "Show in Sources" (Owner and Producers only). It was
+`locked` at 0 px at both sizes until #1046. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
 note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558):

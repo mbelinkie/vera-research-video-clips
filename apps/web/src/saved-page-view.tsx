@@ -196,6 +196,7 @@ export function SavedPageView({
   zoom,
   selection,
   mark,
+  keywordReveal,
   locked,
   focusTurn,
   hidden = false,
@@ -211,6 +212,7 @@ export function SavedPageView({
   selection: WordSelection | undefined;
   /** A saved quote's words, or the ones being logged. */
   mark: SavedPageWordRange | undefined;
+  keywordReveal?: { intentId: string; word: number } | undefined;
   /** A quote is being logged, so its words stay as they are. */
   locked: boolean;
   /** Goes up when the page should take the keyboard back from a closed form. */
@@ -365,6 +367,18 @@ export function SavedPageView({
     viewport.height,
     onRevealConsumed,
   ]);
+
+  const shownKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      !keywordReveal ||
+      !scale ||
+      shownKeyword.current === keywordReveal.intentId
+    )
+      return;
+    shownKeyword.current = keywordReveal.intentId;
+    reveal(keywordReveal.word, scroller.current!.clientHeight / 4);
+  }, [keywordReveal, scale, reveal]);
 
   const lines = useMemo(() => textLines(index), [index]);
   /** The browser's own selection follows, for its menu and screen readers. */

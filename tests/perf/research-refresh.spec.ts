@@ -159,7 +159,11 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                 url.searchParams.get("sort") === "recent"
                 ? recentModel
                 : model
-            )({ url: request.url(), method: request.method() });
+            )({
+              url: request.url(),
+              method: request.method(),
+              body: request.postData(),
+            });
             if (decision.kind === "asset") return route.continue();
             if (decision.kind === "blocked") {
               blocked.push(
@@ -192,15 +196,19 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                     startedMs,
                     settledMs: performance.now(),
                     body,
-                    rowKind: url.pathname.endsWith("/snapshot")
-                      ? "compact"
-                      : url.searchParams.has("known")
-                        ? "delta"
-                        : /^\/(sources|items)(\/[^/]+)?$/.test(
-                              url.pathname.slice(scope.length),
-                            )
-                          ? "full"
-                          : "other",
+                    requestBody: request.postData(),
+                    rowKind:
+                      url.pathname === scope + "/sources/keyword-hits"
+                        ? "keyword"
+                        : url.pathname.endsWith("/snapshot")
+                          ? "compact"
+                          : url.searchParams.has("known")
+                            ? "delta"
+                            : /^\/(sources|items)(\/[^/]+)?$/.test(
+                                  url.pathname.slice(scope.length),
+                                )
+                              ? "full"
+                              : "other",
                   }),
                 );
             } finally {
@@ -291,10 +299,18 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
                       rows.some((row) => {
                         const url = new URL(row.url, PERF_ORIGIN);
                         return (
-                          url.pathname === scope + resource &&
-                          url.searchParams.get("limit") === "30" &&
-                          url.searchParams.get("q") ===
-                            (filtered ? REFRESH_FILTER : null)
+                          (url.pathname === scope + resource &&
+                            url.searchParams.get("limit") === "30" &&
+                            url.searchParams.get("q") ===
+                              (filtered ? REFRESH_FILTER : null)) ||
+                          (view === "sources" &&
+                            row.keywordQuery?.limit === 30 &&
+                            row.keywordQuery.offset === 0 &&
+                            row.keywordQuery.hidden === "exclude" &&
+                            row.keywordQuery.sort === "date" &&
+                            row.keywordQuery.direction === "desc" &&
+                            row.keywordQuery.selectedKeywordIds.length === 0 &&
+                            !row.keywordQuery.q)
                         );
                       }) &&
                       (view !== "sources" ||
@@ -354,7 +370,8 @@ test("five fresh contexts per catalog view measure complete baseline, idle and c
               .filter(
                 (request) =>
                   new URL(request.url, PERF_ORIGIN).pathname ===
-                  scope + resource,
+                    scope + resource ||
+                  (view === "sources" && request.keywordQuery !== undefined),
               );
             expect(
               pageReads.reduce((total, request) => total + request.fullRows, 0),

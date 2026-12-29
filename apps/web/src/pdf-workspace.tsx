@@ -1,4 +1,8 @@
 import {
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
+import {
   ProjectDraftContext,
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
@@ -171,6 +175,7 @@ export function PdfWorkspace({
   onLibrary,
   refresh,
   recentQuote,
+  keywordTarget,
   onRemoved,
   openTarget,
 }: {
@@ -179,6 +184,7 @@ export function PdfWorkspace({
   canWrite: boolean;
   refresh: number;
   recentQuote: Quote | undefined;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   onLogged(): void;
   onRemoved?(): void;
   openTarget?: PdfSourceTarget | undefined;
@@ -317,6 +323,28 @@ export function PdfWorkspace({
   }>();
   const [saved, setSaved] = useState<Quote>();
   const [quotePage, setQuotePage] = useState(0);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const [pdfHit, setPdfHit] =
+    useState<Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }>>();
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind !== "pdf_keyword" ||
+      !view?.pdf ||
+      handledKeyword.current === keywordTarget.intentId
+    )
+      return;
+    handledKeyword.current = keywordTarget.intentId;
+    if (
+      view.sha256 !== keywordTarget.documentSha256 ||
+      keywordTarget.page > view.pdf.numPages
+    ) {
+      setKeywordNotice(staleKeywordNotice);
+      return;
+    }
+    setPage(keywordTarget.page);
+    setPdfHit(keywordTarget);
+  }, [keywordTarget, view, setPage]);
   const [capture, setCapture] = useState<{
     mode: "box" | "typed";
     page: number;
@@ -392,6 +420,7 @@ export function PdfWorkspace({
   useEffect(() => {
     if (
       !openTarget &&
+      !keywordTarget &&
       recentQuote?.sourceId === sourceId &&
       recentQuote.projectId === projectId
     ) {
@@ -399,7 +428,14 @@ export function PdfWorkspace({
       setJump(undefined);
       setSaved(recentQuote);
     }
-  }, [recentQuote, projectId, sourceId, clearTransientSelection, openTarget]);
+  }, [
+    recentQuote,
+    projectId,
+    sourceId,
+    clearTransientSelection,
+    openTarget,
+    keywordTarget,
+  ]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -689,6 +725,7 @@ export function PdfWorkspace({
     )
       return;
     clearTransientSelection();
+    setPdfHit(undefined);
     setJump(undefined);
     setSaved(undefined);
     setSavedStill(undefined);
@@ -837,6 +874,7 @@ export function PdfWorkspace({
       const match = list[position];
       if (!match || pending || activeCapture) return;
       setSearchMode(mode);
+      setPdfHit(undefined);
       clearTransientSelection();
       setSaved(undefined);
       setPage(match.page);
@@ -1123,6 +1161,7 @@ export function PdfWorkspace({
 
   function openPage(next: number) {
     if (pending || activeCapture || !pdf) return;
+    setPdfHit(undefined);
     setJump(undefined);
     readerWindow.current?.scrollTo({ top: 0, left: 0 });
     setPage(Math.max(1, Math.min(pdf.numPages, next)));
@@ -1199,6 +1238,7 @@ export function PdfWorkspace({
         }
       }}
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {targetError && <p role="alert">{targetError}</p>}
       {view?.error && (
         <p role="alert">
@@ -1523,6 +1563,12 @@ export function PdfWorkspace({
                       page={number}
                       zoom={zoom}
                       indexedPage={index?.pages[number - 1]}
+                      keywordTarget={
+                        pdfHit?.page === number &&
+                        pdfHit.documentSha256 === sha256
+                          ? pdfHit
+                          : undefined
+                      }
                       keywordMatches={perPage.get(number)!.keywords}
                       findMatches={perPage.get(number)!.find}
                       activeFind={activeFind}

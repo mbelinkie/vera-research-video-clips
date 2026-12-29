@@ -610,8 +610,12 @@ export function ResearchSettingsR7({
   onEscape?: (() => boolean) | undefined;
   onProjectSaved: (summary: ProjectSummary) => void;
 }) {
-  const [sectionId, setSection] = useState("members");
-  const [sub, setSub] = useState<{ id: string }>();
+  const [sectionId, setSection] = useState(
+    source.initialKeywords ? "script" : "members",
+  );
+  const [sub, setSub] = useState<{ id: string } | undefined>(
+    source.initialKeywords ? { id: "keywords" } : undefined,
+  );
   const dialog = useRef<HTMLDivElement>(null);
   useHelpScreen(
     sectionId === "members"

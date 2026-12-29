@@ -1,4 +1,9 @@
 import {
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
+import {
   useEffect,
   useLayoutEffect,
   useRef,
@@ -42,6 +47,7 @@ export function PdfPage({
   zoom,
   onSelection,
   highlight,
+  keywordTarget,
   indexedPage,
   keywordMatches,
   findMatches,
@@ -72,9 +78,13 @@ export function PdfPage({
   boxTool?: ReactNode;
   scanActions?: ReactNode;
   highlight: Highlight | undefined;
+  keywordTarget?:
+    Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }> | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const revealedKeyword = useRef<string | undefined>(undefined);
   const reader = () =>
     embedded
       ? scroll.current?.closest<HTMLDivElement>(".pdf-reader-window")
@@ -233,6 +243,56 @@ export function PdfPage({
     rendered.width === availableWidth
       ? rendered
       : undefined;
+
+  useEffect(() => {
+    if (
+      !current ||
+      !keywordTarget ||
+      revealedKeyword.current === keywordTarget.intentId
+    )
+      return;
+    let cancelled = false;
+    void current.pdf
+      .getPage(current.page)
+      .then((selected) => selected.getTextContent())
+      .then(
+        (content) => {
+          if (cancelled) return;
+          revealedKeyword.current = keywordTarget.intentId;
+          const items = content.items.flatMap((item) =>
+            "str" in item ? [item] : [],
+          );
+          const parts = items.map(
+            (item) => item.str + (item.hasEOL ? "\n" : " "),
+          );
+          const index = keywordWordIndex(
+            parts,
+            keywordTarget.firstTerm,
+            keywordTarget.aliasPhrase,
+          );
+          const nonempty = items.flatMap((item, i) => (item.str ? [i] : []));
+          const divs = current.layer.textDivs.filter((div) => div.textContent);
+          const item = index === undefined ? undefined : items[index];
+          const div =
+            index === undefined ? undefined : divs[nonempty.indexOf(index)];
+          if (
+            item &&
+            div &&
+            divs.length === nonempty.length &&
+            item.str.normalize("NFKC") === div.textContent?.normalize("NFKC")
+          ) {
+            div.scrollIntoView({ block: "center", inline: "nearest" });
+            setKeywordNotice("Opened first keyword hit.");
+          } else setKeywordNotice(staleKeywordNotice);
+        },
+        () => {
+          if (!cancelled) setKeywordNotice(staleKeywordNotice);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [current, keywordTarget]);
 
   const currentError =
     failed?.pdf === pdf &&
@@ -478,6 +538,7 @@ export function PdfPage({
 
   return (
     <>
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {!current && !currentError && <p role="status">Rendering page…</p>}
       {current && status === "image" && (
         <div className="pdf-scan-note" role="note">

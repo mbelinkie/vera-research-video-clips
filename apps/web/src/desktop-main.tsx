@@ -91,6 +91,7 @@ function App() {
   // Kept across projects and screens: only a read that succeeds clears it.
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{ scope: object }>();
   const [keywordSources, setKeywordSources] = useState<{
     scope: object;
     id: string;
@@ -804,6 +805,9 @@ function App() {
       <ResearchFrameHeader
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         key={user.id}
+        keywordSettingsIntent={
+          keywordSettings?.scope === sourceScope ? keywordSettings : undefined
+        }
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -943,6 +947,21 @@ function App() {
                     : undefined
                 }
                 onClearKeywordSources={() => setKeywordSources(undefined)}
+                onEditKeywords={
+                  activeProject.state === "archived"
+                    ? undefined
+                    : () => {
+                        if (
+                          currentSourceScope.current !== sourceScope ||
+                          activeProject.state === "archived" ||
+                          !["owner", "administrator"].includes(
+                            activeProject.currentUserRole,
+                          )
+                        )
+                          return;
+                        setKeywordSettings({ scope: sourceScope });
+                      }
+                }
                 auth={{ authorization }}
                 browserSession={false}
                 desktopPreferredLanguage={user?.preferredLanguage ?? "en"}

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ImportWebPageRequestSchema,
   LibrarySourceSchema,
+  SourceKeywordHitsQuerySchema,
   LibraryItemSchema,
 } from "@research-video/contracts";
 import {
@@ -9,6 +10,7 @@ import {
   deleteLibraryItem,
   jsonWrite,
   catalogPageReader,
+  keywordPageReader,
   catalogPageWithRecoveryReader,
   lastMatchingLibraryPage,
   researchPageSize,
@@ -38,6 +40,89 @@ const source = LibrarySourceSchema.parse({
 const signal = new AbortController().signal;
 
 describe("Sources list reads", () => {
+  it("merges exact keyword page deltas, changes hit-only bodies and rejects unknown or refused revisions", async () => {
+    const query = SourceKeywordHitsQuerySchema.parse({});
+    const keywordId = "019fbd01-1c70-72ea-8dbc-000000000099";
+    const row = {
+      source: { ...source, kind: "web_page", hidden: false, loggedCounts: [] },
+      hits: { state: "pending", total: null, counts: [], identity: null },
+    };
+    const ready = {
+      ...row,
+      hits: {
+        state: "complete",
+        total: 1,
+        counts: [{ keywordId, occurrenceCount: 1 }],
+        identity: {
+          kind: "web_page",
+          contentKey: "e".repeat(64),
+          matcherVersion: 1,
+        },
+      },
+    };
+    const revision = "a".repeat(64),
+      newRevision = "b".repeat(64);
+    const entry = { id: source.id, revision };
+    const page = {
+      projectId,
+      query,
+      keywordSetVersion: 1,
+      revision,
+      visibleSourceCount: 1,
+      visiblePendingSourceCount: 1,
+      visibleErrorSourceCount: 0,
+      matchedSourceCount: 1,
+      totals: [
+        { keywordId, label: "Fixture", occurrenceCount: 0, sourceCount: 0 },
+      ],
+    };
+    const response = (rows: unknown[], complete = false) =>
+      Response.json({
+        ...page,
+        ...(complete
+          ? {
+              visiblePendingSourceCount: 0,
+              totals: [
+                {
+                  keywordId,
+                  label: "Fixture",
+                  occurrenceCount: 1,
+                  sourceCount: 1,
+                },
+              ],
+            }
+          : {}),
+        rows,
+      });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(response([{ ...entry, row }]))
+      .mockResolvedValueOnce(response([entry]))
+      .mockResolvedValueOnce(
+        response([{ ...entry, revision: newRevision, row: ready }], true),
+      )
+      .mockResolvedValueOnce(Response.json(null, { status: 403 }))
+      .mockResolvedValueOnce(
+        response([{ ...entry, revision: newRevision }], true),
+      );
+    const read = keywordPageReader(request, projectId, query);
+    expect((await read(signal)).rows[0]?.hits.state).toBe("pending");
+    expect((await read(signal)).rows[0]?.hits.state).toBe("pending");
+    expect(JSON.parse(request.mock.calls[1]![1].body).known).toEqual([
+      revision,
+    ]);
+    expect((await read(signal)).rows[0]?.hits).toMatchObject({
+      state: "complete",
+      total: 1,
+    });
+    expect(JSON.parse(request.mock.calls[2]![1].body).known).toEqual([
+      revision,
+    ]);
+    await expect(read(signal)).rejects.toMatchObject({ status: 403 });
+    await expect(read(signal)).rejects.toBeInstanceOf(ResearchScopeError);
+    expect(JSON.parse(request.mock.calls[4]![1].body).known).toEqual([]);
+  });
+
   it("opts in on the page only, passes cancellation and preserves count order", async () => {
     const loggedCounts = [
       { kind: "still", count: 101 },
