@@ -224,13 +224,17 @@ test("checked partial capture is retained and can be kept explicitly without rec
   });
   const id = await f.start();
   await finish(f.worker, id);
+  // Simulate suspension during an attempted retry of the held part.
+  f.jobs.get(id).state = "saving";
   const resumed = new ToolbarSaves(f.tools);
   assert.equal((await resumed.status(tab, binding)).canKeepPart, true);
   await assert.rejects(
     resumed.retry(id, tab, { ...binding, keyScope: "other" }, true),
   );
   assert.equal(sent.length, 0);
-  await resumed.retry(id, tab, binding, true);
+  const keeping = resumed.retry(id, tab, binding, true);
+  await assert.rejects(resumed.retry(id, tab, binding, true), /still running/);
+  await keeping;
   await finish(resumed, id);
   assert.equal(attempts, 1);
   assert.deepEqual(sent, [part]);

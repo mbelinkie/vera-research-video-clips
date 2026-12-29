@@ -579,7 +579,7 @@ test("once connected, the welcome page lists what can be saved and opens the pro
     "PDFs",
     "Images",
     "Audio",
-    "Topics on quotes, images and audio; notes on quotes",
+    "Topics on pages, quotes, images and audio; notes on pages and quotes",
   ]);
   await expect(
     welcome.getByRole("link", { name: "Open VERA" }),

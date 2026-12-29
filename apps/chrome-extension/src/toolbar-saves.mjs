@@ -95,6 +95,7 @@ export class ToolbarSaves {
     this.store = tools.store;
     this.running = new Map();
     this.starting = new Set();
+    this.retrying = new Set();
     this.edits = new Map();
     this.mutations = new Map();
   }
@@ -121,7 +122,10 @@ export class ToolbarSaves {
     );
     const job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!job) return null;
-    const running = this.running.has(job.id) || this.edits.has(job.id);
+    const running =
+      this.running.has(job.id) ||
+      this.edits.has(job.id) ||
+      this.retrying.has(job.id);
     // A suspended worker cannot claim that a previous operation is ongoing.
     const interrupted =
       (job.state === "saving" || job.annotationPending) && !running;
@@ -208,32 +212,39 @@ export class ToolbarSaves {
   }
 
   async retry(id, tab, binding, keepPart = false) {
-    const job = await this.owned(id, tab, binding);
-    if (this.running.has(id) || this.edits.has(id))
+    // Claim synchronously before any durable read/write. Two toolbar messages
+    // must not start competing captures for the same retained pixels.
+    if (this.retrying.has(id) || this.running.has(id) || this.edits.has(id))
       throw new Error("This save is still running.");
-    if (
-      keepPart &&
-      (!job.receipt ||
-        !job.longResult ||
-        job.longReady ||
-        job.annotationPending ||
-        job.state !== "failed")
-    )
-      throw new Error("There is no checked part to keep.");
-    if (job.annotationPending) {
-      this.edit(job);
-    } else {
-      if (job.state === "saved") throw new Error("Already saved.");
-      if (keepPart) job.longReady = true;
-      job.state = "saving";
-      job.progress = 0;
-      job.message = "Trying again…";
-      job.tabId = tab.id;
-      job.windowId = tab.windowId;
-      await this.put(job);
-      this.launch(job, tab);
+    this.retrying.add(id);
+    try {
+      const job = await this.owned(id, tab, binding);
+      if (
+        keepPart &&
+        (!job.receipt ||
+          !job.longResult ||
+          job.longReady ||
+          job.annotationPending ||
+          job.state === "saved")
+      )
+        throw new Error("There is no checked part to keep.");
+      if (job.annotationPending) {
+        this.edit(job);
+      } else {
+        if (job.state === "saved") throw new Error("Already saved.");
+        if (keepPart) job.longReady = true;
+        job.state = "saving";
+        job.progress = 0;
+        job.message = "Trying again…";
+        job.tabId = tab.id;
+        job.windowId = tab.windowId;
+        await this.put(job);
+        this.launch(job, tab);
+      }
+      return id;
+    } finally {
+      this.retrying.delete(id);
     }
-    return id;
   }
 
   launch(job, tab) {
