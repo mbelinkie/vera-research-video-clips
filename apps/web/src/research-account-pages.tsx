@@ -1,10 +1,17 @@
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LiftedVeraProfileSignout } from "./lifted/vera-profile-signout.generated.tsx";
 import { LiftedVeraOnboarding } from "./lifted/vera-onboarding.generated.tsx";
 import { LiftedVeraFirstProject } from "./lifted/vera-first-project.generated.tsx";
 import { LiftedVeraHome } from "./lifted/vera-home.generated.tsx";
 import {
+  loadingProjects,
   veraHomeValues,
   type HomeProject,
   type HomeRoster,
@@ -136,11 +143,13 @@ export function FirstProjectPage({
   status = "ready",
   rosters,
   own,
+  activityPending,
   ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
   onBeginCreate,
   accountNotice,
   accountControls,
+  renderInstead,
   discordSettings,
   canStartProjects = true,
 }: {
@@ -157,11 +166,14 @@ export function FirstProjectPage({
   rosters?: ReadonlyMap<string, HomeRoster>;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  activityPending?: boolean | undefined;
   ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  /** A page that takes the place of the project list, under the same header. */
+  renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
@@ -240,20 +252,24 @@ export function FirstProjectPage({
     await onRefresh();
     if (releaseAlive.current) setArchivedRevision((n) => n + 1);
   };
-  const closeClosure = () => {
+  const closureFocus = useRef<"opener" | "archived" | null>(null);
+  const closeClosure = (focus: "opener" | "archived" = "opener") => {
+    closureFocus.current = focus;
     setClosure(null);
-    requestAnimationFrame(() => {
-      if (!releaseAlive.current) return;
-      const opener = releaseOpener.current;
-      (opener?.isConnected
-        ? opener
-        : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
-          root.current?.querySelector<HTMLElement>(
-            "[data-release-menu-trigger], [data-newp-btn]",
-          ))
-      )?.focus();
-    });
   };
+  useLayoutEffect(() => {
+    const focus = closureFocus.current;
+    if (!focus || closure || status === "loading") return;
+    closureFocus.current = null;
+    const opener = releaseOpener.current;
+    (focus === "opener" && opener?.isConnected
+      ? opener
+      : (root.current?.querySelector<HTMLElement>("[data-archived-link]") ??
+        root.current?.querySelector<HTMLElement>(
+          "[data-release-menu-trigger], [data-newp-btn]",
+        ))
+    )?.focus();
+  }, [closure, status]);
   const closureDone = async (left: ProjectLeft, version?: number) => {
     if (!closure || !releaseAlive.current) return;
     const { project } = closure;
@@ -283,7 +299,8 @@ export function FirstProjectPage({
       }
     } finally {
       closureBusy.current = false;
-      if (releaseAlive.current) closeClosure();
+      if (releaseAlive.current)
+        closeClosure(left.kind === "archived" ? "archived" : "opener");
     }
   };
   const undoArchive = async (
@@ -512,7 +529,7 @@ export function FirstProjectPage({
         onSignOut={onSignOut}
         home={{
           onNew: openNew,
-          canStartProjects,
+          canStartProjects: canStartProjects && !renderInstead,
           newProjectUnavailableReason:
             status === "failed"
               ? "Your projects didn’t load. Choose Try again."
@@ -521,92 +538,97 @@ export function FirstProjectPage({
       />
       {accountControls}
       {accountNotice}
-      <LiftedVeraHome
-        {...veraHomeValues({
-          projects,
-          status,
-          compact,
-          query,
-          sort,
-          ...(rosters ? { rosters } : {}),
-          own,
-          userId,
-          tooltip,
-          renderMenu: (project) => (
-            <ProjectReleaseMenu
-              project={project}
-              open={menuId === project.id}
-              onToggle={(next) => {
-                setTooltip(null);
-                setMenuId((current) =>
-                  next ? project.id : current === project.id ? null : current,
-                );
-              }}
-              onAction={(action, trigger) =>
-                void handleReleaseAction(project, action, trigger)
-              }
-            />
-          ),
-          onOpen,
-          onQuery: setQuery,
-          onSort: setSort,
-          onTooltip: setTooltip,
-          onRetry: () => void onRefresh(),
-        })}
-        firstProject={
-          hasArchived === undefined ? (
-            <div role="status">Loading your projects</div>
-          ) : (
-            // Preserve the archived-project empty state and account permission.
-            <LiftedVeraFirstProject
-              emptyTitle={
-                hasArchived
-                  ? "You have no open projects"
-                  : "You haven’t been added to a project yet"
-              }
-              emptyBody={
-                canStartProjects
-                  ? "When a Producer adds you to a project, it appears here. You can also start your own."
-                  : "Ask the VERA administrator to add you to a project."
-              }
-              canStartProjects={canStartProjects}
-              openNew={openNew}
-            />
-          )
-        }
-        seenLegend={
-          <span style={{ color: "#8d949e", fontSize: 11.5 }}>
-            New since you last opened that mode
-          </span>
-        }
-        accessPanel={
-          status === "ready" ? (
-            <>
-              <ArchivedProjects
-                request={request}
-                onRestored={onRefresh}
-                revision={archivedRevision}
-                menuId={menuId}
-                onMenuToggle={(id, next) => {
+      {renderInstead ? (
+        renderInstead({ openNew })
+      ) : (
+        <LiftedVeraHome
+          {...veraHomeValues({
+            projects,
+            status,
+            compact,
+            query,
+            sort,
+            ...(rosters ? { rosters } : {}),
+            own,
+            activityPending,
+            userId,
+            tooltip,
+            renderMenu: (project) => (
+              <ProjectReleaseMenu
+                project={project}
+                open={menuId === project.id}
+                onToggle={(next) => {
                   setTooltip(null);
                   setMenuId((current) =>
-                    next ? id : current === id ? null : current,
+                    next ? project.id : current === project.id ? null : current,
                   );
                 }}
-                onMenuAction={(project, action, trigger) =>
+                onAction={(action, trigger) =>
                   void handleReleaseAction(project, action, trigger)
                 }
               />
-              <CollaborationAccessPanel
-                request={request}
-                onProjectsChanged={onRefresh}
+            ),
+            onOpen,
+            onQuery: setQuery,
+            onSort: setSort,
+            onTooltip: setTooltip,
+            onRetry: () => void onRefresh(),
+          })}
+          firstProject={
+            hasArchived === undefined ? (
+              <div role="status">{loadingProjects}</div>
+            ) : (
+              // Preserve the archived-project empty state and account permission.
+              <LiftedVeraFirstProject
+                emptyTitle={
+                  hasArchived
+                    ? "You have no open projects"
+                    : "You haven’t been added to a project yet"
+                }
+                emptyBody={
+                  canStartProjects
+                    ? "When a Producer adds you to a project, it appears here. You can also start your own."
+                    : "Ask the VERA administrator to add you to a project."
+                }
+                canStartProjects={canStartProjects}
+                openNew={openNew}
               />
-            </>
-          ) : status === "loading" ? (
-            <div role="status">Loading your projects</div>
-          ) : null
-        }
-      />
+            )
+          }
+          seenLegend={
+            <span style={{ color: "#8d949e", fontSize: 11.5 }}>
+              New since you last opened that mode
+            </span>
+          }
+          accessPanel={
+            status === "ready" ? (
+              <>
+                <ArchivedProjects
+                  request={request}
+                  onRestored={onRefresh}
+                  revision={archivedRevision}
+                  menuId={menuId}
+                  onMenuToggle={(id, next) => {
+                    setTooltip(null);
+                    setMenuId((current) =>
+                      next ? id : current === id ? null : current,
+                    );
+                  }}
+                  onMenuAction={(project, action, trigger) =>
+                    void handleReleaseAction(project, action, trigger)
+                  }
+                />
+                <CollaborationAccessPanel
+                  request={request}
+                  onProjectsChanged={onRefresh}
+                />
+              </>
+            ) : status === "loading" ? (
+              <div role="status">{loadingProjects}</div>
+            ) : null
+          }
+        />
+      )}
       {closure && rowDialogs && status === "ready" && (
         <rowDialogs.ProjectClosureDialog
           key={closure.project.id + closure.kind}

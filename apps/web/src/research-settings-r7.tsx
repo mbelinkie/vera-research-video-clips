@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { dialogTabStops, moveMenuFocus } from "./dialog-focus.ts";
-import { useHelpWidth } from "./help/help-state.ts";
+import { useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import type {
   ProjectRole,
   ProjectSourceCaptions,
@@ -610,9 +610,22 @@ export function ResearchSettingsR7({
   onEscape?: (() => boolean) | undefined;
   onProjectSaved: (summary: ProjectSummary) => void;
 }) {
-  const [sectionId, setSection] = useState("members");
-  const [sub, setSub] = useState<{ id: string }>();
+  const [sectionId, setSection] = useState(
+    source.initialKeywords ? "script" : "members",
+  );
+  const [sub, setSub] = useState<{ id: string } | undefined>(
+    source.initialKeywords ? { id: "keywords" } : undefined,
+  );
   const dialog = useRef<HTMLDivElement>(null);
+  useHelpScreen(
+    sectionId === "members"
+      ? "settings-members"
+      : sectionId === "script" && (!sub || sub.id === "keywords")
+        ? "settings-keywords"
+        : "settings",
+    3,
+    { ref: dialog, after: "[data-set-close]" },
+  );
   const body = useRef<HTMLDivElement>(null);
   const section =
     R7_SECTIONS.find((item) => item.id === sectionId) ?? R7_SECTIONS[0]!;
@@ -646,7 +659,12 @@ export function ResearchSettingsR7({
       // goes through both.
       const help = document.querySelector<HTMLElement>("[data-help-panel]");
       if (event.key === "Escape") {
-        if (help?.contains(event.target as Node)) return;
+        if (
+          help?.contains(event.target as Node) ||
+          (event.target instanceof Element &&
+            event.target.closest('[data-help-btn][aria-expanded="true"]'))
+        )
+          return;
         event.preventDefault();
         event.stopPropagation();
         const cancelRights =

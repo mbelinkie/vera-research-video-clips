@@ -62,7 +62,11 @@ const HEADER_CONTROLS =
 const BEFORE_SWITCHER = "[data-vera-home]";
 const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
-const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
+const POPOVER_BUTTON = {
+  acct: "[data-acct-btn]",
+  settings: "[data-gear]",
+  vs: "[data-vs-btn]",
+};
 
 /** The account menu's keys: arrows wrap; Home and End go to the ends. */
 function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
@@ -91,6 +95,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     actions?: ProjectActions;
   };
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -105,11 +110,14 @@ export type ResearchFrameHeaderProps = Readonly<{
         newProjectUnavailableReason?: string | undefined;
       }
     | undefined;
+  hideHelp?: boolean;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
    * server lets all project members read a scoped roster.
    */
   settings?: ProjectSettingsSource | undefined;
+  keywordSettingsIntent?: object | undefined;
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
@@ -117,6 +125,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
+  const [nativeAccountOpen, setNativeAccountOpen] = useState(false);
   const projectControl = useRef<HTMLDivElement>(null);
   const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
   // The approved switcher uses the existing title as its visible label. Keep
@@ -157,6 +166,42 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     naTip: false,
     gearTip: false,
   });
+  const [keywordsEntry, setKeywordsEntry] = useState<object>();
+  const usedKeywordIntent = useRef<object | undefined>(undefined);
+  const keywordReturnFocus = useRef<HTMLElement | undefined>(undefined);
+  const settingsScope = JSON.stringify([
+    props.settings?.projectId,
+    props.settings?.selfUserId,
+    props.role,
+    props.settings?.auth.authorization,
+    props.settings?.auth.csrfToken,
+    props.settings?.archived,
+  ]);
+  const previousSettingsScope = useRef(settingsScope);
+  useLayoutEffect(() => {
+    if (previousSettingsScope.current !== settingsScope) {
+      previousSettingsScope.current = settingsScope;
+      // Only the way in goes stale. An open panel stays, as it does when a
+      // Producer hands the project on or loses the role.
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
+    const intent = props.keywordSettingsIntent;
+    if (!intent || usedKeywordIntent.current === intent) return;
+    usedKeywordIntent.current = intent;
+    if (
+      !props.settings ||
+      props.settings.archived ||
+      !["owner", "administrator"].includes(props.role) ||
+      !(props.settings.isCurrent?.() ?? true)
+    )
+      return;
+    if (document.activeElement && "focus" in document.activeElement)
+      keywordReturnFocus.current = document.activeElement as HTMLElement;
+    setKeywordsEntry(intent);
+    setUiState((current) => ({ ...current, open: "settings" }));
+  }, [props.keywordSettingsIntent, settingsScope, props.role, props.settings]);
+
   const [projectAction, setProjectAction] = useState<{
     scopeKey: string;
     kind: "new" | "access";
@@ -199,16 +244,27 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     newProject: boolean;
   }>();
   useHelpScreen(
-    props.home
-      ? "projects"
-      : props.tab === "library"
-        ? "library"
-        : props.tab && "sources",
+    props.hideHelp
+      ? undefined
+      : props.home
+        ? "projects"
+        : props.tab === "library"
+          ? "library"
+          : props.tab && "sources",
     0,
   );
-  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
-  const setUi = (next: Partial<VeraHeaderUi>) =>
+  useHelpScreen(nativeAccountOpen ? "your-settings" : undefined, 3, {
+    ref: nativeAccountDialog,
+    after: ".section-heading > h2",
+    containPanel: true,
+  });
+  const setUi = (next: Partial<VeraHeaderUi>) => {
+    if (next.open !== undefined) {
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
     setUiState((current) => ({ ...current, ...next }));
+  };
 
   // An open popover closes on Escape (focus returns to its button) and on a
   // press outside it.
@@ -221,8 +277,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       // press outside.
       if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
         return;
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -240,11 +299,16 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const openNativeAccount = () => {
     setUiState((current) => ({ ...current, open: null }));
     nativeAccountDialog.current?.showModal();
+    setNativeAccountOpen(true);
   };
 
   const closeSettings = () => {
     setUiState((current) => ({ ...current, open: null }));
-    root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
+    setKeywordsEntry(undefined);
+    const trigger = keywordReturnFocus.current;
+    keywordReturnFocus.current = undefined;
+    if (trigger?.isConnected) trigger.focus();
+    else root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
   };
 
   // The account menu also closes when Tab leaves it, as the Library's does.
@@ -253,8 +317,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open !== "acct") return;
     const left = (event: FocusEvent) => {
       const wrap = root.current?.querySelector('[data-popwrap="acct"]');
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     document.addEventListener("focusin", left);
     return () => document.removeEventListener("focusin", left);
@@ -263,6 +330,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
   useEffect(() => {
+    if (ui.open === "vs") {
+      root.current?.querySelector<HTMLElement>("[data-textsize]")?.focus();
+      return;
+    }
     if (ui.open !== "acct") return;
     root.current
       ?.querySelector<HTMLElement>('[data-pop="acct"] [role="menuitem"]')
@@ -281,13 +352,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
+  const authoringDisabled = !props.authoringHref || props.authoringGated;
   const reasonFor = (control: Element) => {
     if (control.matches("[data-newp-btn]"))
       return props.home?.newProjectUnavailableReason;
     return control.matches('[data-mode="authoring"]')
-      ? headerControlReason("authoring", false, props.authoringGated)
+      ? headerControlReason(
+          "authoring",
+          Boolean(props.authoringHref && !props.home),
+          props.authoringGated,
+        )
       : control.matches("[data-vs-btn]")
-        ? headerControlReason("view", false)
+        ? headerControlReason("view", !!props.viewSettings)
         : control.matches("[data-gear]")
           ? headerControlReason("gear", !!props.settings)
           : headerControlReason("home", !!props.onGoHome || !!props.home);
@@ -356,6 +432,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     ui,
     onUi: setUi,
     settings: Boolean(props.settings),
+    viewSettings: Boolean(props.viewSettings),
   });
   return (
     <div
@@ -398,6 +475,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
+              initialKeywords={!!keywordsEntry}
               onOpenKeywordSources={
                 props.settings.onOpenKeywordSources
                   ? (keyword) => {
@@ -410,7 +488,45 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             />
           ) : null
         }
-        viewSettingsPanel={null}
+        viewSettingsPanel={
+          ui.open === "vs" && props.viewSettings ? (
+            <div
+              id="tl-view"
+              role="dialog"
+              aria-label="View settings"
+              data-pop="vs"
+              className="research-view-settings"
+            >
+              <span>Only changes your view. Others don’t see it.</span>
+              <label>
+                <strong>
+                  Text size <output>{props.viewSettings.size}%</output>
+                </strong>
+                <input
+                  type="range"
+                  data-textsize="1"
+                  min={80}
+                  max={150}
+                  step={5}
+                  value={props.viewSettings.size}
+                  aria-label="Text size, percent of default"
+                  onChange={(event) =>
+                    props.viewSettings?.onSize(
+                      Number(event.currentTarget.value),
+                    )
+                  }
+                  onDoubleClick={() => props.viewSettings?.onSize(100)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") {
+                      event.preventDefault();
+                    }
+                  }}
+                />
+                <span>Sources, Library and capture. Double-click resets.</span>
+              </label>
+            </div>
+          ) : null
+        }
         accountMenu={
           ui.open === "acct" ? (
             props.nativeAccount || props.discordSettings ? (
@@ -491,7 +607,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
-      <HelpButton header={root} />
+      {!props.hideHelp && <HelpButton header={root} />}
       {props.discordSettings &&
         accountSettingsScope === props.discordSettings.scopeKey && (
           <Suspense fallback={null}>
@@ -499,6 +615,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
               key={accountSettingsScope}
               source={props.discordSettings}
               name={props.account.name}
+              hideHelp={props.hideHelp === true}
               onClose={() => {
                 setAccountSettingsScope(undefined);
                 requestAnimationFrame(() =>
@@ -515,9 +632,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ref={nativeAccountDialog}
           aria-label="Account and local setup"
           className="research-project-access-dialog native-frame-account-dialog"
-          onClose={() =>
-            root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
-          }
+          onClose={() => {
+            setNativeAccountOpen(false);
+            root.current
+              ?.querySelector<HTMLElement>("[data-acct-btn]")
+              ?.focus();
+          }}
         >
           <div className="section-heading">
             <h2>Account and local setup</h2>
@@ -600,46 +720,48 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && (
+      {!tip?.authoring && !props.home && authoringDisabled && (
         <span id="na-tip" className="visually-hidden">
           {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (!tip.newProject || props.home?.newProjectUnavailableReason) && (
-        <span
-          role="tooltip"
-          id={tip.authoring ? "na-tip" : undefined}
-          className="not-available-tip"
-          // The Authoring tooltip retains the generated design's dimensions and alignment.
-          style={
-            tip.authoring
-              ? {
-                  right: tip.right,
-                  top: tip.top,
-                  zIndex: 100,
-                  width: "max-content",
-                  maxWidth: 260,
-                  padding: "8px 10px",
-                  border: "1px solid #4a5260",
-                  borderRadius: 6,
-                  background: "#0f1116",
-                  color: "#f2efe8",
-                  font: "500 12.5px/1.45 Inter,sans-serif",
-                  whiteSpace: "normal",
-                  boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
-                }
-              : {
-                  ...(tip.newProject
-                    ? { right: tip.right }
-                    : { left: tip.left }),
-                  top: tip.top,
-                  zIndex: 100,
-                }
-          }
-        >
-          {tip.reason}
-        </span>
-      )}
+      {tip &&
+        (!tip.authoring || authoringDisabled) &&
+        (!tip.newProject || props.home?.newProjectUnavailableReason) && (
+          <span
+            role="tooltip"
+            id={tip.authoring ? "na-tip" : undefined}
+            className="not-available-tip"
+            // The Authoring tooltip retains the generated design's dimensions and alignment.
+            style={
+              tip.authoring
+                ? {
+                    right: tip.right,
+                    top: tip.top,
+                    zIndex: 100,
+                    width: "max-content",
+                    maxWidth: 260,
+                    padding: "8px 10px",
+                    border: "1px solid #4a5260",
+                    borderRadius: 6,
+                    background: "#0f1116",
+                    color: "#f2efe8",
+                    font: "500 12.5px/1.45 Inter,sans-serif",
+                    whiteSpace: "normal",
+                    boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
+                  }
+                : {
+                    ...(tip.newProject
+                      ? { right: tip.right }
+                      : { left: tip.left }),
+                    top: tip.top,
+                    zIndex: 100,
+                  }
+            }
+          >
+            {tip.reason}
+          </span>
+        )}
     </div>
   );
 }

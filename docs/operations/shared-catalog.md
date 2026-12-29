@@ -5,6 +5,20 @@ and Authoring (`stt_authoring`). Shared mode is **off**. Nothing in this file ha
 been run on the Producer's Mac, and nothing here turns it on. One setting will:
 `PILOT_SHARED_CATALOG=on`.
 
+Research's credential listener for Authoring (#2055) is off when
+`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
+`127.0.0.1` on its own port and uses the existing `front-door.secret`.
+Authoring's private Research origin is configured separately. Leave this off until
+Authoring sends a distinct `issuedAt` for each credential exchange
+(script-to-timeline #2055): Research refuses a repeated proof, so two reads
+started in the same millisecond would otherwise lose one.
+
+Through this listener, any member can read, but only someone who can edit the
+project can start a clip cut. Two cuts run at once; a third is told to try again
+(`503`, `clip_cuts_busy`). A cut stops, and its files are removed, when everyone
+waiting for it has gone or the service closes. The port must differ from every
+other one, `PILOT_OWNER_PORT` included, or Research refuses to start and says why.
+
 ## What each operation promises
 
 All four stop and drain both services first, under one fence. They live in
@@ -34,7 +48,7 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   since, the restored copy has never heard of them. First check that none of them was
   invited back, because the journal does not record invitations, or is still in another
   project, because leaving one project is enough to be counted. Then block the others in
-  Cloudflare Access or Cognito.
+  Cognito and reconcile VERA account admission.
 - A project deleted after the backup is closed in the restored copy too, whoever
   was in it. It needs no owner named (#286).
 - A project archived, restored or renamed after the backup has its earlier state

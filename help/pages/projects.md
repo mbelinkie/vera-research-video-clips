@@ -11,8 +11,19 @@ related: first-clip, invite
 Only people allowed to start projects see **New project**. The VERA administrator
 decides who can. Everyone else is added to a project by one of its Producers.
 
+When people can ask for an account, a line on the home page tells the VERA
+account owner that someone is waiting. They choose **Review**, tick the projects
+to add the person to, pick a role for each, and select **Approve**. The person
+gets an email with a link to choose a password. **Decline** sends nothing. Only
+the account owner sees these requests.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
+
+Home shows who last changed Research and when. This includes notes and tags
+changed while an export is queued, and clip ranges you set by hand while word
+timing is pending. You can open a project while its last update is loading.
+If Home can’t refresh activity, it keeps showing any activity it already loaded.
 
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
@@ -60,4 +71,6 @@ settings**. Under **How you sign in**, choose **Connect Discord** while signed
 in with email and password. Confirm at Discord and return to VERA. Your
 projects, history and handle stay the same. You can use either connected
 method. The screen shows only methods VERA has confirmed; it cannot disconnect
-a sign-in method.
+a sign-in method. If VERA knows your verified email address, it appears under
+**Email and password**, even if you last signed in with email and password
+more than a day ago. You do not need an email address to use VERA.

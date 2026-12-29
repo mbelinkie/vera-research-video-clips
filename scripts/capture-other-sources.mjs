@@ -1,6 +1,10 @@
 // Recheck of every source screen that is not a video (#795), in the running
 // app on synthetic records. Run after `npm run build:web`:
-//   node --import tsx scripts/capture-other-sources.mjs [--remainder] [name filter]
+//   node --import tsx scripts/capture-other-sources.mjs [--remainder | --documents] [name filter]
+// The default run is the Producer, saving, with a Viewer reading it back.
+// --remainder and --documents add every role at all five sizes: the first for
+// image, typed and unreadable sources, the second for web pages, saved Pages,
+// audio and PDFs.
 // It takes full-window pictures at each size for a person to look at, and
 // walks through saving, reloading and opening the saved item from Library.
 // Pictures and report.json go to out/other-sources. A pass here is not visual
@@ -24,6 +28,8 @@ import { profiles } from "./research-composition.mjs";
 
 const out = "out/other-sources";
 const remainder = process.argv.includes("--remainder");
+const documents = process.argv.includes("--documents");
+const everyRole = remainder || documents;
 const only = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "";
 const TYPED_ARTICLE = "Cooling the corridor: notes from a field season";
 const FIRST_QUOTE = {
@@ -31,6 +37,8 @@ const FIRST_QUOTE = {
   "typed-article": "Shade fell earlier on the west side of the street.",
 };
 const REMAINDER_KINDS = ["image", "typed", "typed-article", "failed"];
+const DOCUMENT_KINDS = ["article", "page", "audio", "audio-words", "pdf"];
+const DOCUMENT_SAVES = ["article", "page", "audio", "pdf"];
 const TITLES = {
   article: /^The block where the shade came back/,
   failed: /^Council trims the street-tree watering/,
@@ -39,6 +47,8 @@ const TITLES = {
   typed: /^Shade: A Civic History/,
   "typed-article": TYPED_ARTICLE,
   pdf: PDF_TITLE,
+  page: /^The block where the shade came back/,
+  "audio-words": /^Interview, Dr\. Lena Ortiz/,
 };
 const READY = {
   article: (page) => page.locator('[data-text="1"]'),
@@ -48,7 +58,30 @@ const READY = {
   typed: (page) => page.locator('[data-f="other-logged"]'),
   "typed-article": (page) => page.locator('[data-f="other-logged"]'),
   pdf: (page) => page.getByRole("group", { name: "PDF page 1" }),
+  page: (page) => page.getByRole("img", { name: "Saved page picture" }),
+  "audio-words": (page) => page.locator(".transcript-row").first(),
 };
+// The Mac app writes these words, and it does not run here, so the answer to
+// the read is replaced. Everything else on the screen is the real app.
+const AUDIO_WORDS = {
+  transcript: {
+    audioSha256: "a".repeat(64),
+    language: "en",
+    model: "fixture",
+    segments: [
+      "The canopy was the first thing people noticed that summer.",
+      "By July the bus shelter was twelve degrees cooler than the street.",
+      "We asked the council to measure it, and they did.",
+      "Nobody on the block needed the number to believe it.",
+    ].map((text, index) => ({
+      startMs: 2000 + index * 6000,
+      endMs: 7000 + index * 6000,
+      text,
+    })),
+  },
+};
+const SAVED_PDF_PICTURE = (page) =>
+  page.getByRole("img", { name: /Saved picture of PDF page/ });
 const records = [];
 const IMAGE_CREDIT = "City survey";
 const CROP_TITLE = "Thermal map, Fairmount block, July.png crop";
@@ -56,9 +89,15 @@ const IMAGE_CROP = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
 const FULL_IMAGE = { x: 0, y: 0, width: 1, height: 1 };
 
 async function open(page, app, kind, desktop) {
+  if (kind === "audio-words")
+    await page.route(/\/audio\/[^/]+\/transcript$/u, (route) =>
+      route.fulfill({ json: AUDIO_WORDS }),
+    );
   await openSources(page, app, desktop);
   await page.getByRole("button", { name: TITLES[kind] }).first().click();
   await page.getByRole("region", { name: "Source workspace" }).waitFor(WAIT);
+  if (kind === "page")
+    await page.getByRole("button", { name: "Page picture" }).click();
   await READY[kind](page).waitFor(WAIT);
 }
 
@@ -104,6 +143,21 @@ async function tabTo(page, target) {
     await page.keyboard.press("Tab");
   }
   await expect(target).toBeFocused();
+}
+
+/** Replace a field's text with keys alone. */
+async function typeInto(page, field, value) {
+  await tabTo(page, field);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type(value);
+}
+
+async function copied(page, app, press) {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: app.origin,
+  });
+  await press();
+  return () => page.evaluate(() => navigator.clipboard.readText());
 }
 
 async function openCropWithKeyboard(page) {
@@ -210,19 +264,37 @@ const walkthroughs = {
     await open(page, app, "audio", desktop);
     const form = page.locator("form.audio-form");
     await page.getByRole("button", { name: "Play selection" }).waitFor(WAIT);
-    await form.getByLabel("Name").fill("Cooling centre hours");
-    await form.getByLabel("In", { exact: true }).fill("2");
-    await form.getByLabel("Out", { exact: true }).fill("5.5");
     await absent(form.getByLabel("Selection role"));
-    await form.getByLabel("Topics").fill("Canopy");
-    await page.getByRole("button", { name: "Play selection" }).click();
+    // From here to the saved clip, keys only.
+    const field = (name) => form.getByLabel(name, { exact: true });
+    await typeInto(page, field("In"), "0:02");
+    await typeInto(page, field("Out"), "0:05.6");
+    await typeInto(page, field("Name"), "Cooling centre hours");
+    await typeInto(page, field("Topics"), "Canopy");
+    await tabTo(page, page.getByRole("button", { name: "Fit selection" }));
+    await page.keyboard.press("Enter");
+    await tabTo(page, page.getByRole("slider", { name: "Out handle" }));
+    await page.keyboard.press("ArrowLeft");
+    await expect(field("Out")).toHaveValue("0:05.5");
+    await tabTo(page, page.getByRole("button", { name: "Play selection" }));
+    await page.keyboard.press("Enter");
     await page.waitForFunction(
       () => document.querySelector("audio")?.currentTime >= 2,
       undefined,
       { timeout: 10_000 },
     );
     await snap("audio-draft");
-    await form.getByRole("button", { name: "Log clip · C" }).click();
+    await page.waitForFunction(
+      () => document.querySelector("audio")?.paused,
+      undefined,
+      { timeout: 10_000 },
+    );
+    const stopped = await page.evaluate(
+      () => document.querySelector("audio").currentTime,
+    );
+    assert.ok(Math.abs(stopped - 5.5) < 0.05, `stopped at ${stopped} s`);
+    // C logs from anywhere that is not a field.
+    await page.keyboard.press("c");
     const saved = page.getByRole("region", { name: "Saved audio selections" });
     await visible(saved.getByRole("button", { name: "Cooling centre hours" }));
     await page.reload();
@@ -232,6 +304,9 @@ const walkthroughs = {
     const detail = await openLibraryItem(page, /Cooling centre hours/);
     await visible(detail.getByText("Canopy"));
     await snap("audio-library");
+    await detail.getByRole("button", { name: "Open source" }).click();
+    await expect(field("In")).toHaveValue("0:02.0");
+    await expect(field("Out")).toHaveValue("0:05.5");
   },
   pdf: async ({ page, app, desktop, snap }) => {
     await openSources(page, app, desktop);
@@ -252,30 +327,71 @@ const walkthroughs = {
     await page.reload();
     await open(page, app, "pdf", desktop);
     const sheet = page.getByRole("group", { name: "PDF page 1" });
-    for (const zoom of ["0.75", "1.5", "2", "1"]) {
-      await page.getByLabel("Zoom").selectOption(zoom);
-      await sheet.waitFor(WAIT);
-      await visible(sheet.getByText("The record includes the first finding."));
-    }
-    await page.getByRole("button", { name: "Next page" }).click();
-    await page.getByRole("group", { name: "PDF page 2" }).waitFor(WAIT);
-    await page.getByRole("button", { name: "Previous page" }).click();
-    await visible(sheet.getByText("The record includes the first finding."));
-    await sheet.evaluate((element) => {
-      const spans = [...element.querySelectorAll(".pdf-text-layer span")];
-      getSelection().setBaseAndExtent(
-        spans[0].firstChild,
-        0,
-        spans[0].firstChild,
-        spans[0].textContent.length,
+    const line = sheet.getByText("The record includes the first finding.");
+    const zoom = page.getByRole("combobox", { name: "Zoom", exact: true });
+    const drawn = (number) =>
+      page.locator(
+        `.pdf-page[data-pdf-page="${number}"][data-pdf-ready="true"]`,
       );
-    });
-    await page.getByRole("button", { name: "Log selected text" }).click();
+    const number = page.getByRole("textbox", { name: /^PDF page number/ });
+    // Named here, so a zoom that goes missing fails.
+    for (const value of ["0.75", "1", "1.25", "2", "fit", "1.5"]) {
+      await zoom.selectOption(value);
+      await sheet.waitFor(WAIT);
+      await drawn(1).waitFor(WAIT);
+      await visible(line);
+    }
+    // Still at 150%: the next page has to be drawn, not only counted.
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(number).toHaveValue("2");
+    await page.getByRole("group", { name: "PDF page 2" }).waitFor(WAIT);
+    await drawn(2).waitFor(WAIT);
+    const second = drawn(2).getByText("Rotated finding.");
+    await second.scrollIntoViewIfNeeded();
+    await expect(second).toBeInViewport();
+    await snap("pdf-page-2");
+    await page.getByRole("button", { name: "Previous page" }).click();
+    await expect(number).toHaveValue("1");
+    await drawn(1).waitFor(WAIT);
+    await visible(line);
+    await zoom.selectOption("fit");
+    const find = page.getByRole("textbox", { name: "Find in this PDF" });
+    await find.fill("rotated");
+    await visible(page.getByText("1 of 1", { exact: true }));
+    await expect(number).toHaveValue("2");
+    await snap("pdf-find");
+    await find.fill("");
+    // From here to the saved quote, keys only.
+    await typeInto(page, number, "1");
+    await page.keyboard.press("Enter");
+    await expect(number).toHaveValue("1");
+    await visible(line);
+    await tabTo(page, page.getByLabel("PDF page reader"));
     const form = page.getByRole("form", { name: "Log PDF quote" });
-    await form.getByLabel("Note").fill("Checked on page one");
+    const chosen = form.locator("blockquote");
+    const wanted = "The record includes the first finding.";
+    await drawn(1).waitFor(WAIT);
+    // Every press must add one word, and the last one the full stop.
+    const steps = wanted.slice(0, -1).split(" ");
+    for (let words = 1; words <= steps.length; words++) {
+      await page.keyboard.press("Shift+ArrowRight");
+      await expect(chosen).toHaveText(steps.slice(0, words).join(" "));
+    }
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(chosen).toContainText(wanted);
+    await tabTo(page, page.getByRole("button", { name: "Copy with citation" }));
+    const clipboard = await copied(page, app, () =>
+      page.keyboard.press("Enter"),
+    );
+    await expect.poll(clipboard).toContain(wanted);
+    await expect.poll(clipboard).toMatch(/Northfield heat report.*p\. 1/s);
+    await tabTo(page, page.getByRole("button", { name: "Add topics or note" }));
+    await page.keyboard.press("Enter");
+    await typeInto(page, form.getByLabel("Note"), "Checked on page one");
     await snap("pdf-log");
-    await form.getByRole("button", { name: "Save quote" }).click();
-    await visible(page.getByRole("img", { name: /Saved picture of PDF page/ }));
+    await tabTo(page, form.getByRole("button", { name: "Log quote · Q" }));
+    await page.keyboard.press("Enter");
+    await visible(SAVED_PDF_PICTURE(page));
     await snap("pdf-saved");
     await page.reload();
     await open(page, app, "pdf", desktop);
@@ -288,20 +404,48 @@ const walkthroughs = {
     await visible(detail.getByText("Checked on page one"));
     await snap("pdf-library");
     await detail.getByRole("button", { name: "Open source" }).click();
-    await sheet.waitFor(WAIT);
-    await page
-      .getByRole("region", { name: "Saved PDF quotes" })
-      .getByRole("button", { name: /The record includes/ })
-      .click();
-    const picture = page.getByRole("img", {
-      name: /Saved picture of PDF page/,
-    });
+    // It opens on the saved picture, with the words marked.
+    const picture = SAVED_PDF_PICTURE(page);
     await visible(picture);
     assert.ok(
       await picture.evaluate((image) => image.naturalWidth > 0),
       "the saved page picture did not decode",
     );
     await snap("pdf-from-library");
+    await page.getByRole("button", { name: "Back to PDF" }).click();
+    await sheet.waitFor(WAIT);
+    await tabTo(page, page.getByRole("button", { name: "Box a still" }));
+    await page.keyboard.press("Enter");
+    const drawing = page.getByRole("group", { name: "Draw a PDF still box" });
+    await expect(drawing).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawing).toHaveCount(0);
+    await tabTo(page, page.getByRole("button", { name: "Box a still" }));
+    await page.keyboard.press("Enter");
+    await expect(drawing).toBeFocused();
+    for (const key of ["Enter", "ArrowRight", "Shift+ArrowDown"])
+      await page.keyboard.press(key);
+    await typeInto(
+      page,
+      page.getByLabel("Caption", { exact: true }),
+      "First finding, boxed",
+    );
+    await snap("pdf-box");
+    await tabTo(page, page.getByRole("button", { name: "Save still" }));
+    await page.keyboard.press("Enter");
+    await visible(page.getByText("Still saved."));
+    await page.reload();
+    await openSources(page, app, desktop);
+    const still = await openLibraryItem(page, /First finding, boxed/);
+    await expect
+      .poll(() =>
+        still
+          .getByRole("img")
+          .first()
+          .evaluate((image) => image.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+    await snap("pdf-box-library");
   },
   image: async ({ page, app, desktop, snap, jobName }) => {
     await open(page, app, "image", desktop);
@@ -471,9 +615,8 @@ const walkthroughs = {
   },
   failed: async ({ page, app, desktop, snap }) => {
     await open(page, app, "failed", desktop);
-    const tip = page.getByRole("tooltip");
-    await page.getByRole("button", { name: "Try reading it again" }).hover();
-    await visible(tip);
+    const retry = page.getByRole("button", { name: "Try reading it again" });
+    await expect(retry).toBeEnabled();
     await snap("failed-tip");
     const why = page.locator('[data-f="why"]');
     await why.click();
@@ -493,7 +636,7 @@ const walkthroughs = {
     await visible(page.getByText("The contract was cut by a third."));
     await page.reload();
     await open(page, app, "failed", desktop);
-    await visible(page.getByText("The vote behind the cut"));
+    await expect(why).toContainText("The vote behind the cut");
     await visible(page.getByText("The contract was cut by a third."));
     const detail = await openLibraryItem(page, /The contract was cut/);
     await visible(detail.getByText("The contract was cut by a third."));
@@ -508,7 +651,9 @@ const walkthroughs = {
     assert.equal(await search.inputValue(), "", "Escape clears the search");
     const images = page.locator('[data-f="showimgs"]');
     await images.click({ force: true });
-    assert.equal(await images.isChecked(), false, "Show images stays off");
+    assert.equal(await images.isChecked(), true, "Show images toggles on");
+    await images.click();
+    assert.equal(await images.isChecked(), false, "Show images toggles off");
     const text = page.locator('[data-text="1"]');
     await text.focus();
     for (let n = 0; n < 4; n++) await page.keyboard.press("Shift+ArrowRight");
@@ -520,17 +665,21 @@ const walkthroughs = {
     const quote = await page
       .locator(".research-quote-form blockquote")
       .innerText();
-    await page.getByLabel("Speaker", { exact: true }).fill("Priya Natarajan");
+    await page.getByLabel("Speaker", { exact: true }).fill("Rosa Delgado");
     await snap("article-log");
     await page.getByRole("button", { name: "Log quote" }).click();
     const rail = page.locator('[data-f="list"]');
     await visible(rail.getByRole("button", { name: quote }));
-    await page.getByRole("button", { name: "Details & citation" }).click();
-    await page.getByLabel("Publisher").fill("Heat Island Press");
+    const details = page.getByRole("button", { name: "Source details" });
+    const panel = page.getByRole("dialog", { name: "Source details" });
+    await details.click();
+    await panel.getByLabel("Publisher").fill("Heat Island Press");
     await page.getByRole("button", { name: "Save citation" }).click();
     await visible(page.getByText("Citation saved."));
     await snap("article-details");
-    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(details).toBeFocused();
     const comments = page.getByRole("button", { name: /comment/i }).first();
     await comments.click();
     const thread = page.getByRole("dialog", { name: "Source comments" });
@@ -547,18 +696,18 @@ const walkthroughs = {
     await page.reload();
     await open(page, app, "article", desktop);
     await visible(rail.getByRole("button", { name: quote }));
-    await page.getByRole("button", { name: "Details & citation" }).click();
-    assert.equal(
-      await page.getByLabel("Publisher").inputValue(),
+    await details.click();
+    await expect(panel.getByLabel("Publisher")).toHaveValue(
       "Heat Island Press",
     );
-    await page.getByRole("button", { name: "Text", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
     await page.getByRole("button", { name: /^Comments · 1/ }).click();
     await visible(thread.getByText("Check the 2021 planting date."));
     await page.keyboard.press("Escape");
     await thread.waitFor({ state: "detached" });
     const detail = await openLibraryItem(page, quote);
-    await visible(detail.getByText(/Priya Natarajan/));
+    await visible(detail.getByText(/Rosa Delgado/));
     await snap("article-library");
   },
   page: async ({ page, app, desktop, snap }) => {
@@ -615,6 +764,72 @@ const walkthroughs = {
     await page.reload();
     await openSources(page, app, desktop);
     await pageFromLibrary({ page, snap }, "page");
+    // The Viewer's read of revision 9 follows in a default run.
+    if (!documents) return;
+    const draft = page.locator('[data-f="draft"]');
+    const tool = page.locator('[data-f="m-box"]');
+    const fields = page.getByRole("group", {
+      name: "Drawn box in native pixels",
+    });
+    const type = async (box) => {
+      for (const [name, value] of Object.entries(box))
+        await typeInto(
+          page,
+          fields.getByRole("spinbutton", { name, exact: true }),
+          String(value),
+        );
+    };
+    const box = { X: 40, Y: 70, Width: 100, Height: 80 };
+    await tabTo(page, tool);
+    await page.keyboard.press("Enter");
+    await type(box);
+    await page.keyboard.press("Escape");
+    await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
+    await page.keyboard.press("Enter");
+    await type(box);
+    await page.locator('[data-dest="__new"]').check();
+    await page
+      .getByRole("textbox", { name: "New group name" })
+      .fill("Boxed by hand");
+    await snap("page-draw-box");
+    await page.locator('[data-f="confirm"]').click();
+    await saved(10);
+    const drawn = page.getByRole("button", {
+      name: /^Boxed by hand, 1 region/,
+    });
+    await drawn.click();
+    await page
+      .locator("section, div")
+      .filter({ has: drawn })
+      .last()
+      .locator("xpath=..")
+      .locator("[data-edit]")
+      .first()
+      .click();
+    await type({ X: 55, Width: 120 });
+    await page.locator('[data-f="confirm"]').click();
+    await saved(11);
+    await page.reload();
+    await picture();
+    await saved(11);
+    const region = page.locator('[data-page-region][x="55"][width="120"]');
+    await expect(region).toHaveCount(1);
+    await snap("page-box-saved");
+    await page.reload();
+    await openSources(page, app, desktop);
+    const detail = await openLibraryItem(page, /Boxed by hand/);
+    await visible(detail.getByText(/^Revision 11 · saved /));
+    await snap("page-box-library");
+    await detail
+      .getByRole("button", { name: "Open source in Page picture" })
+      .click();
+    await page.getByRole("img", { name: "Saved page picture" }).waitFor(WAIT);
+    await saved(11);
+    await expect(region).toHaveCount(1);
+    await expect(region).toHaveAttribute("y", "70");
+    await expect(region).toHaveAttribute("height", "80");
+    await snap("page-box-from-library");
   },
 };
 
@@ -667,7 +882,7 @@ const READS = {
     "The contract was cut by a third.",
     "The contract was cut by a third.",
   ],
-  article: [/Priya Natarajan/, "Priya Natarajan", "Priya Natarajan"],
+  article: [/Rosa Delgado/, "Rosa Delgado", "Rosa Delgado"],
 };
 async function viewerReads(kind, { page, app, desktop, snap }) {
   if (kind === "page") {
@@ -684,7 +899,7 @@ async function viewerReads(kind, { page, app, desktop, snap }) {
   const detail = await openLibraryItem(page, row);
   await visible(detail.getByText(inDetail));
   await detail.getByRole("button", { name: "Open source" }).click();
-  await READY[kind](page).waitFor(WAIT);
+  await (kind === "pdf" ? SAVED_PDF_PICTURE : READY[kind])(page).waitFor(WAIT);
   await visible(workspace.getByText(onSource));
   if (kind === "image") {
     await expect(
@@ -721,7 +936,7 @@ const addPdf = async (app) => {
 const shared = await startOtherSources(
   browser,
   "grouped",
-  remainder ? ["viewer", "editor", "researcher"] : ["viewer"],
+  everyRole ? ["viewer", "editor", "researcher"] : ["viewer"],
 );
 if (remainder) await addTypedArticle(shared);
 else await addPdf(shared);
@@ -737,10 +952,13 @@ const writers = [
   ["desktop-editor", { role: "editor", desktop: true }],
   ["desktop-researcher", { role: "researcher", desktop: true }],
 ];
-for (const [who, options] of remainder ? [...roles, ...writers] : roles)
+const defaultKinds = ["article", "failed", "audio", "image", "typed", "pdf"];
+for (const [who, options] of everyRole ? [...roles, ...writers] : roles)
   for (const kind of remainder
     ? REMAINDER_KINDS
-    : Object.keys(TITLES).filter((kind) => kind !== "typed-article"))
+    : documents
+      ? DOCUMENT_KINDS
+      : defaultKinds)
     job(`look/${who}/${kind}`, async () => {
       const { context, page } = await openAppPage(browser, shared, options);
       try {
@@ -757,7 +975,7 @@ for (const [who, options] of remainder ? [...roles, ...writers] : roles)
             assert.deepEqual(await enabled.allInnerTexts(), []);
           }
         for (const [profile, size] of Object.entries(profiles)) {
-          if (!remainder && looks && !["1280x800", "narrow"].includes(profile))
+          if (!everyRole && looks && !["1280x800", "narrow"].includes(profile))
             continue;
           await page.setViewportSize(size);
           await page.evaluate((large) => {
@@ -798,8 +1016,12 @@ for (const [who, options] of remainder ? [...roles, ...writers] : roles)
       }
     });
 // Each walkthrough saves, so it gets its own host.
-for (const [who, options] of remainder ? writers : [roles[0], roles[2]])
-  for (const kind of remainder ? REMAINDER_KINDS : Object.keys(walkthroughs))
+for (const [who, options] of everyRole ? writers : [roles[0], roles[2]])
+  for (const kind of remainder
+    ? REMAINDER_KINDS
+    : documents
+      ? DOCUMENT_SAVES
+      : Object.keys(walkthroughs))
     for (const [profile, size] of Object.entries(profiles)) {
       const defaultSize = profile === "1280x800";
       if (!defaultSize && (!remainder || kind !== "image")) continue;
@@ -809,7 +1031,7 @@ for (const [who, options] of remainder ? writers : [roles[0], roles[2]])
         const app = await startOtherSources(
           browser,
           "grouped",
-          remainder ? [options.role] : ["viewer"],
+          everyRole ? [options.role] : ["viewer"],
         );
         const contexts = [];
         try {
@@ -849,7 +1071,7 @@ for (const [who, options] of remainder ? writers : [roles[0], roles[2]])
             });
             throw error;
           }
-          if (!remainder && (READS[kind] || kind === "page")) {
+          if (!everyRole && (READS[kind] || kind === "page")) {
             const { context, page: reader } = await openAppPage(browser, app, {
               ...options,
               viewer: true,

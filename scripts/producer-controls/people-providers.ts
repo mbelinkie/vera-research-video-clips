@@ -23,7 +23,6 @@ import {
   reconcileRoster,
   runPeopleSteps,
   type AccountRow,
-  type AccessRow,
   type MembershipRow,
   type Goal,
   type KnownLayer,
@@ -33,9 +32,11 @@ import {
   type SubjectTarget,
 } from "./people.ts";
 import {
+  LegacyPeopleJournalError,
   privateText,
   type PeopleStore,
   MemoryPeopleJournal,
+  FilePeopleJournal,
 } from "./people-journal.ts";
 
 const refusal = (
@@ -53,7 +54,6 @@ const canonical = (v: unknown): string =>
   );
 const hash = (v: unknown) =>
   createHash("sha256").update(canonical(v)).digest("hex");
-const id = z.string().regex(/^[a-f0-9]{32}$/u);
 const uuid = z.uuid();
 const projectSchema = z
   .array(z.object({ id: uuid, name: z.string().max(512) }))
@@ -109,82 +109,6 @@ const catalogSchema = z.strictObject({
 });
 type CatalogState = z.infer<typeof catalogSchema>;
 type Project = z.infer<typeof projectSchema>[number];
-const policySchema = z.looseObject({
-  id: uuid,
-  decision: z.literal("allow"),
-  name: z.string().min(1),
-  precedence: z.number().int().nonnegative(),
-  include: z
-    .array(
-      z.strictObject({
-        email: z.strictObject({
-          email: z.string().refine((v) => {
-            const parsed = MemberEmailSchema.safeParse(v);
-            return parsed.success && parsed.data === v;
-          }),
-        }),
-      }),
-    )
-    .min(1),
-  exclude: z.array(z.unknown()).max(0),
-  require: z.array(z.unknown()).max(0),
-});
-type Policy = z.infer<typeof policySchema>;
-const writable = new Set([
-  "decision",
-  "name",
-  "precedence",
-  "include",
-  "exclude",
-  "require",
-  "session_duration",
-  "approval_required",
-  "approval_groups",
-  "isolation_required",
-  "purpose_justification_required",
-  "purpose_justification_prompt",
-  "mfa_config",
-  "connection_rules",
-]);
-const metadata = new Set([
-  "id",
-  "created_at",
-  "updated_at",
-  "account_id",
-  "policy_resolution_account_id",
-]);
-export function emailPolicy(
-  raw: unknown,
-  policyId: string,
-  accountId: string,
-): Policy {
-  const p = policySchema.parse(raw);
-  if (
-    p.id !== policyId ||
-    (p.account_id !== undefined && p.account_id !== accountId) ||
-    (p.policy_resolution_account_id != null &&
-      p.policy_resolution_account_id !== accountId) ||
-    Object.keys(p).some((k) => !writable.has(k) && !metadata.has(k)) ||
-    new Set(p.include.map((i) => i.email.email)).size !== p.include.length
-  )
-    refusal();
-  return p;
-}
-export function policyUpdate(
-  p: Policy,
-  email: string,
-  desired: "present" | "absent",
-) {
-  const include =
-    desired === "present"
-      ? [...p.include, { email: { email } }]
-      : p.include.filter((i) => i.email.email !== email);
-  if (!include.length) refusal("protected");
-  return {
-    ...Object.fromEntries(Object.entries(p).filter(([k]) => writable.has(k))),
-    include,
-  };
-}
 const accountSchema = z.object({
   Username: z.string().min(1).max(128),
   Enabled: z.boolean(),
@@ -220,18 +144,15 @@ function accountRow(raw: unknown, issuer: string): Account {
 export type PeopleBinding = {
   issuer: string;
   publicOrigin: string;
-  audience: string;
   producerSubject: string;
   awsAccount: string;
   pool: string;
   region: string;
-  cfAccount: string;
-  app: string;
-  policy: string;
   deployment: string;
   soleWriter: boolean;
 };
 export function peopleBinding(env: Record<string, string>): PeopleBinding {
+  if (env.PILOT_PUBLIC_AUTH_MODE !== "vera") return refusal();
   const issuer = z.string().parse(env.COGNITO_ISSUER);
   const match =
     /^https:\/\/cognito-idp\.([a-z0-9-]+)\.amazonaws\.com\/([a-z0-9-]+_[A-Za-z0-9]+)$/u.exec(
@@ -249,10 +170,6 @@ export function peopleBinding(env: Record<string, string>): PeopleBinding {
     origin.hostname.includes("*")
   )
     refusal();
-  const audience = z
-    .string()
-    .regex(/^[a-f0-9]{64}$/u)
-    .parse(env.CF_ACCESS_AUD);
   const producerSubject = z.string().parse(env.PILOT_PEOPLE_PRODUCER_SUBJECT);
   if (
     !producerSubject.startsWith("cognito:" + issuer + "#") ||
@@ -263,41 +180,56 @@ export function peopleBinding(env: Record<string, string>): PeopleBinding {
     .string()
     .regex(/^\d{12}$/u)
     .parse(env.PILOT_PEOPLE_AWS_ACCOUNT);
-  const cfAccount = id.parse(env.PILOT_PEOPLE_CF_ACCOUNT);
-  const app = uuid.parse(env.PILOT_PEOPLE_CF_APP);
-  const policy = uuid.parse(env.PILOT_PEOPLE_CF_POLICY);
   const deployment = hash([
+    "vera-people-v2",
     issuer,
     publicOrigin,
-    audience,
     producerSubject,
     awsAccount,
-    cfAccount,
-    app,
-    policy,
+    match[2],
   ]);
   return {
     issuer,
     publicOrigin,
-    audience,
     producerSubject,
     awsAccount,
-    cfAccount,
-    app,
-    policy,
     region: match[1]!,
     pool: match[2]!,
     deployment,
     soleWriter: env.PILOT_PEOPLE_SOLE_WRITER === "yes",
   };
 }
+/** Offline cutover only: the old private configuration must be retained and
+ * verified by the operator. No Cloudflare management credential or provider
+ * call is used. Both bindings must describe the same Cognito deployment. */
+export async function migrateLegacyPeopleJournal(
+  journal: FilePeopleJournal,
+  oldEnv: Record<string, string>,
+  newEnv: Record<string, string>,
+) {
+  const old = peopleBinding({ ...oldEnv, PILOT_PUBLIC_AUTH_MODE: "vera" });
+  const next = peopleBinding(newEnv);
+  if (old.deployment !== next.deployment) return refusal("conflict");
+  const oldDeployment = hash([
+    old.issuer,
+    old.publicOrigin,
+    z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .parse(oldEnv.CF_ACCESS_AUD),
+    old.producerSubject,
+    old.awsAccount,
+    z
+      .string()
+      .regex(/^[a-f0-9]{32}$/u)
+      .parse(oldEnv.PILOT_PEOPLE_CF_ACCOUNT),
+    uuid.parse(oldEnv.PILOT_PEOPLE_CF_APP),
+    uuid.parse(oldEnv.PILOT_PEOPLE_CF_POLICY),
+  ]);
+  await journal.migrateLegacy(oldDeployment, next.deployment, next.issuer);
+}
 type JsonObject = Record<string, unknown>;
 export interface PeopleTransport {
-  cloudflare(
-    method: "GET" | "PUT",
-    path: string,
-    body?: unknown,
-  ): Promise<unknown>;
   aws(
     service: "sts" | "cognito-idp",
     action: string,
@@ -307,25 +239,6 @@ export interface PeopleTransport {
 }
 const object = z.record(z.string(), z.unknown());
 const exec = promisify(execFile);
-async function responseJson(response: Response): Promise<unknown> {
-  if (!response.ok || !response.body) return refusal();
-  const reader = response.body.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.length;
-      if (size > 2 * 1024 * 1024) return refusal();
-      parts.push(chunk.value);
-    }
-    return JSON.parse(Buffer.concat(parts).toString("utf8"));
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
 /** Dedicated server-to-server client for the configured loopback operator. */
 export async function requestPeopleCatalog(
   port: number,
@@ -410,7 +323,7 @@ export async function localQueueProvider(
         ...input,
         issuer: binding.issuer,
         publicOrigin: binding.publicOrigin,
-        audience: binding.audience,
+        protocol: 2,
         producerSubject: binding.producerSubject,
       },
       "/__operator/transcription-queue",
@@ -442,17 +355,10 @@ export async function localPeopleTransport(
     if (!isAbsolute(path)) return refusal();
     return path;
   };
-  const cfToken = (
-    await privateText(privatePath("PILOT_PEOPLE_CF_TOKEN_FILE"), 4096)
-  ).trim();
   const operatorToken = (
     await privateText(privatePath("PILOT_PEOPLE_TOKEN_FILE"), 4096)
   ).trim();
-  if (
-    !/^[A-Za-z0-9_-]{20,512}$/u.test(cfToken) ||
-    !/^[A-Za-z0-9_-]{43,128}$/u.test(operatorToken)
-  )
-    refusal();
+  if (!/^[A-Za-z0-9_-]{43,128}$/u.test(operatorToken)) refusal();
   const profile = z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,128}$/u)
@@ -465,28 +371,6 @@ export async function localPeopleTransport(
     .max(65535)
     .parse(env.OPERATOR_PORT ?? "43114");
   return {
-    async cloudflare(method, path, body) {
-      try {
-        const base =
-          "/accounts/" + binding.cfAccount + "/access/apps/" + binding.app;
-        if (!(path === base || path.startsWith(base + "/policies")))
-          return refusal();
-        return await responseJson(
-          await fetch("https://api.cloudflare.com/client/v4" + path, {
-            method,
-            redirect: "error",
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              authorization: "Bearer " + cfToken,
-              "content-type": "application/json",
-            },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          }),
-        );
-      } catch {
-        return refusal();
-      }
-    },
     async aws(service, action, input) {
       const dir = await mkdtemp(join(tmpdir(), "vera-people-"));
       try {
@@ -538,7 +422,8 @@ export async function localPeopleTransport(
         ...input,
         issuer: binding.issuer,
         publicOrigin: binding.publicOrigin,
-        audience: binding.audience,
+        protocol: 2,
+        producerSubject: binding.producerSubject,
       });
     },
   };
@@ -560,16 +445,6 @@ const known = (
   operationProof: null,
 });
 const unknown = { state: "unknown" } as const;
-const envelope = z.object({
-  success: z.literal(true),
-  result: z.unknown(),
-  result_info: z
-    .object({
-      page: z.number().int(),
-      total_pages: z.number().int().nonnegative(),
-    })
-    .optional(),
-});
 export class ProviderPeoplePort implements PeoplePort {
   constructor(
     readonly binding: PeopleBinding,
@@ -580,67 +455,6 @@ export class ProviderPeoplePort implements PeoplePort {
      * Administrator owns, with the revision they saw beside its list (#944). */
     private readonly removal?: { through: string; revision: string | null },
   ) {}
-  private get cfPath() {
-    return (
-      "/accounts/" + this.binding.cfAccount + "/access/apps/" + this.binding.app
-    );
-  }
-  private async policy(): Promise<Policy> {
-    const app = object.parse(
-      envelope.parse(await this.transport.cloudflare("GET", this.cfPath))
-        .result,
-    );
-    const hostname = new URL(this.binding.publicOrigin).hostname;
-    if (
-      app.id !== this.binding.app ||
-      app.aud !== this.binding.audience ||
-      app.domain !== hostname ||
-      app.type !== "self_hosted"
-    )
-      return refusal();
-    // Refuse alternate domains, paths or reusable/broad policies rather than
-    // assuming that a single policy represents all possible access.
-    if (
-      app.destinations !== undefined &&
-      (!Array.isArray(app.destinations) ||
-        app.destinations.length !== 1 ||
-        object.parse(app.destinations[0]).uri !== hostname)
-    )
-      return refusal();
-    if (
-      app.self_hosted_domains !== undefined &&
-      (!Array.isArray(app.self_hosted_domains) ||
-        app.self_hosted_domains.length !== 1 ||
-        app.self_hosted_domains[0] !== hostname)
-    )
-      return refusal();
-    const all: unknown[] = [];
-    for (let page = 1; page <= 20; page++) {
-      const result = envelope.parse(
-        await this.transport.cloudflare(
-          "GET",
-          this.cfPath + "/policies?page=" + page + "&per_page=50",
-        ),
-      );
-      all.push(...z.array(z.unknown()).max(50).parse(result.result));
-      if (
-        !result.result_info ||
-        result.result_info.page !== page ||
-        result.result_info.total_pages > 20
-      )
-        return refusal();
-      if (page >= result.result_info.total_pages) break;
-      if (page === 20) return refusal();
-    }
-    if (all.length !== 1) return refusal();
-    const p = emailPolicy(all[0], this.binding.policy, this.binding.cfAccount);
-    if (
-      Array.isArray(app.policies) &&
-      (app.policies.length !== 1 || object.parse(app.policies[0]).id !== p.id)
-    )
-      return refusal();
-    return p;
-  }
   private async aws(action: string, input: JsonObject) {
     return this.transport.aws("cognito-idp", action, {
       UserPoolId: this.binding.pool,
@@ -743,23 +557,13 @@ export class ProviderPeoplePort implements PeoplePort {
     return c;
   }
   async list(projectId: string) {
-    const [policy, accounts, members] = await Promise.allSettled([
-      this.policy(),
+    const [accounts, members] = await Promise.allSettled([
       this.accounts(),
       this.roster(projectId),
     ]);
-    const p = policy.status === "fulfilled" ? policy.value : null;
     const a = accounts.status === "fulfilled" ? accounts.value : null;
     const m = members.status === "fulfilled" ? members.value : null;
     const roster = reconcileRoster(
-      {
-        complete: !!p,
-        rows:
-          p?.include.map((i) => ({
-            email: i.email.email,
-            identity: i.email.email,
-          })) ?? [],
-      },
       { complete: !!a, rows: a?.map(({ revision: _, ...row }) => row) ?? [] },
       { complete: !!m, rows: m ?? [] },
     );
@@ -767,7 +571,7 @@ export class ProviderPeoplePort implements PeoplePort {
       ...roster,
       rows: await Promise.all(
         roster.rows.map(async (row) => {
-          if (!row.subject || !row.email || row.conflict || !p || !a || !m)
+          if (!row.subject || !row.email || row.conflict || !a || !m)
             return row;
           if (row.subject === this.binding.producerSubject)
             return { ...row, canStartProjects: true };
@@ -903,8 +707,7 @@ export class ProviderPeoplePort implements PeoplePort {
     if (target.deployment !== this.binding.deployment)
       return refusal("conflict");
     if (!this.binding.soleWriter) return refusal("protected");
-    const [policy, accounts, members] = await Promise.all([
-      this.policy(),
+    const [accounts, members] = await Promise.all([
       this.accounts(),
       this.roster(through),
     ]);
@@ -965,20 +768,6 @@ export class ProviderPeoplePort implements PeoplePort {
       !(await this.journal.load(target.operationId))
     )
       return refusal("conflict");
-    if (!policy.include.some((i) => i.email.email === producer.email))
-      return refusal("protected");
-    const entry = policy.include.some((i) => i.email.email === target.email);
-    const access = known(
-      entry ? "present" : "absent",
-      // Per-person revision: the shared list changes whenever anyone else is
-      // invited or removed, which must not look like an outside change to
-      // this person's pending operation. Concurrent writes are still caught
-      // by the whole-policy re-read immediately before the PUT in apply().
-      hash({ email: target.email, entry }),
-      entry ? target.email : null,
-      null,
-      null,
-    );
     const signedOut =
       account && !account.enabled
         ? await this.journal.confirmed(
@@ -1067,9 +856,9 @@ export class ProviderPeoplePort implements PeoplePort {
       email: target.email,
       authority: "eligible",
       otherMemberships: catalog?.otherMemberships ?? 0,
-      layers: { access, account: accountLayer, membership },
+      layers: { account: accountLayer, membership },
     };
-    return { observation, policy, account, catalog, through };
+    return { observation, account, catalog, through };
   }
   async observe(target: SubjectTarget): Promise<PeopleObservation> {
     try {
@@ -1084,7 +873,7 @@ export class ProviderPeoplePort implements PeoplePort {
             ? e.reason
             : "unknown",
         otherMemberships: 0,
-        layers: { access: unknown, account: unknown, membership: unknown },
+        layers: { account: unknown, membership: unknown },
       };
     }
   }
@@ -1096,41 +885,13 @@ export class ProviderPeoplePort implements PeoplePort {
     mode: Goal | "undo",
   ): Promise<KnownLayer> {
     try {
-      const { observation, policy, account, catalog, through } =
+      const { observation, account, catalog, through } =
         await this.read(target);
       if (hash(observation) !== hash(expected)) return refusal("conflict");
       if (mode === "undo" && observation.otherMemberships !== 0)
         return refusal("protected");
       let createdSubject: string | undefined;
-      if (layer === "access") {
-        if (!this.binding.soleWriter) return refusal("protected");
-        // The earlier observation includes relatively slow directory and
-        // catalog checks. Re-read the policy immediately before the PUT.
-        const currentPolicy = await this.policy();
-        if (hash(currentPolicy) !== hash(policy)) return refusal("conflict");
-        const payload = policyUpdate(currentPolicy, target.email, desired);
-        const updated = envelope.parse(
-          await this.transport.cloudflare(
-            "PUT",
-            this.cfPath + "/policies/" + this.binding.policy,
-            payload,
-          ),
-        );
-        emailPolicy(
-          updated.result,
-          this.binding.policy,
-          this.binding.cfAccount,
-        );
-        const after = await this.policy();
-        if (
-          hash(
-            Object.fromEntries(
-              Object.entries(after).filter(([k]) => writable.has(k)),
-            ),
-          ) !== hash(payload)
-        )
-          return refusal("conflict");
-      } else if (layer === "account") {
+      if (layer === "account") {
         if (desired === "present") {
           if (account) {
             // Exact immutable subject, never resend/reset or force an alias.
@@ -1297,11 +1058,12 @@ export class PeoplePanel {
     projectId: string | null,
     message: string,
   ) {
+    const journalRecords = await b.journal.records();
     const projects = await b.projects();
     if (projectId && !projects.some((p) => p.id === projectId))
       return refusal("protected");
     const roster = projectId ? await b.list(projectId) : null;
-    const records = (await b.journal.records()).filter(
+    const records = journalRecords.filter(
       (r) =>
         r.target.deployment === b.deployment &&
         (r.status === "pending" ||
@@ -1476,7 +1238,7 @@ export class PeoplePanel {
           ? "Invite changes undone."
           : goal === "invite"
             ? "Invite layers confirmed."
-            : "Removed from VERA; you own the projects they owned, and their Access entry is gone. Existing edge tokens may persist until expiry; VERA denies the removed subject."
+            : "Removed from VERA; you own the projects they owned. VERA denies the removed subject."
         : `Stopped: ${result.reason}${result.layer ? " (" + result.layer + ")" : ""}. Check the roster and recorded operation before retrying.`;
       try {
         await this.refresh(b, projectId, message);
@@ -1496,9 +1258,11 @@ export class PeoplePanel {
         checkedAt: null,
         roster: null,
         message:
-          e instanceof PeoplePortRefusal && e.reason === "protected"
-            ? "Protected or unsupported deployment. No further changes attempted."
-            : "People unavailable or state changed. Refresh and check private configuration.",
+          e instanceof LegacyPeopleJournalError
+            ? "Old People journal retained. Keep remote access paused and reconcile or migrate it using the private hosting runbook before changing People."
+            : e instanceof PeoplePortRefusal && e.reason === "protected"
+              ? "Protected or unsupported deployment. No further changes attempted."
+              : "People unavailable or state changed. Refresh and check private configuration.",
       };
       return false;
     }
@@ -1536,7 +1300,6 @@ export function demoPeoplePanel(): PeoplePanel {
   const row = (email: string): Record<Layer, KnownLayer> => {
     if (!people.has(email))
       people.set(email, {
-        access: known("absent", "none-access", null, null, null),
         account: known("absent", "none-account", null, null, null),
         membership: known("absent", "none-membership", null, null, null),
       });
@@ -1565,7 +1328,7 @@ export function demoPeoplePanel(): PeoplePanel {
         return refusal("conflict");
       if (
         target.email === "partial@example.test" &&
-        layer === "account" &&
+        layer === "membership" &&
         desired === "present" &&
         !failed
       ) {
@@ -1576,14 +1339,8 @@ export function demoPeoplePanel(): PeoplePanel {
       const value = known(
         desired,
         String(++revision),
-        layer === "access"
-          ? desired === "present"
-            ? target.email
-            : null
-          : (old.identity ?? identity(target.email) + layer),
-        layer === "access"
-          ? null
-          : (old.subject ?? "demo:" + identity(target.email)),
+        old.identity ?? identity(target.email) + layer,
+        old.subject ?? "demo:" + identity(target.email),
         layer === "membership" && desired === "present" ? target.role : null,
       );
       if (layer === "membership") {
@@ -1595,13 +1352,6 @@ export function demoPeoplePanel(): PeoplePanel {
     },
   });
   const producer = row("producer@example.test");
-  producer.access = known(
-    "present",
-    "producer-access",
-    "producer@example.test",
-    null,
-    null,
-  );
   producer.account = known(
     "present",
     "producer-account",
@@ -1648,12 +1398,9 @@ export function demoPeoplePanel(): PeoplePanel {
       return [{ id: demoProject, name: "Example project" }];
     },
     async list() {
-      const access: AccessRow[] = [],
-        accounts: AccountRow[] = [],
+      const accounts: AccountRow[] = [],
         members: MembershipRow[] = [];
       for (const [email, layers] of people) {
-        if (layers.access.state === "present")
-          access.push({ email, identity: layers.access.identity! });
         if (layers.account.identity)
           accounts.push({
             email,
@@ -1670,7 +1417,6 @@ export function demoPeoplePanel(): PeoplePanel {
           });
       }
       const roster = reconcileRoster(
-        { complete: true, rows: access },
         { complete: true, rows: accounts },
         { complete: true, rows: members },
       );

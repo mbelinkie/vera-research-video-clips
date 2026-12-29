@@ -33,6 +33,7 @@ import {
   type TranscriptManifest,
   LoggedExportAccessEndedCode,
   type UpdateProjectKeywordDetailsRequest,
+  type SourceKeywordHitsQuery,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -56,6 +57,7 @@ import {
 } from "@research-video/storage";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { createSourceKeywordGuardDatabase } from "../../../tests/fixtures/source-keyword-guard-database.ts";
 
 import {
   CatalogConflictError,
@@ -63,7 +65,7 @@ import {
   SharedProjectCatalog,
 } from "./index.ts";
 
-const databases = new Set<PGlite>();
+const databases = new Set<{ close(): Promise<void> }>();
 
 async function createCatalogTestDatabase() {
   const database = await createMigratedCloudTestDatabase();
@@ -6223,7 +6225,10 @@ describe("project local processing policy", () => {
   });
 
   it("projects keyword counts from only the latest completed scan per source", async () => {
-    const { database, catalog } = await authorityCatalog();
+    const database = await createSourceKeywordGuardDatabase();
+    databases.add(database);
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = authorityActor("latest-scan-owner");
     await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
     const project = await catalog.createProject(owner, {
@@ -6317,6 +6322,41 @@ describe("project local processing policy", () => {
         );
       }
     }
+    // #1046: current-only projection differs deliberately from legacy fallback.
+    const projection = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 100,
+      offset: 0,
+    });
+    expect(projection.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 3, sourceCount: 2 },
+    ]);
+    expect(
+      projection.rows.map(({ source, hits }) => [
+        source.id,
+        hits.state,
+        hits.total,
+      ]),
+    ).toEqual([
+      [sources[0], "complete", 2],
+      [sources[1], "complete", 1],
+      [sources[2], "complete", 0],
+      [sources[3], "pending", null],
+    ]);
+    expect(projection.matchedSourceCount).toBe(4);
+    const outsider = authorityActor("1046-outsider");
+    await catalog.registerUser(outsider, "Outside Project");
+    await expect(
+      catalog.listSourceKeywordHits(outsider, project.id, projection.query),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(projection.rows[0]?.hits.identity).toEqual({
+      kind: "video",
+      transcriptVersionId: transcripts[0],
+      scanId: "00000000-0000-4000-8000-000000000002",
+    });
     const result = await catalog.listProjectKeywords(owner, project.id);
     expect(result.keywords).toMatchObject([
       { id: keywordId, matchCount: 3, sourceCount: 2 },
@@ -6363,9 +6403,37 @@ describe("project local processing policy", () => {
       [project.id, sources[1]],
     );
     expect(await selectedForSecondSource()).toBe(priorSelection);
+    const noActive = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      noActive.rows.find(({ source }) => source.id === sources[1])?.hits,
+    ).toEqual({ state: "no_text", total: null, counts: [], identity: null });
+    expect(noActive.totals[0]?.occurrenceCount).toBe(2);
     await database.query(
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [transcripts[1], project.id, sources[1]],
+    );
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=2,artifact_schema_version=2
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
+    );
+    const wrongSchema = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      wrongSchema.rows.find(({ source }) => source.id === sources[0])?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
+    expect(wrongSchema.totals[0]?.occurrenceCount).toBe(1);
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=1,artifact_schema_version=1
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
     );
     const filter = { keywordId, limit: 50, offset: 0 };
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
@@ -6434,6 +6502,34 @@ describe("project local processing policy", () => {
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [replacementTranscript, project.id, sources[2]],
     );
+    // Even an old completed scan with zero occurrences is not a current
+    // zero: the new active transcript is pending until its own scan completes.
+    const replacementProjection = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      replacementProjection.rows.find(({ source }) => source.id === sources[2])
+        ?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
+    const currentOnly = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [keywordId],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 1,
+      offset: 0,
+    });
+    expect(currentOnly.visibleSourceCount).toBe(3);
+    expect(currentOnly.matchedSourceCount).toBe(1);
+    expect(currentOnly.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 1, sourceCount: 1 },
+    ]);
+    expect(currentOnly.rows.map(({ source }) => source.id)).toEqual([
+      sources[1],
+    ]);
+    expect(currentOnly.revision).not.toBe(projection.revision);
     const replaced = await catalog.listProjectKeywords(owner, project.id);
     expect(replaced.keywords).toMatchObject([
       { id: keywordId, matchCount: 12, sourceCount: 3 },
@@ -6448,7 +6544,7 @@ describe("project local processing policy", () => {
     const other = await catalog.createProject(owner, {
       name: "Other scan tenant",
     });
-    await catalog.addVideo(
+    const otherVideo = await catalog.addVideo(
       owner,
       other.id,
       {
@@ -6463,6 +6559,23 @@ describe("project local processing policy", () => {
     expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
       [],
     );
+    // An authorized read of the other tenant must succeed and report exactly
+    // its own source; sharing the provider video never duplicates or imports
+    // rows or active scan identity from the first tenant.
+    await expect(
+      catalog.listSourceKeywordHits(owner, other.id, projection.query),
+    ).resolves.toMatchObject({
+      projectId: other.id,
+      visibleSourceCount: 1,
+      matchedSourceCount: 1,
+      totals: [],
+      rows: [
+        {
+          source: { id: otherVideo.id, projectId: other.id },
+          hits: { state: "no_text", total: null, counts: [], identity: null },
+        },
+      ],
+    });
     // The selection itself is project-scoped, not only the queries around it.
     expect(
       (
@@ -6489,6 +6602,24 @@ describe("project local processing policy", () => {
         VALUES ($1,$2,$3,$4,3,1,1,'failed',1,'fixture','Fixture failure',$5,now())`,
       [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
     );
+    const exactPending = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(exactPending.rows).toHaveLength(3);
+    expect(
+      exactPending.rows.every(
+        ({ hits }) => hits.state === "pending" && hits.total === null,
+      ),
+    ).toBe(true);
+    expect(exactPending.totals[0]?.occurrenceCount).toBe(0);
+    const queuedHidden = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      { ...projection.query, hidden: "only" },
+    );
+    expect(queuedHidden.rows[0]?.hits.state).toBe("pending");
     const pending = await catalog.listProjectKeywords(owner, project.id);
     // With no completed scan for the new identity, fallback is by completion
     // time, then scan ID for source 0, whose two scans completed together.
@@ -6525,6 +6656,324 @@ describe("project local processing policy", () => {
         },
       ),
     ).resolves.toEqual(approved);
+
+    // Add a second active keyword and a disabled one. These are synthetic
+    // persisted scan receipts, including a deliberately disabled count to
+    // prove that the projection itself enforces the enabled vocabulary.
+    const second = randomUUID();
+    const disabled = randomUUID();
+    await database.query(
+      `INSERT INTO project_keywords (id,project_id,label,normalized_label,enabled,created_by,updated_by)
+       VALUES ($1,$2,'Council','council',true,$3,$3),
+              ($4,$2,'Disabled','disabled',false,$3,$3)`,
+      [second, project.id, owner.userId, disabled],
+    );
+    await database.query(
+      "UPDATE projects SET keyword_set_version=4 WHERE id=$1",
+      [project.id],
+    );
+    const scanCounts = [
+      [{ keywordId, occurrenceCount: 70 }],
+      [{ keywordId: second, occurrenceCount: 3 }],
+      [
+        { keywordId, occurrenceCount: 5 },
+        { keywordId: second, occurrenceCount: 2 },
+        { keywordId: disabled, occurrenceCount: 100 },
+      ],
+    ];
+    for (const [i, counts] of scanCounts.entries()) {
+      await database.query(
+        `INSERT INTO project_keyword_scans
+         (id,project_id,video_id,transcript_version_id,keyword_set_version,
+          scanner_schema_version,state,attempt,approved_keyword_count,artifact_object_key,
+          artifact_object_version_id,artifact_sha256,artifact_size_bytes,artifact_schema_version,
+          occurrence_count,matched_keyword_count,duration_ms,terminal_actor_id,completed_at,keyword_counts)
+         VALUES ($1,$2,$3,$4,4,1,'completed',1,3,'fixtures/new-counts.json','fixture-version',
+           $5,1,1,$6,$7,60000,$8,now(),$9)`,
+        [
+          randomUUID(),
+          project.id,
+          sources[i],
+          transcripts[i],
+          "e".repeat(64),
+          counts.reduce((sum, c) => sum + c.occurrenceCount, 0),
+          counts.length,
+          owner.userId,
+          JSON.stringify(counts),
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE library_sources SET recent_sort_at='2026-01-01T00:00:00Z' WHERE project_id=$1`,
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO library_sources(project_id,id,kind,bibliography,recent_sort_at)
+       SELECT $1,gen_random_uuid(),'offline',
+              jsonb_build_object('title',jsonb_build_object('value','Filler ' || n)),
+              '2026-02-01T00:00:00Z'::timestamptz
+       FROM generate_series(1,105) n`,
+      [project.id],
+    );
+    const readHits = (overrides: Partial<SourceKeywordHitsQuery> = {}) =>
+      catalog.listSourceKeywordHits(owner, project.id, {
+        selectedKeywordIds: [],
+        sort: "date",
+        direction: "desc",
+        hidden: "exclude",
+        limit: 100,
+        offset: 0,
+        ...overrides,
+      });
+    const unfiltered = await readHits();
+    expect(unfiltered.visibleSourceCount).toBe(108);
+    expect(unfiltered.matchedSourceCount).toBe(108);
+    expect(
+      unfiltered.rows.every(
+        ({ source, hits }) =>
+          source.kind === "offline" &&
+          hits.state === "no_text" &&
+          hits.total === null,
+      ),
+    ).toBe(true);
+    expect(unfiltered.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 5, sourceCount: 1 },
+      {
+        keywordId: second,
+        label: "Council",
+        occurrenceCount: 5,
+        sourceCount: 2,
+      },
+    ]);
+    const selectedKeywordIds = [keywordId, second];
+    const sorted = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(sorted.matchedSourceCount).toBe(2);
+    expect(sorted.totals).toEqual(unfiltered.totals);
+    expect(
+      sorted.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[2], 7]]);
+    const next = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+      offset: 1,
+    });
+    expect(
+      next.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[1], 3]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "hits", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "desc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[2], sources[1]]);
+    expect(
+      (await readHits({ selectedKeywordIds: [second], sort: "hits" })).rows.map(
+        ({ source, hits }) => [source.id, hits.total],
+      ),
+    ).toEqual([
+      [sources[1], 3],
+      [sources[2], 2],
+    ]);
+    expect(
+      (await readHits({ selectedKeywordIds: [disabled] })).matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, kind: "offline" }))
+        .matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, q: "fixture 2" }))
+        .matchedSourceCount,
+    ).toBe(1);
+    const hidden = await readHits({ hidden: "only", selectedKeywordIds });
+    expect(
+      hidden.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[0], 70]]);
+    expect(hidden.totals).toEqual(unfiltered.totals);
+    const tenant = await catalog.listSourceKeywordHits(owner, other.id, {
+      ...unfiltered.query,
+      selectedKeywordIds,
+    });
+    expect(tenant.totals).toEqual([]);
+    expect(tenant.matchedSourceCount).toBe(0);
+    const tenantUnfiltered = await catalog.listSourceKeywordHits(
+      owner,
+      other.id,
+      {
+        ...unfiltered.query,
+        selectedKeywordIds: [],
+      },
+    );
+    expect(tenantUnfiltered.rows.map(({ hits }) => hits.state)).toEqual([
+      "no_text",
+    ]);
+    expect(
+      (await readHits({ selectedKeywordIds, sort: "hits", limit: 1 })).revision,
+    ).toBe(sorted.revision);
+    // Store actual private scanner evidence for this current source. The
+    // earliest Climate hit must not win when Council alone is selected.
+    const {
+      rows: [climateAlias],
+    } = await database.query<{ id: string }>(
+      "SELECT id FROM project_keyword_aliases WHERE project_id=$1 AND keyword_id=$2",
+      [project.id, keywordId],
+    );
+    const councilAlias = randomUUID();
+    await database.query(
+      "INSERT INTO project_keyword_aliases(id,project_id,keyword_id,language,phrase,normalized_phrase,created_by,updated_by) VALUES($1,$2,$3,'en','council','council',$4,$4)",
+      [councilAlias, project.id, second, owner.userId],
+    );
+    const trackId = randomUUID(),
+      segmentId = randomUUID();
+    const occurrences = [
+      {
+        keywordId,
+        aliasId: String(climateAlias!.id),
+        count: 5,
+        start: 100,
+        context: "Climate",
+      },
+      {
+        keywordId: second,
+        aliasId: councilAlias,
+        count: 2,
+        start: 2000,
+        context: "Council",
+      },
+    ].flatMap((entry) =>
+      Array.from({ length: entry.count }, (_, i) => {
+        const startMs = entry.start + i * 100;
+        const evidence = {
+          keywordId: entry.keywordId,
+          aliasId: entry.aliasId,
+          trackId,
+          language: "en",
+          segmentIds: [segmentId],
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          context: entry.context,
+        };
+        return {
+          id: randomUUID(),
+          keywordId: entry.keywordId,
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          evidence: [evidence],
+        };
+      }),
+    );
+    const artifact = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        scannerSchemaVersion: 1,
+        projectId: project.id,
+        projectVideoId: sources[2],
+        transcriptVersionId: transcripts[2],
+        keywordSetVersion: 4,
+        occurrences,
+      }),
+    );
+    const stored = await store.put({
+      key: "fixtures/1046-first-hit.json",
+      bytes: artifact,
+      sha256: createHash("sha256").update(artifact).digest("hex"),
+      contentType: "application/json",
+    });
+    await database.query(
+      "UPDATE project_keyword_scans SET artifact_object_key=$1,artifact_object_version_id=$2,artifact_sha256=$3,artifact_size_bytes=$4 WHERE project_id=$5 AND video_id=$6 AND keyword_set_version=4",
+      [
+        stored.key,
+        stored.versionId,
+        stored.sha256,
+        artifact.length,
+        project.id,
+        sources[2],
+      ],
+    );
+    const selected = await readHits({
+      selectedKeywordIds: [second],
+      q: "fixture 2",
+    });
+    const selectedRow = selected.rows[0]!;
+    if (selectedRow.hits.state !== "complete")
+      throw new Error("Expected current video hits");
+    const resolverInput = {
+      sourceId: selectedRow.source.id,
+      identity: selectedRow.hits.identity,
+      query: selected.query,
+      keywordSetVersion: selected.keywordSetVersion,
+    };
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      trackId,
+      segmentIds: [segmentId],
+      seekMs: 2000,
+      aliasPhrase: "council",
+      transcriptVersionId: transcripts[2],
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        query: { ...selected.query, selectedKeywordIds: [keywordId, second] },
+      }),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      seekMs: 100,
+      aliasPhrase: "climate",
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, other.id, resolverInput),
+    ).resolves.toBeNull();
+    await expect(
+      catalog.resolveSourceKeywordHit(outsider, project.id, resolverInput),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        identity: {
+          kind: "video",
+          transcriptVersionId: transcripts[2]!,
+          scanId: randomUUID(),
+        },
+      }),
+    ).resolves.toBeNull();
+    // A keyword edit advances the set version: the identical source rows can
+    // no longer offer those exact hits, and the response revision must change.
+    await database.query(
+      "UPDATE projects SET keyword_set_version=5 WHERE id=$1",
+      [project.id],
+    );
+    const edited = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(edited.matchedSourceCount).toBe(0);
+    expect(edited.totals.every((total) => total.occurrenceCount === 0)).toBe(
+      true,
+    );
+    expect(edited.revision).not.toBe(sorted.revision);
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toBeNull();
   });
 
   it.each(["researcher", "editor"] as const)(
@@ -14154,6 +14603,97 @@ describe("registered local export workers", () => {
 });
 
 describe("logged export delivery", () => {
+  it("dispatches Desktop Library exports only to their requesting worker and shares web exports", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-20T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("target-worker-owner");
+    const collaborator = fixtureActor("target-worker-collaborator");
+    await catalog.registerUser(owner, "Requesting owner");
+    await catalog.registerUser(collaborator, "Export collaborator");
+    const advertisement = currentExportWorkerAdvertisement({
+      ffmpegVersion: "8.1.2",
+      encoders: ["libx264", "mov_text"],
+      muxers: ["mp4"],
+      filters: ["scale", "fps"],
+    });
+    const register = async (actor: typeof owner) => {
+      const workerId = randomUUID();
+      await catalog.registerExportWorker(actor, {
+        workerId,
+        epoch: 1,
+        ...advertisement,
+      });
+      return { workerId, workerEpoch: 1 };
+    };
+    const desktop = await register(owner);
+    const otherDesktop = await register(owner);
+    const collaboratorDesktop = await register(collaborator);
+    const { projectId, clipId, request } = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "bound",
+      "h264",
+      "confirmed_english",
+      { targetWorkerId: desktop.workerId },
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, otherDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      createLoggedExportFromClip(
+        catalog,
+        owner,
+        projectId,
+        clipId,
+        "foreign-worker",
+        "h264",
+        "confirmed_english",
+        "clip_library",
+        collaboratorDesktop.workerId,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, desktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: request.id } },
+    });
+
+    const web = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "shared-web",
+      "h264",
+      "confirmed_english",
+      {},
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      web.projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: web.request.id } },
+    });
+  });
+
   it("does not reserve or replay legacy queued work without exact source rights", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -17813,6 +18353,7 @@ async function createLoggedExportFixture(
   idempotencyKey: string,
   family: "h264" | "hevc" = "h264",
   sourceLanguageClass: "confirmed_english" | "foreign" = "confirmed_english",
+  library?: { targetWorkerId?: string },
 ) {
   const project = await catalog.createProject(actor, {
     name: `Delivery ${idempotencyKey}`,
@@ -17870,6 +18411,8 @@ async function createLoggedExportFixture(
     idempotencyKey,
     family,
     sourceLanguageClass,
+    library ? "clip_library" : undefined,
+    library?.targetWorkerId,
   );
   return { projectId: project.id, clipId: clip.id, request };
 }
@@ -17886,6 +18429,7 @@ async function createLoggedExportFromClip(
     | "selection_action"
     | "clip_library"
     | "authoring_build" = "selection_action",
+  targetWorkerId?: string,
 ) {
   const overrides =
     family === "hevc"
@@ -17911,6 +18455,7 @@ async function createLoggedExportFromClip(
   return catalog.createClipExport(actor, projectId, clipId, {
     idempotencyKey,
     requestOrigin,
+    targetWorkerId,
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),

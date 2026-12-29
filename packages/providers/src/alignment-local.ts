@@ -82,6 +82,21 @@ type WorkerAlignmentContext = {
   signal: AbortSignal;
 };
 
+function commandTimeoutCause(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof DOMException && cause.name === "TimeoutError"
+    ? cause
+    : undefined;
+}
+
+/** Languages the installed aligner handles. Answering starts nothing. */
+export function localAlignmentSupports({ track }: NormalizedTranscript) {
+  return track.source === "generated"
+    ? !!track.model && /^(?:en|de|fr|sv)(?:-|$)/iu.test(track.language)
+    : (track.source === "youtube-auto" || track.source === "youtube-manual") &&
+        /^en(?:-|$)/iu.test(track.language);
+}
+
 export async function createLocalAlignmentProvider(options: {
   python: string;
   ffmpeg: string;
@@ -91,24 +106,23 @@ export async function createLocalAlignmentProvider(options: {
       "Local worker word alignment requires macOS or Linux.",
     );
   const runner = new SpawnMediaCommandRunner();
+  const missingCancellationSupport = (cause?: unknown) =>
+    new ProviderExecutionError(
+      "Install the Timeline word-timing package with worker cancellation support and set VERA_WORD_TIMING_PYTHON.",
+      { cause: commandTimeoutCause(cause) },
+    );
   const help = await runner
     .run(options.python, [...pythonCli, "align", "--help"], {
       timeoutMs: 15_000,
     })
-    .catch(() => undefined);
-  if (!help?.stdout.includes("--cancel-file")) {
-    throw new ProviderExecutionError(
-      "Install the Timeline word-timing package with worker cancellation support and set VERA_WORD_TIMING_PYTHON.",
-    );
+    .catch((error: unknown) => {
+      throw missingCancellationSupport(error);
+    });
+  if (!help.stdout.includes("--cancel-file")) {
+    throw missingCancellationSupport();
   }
   return {
-    supports({ track }: NormalizedTranscript) {
-      return track.source === "generated"
-        ? !!track.model && /^(?:en|de|fr|sv)(?:-|$)/iu.test(track.language)
-        : (track.source === "youtube-auto" ||
-            track.source === "youtube-manual") &&
-            /^en(?:-|$)/iu.test(track.language);
-    },
+    supports: localAlignmentSupports,
     async align(
       input: WorkerAlignmentContext & {
         transcript: NormalizedTranscript;
@@ -256,10 +270,11 @@ async function alignTranscript(
         [...recognitionArgs, "--audio", audio, "--out", recognitionPath],
         { ...(worker ? { signal: worker.signal } : {}), timeoutMs: 120_000 },
       )
-      .catch(() => {
+      .catch((error: unknown) => {
         worker?.signal.throwIfAborted();
         throw new ProviderExecutionError(
           "Could not prepare the transcript for vera-word-timing. Check the runtime and WAV input.",
+          { cause: commandTimeoutCause(error) },
         );
       });
     const recognition = await readArtifact(

@@ -210,9 +210,7 @@ it("shows the same confirmed shared note and invokes the supplied popover toggle
 });
 
 it("explains unavailable actions but permits exact Library navigation", () => {
-  expect(failedArticleControlReason("retry", true, true)).toContain(
-    "same-source",
-  );
+  expect(failedArticleControlReason("retry", true, true)).toContain("address");
   expect(failedArticleControlReason("original", true, true)).toContain(
     "web address",
   );
@@ -276,7 +274,7 @@ it.each([true, false])(
       ),
     ).toContain("web app");
     expect(failedArticleControlReason("retry", canWrite, true)).toContain(
-      "same-source",
+      canWrite ? "address" : "Read-only",
     );
   },
 );
@@ -301,4 +299,26 @@ it("accepts only absolute saved HTTP(S) addresses", () => {
   ]) {
     expect(safeFailedArticleUrl(value)).toBeUndefined();
   }
+});
+
+it("wires the retry callback only for permitted idle writes", () => {
+  const onRetry = vi.fn();
+  const input = {
+    source,
+    quotes: [],
+    canWrite: true,
+    onRetry,
+    onTypeQuote: vi.fn(),
+    onEditQuote: vi.fn(),
+  };
+  expect(webPageFailedValues(input).oRetry).toBe(onRetry);
+  expect(
+    webPageFailedValues({ ...input, retryBusy: true }).oRetry,
+  ).toBeUndefined();
+  expect(
+    webPageFailedValues({ ...input, canWrite: false }).oRetry,
+  ).toBeUndefined();
+  expect(
+    failedArticleControlReason("retry", true, true, undefined, false, true),
+  ).toBeUndefined();
 });

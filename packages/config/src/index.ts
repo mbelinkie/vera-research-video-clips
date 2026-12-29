@@ -50,6 +50,7 @@ export const AppConfigSchema = z
     discordClientSecret: z.string().optional(),
     discordCallbackUrl: z.string().optional(),
     trustedProxyPeers: z.array(LoopbackHostSchema),
+    pilotPublicAuthMode: z.literal("vera").optional(),
     cloudflareAccessTeamDomain: z.string().optional(),
     cloudflareAccessAud: z.string().optional(),
     operatorPort: PortSchema,
@@ -74,6 +75,10 @@ export const AppConfigSchema = z
     cloudApiPort: PortSchema,
     /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
     authoringPort: PortSchema.optional(),
+    /** #2055: Research's separate, opt-in listener for Authoring. */
+    authoringResearchPort: PortSchema.min(1_024).optional(),
+    /** Read only to keep the private listener off the Mac-only entry's port. */
+    pilotOwnerPort: PortSchema.optional(),
     authoringFrontDoorSecretFile: z
       .string()
       .refine((path) => isAbsolute(path) && !path.includes("\0"))
@@ -294,6 +299,24 @@ export const AppConfigSchema = z
       )
         reject("authoringPort", "AUTHORING_PORT must be Authoring's own port");
     }
+    if (config.authoringResearchPort !== undefined) {
+      if (config.authoringPort === undefined)
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT requires AUTHORING_PORT",
+        );
+      for (const [name, port] of [
+        ["CLOUD_API_PORT", config.cloudApiPort],
+        ["OPERATOR_PORT", config.operatorPort],
+        ["AUTHORING_PORT", config.authoringPort],
+        ["PILOT_OWNER_PORT", config.pilotOwnerPort],
+      ] as const)
+        if (port === config.authoringResearchPort)
+          reject(
+            "authoringResearchPort",
+            `AUTHORING_RESEARCH_PORT must be a separate port: it is the same as ${name}`,
+          );
+    }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
     const accessConfigured =
@@ -326,15 +349,46 @@ export const AppConfigSchema = z
           "Cloudflare Access verification requires browser BFF mode",
         );
     }
-    if (
-      config.nodeEnv === "production" &&
-      config.runtimeMode === "mac-pilot" &&
-      !accessConfigured
-    )
+    const productionPilot =
+      config.nodeEnv === "production" && config.runtimeMode === "mac-pilot";
+    if (productionPilot && config.pilotPublicAuthMode !== "vera")
       reject(
-        "cloudflareAccessAud",
-        "A friend-facing Mac pilot requires CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
+        "pilotPublicAuthMode",
+        "Mac pilot requires explicit PILOT_PUBLIC_AUTH_MODE=vera; migrate while the tunnel is paused",
       );
+    if (config.pilotPublicAuthMode === "vera") {
+      if (!productionPilot || config.cloudAuthMode !== "browser")
+        reject(
+          "pilotPublicAuthMode",
+          "PILOT_PUBLIC_AUTH_MODE=vera requires the production browser Mac pilot",
+        );
+      if (accessConfigured)
+        reject(
+          "pilotPublicAuthMode",
+          "Remove CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD before selecting VERA public auth; migrate while paused",
+        );
+      if (config.cloudApiPort === 43_111 || config.cloudApiPort < 1024)
+        reject(
+          "cloudApiPort",
+          "Set CLOUD_API_PORT to a dedicated unprivileged pilot port, not the development default 43111",
+        );
+      if (config.operatorPort < 1024)
+        reject("operatorPort", "OPERATOR_PORT must be unprivileged");
+      if (config.cloudApiHost !== "127.0.0.1")
+        reject(
+          "cloudApiHost",
+          "The public pilot tunnel requires CLOUD_API_HOST=127.0.0.1",
+        );
+      try {
+        if (new URL(config.browserPublicOrigin ?? "").port)
+          reject(
+            "browserPublicOrigin",
+            "The public pilot origin must use standard HTTPS port 443",
+          );
+      } catch {
+        /* Browser configuration validation reports malformed URLs. */
+      }
+    }
     if (
       productionCloudApi &&
       config.runtimeMode !== "mac-pilot" &&
@@ -710,6 +764,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trustedProxyPeers: (env.TRUSTED_PROXY_PEERS ?? "127.0.0.1,::1")
       .split(",")
       .map((value) => value.trim()),
+    pilotPublicAuthMode: env.PILOT_PUBLIC_AUTH_MODE,
     cloudflareAccessTeamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     cloudflareAccessAud: env.CF_ACCESS_AUD,
     operatorPort: env.OPERATOR_PORT ?? 43_114,
@@ -727,6 +782,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
+    authoringResearchPort: env.AUTHORING_RESEARCH_PORT,
+    pilotOwnerPort:
+      env.AUTHORING_RESEARCH_PORT === undefined
+        ? undefined
+        : env.PILOT_OWNER_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",

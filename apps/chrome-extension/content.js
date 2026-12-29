@@ -521,6 +521,13 @@
     );
   }
 
+  function youtubeAdPlaying() {
+    return [...document.querySelectorAll("video")].some((video) => {
+      const { width, height } = video.getBoundingClientRect();
+      return width > 0 && height > 0 && isShowingYouTubeAd(video);
+    });
+  }
+
   function youtubeVideoId() {
     const host = location.hostname.toLowerCase();
     if (host === "youtu.be") return location.pathname.split("/")[1] || null;
@@ -609,7 +616,8 @@
     if (location.pathname.startsWith("/shorts/")) return null;
     await stablePaint();
     const selected = selectedYouTubeVideo();
-    if (!selected) return null;
+    // A video showing an ad is never selected.
+    if (!selected) return youtubeAdPlaying() ? { adPlaying: true } : null;
     const { video } = selected;
     const beforeIdentity = youtubeIdentity(video);
     if (!sameYouTubeIdentity(expectedIdentity, beforeIdentity)) return null;
@@ -840,6 +848,8 @@
             ok: true,
             value: await youtubePlayhead(message.youtubeIdentity),
           };
+        case "vera.capture.youtube-ad":
+          return { ok: true, value: youtubeAdPlaying() };
         case "vera.capture.page-top":
           return { ok: true, value: await pageTop() };
         case "vera.capture.top-next":

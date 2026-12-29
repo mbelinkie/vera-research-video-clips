@@ -1,3 +1,4 @@
+import { keywordTerms } from "@research-video/transcript";
 /**
  * The video source view's transcript column (RS-DF-13d, #256), lifted from
  * Capture Frame r13 (video-transcript.generated.tsx): search, keyword chips and
@@ -27,6 +28,7 @@ import {
   initialTranscript,
   seekTarget,
   prepareVideoTranscript,
+  searchMatches,
   transcriptText,
   videoTranscriptValues,
   wordAt,
@@ -97,7 +99,14 @@ export function VideoTranscript({
   translation?: TranslationOffer | undefined;
   /** Word times still on their way for these captions, or not coming. */
   timing?: WordTimingNotice | undefined;
-  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
+  keywordTarget?:
+    | {
+        intentId: string;
+        aliasPhrase: string;
+        seekMs?: number;
+        segmentIds?: string[] | undefined;
+      }
+    | undefined;
   keywords: readonly ProjectKeywordPhrase[];
   clips: readonly RailClip[] | undefined;
   userId?: string | undefined;
@@ -271,7 +280,14 @@ function TranscriptColumn({
 }: {
   text: TranscriptText;
   strip?: ReactNode;
-  keywordTarget?: { intentId: string; aliasPhrase: string } | undefined;
+  keywordTarget?:
+    | {
+        intentId: string;
+        aliasPhrase: string;
+        seekMs?: number;
+        segmentIds?: string[] | undefined;
+      }
+    | undefined;
   transcript: import("@research-video/contracts").NormalizedTranscript;
   keywords: readonly string[];
   clips: readonly RailClip[] | undefined;
@@ -326,8 +342,44 @@ function TranscriptColumn({
     )
       return;
     handledKeywordTarget.current = keywordTarget.intentId;
-    setS((current) => ({ ...current, q: keywordTarget.aliasPhrase, mi: 0 }));
-  }, [keywordTarget]);
+    const matches = searchMatches(text.W, keywordTarget.aliasPhrase);
+    const seekMs = keywordTarget.seekMs;
+    const exact =
+      seekMs === undefined
+        ? 0
+        : matches.findIndex(([start, end]) => {
+            const terms = keywordTerms(
+              text.W.slice(start, end + 1)
+                .map((word) => word.t)
+                .join(" "),
+            );
+            const wanted = keywordTerms(keywordTarget.aliasPhrase);
+            return (
+              seekTarget(text, start) === seekMs &&
+              terms.length === wanted.length &&
+              wanted.every((term, i) => terms[i] === term) &&
+              (!keywordTarget.segmentIds ||
+                text.W[start]?.boundary?.segmentId ===
+                  keywordTarget.segmentIds[0])
+            );
+          });
+    // A prefix-only or differently timed Find result cannot substitute for the
+    // verified track/time. If the display's word map differs, leave Find clear.
+    if (exact >= 0) {
+      setS((current) => ({
+        ...current,
+        q: keywordTarget.aliasPhrase,
+        mi: exact,
+      }));
+      if (matches[exact]) pendingMatch.current = matches[exact][0];
+    } else {
+      setS((current) => ({ ...current, q: "", mi: 0 }));
+      const word = text.W.findIndex(
+        (w) => !w.gap && w.s * 1000 <= seekMs! && seekMs! < w.e * 1000,
+      );
+      if (word >= 0) pendingMatch.current = word;
+    }
+  }, [keywordTarget, text]);
   const [said, setSaid] = useState("");
   // The design's own search and keyword rows, which the strip sits under.
   const [tools, setTools] = useState<Element | null>(null);

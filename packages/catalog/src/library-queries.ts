@@ -29,7 +29,7 @@ import { normalizeTagName } from "./topics.ts";
 type LibraryQueryDatabase = Pick<SqlDatabase, "query">;
 type DbRow = Record<string, unknown>;
 
-function mapSource(row: DbRow) {
+export function mapSource(row: DbRow) {
   return LibrarySourceSchema.parse({
     id: row.id,
     projectId: row.project_id,
@@ -46,6 +46,9 @@ function mapSource(row: DbRow) {
         : new Date(row.added_at as string | Date).toISOString(),
     addedBy: row.added_by ?? null,
     hidden: row.hidden === true,
+    ...(Array.isArray(row.source_topics) && row.source_topics.length
+      ? { topics: row.source_topics }
+      : {}),
     ...(row.logged_counts === undefined
       ? {}
       : { loggedCounts: row.logged_counts }),
@@ -98,6 +101,13 @@ async function withPageContent(
     : row;
 }
 
+export const sourceTopics = `ARRAY(
+  SELECT t.name FROM library_source_topics st
+  JOIN clip_tags t ON (t.project_id,t.id)=(st.project_id,st.tag_id)
+  WHERE st.project_id=s.project_id AND st.source_id=s.id
+  ORDER BY t.normalized_name,t.id
+)`;
+
 export async function readLibrarySource(
   db: LibraryQueryDatabase,
   projectId: string,
@@ -106,7 +116,7 @@ export async function readLibrarySource(
   const {
     rows: [row],
   } = await db.query(
-    `SELECT s.*, record.recent_sort_at AS added_at, record.added_by,
+    `SELECT s.*, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE s.project_id = $1 AND s.id = $2`,
@@ -166,11 +176,13 @@ export async function listLibrarySources(
   return rows.map(mapSource);
 }
 
-function sourcePageSql(fields: string) {
-  return `SELECT ${fields}, record.recent_sort_at AS added_at, record.added_by,
-       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
-     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
-     WHERE s.project_id = $1
+/** Shared list predicates, before keyword-specific filtering and paging.
+ * Parameter positions are supplied by the two static SQL read paths only. */
+export function sourceListPredicates(
+  hiddenParam: "$8" | "$7",
+  subtypeParam: "$11" | "$8",
+) {
+  return `s.project_id = $1
        AND ($2::text IS NULL OR s.kind = $2)
        AND ($3::text IS NULL OR EXISTS (
          SELECT 1
@@ -179,11 +191,28 @@ function sourcePageSql(fields: string) {
          JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
          WHERE i.project_id = s.project_id AND i.source_id = s.id
            AND t.normalized_name = $3
+         UNION ALL
+         SELECT 1 FROM library_source_topics st
+         JOIN clip_tags t ON (t.project_id,t.id)=(st.project_id,st.tag_id)
+         WHERE st.project_id=s.project_id AND st.source_id=s.id AND t.normalized_name=$3
+         UNION ALL
+         SELECT 1 FROM youtube_source_moments m
+         JOIN youtube_source_moment_topics mt ON (mt.project_id,mt.moment_id)=(m.project_id,m.id)
+         JOIN clip_tags t ON (t.project_id,t.id)=(mt.project_id,mt.tag_id)
+         WHERE m.project_id=s.project_id AND m.source_id=s.id AND t.normalized_name=$3
        ))
        AND ($4::text IS NULL OR ${sourceTextMatches})
-       AND ($8::text IS NULL
-         OR ($8 = 'exclude' AND record.hidden_at IS NULL)
-         OR ($8 = 'only' AND record.hidden_at IS NOT NULL))
+       AND (${hiddenParam}::text IS NULL
+         OR (${hiddenParam} = 'exclude' AND record.hidden_at IS NULL)
+         OR (${hiddenParam} = 'only' AND record.hidden_at IS NOT NULL))
+       AND (${subtypeParam}::text IS NULL OR s.details ->> 'subtype' = ${subtypeParam})`;
+}
+
+function sourcePageSql(fields: string) {
+  return `SELECT ${fields}, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
+       record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
+     JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
+     WHERE ${sourceListPredicates("$8", "$11")}
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
          FROM project_keyword_selected_scans($1, $10) latest
@@ -194,14 +223,11 @@ function sourcePageSql(fields: string) {
            AND counts.entry->>'keywordId' = $9::uuid::text
            AND (counts.entry->>'occurrenceCount')::bigint > 0
        ))
-       AND ($11::text IS NULL OR s.details ->> 'subtype' = $11)
      ORDER BY CASE WHEN $7::boolean THEN record.recent_sort_at END DESC NULLS LAST, s.id
      LIMIT $5 OFFSET $6`;
 }
 // Counts and activity can change independently of the source's editorial version.
-function countedSourcePage(pageSql: string) {
-  return `WITH page AS (${pageSql})
-       SELECT page.*, COALESCE((
+export const sourceLoggedCountsSql = `COALESCE((
          SELECT jsonb_agg(jsonb_build_object('kind', counts.kind, 'count', counts.n)
                           ORDER BY counts.first_pos)
          FROM (
@@ -214,7 +240,10 @@ function countedSourcePage(pageSql: string) {
            ) ranked
            GROUP BY ranked.kind
          ) counts
-       ), '[]'::jsonb) AS logged_counts
+       ), '[]'::jsonb)`;
+function countedSourcePage(pageSql: string) {
+  return `WITH page AS (${pageSql})
+       SELECT page.*, ${sourceLoggedCountsSql} AS logged_counts
        FROM page
        ORDER BY CASE WHEN $7::boolean THEN page.added_at END DESC NULLS LAST, page.id`;
 }

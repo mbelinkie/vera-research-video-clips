@@ -1,3 +1,9 @@
+import {
+  keywordTextDigest,
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
@@ -21,6 +27,7 @@ import {
 import {
   CreateItemRequestSchema,
   LibraryItemSchema,
+  LibrarySourceSchema,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -33,6 +40,7 @@ import {
   projectPath,
   ResearchRequestError,
   verifyItem,
+  verifySource,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -132,6 +140,8 @@ function FailedArticle({
       !!data.onViewInLibrary,
       originalUrl,
       desktop,
+      !!data.onRetry,
+      data.retryBusy,
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
@@ -275,10 +285,12 @@ export function WebPageWorkspace({
   records,
   userId,
   startOnPicture = false,
+  keywordTarget,
 }: {
   source: LibrarySource;
   /** Opened from its saved Page: show Page picture before Text. */
   startOnPicture?: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   refresh: number;
@@ -484,8 +496,120 @@ export function WebPageWorkspace({
       setStartedPicture({ request, projectId, sourceId, userId });
   }, [view, request, projectId, sourceId, userId]);
   const write = useResearchMutation();
+  const retryWrite = useResearchMutation();
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState("");
+  useEffect(() => {
+    setRetryBusy(false);
+    setRetryNote("");
+    return () => {
+      retryWrite.current?.abort();
+      retryWrite.current = null;
+    };
+  }, [request, projectId, sourceId, userId, retryWrite]);
+  const retryUrl = safeFailedArticleUrl(
+    source.bibliography.url?.value ??
+      ("submittedUrl" in source.details
+        ? source.details.submittedUrl
+        : undefined),
+  );
+  async function retryReading() {
+    if (
+      !canWrite ||
+      retryWrite.current ||
+      !retryUrl ||
+      extraction?.status !== "failed"
+    )
+      return;
+    const controller = new AbortController();
+    retryWrite.current = controller;
+    setRetryBusy(true);
+    setRetryNote("Reading this page…");
+    try {
+      const updated = verifySource(
+        await readResearch(
+          request,
+          `${projectPath(source.projectId)}/sources/${source.id}/retry-reading`,
+          LibrarySourceSchema,
+          {
+            ...jsonWrite("POST", { expectedVersion: source.version }),
+            signal: controller.signal,
+          },
+        ),
+        source.projectId,
+        source.id,
+      );
+      if (controller.signal.aborted) return;
+      if (updated.kind !== "web_page" || updated.version !== source.version + 1)
+        throw new Error("Unexpected source returned.");
+      onSourceChange(updated);
+      setRetryNote(
+        "extraction" in updated.details &&
+          updated.details.extraction?.status === "ready"
+          ? ""
+          : "Still could not read this page. You can try again or type a quote.",
+      );
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setRetryNote(researchError(caught, "Could not read this page again."));
+    } finally {
+      if (retryWrite.current === controller) {
+        retryWrite.current = null;
+        if (!controller.signal.aborted) setRetryBusy(false);
+      }
+    }
+  }
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const [revealWord, setRevealWord] = useState<{
+    intentId: string;
+    word: number;
+  }>();
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!keywordTarget || handledKeyword.current === keywordTarget.intentId)
+      return;
+    if (keywordTarget.kind === "saved_page_keyword") {
+      handledKeyword.current = keywordTarget.intentId;
+      setView("picture");
+      return;
+    }
+    if (keywordTarget.kind !== "web_keyword") return;
+    let cancelled = false;
+    void keywordTextDigest(text)
+      .then((digest) => {
+        if (cancelled) return;
+        handledKeyword.current = keywordTarget.intentId;
+        const parts = words.W.map((_, i) =>
+          text.slice(
+            i === 0 ? 0 : words.WC[i]!,
+            words.WC[i + 1] ?? text.length,
+          ),
+        );
+        const word =
+          digest === keywordTarget.textSha256
+            ? keywordWordIndex(
+                parts,
+                keywordTarget.firstTerm,
+                keywordTarget.aliasPhrase,
+              )
+            : undefined;
+        if (word === undefined || word < 0)
+          setKeywordNotice(staleKeywordNotice);
+        else {
+          setView("text");
+          setRevealWord({ intentId: keywordTarget.intentId, word });
+          setKeywordNotice("Opened first keyword hit.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setKeywordNotice(staleKeywordNotice);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [keywordTarget, text, words, setView]);
   const compact = useCompact();
   const phrases = useProjectKeywords(request, projectId, !!text, refresh);
   const keywords = useMemo(
@@ -562,6 +686,14 @@ export function WebPageWorkspace({
     refresh + retry + pictureRefresh,
   );
   const wordsPage = withWords.data ?? undefined;
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "saved_page_keyword" &&
+      (withWords.loaded || withWords.error) &&
+      wordsPage?.id !== keywordTarget.savedPageId
+    )
+      setKeywordNotice(staleKeywordNotice);
+  }, [keywordTarget, withWords.loaded, withWords.error, wordsPage]);
   const openQuoteId = selectedQuote?.id;
   const loadQuoteWords = useCallback(
     async (signal: AbortSignal) =>
@@ -596,6 +728,17 @@ export function WebPageWorkspace({
     quoteId: string | undefined;
     words: boolean;
   }>();
+  const selectedKeywordPicture = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind !== "saved_page_keyword" ||
+      wordsPage?.id !== keywordTarget.savedPageId ||
+      selectedKeywordPicture.current === keywordTarget.intentId
+    )
+      return;
+    selectedKeywordPicture.current = keywordTarget.intentId;
+    setPictureChoice({ quoteId: openQuoteId, words: true });
+  }, [keywordTarget, wordsPage, openQuoteId]);
   const choice =
     pictureChoice?.quoteId === openQuoteId ? pictureChoice?.words : undefined;
   const chooseWords = (words: boolean) =>
@@ -1004,6 +1147,7 @@ export function WebPageWorkspace({
       ref={workspace}
       className="video-source-view research-article research-web-page-workspace"
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       <WebPageSourceView
         view={view}
         picture={
@@ -1080,8 +1224,10 @@ export function WebPageWorkspace({
           >
             {text ? (
               <WebPageBody
+                request={request}
                 source={source}
                 hidden={view !== "text"}
+                revealWord={revealWord}
                 text={text}
                 words={words}
                 quotes={quotes.data ?? []}
@@ -1111,6 +1257,11 @@ export function WebPageWorkspace({
                 quotes={quotes.data ?? []}
                 quotesLoaded={!!quotes.data}
                 canWrite={canWrite && !quotes.refused}
+                {...(retryUrl && extraction?.status === "failed"
+                  ? { onRetry: retryReading }
+                  : {})}
+                retryBusy={retryBusy}
+                retryNote={retryNote}
                 userId={userId}
                 memberName={memberName}
                 onTypeQuote={() => {
@@ -1143,6 +1294,11 @@ export function WebPageWorkspace({
                     source={source}
                     canWrite={canWrite}
                     newest={wordsPage}
+                    keywordTarget={
+                      keywordTarget?.kind === "saved_page_keyword"
+                        ? keywordTarget
+                        : undefined
+                    }
                     quote={openQuote}
                     words={quoteWords.data}
                     wordsError={quoteWords.error}

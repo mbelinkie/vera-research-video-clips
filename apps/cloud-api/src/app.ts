@@ -2,7 +2,10 @@ import {
   budgetedYouTubeSearch,
   type SearchBudget,
 } from "./youtube-search-budget.ts";
-import type { PdfProcessor } from "@research-video/media/pdf-documents";
+import {
+  extractPdfText,
+  type PdfProcessor,
+} from "@research-video/media/pdf-documents";
 import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
@@ -34,6 +37,7 @@ import {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
+  sourceKeywordPageChanges,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
 } from "@research-video/catalog";
@@ -62,6 +66,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -189,6 +194,7 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  TranscriptWorkspaceResponseSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -231,6 +237,7 @@ import {
   type SourceSearchProviderOutcome,
   type NormalizedTranscript,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import {
   normalizeYouTubeUrl,
   normalizeReleaseYouTubeLink,
@@ -242,6 +249,7 @@ import {
   type SourceSearchProvider,
   type TranslationProvider,
   type VideoMetadata,
+  VideoMetadataLookupError,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -250,14 +258,25 @@ import type { LibraryAudioTranscriber } from "@research-video/providers/library-
 
 import {
   registerAudioRoutes,
+  createPublicAudioReader,
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
 import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
+import type { PublicClientKey } from "./public-client-limit.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
+import {
+  registerAccountRegistrationRoutes,
+  type RegistrationAdmission,
+} from "./account-registration-routes.ts";
+import {
+  registerWebPageReading,
+  type PublicPageReader,
+} from "./web-page-reading.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
@@ -281,11 +300,14 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  libraryImportRoute,
+  mediaSlots,
   onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
 } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -297,7 +319,17 @@ export interface CloudApiDependencies {
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
   browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
-    Partial<Pick<BrowserAuth, "frontDoor" | "discordSignInEnabled">>;
+    Partial<
+      Pick<
+        BrowserAuth,
+        | "verifiedSubject"
+        | "admitPublicLogin"
+        | "frontDoor"
+        | "discordSignInEnabled"
+      >
+    >;
+  /** Only the configured public VERA tunnel listener may set this. */
+  publicClientKey?: PublicClientKey | undefined;
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
@@ -307,6 +339,12 @@ export interface CloudApiDependencies {
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
   accountCreatorSubject?: string;
+  /** Explicitly provisioned private account-admission adapter; absent by default. */
+  registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
+  /** Requires separate approval to enable; no production wiring yet. */
+  accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -314,6 +352,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPageReader?: PublicPageReader;
   publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
@@ -454,16 +493,54 @@ export async function authenticateDevBearer(
   return { userId: match[1], externalSubject: match[2] };
 }
 
+/** Encodes the legacy media identity in the transcript workspace wire format. */
+export function transcriptWorkspaceResponse(
+  providerMediaId: string,
+  workspace: Omit<
+    z.input<typeof TranscriptWorkspaceResponseSchema>,
+    "youtubeVideoId"
+  >,
+) {
+  return TranscriptWorkspaceResponseSchema.parse({
+    ...workspace,
+    youtubeVideoId: providerMediaId,
+  });
+}
+
+function serverErrorDiagnostic(error: Error & { code?: string }) {
+  // Database and provider messages can include input values. Keep the error
+  // type, machine code and call sites, without the message or other fields.
+  const heading = Error.prototype.toString.call(error);
+  const stack = error.stack;
+  const code = error.code ?? "";
+  return {
+    type: error.constructor.name,
+    code:
+      /^[a-z][a-z0-9_]{0,63}$/i.test(code) || /^[A-Z0-9]{5}$/.test(code)
+        ? code
+        : undefined,
+    stack: stack?.startsWith(`${heading}\n`)
+      ? stack.slice(heading.length + 1)
+      : undefined,
+  };
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
   const usage =
     options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
-  const dependencies = options && { ...options, ...(usage && { usage }) };
+  const dependencies = options && {
+    ...options,
+    ...(usage && { usage }),
+    publicAudioReader: options.publicAudioReader ?? createPublicAudioReader(),
+  };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    // Shared shutdown cuts off HTTP transfers, then waits for their work leases.
+    ...(dependencies?.sharedAdmission ? { forceCloseConnections: true } : {}),
     ...(dependencies?.authoring
       ? { http: { shouldUpgradeCallback: isLiveConnection } }
       : {}),
@@ -477,6 +554,11 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const browserBoundary = dependencies?.browserAuth;
+  if (browserBoundary?.admitPublicLogin)
+    app.addHook("onRequest", (request, reply) =>
+      browserBoundary.admitPublicLogin!(request, reply),
+    );
   const researchSessions = dependencies?.browserAuth?.frontDoor;
   const authoringSessions = dependencies?.authoring?.sessions;
   const frontDoor = authoringSessions ?? researchSessions;
@@ -496,9 +578,15 @@ export function createCloudApi(
       ? authoringPlaces(usage, frontDoor, {
           authoring: Boolean(dependencies.authoring),
           shared: Boolean(dependencies.sharedAdmission),
+          publicClientKey: dependencies.publicClientKey,
         })
       : undefined;
-  trackRequestWork(app, usage, places?.tracks);
+  trackRequestWork(
+    app,
+    usage,
+    (request) =>
+      isSavedPageDownload(request) || places?.tracks(request) === true,
+  );
   // Nor may one person's queue for that lease be everybody's queue (#890).
   if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
@@ -510,7 +598,28 @@ export function createCloudApi(
         isSharedSignOut(request) ||
         (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
     );
-  app.setErrorHandler((error, _request, reply) => {
+  const serverErrors = new WeakMap<
+    FastifyRequest,
+    ReturnType<typeof serverErrorDiagnostic>
+  >();
+  const loggedServerErrors = new WeakSet<FastifyRequest>();
+  // A streamed response can reach the client without ever finishing.
+  app.addHook("onSend", (request, reply, _payload, done) => {
+    if (reply.statusCode === 500 && !loggedServerErrors.has(request)) {
+      loggedServerErrors.add(request);
+      console.error(
+        JSON.stringify({
+          event: "cloud_api_error",
+          method: request.method,
+          route: request.routeOptions.url ?? "<unmatched>",
+          statusCode: reply.statusCode,
+          error: serverErrors.get(request) ?? { code: "internal_error" },
+        }),
+      );
+    }
+    done();
+  });
+  app.setErrorHandler((error, request, reply) => {
     const candidate = error as Error & {
       statusCode?: number;
       code?: string;
@@ -523,6 +632,8 @@ export function createCloudApi(
     }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (statusCode === 500)
+      serverErrors.set(request, serverErrorDiagnostic(candidate));
     if (error instanceof UsageLimitError)
       reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
@@ -620,10 +731,14 @@ export function createCloudApi(
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
       // Signing out writes nothing a backup copies, and must always work.
+      // Nor does Authoring's private credential exchange: a paused disk must
+      // not stop its reads. Only the private listener has that route (#287).
       if (
-        ["/auth/logout", "/authoring/account/sign-out"].includes(
-          request.routeOptions.url ?? "",
-        )
+        [
+          "/auth/logout",
+          "/authoring/account/sign-out",
+          "/internal/authoring/v1/credential",
+        ].includes(request.routeOptions.url ?? "")
       )
         return;
       if (await pilotBackupGateIsActive(objectRoot)) {
@@ -761,7 +876,12 @@ export function createCloudApi(
   // The front door charges Authoring's requests and live edits to the same
   // allowance itself, after its own checks (#890). Sign-in limits hold for both.
   if (usage && browserAuth)
-    installUsageLimits(app, { usage, catalog, authenticate });
+    installUsageLimits(app, {
+      usage,
+      catalog,
+      authenticate,
+      verifiedSubject: browserAuth.verifiedSubject,
+    });
 
   // A gated person's Authoring address opens the project in Research, which
   // also explains having no access or no such project (#306).
@@ -799,10 +919,16 @@ export function createCloudApi(
       },
     });
 
+  const captureSlots = {
+    picture: mediaSlots(),
+    savedPage: mediaSlots(usageLimits.savedPages),
+  };
   const pdfImporter = createPdfImporter(dependencies);
-  registerChromeConnection(app, dependencies, pdfImporter);
-  registerExtensionCaptureRoutes(app, dependencies);
+  registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
+  registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerAccountRegistrationRoutes(app, dependencies);
+  registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)
@@ -2880,6 +3006,40 @@ export function createCloudApi(
     );
   });
 
+  app.post(
+    "/api/projects/:projectId/sources/keyword-hits",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+        request.body,
+      );
+      reply.header("cache-control", "private, no-store");
+      const page = await catalog.listSourceKeywordHits(actor, projectId, query);
+      // The response is a coherent snapshot; derive missing text counts off
+      // the request path. A later authorized refresh sees the new revision.
+      void catalog
+        .refreshSourceKeywordText(actor, projectId, extractPdfText)
+        .catch(() => {
+          request.log.warn("Source keyword text refresh failed");
+        });
+      return known === undefined ? page : sourceKeywordPageChanges(page, known);
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-first-hit",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const input = SourceKeywordResolveRequestSchema.parse(request.body);
+      reply.header("cache-control", "private, no-store");
+      return {
+        target: await catalog.resolveSourceKeywordHit(actor, projectId, input),
+      };
+    },
+  );
+
   app.get(
     "/api/projects/:projectId/sources/youtube-lookup",
     async (request, reply) => {
@@ -3096,19 +3256,15 @@ export function createCloudApi(
     );
   });
 
-  app.post(
-    "/api/projects/:projectId/library/imports",
-    async (request, reply) => {
-      const { projectId } = IdParamsSchema.parse(request.params);
-      const actor = await authenticate(request);
-      reply.header("cache-control", "private, no-store");
-      return catalog.importLibrary(
-        actor,
-        projectId,
-        LibraryImportRequestSchema.parse(request.body),
-      );
-    },
-  );
+  app.post(libraryImportRoute, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    const input = LibraryImportRequestSchema.parse(request.body);
+    reply.header("cache-control", "private, no-store");
+    return catalog.importLibrary(actor, projectId, input, (records) =>
+      usage?.chargeLibraryImport(request, records),
+    );
+  });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
@@ -3734,7 +3890,7 @@ export function createCloudApi(
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
         false,
-        { collected },
+        { collected, sourcePolicyInherited: body.sourcePolicy === undefined },
       );
       await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
@@ -3768,12 +3924,13 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        // Checking a batch again can change its review ID, its price and whether
-        // it needs paid translation. None of those makes a retry a new batch,
-        // and a replay starts nothing, so it can't spend more than was approved.
+        // Checking a batch again can change the review ID, inherited policy,
+        // price and translation consent. A replay returns the admitted batch
+        // without starting new work.
         const {
           submissionId,
           reviewId: _reviewId,
+          reviewedSourcePolicy,
           acceptedEstimateMicros: _accepted,
           translationConsent: _consent,
           ...intent
@@ -3794,9 +3951,22 @@ export function createCloudApi(
           );
           if (replay) return reply.status(201).send(replay);
         }
-        const { directAdd, ...batchBody } = body;
+        const {
+          directAdd,
+          reviewedSourcePolicy: _reviewedPolicy,
+          ...batchBody
+        } = body;
         if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const sourcePolicyInherited = batchBody.sourcePolicy === undefined;
         const options = await resolveBatchOptions(actor, projectId, batchBody);
+        if (
+          reviewedSourcePolicy !== undefined &&
+          options.sourcePolicy !== reviewedSourcePolicy
+        )
+          throw Object.assign(
+            new Error("Run preflight for the selected project."),
+            { statusCode: 409, code: "batch_source_policy_changed" },
+          );
         await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
@@ -3813,6 +3983,7 @@ export function createCloudApi(
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
           {
+            sourcePolicyInherited,
             reviewed: batchReviews.get(
               body.reviewId,
               reviewScope(actor, projectId, body.inputs, options),
@@ -3844,6 +4015,7 @@ export function createCloudApi(
           ...(submission ? { submission } : {}),
           options: preflight.options,
           items: preflight.items,
+          sourcePolicyInherited,
           ...(body.acceptedEstimateMicros !== undefined
             ? { acceptedEstimateMicros: body.acceptedEstimateMicros }
             : {}),
@@ -4848,8 +5020,12 @@ export async function preflightTranscriptionBatch(
   review: {
     reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
     collected?: Map<string, VideoMetadata>;
+    sourcePolicyInherited?: boolean;
   } = {},
 ): Promise<BatchPreflightResponse> {
+  // The project default controls acquisition when there is no transcript.
+  const reuseActiveTranscript =
+    options.sourcePolicy !== "force-generate" || review.sourcePolicyInherited;
   const normalized = inputs.map((input, inputIndex) => {
     try {
       return {
@@ -4913,7 +5089,7 @@ export async function preflightTranscriptionBatch(
     if (
       verifyActiveTranscriptArtifacts &&
       projectState?.activeTranscriptVersionId &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       activeTranscriptAvailable = false;
       try {
@@ -4935,7 +5111,7 @@ export async function preflightTranscriptionBatch(
     if (
       projectState?.activeTranscriptVersionId &&
       activeTranscriptAvailable &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
@@ -4986,7 +5162,25 @@ export async function preflightTranscriptionBatch(
             ? { catalogVideoId: projectState.catalogVideoId }
             : {}),
         };
-      } catch {
+      } catch (error) {
+        const failure = error instanceof Error ? error : undefined;
+        const lookupError =
+          error instanceof VideoMetadataLookupError ? error : undefined;
+        const cause = failure?.cause;
+        const rootCause =
+          cause instanceof Error ? (cause.cause ?? cause) : cause;
+        console.warn(
+          JSON.stringify({
+            event: "youtube_metadata_lookup_failed",
+            reason: lookupError?.reason ?? "unexpected",
+            upstreamStatus: lookupError?.upstreamStatus,
+            error: failure ? serverErrorDiagnostic(failure) : undefined,
+            cause:
+              rootCause instanceof Error
+                ? serverErrorDiagnostic(rootCause)
+                : undefined,
+          }),
+        );
         items[entry.inputIndex] = {
           inputIndex: entry.inputIndex,
           input: entry.input,

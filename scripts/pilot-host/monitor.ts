@@ -7,7 +7,6 @@ export type MonitorConfig = {
   reach?: string | undefined;
   backup?: string | undefined;
   managementKey?: string | undefined;
-  access?: { id: string; secret: string } | undefined;
   invalid: boolean;
 };
 export function monitorConfig(
@@ -15,23 +14,18 @@ export function monitorConfig(
 ): MonitorConfig {
   const reach = env.PILOT_MONITOR_REACHABILITY_ID;
   const backup = env.PILOT_MONITOR_BACKUP_ID;
-  const id = env.PILOT_MONITOR_ACCESS_CLIENT_ID;
-  const secret = env.PILOT_MONITOR_ACCESS_CLIENT_SECRET;
   const managementKey = env.PILOT_MONITOR_MANAGEMENT_KEY;
   const sameCheck = Boolean(
     reach && backup && reach.toLowerCase() === backup.toLowerCase(),
   );
   const invalidReach =
-    Boolean(reach && (!uuid.test(reach) || !id || !secret || !managementKey)) ||
-    Boolean(id) !== Boolean(secret) ||
-    sameCheck;
+    Boolean(reach && (!uuid.test(reach) || !managementKey)) || sameCheck;
   const invalidBackup = Boolean(backup && !uuid.test(backup)) || sameCheck;
   return {
     invalid: invalidReach || invalidBackup,
     reach: !invalidReach ? reach : undefined,
     backup: !invalidBackup ? backup : undefined,
     managementKey: !invalidReach ? managementKey : undefined,
-    access: !invalidReach && id && secret ? { id, secret } : undefined,
   };
 }
 export type Receipt = {
@@ -41,6 +35,8 @@ export type Receipt = {
   outcomeAt?: string;
 };
 export type ReachabilityState = {
+  mode: "vera";
+  origin?: string;
   at: string;
   positive: boolean;
   assertion: boolean;
@@ -57,12 +53,14 @@ export async function readMonitorStatus(
   home: string,
   config: MonitorConfig | undefined,
   now = new Date(),
+  origin?: string,
 ) {
   const sample = await readState<ReachabilityState>(
     statePath(home, "reachability"),
   );
   const fresh =
-    sample &&
+    sample?.mode === "vera" &&
+    sample.origin === origin &&
     Number.isFinite(Date.parse(sample.at)) &&
     now.getTime() >= Date.parse(sample.at) &&
     now.getTime() - Date.parse(sample.at) <= 120_000;
@@ -96,7 +94,7 @@ export async function readMonitorStatus(
         ? ("invalid" as const)
         : ("not-configured" as const),
     backupConfigured: Boolean(config?.backup),
-    publicProof: Boolean(config?.reach && fresh && sample.positive === true),
+    publicProof: Boolean(!config?.invalid && fresh && sample.positive === true),
     assertion:
       fresh && sample.assertion === true
         ? ("observed" as const)

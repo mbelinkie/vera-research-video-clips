@@ -309,8 +309,7 @@ printf 'disabled services = {\n "com.vera-research.pilot.tunnel" => enabled\n}\n
     COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
     COGNITO_CLIENT_ID: "test-client",
     COGNITO_CLIENT_SECRET: "test-only-not-real",
-    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_PUBLIC_AUTH_MODE: "vera",
     PILOT_CLOUDFLARED: "/usr/bin/false",
   };
   await writeFile(
@@ -655,8 +654,6 @@ describe("tunnel configuration", () => {
     originPort: 43_211,
     operatorPort: 43_114,
     metricsPort: 43_113,
-    accessTeamName: "vera-test",
-    accessAud: "d".repeat(64),
   };
   it("forwards one exact hostname to loopback, blocks operator paths and ends in 404", () => {
     const text = renderTunnelConfig(settings);
@@ -665,7 +662,7 @@ describe("tunnel configuration", () => {
     expect(text).toContain(
       "path: ^/(cloud-api/)?__(maintenance|operator)(/|$)",
     );
-    expect(text).toContain("required: true");
+    expect(text).not.toMatch(/access:|audTag:|teamName:|required: true/u);
     expect(text.trimEnd().endsWith("- service: http_status:404")).toBe(true);
     expect(text).toContain("metrics: 127.0.0.1:43113");
     expect(text).not.toMatch(/0\.0\.0\.0|\*/u);
@@ -680,7 +677,7 @@ describe("tunnel configuration", () => {
       { credentialsFile: "relative.json" },
       { operatorPort: 43_211 },
       { originPort: 80 },
-      { accessAud: "short" },
+      { originPort: 43_111 },
     ])
       expect(() => renderTunnelConfig({ ...settings, ...bad })).toThrow(
         "Invalid tunnel settings",
@@ -861,6 +858,26 @@ describe("backup retry", () => {
     }
   });
 
+  it("gives a probe that times out three tries in each backup attempt", async () => {
+    const settings = await prepareBackup();
+    const probe = vi.fn(async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", probe);
+    try {
+      await expect(
+        runBackup(settings, now, {
+          waitForRetry: async () => {},
+          sendNotification: async () => {},
+          reportMonitor: async () => {},
+        }),
+      ).rejects.toThrow("Pilot API drain status unreachable (timed out)");
+      expect(probe).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records only a verified success when the second attempt recovers", async () => {
     const settings = await prepareBackup();
     const snapshot = vi
@@ -949,6 +966,7 @@ describe("status report", () => {
             process: { startedAt: now.toISOString(), counts: {} },
             publicOrigin,
             publicPort,
+            pilotPublicAuthMode: "vera",
             maintenance: null,
           }),
         );
@@ -979,8 +997,6 @@ describe("status report", () => {
       const configured = {
         ...env,
         PILOT_MONITOR_REACHABILITY_ID: "11111111-1111-4111-8111-111111111111",
-        PILOT_MONITOR_ACCESS_CLIENT_ID: "synthetic-client",
-        PILOT_MONITOR_ACCESS_CLIENT_SECRET: "synthetic-secret",
         PILOT_MONITOR_MANAGEMENT_KEY: "synthetic-key",
       };
       const collect = (settings: Record<string, string>, ready = true) =>
@@ -998,6 +1014,8 @@ describe("status report", () => {
           .split("\n")
           .find((l) => l.startsWith("Friends can reach it right now:"))!;
       await recordReachability(root, {
+        mode: "vera",
+        origin: publicOrigin,
         at: now.toISOString(),
         positive: false,
         assertion: true,
@@ -1009,16 +1027,18 @@ describe("status report", () => {
         publicProof: false,
       });
       expect(formatStatus(failed)).toContain(
-        "Warning: Tunnel connected but protected public reachability is unverified.",
+        "Warning: Tunnel connected but anonymous VERA public reachability is unverified.",
       );
       expect(line(failed)).toContain("UNVERIFIED");
-      expect(line(failed)).toContain("configured protected public check");
+      expect(line(failed)).toContain("anonymous VERA public check");
       expect(line(failed)).not.toContain("no external public probe configured");
       expect(line(failed)).not.toContain(
-        "recent protected public probe passed",
+        "recent anonymous VERA public probe passed",
       );
 
       await recordReachability(root, {
+        mode: "vera",
+        origin: publicOrigin,
         at: now.toISOString(),
         positive: true,
         assertion: true,
@@ -1030,19 +1050,21 @@ describe("status report", () => {
         publicProof: true,
       });
       expect(line(passed)).toContain(
-        "recent protected public probe passed (not a friend sign-in)",
+        "recent anonymous VERA public probe passed (not a friend sign-in)",
       );
       expect(passed.warnings).not.toContain(
-        "Tunnel connected but protected public reachability is unverified.",
+        "Tunnel connected but anonymous VERA public reachability is unverified.",
       );
 
       const absent = await collect(env);
       expect(absent.reachableByFriends).toBe(true);
       expect(absent.monitor).toMatchObject({
         configuration: "not-configured",
-        publicProof: false,
+        publicProof: true,
       });
-      expect(line(absent)).toContain("no external public probe configured");
+      expect(line(absent)).toContain(
+        "recent anonymous VERA public probe passed",
+      );
 
       const invalid = await collect({
         ...env,
@@ -1059,7 +1081,7 @@ describe("status report", () => {
         "no external public probe configured",
       );
       expect(line(invalid)).not.toContain(
-        "recent protected public probe passed",
+        "recent anonymous VERA public probe passed",
       );
 
       const offline = await collect(configured, false);

@@ -3,7 +3,13 @@ import {
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import type { ClipNotificationTarget } from "./notification-navigation.ts";
-import { matchesRebuiltTarget, type SourceOpenTarget } from "./source-route.ts";
+import {
+  matchesRebuiltTarget,
+  matchesRetainedKeywordTarget,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+  type SourceOpenTarget,
+} from "./source-route.ts";
 import {
   addReuseDraft,
   dismissReuseDraft,
@@ -87,6 +93,7 @@ import {
   resolvePendingReason,
 } from "./pending-source-reasons.ts";
 import { useHelpScreen } from "./help/help-state.ts";
+import type { HelpScreen } from "./help/help-text.ts";
 import { VideoSourceHead } from "./video-source-head.tsx";
 import { YouTubeSourceView } from "./youtube-source-view.tsx";
 import {
@@ -154,6 +161,23 @@ type Quote = Extract<LibraryItem, { kind: "quote" }>;
 
 export type ResearchTab = "sources" | "library";
 
+const sourceHelpScreens = {
+  youtube: "video",
+  provider_video: "video",
+  local_video: "video",
+  web_page: "page",
+  image: "picture",
+  audio: "sound",
+  pdf: "pdf",
+} as const satisfies Partial<Record<LibrarySource["kind"], HelpScreen>>;
+
+function sourceHelpScreen(source: LibrarySource): HelpScreen {
+  if (source.kind !== "offline") return sourceHelpScreens[source.kind];
+  return "subtype" in source.details && source.details.subtype === "book"
+    ? "book"
+    : "source";
+}
+
 export function ResearchProject({
   project,
   auth,
@@ -184,7 +208,10 @@ export function ResearchProject({
   readAgain = 0,
   keywordSources,
   onClearKeywordSources,
+  onEditKeywords,
+  viewSettings,
 }: {
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
   project: Project;
   auth: ResearchAuth;
   browserSession: boolean;
@@ -224,24 +251,82 @@ export function ResearchProject({
   readAgain?: number;
   keywordSources?: { id: string; label: string } | undefined;
   onClearKeywordSources?: (() => void) | undefined;
+  onEditKeywords?: (() => void) | undefined;
 }) {
   const projectId = project.id;
   const localClip = openTarget?.kind === "local_clip" ? openTarget : undefined;
-  const audioTarget =
-    openTarget?.kind === "audio_selection" ? openTarget : undefined;
-  const sourceTarget =
-    openTarget?.kind === "local_clip" ||
-    openTarget?.kind === "audio_selection" ||
-    openTarget?.kind === "pdf_page"
-      ? undefined
-      : openTarget;
-  const pdfTarget = openTarget?.kind === "pdf_page" ? openTarget : undefined;
   const { authorization, csrfToken, onUnavailable, isCurrent } = auth;
   const request = useMemo(
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
   );
+  const scopedTarget =
+    openTarget?.projectId === projectId &&
+    openTarget.sourceId === sourceId &&
+    tab === "sources"
+      ? openTarget
+      : undefined;
+  const needsRecheck =
+    scopedTarget &&
+    scopedTarget.kind !== "clip" &&
+    scopedTarget.kind !== "local_clip" &&
+    scopedTarget.kind !== "audio_selection" &&
+    scopedTarget.kind !== "pdf_page" &&
+    scopedTarget.resolution;
+  const [checkedTarget, setCheckedTarget] = useState<{
+    request: ResearchRequest;
+    target: SourceOpenTarget;
+    valid: boolean;
+  }>();
+  useEffect(() => {
+    if (
+      !scopedTarget ||
+      scopedTarget.kind === "clip" ||
+      scopedTarget.kind === "local_clip" ||
+      scopedTarget.kind === "audio_selection" ||
+      scopedTarget.kind === "pdf_page" ||
+      !scopedTarget.resolution
+    )
+      return;
+    const controller = new AbortController();
+    void import("./keyword-target-read.ts")
+      .then(({ revalidateFirstKeywordTarget }) =>
+        revalidateFirstKeywordTarget(request, scopedTarget, controller.signal),
+      )
+      .then((valid) => {
+        if (!controller.signal.aborted)
+          setCheckedTarget({ request, target: scopedTarget, valid });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setCheckedTarget({ request, target: scopedTarget, valid: false });
+      });
+    return () => controller.abort();
+  }, [request, scopedTarget]);
+  const checked =
+    checkedTarget?.request === request && checkedTarget.target === scopedTarget
+      ? checkedTarget.valid
+      : undefined;
+  const admittedTarget =
+    needsRecheck && checked !== true ? undefined : scopedTarget;
+  const sourceTarget =
+    admittedTarget?.kind === "clip" || admittedTarget?.kind === "keyword"
+      ? admittedTarget
+      : undefined;
+  const retainedTarget =
+    admittedTarget &&
+    admittedTarget.kind !== "clip" &&
+    admittedTarget.kind !== "keyword" &&
+    admittedTarget.kind !== "local_clip" &&
+    admittedTarget.kind !== "audio_selection" &&
+    admittedTarget.kind !== "pdf_page"
+      ? admittedTarget
+      : undefined;
+  const pdfTarget =
+    admittedTarget?.kind === "pdf_page" ? admittedTarget : undefined;
+  const audioTarget =
+    admittedTarget?.kind === "audio_selection" ? admittedTarget : undefined;
   const ownTranscripts = useAudioTranscriptController(
     request,
     projectId,
@@ -262,10 +347,18 @@ export function ResearchProject({
     )
       clearLibraryTarget();
   }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
-  const [textSize, setTextSize] = useExpiryField(
+  const [localTextSize, setLocalTextSize] = useExpiryField<number | string>(
     "project:text-size",
-    "standard",
+    100,
   );
+  const textSize =
+    viewSettings?.size ??
+    (typeof localTextSize === "number"
+      ? localTextSize
+      : localTextSize === "large"
+        ? 115
+        : 100);
+  const setTextSize = viewSettings?.onSize ?? setLocalTextSize;
   // The typed quote editor below the list: an existing source, or an offline
   // type the window does not offer.
   const [typedQuotes, setTypedQuotes] = useState(false);
@@ -343,6 +436,16 @@ export function ResearchProject({
     if (!playbackIdentity) setPlayback(undefined);
     if (!refusedDetails) setDetailsRefusal(undefined);
   }, [playbackIdentity, refusedDetails]);
+  // A just-added video's identity waits here until its row is opened (#1176).
+  const justAdded = useRef<ScopedYouTubePlayback>(undefined);
+  function openJustAdded(id: string) {
+    const seed = justAdded.current;
+    if (seed?.request !== request || seed.identity.sourceId !== id)
+      return false;
+    justAdded.current = undefined;
+    setPlayback(seed);
+    return true;
+  }
   const revokePlayback = useCallback(() => {
     setPlayback((current) =>
       current &&
@@ -381,8 +484,9 @@ export function ResearchProject({
     offlineReceipt.item.sourceId === sourceId
       ? offlineReceipt.item
       : undefined;
+  // A receipt waits on the list until its source is opened.
   useEffect(() => {
-    if (!activeOfflineReceipt) setOfflineReceipt(undefined);
+    if (sourceId && !activeOfflineReceipt) setOfflineReceipt(undefined);
   }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
   useEffect(() => {
     setManualQuote(undefined);
@@ -527,6 +631,12 @@ export function ResearchProject({
     !matchesRebuiltTarget(sourceTarget, currentSource, projectId),
   );
   const source = targetMismatch ? undefined : currentSource;
+  const keywordTarget: RetainedKeywordTarget | undefined =
+    retainedTarget &&
+    source &&
+    matchesRetainedKeywordTarget(retainedTarget, source)
+      ? retainedTarget
+      : undefined;
   const draftRegistry = useContext(ProjectDraftContext);
   const editorKey = source && `source-editor:${source.id}:${source.version}`;
   const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
@@ -631,13 +741,11 @@ export function ResearchProject({
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
   useHelpScreen(
-    tab !== "sources" || !source
-      ? undefined
-      : video
+    tab === "sources"
+      ? offlineCache
         ? "video"
-        : source.kind === "web_page"
-          ? "page"
-          : "source",
+        : source && sourceHelpScreen(source)
+      : undefined,
     1,
   );
   const videoSourceId = video?.id ?? earlyPlayback?.sourceId;
@@ -910,11 +1018,28 @@ export function ResearchProject({
     <label className="research-text-size">
       Text size
       <select
-        value={textSize}
-        onChange={(event) => setTextSize(event.target.value)}
+        value={
+          textSize === 100
+            ? "standard"
+            : textSize === 115
+              ? "large"
+              : String(textSize)
+        }
+        onChange={(event) =>
+          setTextSize(
+            event.target.value === "standard"
+              ? 100
+              : event.target.value === "large"
+                ? 115
+                : Number(event.target.value),
+          )
+        }
       >
         <option value="standard">Standard</option>
         <option value="large">Large</option>
+        {textSize !== 100 && textSize !== 115 && (
+          <option value={textSize}>{textSize}%</option>
+        )}
       </select>
     </label>
   );
@@ -924,7 +1049,8 @@ export function ResearchProject({
       className="research-project"
       style={
         {
-          "--research-text-size": textSize === "large" ? "1.15rem" : "1rem",
+          "--research-text-size": `${textSize / 100}rem`,
+          "--research-text-scale": textSize / 100,
         } as CSSProperties
       }
     >
@@ -934,6 +1060,7 @@ export function ResearchProject({
         tab="sources"
         keywordSources={keywordSources}
         onClearKeywordSources={onClearKeywordSources}
+        onEditKeywords={onEditKeywords}
         textSizeControl={sourcesVisible ? textSizeControl : undefined}
         canWrite={canWrite}
         viewer={viewer}
@@ -942,13 +1069,20 @@ export function ResearchProject({
         refresh={refresh}
         active={sourcesVisible}
         visible={sourcesVisible}
-        onOpenSource={(id) => {
+        onOpenSource={(id, target) => {
           setSelectedSourceReceipt(undefined);
           setTypedQuotes(false);
-          onOpenSource(id);
+          openJustAdded(id);
+          onOpenSource(id, target);
         }}
         onOpenSourceReceipt={(receipt) => {
-          setSelectedSourceReceipt({ source: receipt, request, canWrite });
+          // A video added a moment ago has no offline copy to fall back on,
+          // and looking for one would drop its player.
+          setSelectedSourceReceipt(
+            openJustAdded(receipt.id)
+              ? undefined
+              : { source: receipt, request, canWrite },
+          );
           setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
@@ -977,6 +1111,8 @@ export function ResearchProject({
               focusAddPending.current = false;
               setTypedQuotes(true);
             }}
+            // Adding never opens the source (#1176): the person stays on
+            // the list, ready to add the next one.
             onAdded={({ id, note, reusedUrl, audioFile }) => {
               bump();
               if (note) rememberWhy(id, note);
@@ -985,32 +1121,38 @@ export function ResearchProject({
                   addReuseDraft(drafts, projectId, id, reusedUrl),
                 );
               if (audioFile) setLocalAudio({ sourceId: id, file: audioFile });
-              close(false);
-              onOpenSource(id);
+              close();
             }}
             onSaved={(id, item, another, note, identity) => {
               bump();
-              if (id) {
-                if (note) rememberWhy(id, note);
-                if (
-                  identity &&
-                  identity.projectId === projectId &&
-                  identity.sourceId === id
-                )
-                  setPlayback({ request, identity });
-                if (item?.projectId === projectId && item.sourceId === id) {
-                  if (another)
-                    setTypeQuote({
-                      request,
-                      projectId,
-                      sourceId: id,
-                      receipt: addAnotherReceipt(item),
-                    });
-                  else setOfflineReceipt({ item, request });
-                }
+              if (!id) return;
+              if (note) rememberWhy(id, note);
+              // Lets the video play at once when its row is opened.
+              if (
+                identity &&
+                identity.projectId === projectId &&
+                identity.sourceId === id
+              )
+                justAdded.current = { request, identity };
+              const saved =
+                item?.projectId === projectId && item.sourceId === id
+                  ? item
+                  : undefined;
+              // "Save and add another" asks to carry on in the source's panel.
+              if (saved && another) {
+                setTypeQuote({
+                  request,
+                  projectId,
+                  sourceId: id,
+                  receipt: addAnotherReceipt(saved),
+                });
                 close(false);
                 onOpenSource(id);
+                return;
               }
+              // Shown when the source is opened.
+              if (saved) setOfflineReceipt({ item: saved, request });
+              close();
             }}
           />
         )}
@@ -1238,6 +1380,7 @@ export function ResearchProject({
               request={request}
               source={source}
               startOnPicture={openOnPicture === source.id}
+              keywordTarget={keywordTarget}
               userId={userId}
               canWrite={canWrite}
               refresh={refresh}
@@ -1303,6 +1446,9 @@ export function ResearchProject({
                 </div>
               )}
             />
+          )}
+          {needsRecheck && checked === false && (
+            <p role="status">{staleKeywordNotice}</p>
           )}
           {videoSourceId && (
             <>
@@ -1466,6 +1612,7 @@ export function ResearchProject({
                     : undefined
                 }
                 openSelection={audioTarget}
+                keywordTarget={keywordTarget}
                 transcriptController={audioTranscripts}
                 request={request}
                 source={source}
@@ -1491,6 +1638,7 @@ export function ResearchProject({
                 key={source.id}
                 source={source}
                 openClip={localClip}
+                keywordTarget={keywordTarget}
                 request={request}
                 canWrite={canWrite}
                 userId={userId}
@@ -1506,6 +1654,7 @@ export function ResearchProject({
                 source={source}
                 canWrite={canWrite}
                 refresh={refresh}
+                keywordTarget={keywordTarget}
                 openTarget={pdfTarget}
                 recentQuote={
                   recentQuote?.projectId === projectId &&

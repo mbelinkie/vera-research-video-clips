@@ -23,6 +23,7 @@ export type Fault = [file: string, from: string, to: string];
 export type Outcome = {
   page?: SavedPageRequest;
   stopped?: string;
+  timings?: Record<string, number>;
   ms: number;
 };
 
@@ -103,6 +104,17 @@ export async function openLab({
     context.serviceWorkers()[0] ??
     (await context.waitForEvent("serviceworker"));
   const id = new URL(worker.url()).hostname;
+  // A fresh install opens the real welcome page. Finish that startup journey
+  // before choosing a source tab, otherwise it can steal focus mid-capture.
+  const welcomeUrl = `chrome-extension://${id}/welcome.html`;
+  await expect
+    .poll(
+      () => context.pages().filter((page) => page.url() === welcomeUrl).length,
+    )
+    .toBe(1);
+  const welcome = context.pages().find((page) => page.url() === welcomeUrl)!;
+  if (context.pages().length === 1) await context.newPage();
+  await welcome.close();
   return {
     context,
     worker,
@@ -133,6 +145,7 @@ export async function openLab({
               `${location.href}|${performance.timeOrigin}|${(performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).type}`,
           });
         let opened: any;
+        const timings: Record<string, number> = {};
         try {
           opened = await lab.openPage({
             tabId: tab.id,
@@ -142,9 +155,11 @@ export async function openLab({
           return {
             page: await lab.captureLongPage({
               page: opened.page,
-              photograph: () => opened.photograph(),
+              photograph: (taken: () => void) => opened.photograph(taken),
               quote: withQuote,
+              timings,
             }),
+            timings,
           };
         } catch (error: any) {
           return { stopped: error.reason ?? String(error.stack ?? error) };

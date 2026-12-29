@@ -24,7 +24,7 @@ const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Fixture";
 const binding = {
   issuer,
   publicOrigin: "https://research.example",
-  audience: "a".repeat(64),
+  protocol: 2 as const,
 };
 
 const defaultLimits = {

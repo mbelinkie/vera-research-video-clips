@@ -4,21 +4,36 @@ import {
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
 import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
-import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { get } from "node:http";
+import {
+  copyFile,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { AuthorizationError } from "@research-video/auth";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
-import { SourceSearchProviderError } from "@research-video/providers";
+import {
+  SourceSearchProviderError,
+  VideoMetadataLookupError,
+} from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   ClipCandidateSchema,
+  type ClipCandidate,
   ClipRangeRevisionListSchema,
   HealthResponseSchema,
   SessionProfileSchema,
@@ -37,6 +52,7 @@ import {
   FfprobeVideoInspector,
   hashMediaFile,
   SpawnMediaCommandRunner,
+  YtDlpFullVideoAcquirer,
 } from "@research-video/media";
 import { createLocalAgent } from "../../local-agent/src/app.ts";
 import {
@@ -67,6 +83,7 @@ import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrate
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -647,6 +664,8 @@ describe("cloud API", () => {
     apps.add(cloud);
     const root = await mkdtemp(join(tmpdir(), "vera121-http-cut-"));
     let local: ReturnType<typeof createLocalAgent> | undefined;
+    let privateResearch:
+      ReturnType<typeof createAuthoringResearchApi> | undefined;
     try {
       const cloudUrl = await cloud.listen({ host: "127.0.0.1", port: 0 });
       const owner = {
@@ -782,13 +801,35 @@ describe("cloud API", () => {
       );
       const reader = new HttpProjectClipCatalog(cloudUrl);
       const exportDirectory = join(root, "exports");
+      const media = {
+        exportDirectory,
+        inspector: new FfprobeVideoInspector(),
+        renderer: new FfmpegVideoRangeRenderer(),
+        acquirer: {
+          acquireAuthorizedVideo: async ({
+            videoId,
+            scratchDirectory,
+          }: {
+            videoId: string;
+            scratchDirectory: string;
+          }) => {
+            const scratchPath = join(scratchDirectory, `video-${videoId}.mp4`);
+            await copyFile(source, scratchPath);
+            return {
+              videoId,
+              scratchPath,
+              format: "mp4" as const,
+              byteSize: (await stat(scratchPath)).size,
+              contentSha256: await hashMediaFile(scratchPath),
+            };
+          },
+        },
+      };
       local = createLocalAgent({
         cutLoggedClips: (input) =>
           cutLoggedClips(input, {
+            ...media,
             catalog: reader,
-            exportDirectory,
-            inspector: new FfprobeVideoInspector(),
-            renderer: new FfmpegVideoRangeRenderer(),
             transcripts: {
               getVerifiedTracks: async ({ clip, authorization }) => {
                 const response = await fetch(
@@ -803,22 +844,6 @@ describe("cloud API", () => {
                   english: tracks.english,
                   transcriptVersionId: tracks.transcriptVersionId,
                   ...(tracks.original ? { original: tracks.original } : {}),
-                };
-              },
-            },
-            acquirer: {
-              acquireAuthorizedVideo: async ({ videoId, scratchDirectory }) => {
-                const scratchPath = join(
-                  scratchDirectory,
-                  `video-${videoId}.mp4`,
-                );
-                await copyFile(source, scratchPath);
-                return {
-                  videoId,
-                  scratchPath,
-                  format: "mp4",
-                  byteSize: (await stat(scratchPath)).size,
-                  contentSha256: await hashMediaFile(scratchPath),
                 };
               },
             },
@@ -920,7 +945,344 @@ describe("cloud API", () => {
         state: "unavailable",
         reason: "bytes_unverifiable",
       });
+
+      const secret = "synthetic shared front-door secret";
+      const privateExports = join(root, "authoring-exports");
+      await catalog.createProject(outsider, { name: "Other project" });
+      const editor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:range-editor",
+      };
+      await catalog.registerUser(editor, "Second editor", "range_http_editor");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        editor.userId,
+        "editor",
+      );
+      let signalStarted!: () => void;
+      let releaseAcquisition!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        releaseAcquisition = resolve;
+      });
+      // Replaced below by a real process that never finishes downloading.
+      let slowDownload: YtDlpFullVideoAcquirer | undefined;
+      const acquireAuthorizedVideo = vi.fn(
+        async (
+          input: Parameters<
+            YtDlpFullVideoAcquirer["acquireAuthorizedVideo"]
+          >[0],
+        ) => {
+          if (slowDownload) return slowDownload.acquireAuthorizedVideo(input);
+          signalStarted();
+          await released;
+          return media.acquirer.acquireAuthorizedVideo(input);
+        },
+      );
+      let proofTime = Date.now();
+      const createPrivateResearch = () =>
+        createAuthoringResearchApi({
+          catalog,
+          database: asCloudDatabase(database),
+          secret,
+          cutMedia: {
+            ...media,
+            exportDirectory: privateExports,
+            acquirer: { acquireAuthorizedVideo },
+          },
+          now: () => proofTime,
+        });
+      privateResearch = createPrivateResearch();
+      let privateUrl = await privateResearch.listen({
+        host: "127.0.0.1",
+        port: 0,
+      });
+      const mint = async (person: typeof owner) => {
+        const body = JSON.stringify({
+          personId: person.userId,
+          admissionGeneration: "0",
+          issuedAt: ++proofTime,
+        });
+        const proof = createHmac("sha256", secret)
+          .update("vera-authoring-research/v1\n")
+          .update(body)
+          .digest("base64url");
+        const exchange = await fetch(
+          privateUrl + "/internal/authoring/v1/credential",
+          {
+            method: "POST",
+            body,
+            headers: {
+              "content-type": "application/json",
+              "x-vera-authoring-proof": proof,
+            },
+          },
+        );
+        expect(exchange.status, await exchange.text()).toBe(204);
+        return `Bearer ${exchange.headers.get("x-vera-research-credential")}`;
+      };
+      const authorization = await mint(owner);
+      const editorAuthorization = await mint(editor);
+      const outsiderAuthorization = await mint(outsider);
+      const workspaceVideo = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: "English0001",
+          canonicalUrl: "https://www.youtube.com/watch?v=English0001",
+          title: "English with original artifact",
+          sourceLanguage: "en-US",
+        },
+        { automaticLocalProcessing: false },
+      );
+      const workspaceEnglish = {
+        ...transcript,
+        track: { ...transcript.track, videoId: workspaceVideo.youtubeVideoId },
+      };
+      await publishReadFixture(
+        catalog,
+        store,
+        owner,
+        project.id,
+        workspaceVideo.id,
+        workspaceEnglish,
+        "en-US",
+        {
+          ...workspaceEnglish,
+          track: {
+            ...workspaceEnglish.track,
+            id: randomUUID(),
+            kind: "original",
+          },
+        },
+      );
+      const workspace = await fetch(
+        `${privateUrl}/api/projects/${project.id}/videos/${workspaceVideo.id}/transcript?preferredLanguage=en`,
+        { headers: { authorization } },
+      );
+      expect(workspace.status, await workspace.clone().text()).toBe(200);
+      expect(await workspace.json()).toMatchObject({
+        projectId: project.id,
+        catalogVideoId: workspaceVideo.id,
+        catalogState: "active_verified",
+        english: workspaceEnglish,
+        original: workspaceEnglish,
+      });
+      const authoringCut = (
+        expectedClipVersion: number,
+        bearer = authorization,
+        clipId = revised.id,
+        signal?: AbortSignal,
+      ) =>
+        fetch(privateUrl + clipsPath + "/cut", {
+          method: "POST",
+          ...(signal ? { signal } : {}),
+          headers: {
+            authorization: bearer,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            clipIds: [clipId],
+            expectedClipVersion,
+            authorizationConfirmed: true,
+          }),
+        });
+      expect((await authoringCut(first.version)).status).toBe(422);
+      const firstCut = authoringCut(revised.version);
+      let secondCut: Promise<Response>;
+      try {
+        await Promise.race([
+          started,
+          firstCut.then(async (response) => {
+            throw new Error(
+              `Cut completed before acquisition: ${response.status} ${await response.clone().text()}`,
+            );
+          }),
+        ]);
+        secondCut = authoringCut(revised.version, editorAuthorization);
+        expect(
+          (await authoringCut(revised.version, outsiderAuthorization)).status,
+        ).toBe(403);
+        expect(
+          await Promise.race([
+            secondCut.then(() => "completed"),
+            delay(150, "cutting"),
+          ]),
+        ).toBe("cutting");
+      } finally {
+        releaseAcquisition();
+      }
+      const [exact, joined] = await Promise.all([firstCut, secondCut]);
+      expect(exact.status, await exact.clone().text()).toBe(200);
+      expect(joined.status, await joined.clone().text()).toBe(200);
+      const result = await exact.json();
+      expect(await joined.json()).toEqual(result);
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        clips: [
+          {
+            clipId: revised.id,
+            folder: join(privateExports, `${revised.id}-v${revised.version}`),
+          },
+        ],
+      });
+
+      // Every role may read the clip; only the ones that can edit may cut it.
+      for (const [role, status] of [
+        ["administrator", 422],
+        ["editor", 422],
+        ["researcher", 422],
+        ["viewer", 403],
+      ] as const) {
+        const person = {
+          userId: randomUUID(),
+          externalSubject: `fixture:range-role-${role}`,
+        };
+        await catalog.registerUser(person, role, `range_role_${role}`);
+        await inviteAndAcceptFixtureMember(
+          catalog,
+          owner,
+          project.id,
+          person.userId,
+          role,
+        );
+        const bearer = await mint(person);
+        const read = await fetch(privateUrl + clipPath, {
+          headers: { authorization: bearer },
+        });
+        expect(read.status, role).toBe(200);
+        // The clip is already cut, so a permitted request gets as far as that.
+        const response = await authoringCut(revised.version, bearer);
+        expect(response.status, role).toBe(status);
+        expect((await response.json()).error, role).toMatchObject(
+          status === 403
+            ? { code: "project_access_denied" }
+            : { message: expect.stringContaining("already exists") },
+        );
+      }
+      expect((await authoringCut(revised.version)).status).toBe(422); // Owner.
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+
+      const more = [];
+      for (const name of ["left", "second", "third"]) {
+        const response = await call(cloudUrl, clipsPath, {
+          idempotencyKey: `synthetic-http-${name}`,
+          video,
+          ...range(0),
+          notes: name,
+          tags: [],
+        });
+        expect(response.status, await response.clone().text()).toBe(201);
+        more.push(ClipCandidateSchema.parse(await response.json()));
+      }
+      const [leftClip, secondClip, thirdClip] = more as [
+        ClipCandidate,
+        ClipCandidate,
+        ClipCandidate,
+      ];
+      const downloadLog = join(root, "downloads.txt");
+      const fakeYtDlp = join(root, "yt-dlp");
+      await writeFile(
+        fakeYtDlp,
+        `#!/bin/sh
+while [ "$1" != "--output" ]; do shift; done
+echo partial > "$(dirname "$2")/partial.mp4"
+echo $$ >> '${downloadLog}'
+exec sleep 100
+`,
+        { mode: 0o700 },
+      );
+      const downloads = async () =>
+        (await readFile(downloadLog, "utf8").catch(() => ""))
+          .split("\n")
+          .filter(Boolean)
+          .map(Number);
+      const downloading = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const partialFiles = async () => [
+        ...(await readdir(privateExports)).filter(
+          (name) => name.startsWith(".scratch-") || name.startsWith(".stage-"),
+        ),
+        ...(await readdir(join(privateExports, ".locks"))),
+      ];
+      const cutClip = (
+        clip: ClipCandidate,
+        bearer = authorization,
+        signal?: AbortSignal,
+      ) => authoringCut(clip.version, bearer, clip.id, signal);
+      slowDownload = new YtDlpFullVideoAcquirer({ executable: fakeYtDlp });
+
+      // A shared cut goes on until the last person waiting for it leaves.
+      const firstCaller = new AbortController();
+      const secondCaller = new AbortController();
+      const gone = [
+        cutClip(leftClip, authorization, firstCaller.signal),
+        cutClip(leftClip, editorAuthorization, secondCaller.signal),
+      ].map((cut) => cut.catch((error: Error) => error.name));
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      const [abandoned] = (await downloads()) as [number];
+      expect(await partialFiles()).toHaveLength(2);
+      await delay(150); // Both callers are in before one leaves.
+      firstCaller.abort();
+      await delay(150);
+      expect(downloading(abandoned)).toBe(true);
+      secondCaller.abort();
+      expect(await Promise.all(gone)).toEqual(["AbortError", "AbortError"]);
+      await vi.waitFor(
+        async () => {
+          expect(downloading(abandoned)).toBe(false);
+          expect(await partialFiles()).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Two cuts at once, and a third is told to try again.
+      const running = [cutClip(leftClip), cutClip(secondClip)];
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(3), {
+        timeout: 5_000,
+      });
+      const refusedCut = await cutClip(thirdClip);
+      expect(refusedCut.status).toBe(503);
+      expect(refusedCut.headers.get("retry-after")).toBe("30");
+      expect((await refusedCut.json()).error).toMatchObject({
+        code: "clip_cuts_busy",
+        message: expect.stringContaining("Try again"),
+        retryable: true,
+      });
+      expect(await downloads()).toHaveLength(3);
+
+      // Closing the service stops both and answers the people still waiting.
+      await privateResearch.close();
+      for (const response of await Promise.all(running)) {
+        expect(response.status).toBe(503);
+        expect((await response.json()).error.code).toBe("clip_cut_stopped");
+      }
+      expect((await downloads()).some(downloading)).toBe(false);
+      expect(await partialFiles()).toEqual([]);
+      expect(
+        (await readdir(privateExports)).filter((name) => !name.startsWith(".")),
+      ).toEqual([`${revised.id}-v${revised.version}`]);
+
+      // The next start can cut the clip whose download was stopped.
+      slowDownload = undefined;
+      privateResearch = createPrivateResearch();
+      privateUrl = await privateResearch.listen({ host: "127.0.0.1", port: 0 });
+      const again = await cutClip(leftClip, await mint(owner));
+      expect(again.status, await again.clone().text()).toBe(200);
     } finally {
+      await privateResearch?.close();
       await local?.close();
       await cloud.close();
       apps.delete(cloud);
@@ -3031,6 +3393,131 @@ describe("cloud API", () => {
     expect(HealthResponseSchema.parse(response.json()).service).toBe(
       "cloud-api",
     );
+  });
+
+  it("logs 500s with the route and error location without logging private input", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    app.post("/test-errors/:id", async () => {
+      throw Object.assign(new TypeError("private-transcript-text"), {
+        code: "EIO",
+        detail: "private-error-detail",
+      });
+    });
+    app.get("/test-explicit-error", async (_request, reply) => {
+      return reply.code(500).send({ detail: "private-response-text" });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/test-errors/private-path?token=private-query",
+        headers: {
+          authorization: "Bearer private-token",
+          cookie: "session=private-cookie",
+        },
+        payload: { text: "private-body" },
+      });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.message).toBe("Internal server error.");
+      expect((await app.inject("/test-explicit-error")).statusCode).toBe(500);
+      expect((await app.inject("/missing")).statusCode).toBe(404);
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "POST",
+        route: "/test-errors/:id",
+        statusCode: 500,
+        error: {
+          type: "TypeError",
+          code: "EIO",
+          stack: expect.stringContaining("app.test.ts"),
+        },
+      });
+      expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-explicit-error",
+        statusCode: 500,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["23505", "42P01"])(
+    "retains PostgreSQL SQLSTATE %s without logging the error message",
+    async (code) => {
+      const app = createCloudApi();
+      apps.add(app);
+      app.get("/test-database-error", async () => {
+        throw Object.assign(new Error("private-database-message"), { code });
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = await app.inject("/test-database-error");
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe(code);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          route: "/test-database-error",
+          error: { code },
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("logs a streamed 500 once even when the client disconnects mid-body", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    const stream = new PassThrough();
+    const closed = new Promise<void>((resolve) => {
+      app.get("/test-stream-error/:id", async (_request, reply) => {
+        reply.raw.once("close", resolve);
+        stream.write("private-stream-body");
+        return reply.code(500).type("text/plain").send(stream);
+      });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const received = await new Promise((resolve, reject) => {
+        const client = get(
+          `${address}/test-stream-error/private-path`,
+          (response) => {
+            response.once("error", reject);
+            response.once("data", (chunk: Buffer) => {
+              resolve({
+                status: response.statusCode,
+                body: chunk.toString(),
+                logsAtFirstChunk: log.mock.calls.length,
+              });
+              response.destroy();
+            });
+          },
+        );
+        client.once("error", reject);
+      });
+      await closed;
+      expect(received).toEqual({
+        status: 500,
+        body: "private-stream-body",
+        logsAtFirstChunk: 1,
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-stream-error/:id",
+        statusCode: 500,
+        error: { code: "internal_error" },
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      stream.destroy();
+      log.mockRestore();
+    }
   });
 
   it("validates a runtime caller without exposing session identity", async () => {
@@ -6448,7 +6935,11 @@ describe("cloud API", () => {
         async resolve(id) {
           resolved.push(id);
           if (!available || id === "FailedVid01")
-            throw new Error("fixture metadata failure");
+            throw new VideoMetadataLookupError(
+              "http",
+              "private-provider-response",
+              503,
+            );
           return {
             videoId: id,
             title: "Synthetic video",
@@ -6532,7 +7023,19 @@ describe("cloud API", () => {
       sources: 0,
       jobs: 0,
     });
-    const refused = await submit(body);
+    const warnings: string[] = [];
+    const warning = vi.spyOn(console, "warn").mockImplementation((entry) => {
+      warnings.push(String(entry));
+    });
+    const refused = await submit(body).finally(() => warning.mockRestore());
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: "youtube_metadata_lookup_failed",
+      reason: "http",
+      upstreamStatus: 503,
+    });
+    expect(warnings[0]).not.toContain("private-provider-response");
+    expect(warnings[0]).not.toContain(canonicalUrl);
     // Assert DB state independently of the HTTP status; a 422 sent after
     // insert is still a defect.
     expect(
@@ -7873,7 +8376,40 @@ describe("cloud API", () => {
     expect((await patch(off, administrator.headers)).json()).toEqual(
       changed.json(),
     );
-    await expectPreflight(await preflight(), "force-generate", "ready");
+    const rejectedReview = await create("Stale reviewed policy", {
+      reviewedSourcePolicy: "prefer-existing",
+    });
+    expect(rejectedReview.statusCode).toBe(409);
+    expect(rejectedReview.json().error.code).toBe(
+      "batch_source_policy_changed",
+    );
+    expect(
+      await catalog.listTranscriptionBatches(owner.actor, project.id),
+    ).toMatchObject({
+      batches: [{ batch: { id: before.json().batch.id } }],
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    const newVideoId = "NewCaptions";
+    const listInputs = [videoId, newVideoId];
+    const listPreflight = await preflight({ inputs: listInputs });
+    expect(listPreflight.statusCode).toBe(200);
+    expect(listPreflight.json()).toMatchObject({
+      options: { sourcePolicy: "force-generate" },
+      items: [{ status: "existing-transcript" }, { status: "ready" }],
+    });
+    const immediate = await create("Immediate review", { priority: "high" });
+    expect(immediate.statusCode).toBe(201);
+    expect(immediate.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate", priority: "high" },
+      items: [
+        {
+          state: "ready_for_review",
+          catalogVideoId: existing.id,
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+      ],
+    });
+    expect(immediate.json().items[0]).not.toHaveProperty("jobId");
     await expectPreflight(
       await preflight({ sourcePolicy: "prefer-existing" }),
       "prefer-existing",
@@ -7895,14 +8431,33 @@ describe("cloud API", () => {
     expect(
       (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
     ).toBe(403);
-    const forced = await create("Default off");
+    const forced = await create("Default off", {
+      inputs: listInputs,
+      reviewedSourcePolicy: "force-generate",
+    });
     expect(forced.statusCode).toBe(201);
     expect(forced.json()).toMatchObject({
       batch: { sourcePolicy: "force-generate" },
-      items: [{ state: "queued", status: "ready" }],
+      items: [
+        {
+          state: "ready_for_review",
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+        { state: "queued", status: "ready" },
+      ],
     });
+    expect(forced.json().items[0]).not.toHaveProperty("jobId");
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ id: forced.json().items[1].jobId }]);
     const override = await create("Explicit reuse", {
       sourcePolicy: "prefer-existing",
+      reviewedSourcePolicy: "prefer-existing",
     });
     expect(override.statusCode).toBe(201);
     expect(override.json()).toMatchObject({

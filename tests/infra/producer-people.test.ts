@@ -1,11 +1,14 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import {
   peopleBinding,
+  migrateLegacyPeopleJournal,
   localQueueProvider,
+  localPeopleTransport,
   ProviderPeoplePort,
   requestPeopleCatalog,
   type PeopleTransport,
@@ -13,8 +16,9 @@ import {
 import {
   FilePeopleJournal,
   MemoryPeopleJournal,
+  type PeopleStore,
 } from "../../scripts/producer-controls/people-journal.ts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   hasMismatch,
   PeoplePortRefusal,
@@ -49,21 +53,14 @@ function layerState(
   return {
     state: present ? "present" : "absent",
     revision,
-    identity:
-      layer === "access"
-        ? present
-          ? "access-entry"
-          : null
-        : layer === "account"
-          ? "username"
-          : "user-id",
-    subject: layer === "access" ? null : "issuer#sub",
+    identity: layer === "account" ? "username" : "user-id",
+    subject: "issuer#sub",
     role: layer === "membership" && present ? "viewer" : null,
     removalConfirmed: !present,
     operationProof: null,
   };
 }
-function fixture(bits = [false, false, false]) {
+function fixture(bits = [false, false]) {
   const observation: PeopleObservation = {
     deployment: target.deployment,
     projectId: target.projectId,
@@ -71,9 +68,8 @@ function fixture(bits = [false, false, false]) {
     authority: "eligible",
     otherMemberships: 0,
     layers: {
-      access: layerState("access", !!bits[0]),
-      account: layerState("account", !!bits[1]),
-      membership: layerState("membership", !!bits[2]),
+      account: layerState("account", !!bits[0]),
+      membership: layerState("membership", !!bits[1]),
     },
   };
   let saved: PeopleRecord | null = null;
@@ -199,27 +195,21 @@ describe("ordered people workflow", () => {
   // Independent oracle: do not derive the expected sequence from the
   // production order constants, which would make an order mutation invisible.
   it("uses the required independent invite and removal order", async () => {
-    const invited = fixture([false, false, false]);
+    const invited = fixture([false, false]);
     expect(await invited.run()).toMatchObject({ ok: true });
     expect(invited.mutations()).toEqual([
-      "invite:access",
       "invite:account",
       "invite:membership",
     ]);
-    const removed = fixture([true, true, true]);
+    const removed = fixture([true, true]);
     expect(await removed.run("remove")).toMatchObject({ ok: true });
     expect(removed.mutations()).toEqual([
       "remove:membership",
       "remove:account",
-      "remove:access",
     ]);
   });
 
-  const states = Array.from({ length: 8 }, (_, i) => [
-    !!(i & 4),
-    !!(i & 2),
-    !!(i & 1),
-  ]);
+  const states = Array.from({ length: 4 }, (_, i) => [!!(i & 2), !!(i & 1)]);
   it.each(states.map((bits) => [bits] as const))(
     "invites and removes from each known baseline %j",
     async (bits) => {
@@ -250,9 +240,8 @@ describe("ordered people workflow", () => {
       );
       expect(
         hasMismatch({
-          access: bits[0] ? "present" : "absent",
-          account: bits[1] ? "present" : "absent",
-          membership: bits[2] ? "present" : "absent",
+          account: bits[0] ? "present" : "absent",
+          membership: bits[1] ? "present" : "absent",
         }),
       ).toBe(new Set(bits).size > 1);
     },
@@ -291,18 +280,18 @@ describe("ordered people workflow", () => {
   it("stops before subsequent mutations when another layer changes during a write", async () => {
     const f = fixture();
     f.options.afterApply = (layer) => {
-      if (layer === "access")
-        f.observation.layers.account = {
-          ...layerState("account", true),
+      if (layer === "account")
+        f.observation.layers.membership = {
+          ...layerState("membership", true),
           revision: "external",
         };
     };
     expect(await f.run()).toMatchObject({
       ok: false,
       reason: "conflict",
-      layer: "account",
+      layer: "membership",
     });
-    expect(f.mutations()).toEqual(["invite:access"]);
+    expect(f.mutations()).toEqual(["invite:account"]);
   });
   it.each(inviteOrder)(
     "stops invite on failed %s and retries only pending work",
@@ -328,7 +317,7 @@ describe("ordered people workflow", () => {
     },
   );
   it.each(removeOrder)("stops removal on failed %s", async (layer) => {
-    const f = fixture([true, true, true]);
+    const f = fixture([true, true]);
     f.options.failure = layer;
     expect(await f.run("remove")).toMatchObject({
       ok: false,
@@ -384,7 +373,7 @@ describe("ordered people workflow", () => {
   it.each(["owner", "administrator", "researcher"] as const)(
     "refuses role conflict %s",
     async (role) => {
-      const f = fixture([false, true, true]);
+      const f = fixture([true, true]);
       f.observation.layers.membership = {
         ...layerState("membership", true),
         role,
@@ -397,10 +386,10 @@ describe("ordered people workflow", () => {
     },
   );
   it("removes across projects but refuses a mismatched immutable subject", async () => {
-    const other = fixture([true, true, true]);
+    const other = fixture([true, true]);
     other.observation.otherMemberships = 1;
     expect(await other.run("remove")).toMatchObject({ ok: true });
-    const f = fixture([true, true, true]);
+    const f = fixture([true, true]);
     f.observation.layers.membership = {
       ...layerState("membership", true),
       subject: "other#sub",
@@ -427,14 +416,10 @@ describe("journal, crash and undo", () => {
     const f = fixture();
     f.options.loseResponse = "account";
     expect(await f.run()).toMatchObject({ ok: true });
-    expect(f.mutations()).toEqual([
-      "invite:access",
-      "invite:account",
-      "invite:membership",
-    ]);
+    expect(f.mutations()).toEqual(["invite:account", "invite:membership"]);
   });
   it("records partial account revocation and retries only its outstanding confirmation", async () => {
-    const f = fixture([true, true, true]);
+    const f = fixture([true, true]);
     f.options.partialRemoval = "account";
     expect(await f.run("remove")).toMatchObject({
       ok: false,
@@ -456,7 +441,6 @@ describe("journal, crash and undo", () => {
       "remove:membership",
       "remove:account",
       "remove:account",
-      "remove:access",
     ]);
   });
   it("does not treat a classified protected write as a lost response", async () => {
@@ -467,10 +451,10 @@ describe("journal, crash and undo", () => {
       reason: "protected",
       layer: "account",
     });
-    expect(f.mutations()).toEqual(["invite:access", "invite:account"]);
+    expect(f.mutations()).toEqual(["invite:account"]);
   });
   it("refuses an undo that would globally disable an account with a pre-existing membership", async () => {
-    const f = fixture([true, false, true]);
+    const f = fixture([false, true]);
     expect(await f.run()).toMatchObject({ ok: true });
     expect(await f.run("invite", "undo")).toMatchObject({
       ok: false,
@@ -493,7 +477,7 @@ describe("journal, crash and undo", () => {
       ok: false,
       reason: "conflict",
     });
-    expect(f.mutations()).toEqual(["invite:access", "invite:account"]);
+    expect(f.mutations()).toEqual(["invite:account"]);
   });
   it("does not write without durable baseline and per-step intent", async () => {
     for (const failSave of [1, 2]) {
@@ -509,21 +493,17 @@ describe("journal, crash and undo", () => {
     expect(await f.run()).toMatchObject({
       ok: false,
       reason: "journal",
-      record: { steps: { access: { confirmed: null } } },
+      record: { steps: { account: { confirmed: null } } },
     });
-    expect(f.mutations()).toEqual(["invite:access"]);
+    expect(f.mutations()).toEqual(["invite:account"]);
     expect(
       await f.run("invite", "run", { ...target, role: "editor" }),
     ).toMatchObject({ ok: false, reason: "conflict" });
     expect(await f.run()).toMatchObject({ ok: true });
-    expect(f.mutations()).toEqual([
-      "invite:access",
-      "invite:account",
-      "invite:membership",
-    ]);
+    expect(f.mutations()).toEqual(["invite:account", "invite:membership"]);
   });
-  it("does not undo pre-existing Access or accounts", async () => {
-    const f = fixture([true, true, false]);
+  it("does not undo pre-existing accounts", async () => {
+    const f = fixture([true, false]);
     expect(await f.run()).toMatchObject({ ok: true });
     expect(await f.run("invite", "undo")).toMatchObject({
       ok: true,
@@ -541,14 +521,12 @@ describe("journal, crash and undo", () => {
     f.options.failure = undefined;
     expect(await f.run("invite", "undo")).toMatchObject({ ok: true });
     expect(f.mutations()).toEqual([
-      "invite:access",
       "invite:account",
       "invite:membership",
       "undo:account",
-      "undo:access",
     ]);
   });
-  it("rejects undo after membership/version drift or new unrelated access", async () => {
+  it("rejects undo after membership/version drift or other membership", async () => {
     const f = fixture();
     expect(await f.run()).toMatchObject({ ok: true });
     f.observation.otherMemberships = 1;
@@ -566,11 +544,7 @@ describe("journal, crash and undo", () => {
       reason: "conflict",
       layer: "membership",
     });
-    expect(f.mutations()).toEqual([
-      "invite:access",
-      "invite:account",
-      "invite:membership",
-    ]);
+    expect(f.mutations()).toEqual(["invite:account", "invite:membership"]);
   });
   it("refuses further steps if authority changes during a provider write", async () => {
     const f = fixture();
@@ -578,24 +552,19 @@ describe("journal, crash and undo", () => {
       f.observation.authority = "protected";
     };
     expect(await f.run()).toMatchObject({ ok: false, reason: "protected" });
-    expect(f.mutations()).toEqual(["invite:access"]);
+    expect(f.mutations()).toEqual(["invite:account"]);
   });
   it("rejects malformed journal rather than replacing it", async () => {
     const f = fixture();
     expect(await f.run()).toMatchObject({ ok: true });
     f.corrupt({ ...f.saved!, version: 99 } as unknown as PeopleRecord);
     expect(await f.run()).toMatchObject({ ok: false, reason: "journal" });
-    expect(f.mutations()).toEqual([
-      "invite:access",
-      "invite:account",
-      "invite:membership",
-    ]);
+    expect(f.mutations()).toEqual(["invite:account", "invite:membership"]);
   });
 });
 describe("roster reconciliation", () => {
   const reconcile = (...args: Parameters<typeof reconcileRoster>) =>
     reconcileRoster(...args).rows;
-  const access = { email: "GUEST@EXAMPLE.TEST", identity: "entry" };
   const account = {
     email: target.email,
     identity: "username",
@@ -610,26 +579,19 @@ describe("roster reconciliation", () => {
   };
   const list = <T>(...rows: T[]) => ({ complete: true, rows });
   it("distinguishes empty known rosters from unavailable empty lists", () => {
-    expect(
-      reconcileRoster(list(), { complete: false, rows: [] }, list()),
-    ).toEqual({
+    expect(reconcileRoster({ complete: false, rows: [] }, list())).toEqual({
       rows: [],
-      complete: { access: true, account: false, membership: true },
+      complete: { account: false, membership: true },
     });
   });
   it("joins normalized email and stable subject; displays pending password and role/version", () => {
     expect(
-      reconcile(
-        list(access),
-        list({ ...account, pendingPassword: true }),
-        list(member),
-      ),
+      reconcile(list({ ...account, pendingPassword: true }), list(member)),
     ).toEqual([
       {
         email: target.email,
         subject: account.subject,
         layers: {
-          access: "present",
           account: "present",
           membership: "present",
         },
@@ -645,16 +607,15 @@ describe("roster reconciliation", () => {
   it("reports disabled accounts and orphans, never joins membership by display email", () => {
     expect(
       reconcile(
-        list(access),
         list({ ...account, enabled: false }),
         list({ ...member, subject: "different#sub", role: "owner" }),
       ),
     ).toMatchObject([
       {
         email: target.email,
-        layers: { access: "present", account: "absent", membership: "absent" },
+        layers: { account: "absent", membership: "absent" },
         accountStatus: "disabled",
-        mismatch: true,
+        mismatch: false,
       },
       {
         email: null,
@@ -667,7 +628,6 @@ describe("roster reconciliation", () => {
   it("marks duplicate emails, immutable subject duplicates and incomplete lists unknown", () => {
     expect(
       reconcile(
-        list(access),
         list(account, { ...account, identity: "other", subject: "other#sub" }),
         list(member),
       )[0],
@@ -677,7 +637,6 @@ describe("roster reconciliation", () => {
     });
     expect(
       reconcile(
-        list(access),
         list(account, { ...account, email: "else@example.test" }),
         list(member),
       ).find((r) => r.email === target.email),
@@ -686,19 +645,15 @@ describe("roster reconciliation", () => {
       conflict: true,
     });
     expect(
-      reconcile({ complete: false, rows: [] }, list(account), list(member))[0],
+      reconcile({ complete: false, rows: [account] }, list(member))[0],
     ).toMatchObject({
-      layers: { access: "unknown" },
+      layers: { account: "unknown" },
       mismatch: true,
     });
     expect(
-      reconcile(
-        list({ ...access, email: "bad" }),
-        list(account),
-        list(member),
-      )[0],
+      reconcile(list(account, { ...account, email: "bad" }), list(member))[0],
     ).toMatchObject({
-      layers: { access: "unknown" },
+      layers: { account: "unknown" },
       mismatch: true,
     });
   });
@@ -754,13 +709,10 @@ describe("private People adapters", () => {
   const env = {
     COGNITO_ISSUER: issuer,
     BROWSER_PUBLIC_ORIGIN: "https://pilot.example.test",
-    CF_ACCESS_AUD: "b".repeat(64),
+    PILOT_PUBLIC_AUTH_MODE: "vera",
+    PILOT_PEOPLE_SOLE_WRITER: "yes",
     PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
     PILOT_PEOPLE_AWS_ACCOUNT: awsAccount,
-    PILOT_PEOPLE_CF_ACCOUNT: cfAccount,
-    PILOT_PEOPLE_CF_APP: app,
-    PILOT_PEOPLE_CF_POLICY: policyId,
-    PILOT_PEOPLE_SOLE_WRITER: "yes",
   };
   it("queue transport uses only the bound loopback endpoint and private token, with strict response parsing", async () => {
     const root = await mkdtemp(join(tmpdir(), "vera-queue-transport-"));
@@ -811,7 +763,7 @@ describe("private People adapters", () => {
             action: "list",
             issuer,
             publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
-            audience: env.CF_ACCESS_AUD,
+            protocol: 2,
             producerSubject,
           },
         },
@@ -823,7 +775,7 @@ describe("private People adapters", () => {
             ...command,
             issuer,
             publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
-            audience: env.CF_ACCESS_AUD,
+            protocol: 2,
             producerSubject,
           },
         },
@@ -841,6 +793,83 @@ describe("private People adapters", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it("constructs the real People client without a CF credential and refuses a legacy operator without fallback", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-people-transport-"));
+    const tokenFile = join(root, "token");
+    const token = "p".repeat(43);
+    await writeFile(tokenFile, token, { mode: 0o600 });
+    const calls: unknown[] = [];
+    let legacy = false;
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      calls.push({
+        path: req.url,
+        token: req.headers["x-vera-people-token"],
+        body,
+      });
+      // The previous strict server required audience, and rejected additional fields.
+      res.writeHead(
+        legacy && (!body.audience || body.protocol !== undefined) ? 400 : 200,
+        { "content-type": "application/json" },
+      );
+      res.end(JSON.stringify([]));
+    });
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("No public provider calls allowed"));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No fixture port");
+      const config = {
+        ...env,
+        PILOT_PEOPLE_TOKEN_FILE: tokenFile,
+        PILOT_PEOPLE_AWS_CLI: join(root, "unused-cli"),
+        PILOT_PEOPLE_AWS_PROFILE: "fixture",
+        OPERATOR_PORT: String(address.port),
+        PILOT_INVITED_TRANSCRIPTION_ENABLED: "true",
+      };
+      const transport = await localPeopleTransport(
+        config,
+        peopleBinding(config),
+      );
+      expect(Object.keys(transport).sort()).toEqual(["aws", "catalog"]);
+      await expect(transport.catalog({ action: "projects" })).resolves.toEqual(
+        [],
+      );
+      expect(calls).toEqual([
+        {
+          path: "/__operator/people",
+          token,
+          body: {
+            action: "projects",
+            protocol: 2,
+            issuer,
+            publicOrigin: env.BROWSER_PUBLIC_ORIGIN,
+            producerSubject,
+          },
+        },
+      ]);
+      legacy = true;
+      await expect(
+        transport.catalog({ action: "projects" }),
+      ).rejects.toMatchObject({ reason: "unverified" });
+      const queue = await localQueueProvider(config);
+      await expect(queue.list()).rejects.toMatchObject({
+        reason: "unverified",
+      });
+      expect(calls).toHaveLength(3);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   const producerEmail = "producer@example.test";
   const guestEmail = target.email;
   const account = (email: string, sub: string, username: string) => ({
@@ -853,22 +882,10 @@ describe("private People adapters", () => {
       { Name: "email", Value: email },
     ],
   });
-  function adapterFixture() {
+  function adapterFixture(journal: PeopleStore = new MemoryPeopleJournal()) {
     const binding = peopleBinding(env);
-    const journal = new MemoryPeopleJournal();
     const calls: string[] = [];
     const writes: string[] = [];
-    let policy: Record<string, unknown> = {
-      id: policyId,
-      decision: "allow",
-      name: "Pilot",
-      precedence: 1,
-      include: [{ email: { email: producerEmail } }],
-      exclude: [],
-      require: [],
-      session_duration: "24h",
-      purpose_justification_required: false,
-    };
     const producer = account(producerEmail, producerSub, "producer");
     let guest: ReturnType<typeof account> | undefined;
     let version = 0,
@@ -876,12 +893,9 @@ describe("private People adapters", () => {
       disabled = false,
       canStartProjects = false,
       role: string | null = null;
-    let lastWrite: unknown;
     const options = {
-      badAudience: false,
       badAccount: false,
       badPool: false,
-      alternate: false,
       repeatToken: false,
       failSignout: false,
       failGrant: false,
@@ -892,8 +906,6 @@ describe("private People adapters", () => {
       pending: false,
       projectName: "Pilot",
       externalError: false,
-      unknownField: false,
-      mutatePolicy: false,
     };
     // "Theirs 2" is private (#1114).
     const inventory = (name: string, memberRole: string) => ({
@@ -924,39 +936,10 @@ describe("private People adapters", () => {
       revision: `${generation || version ? guestId : "absent"}:${generation}:${role ? version : 0}:${version}:${Number(canStartProjects)}:${options.otherMemberships}:${options.projectName}`,
     });
     const transport: PeopleTransport = {
-      async cloudflare(method, path, payload) {
-        calls.push(method + " " + path);
-        if (options.externalError)
-          throw new Error("secret-token guest@example.test");
-        if (!path.includes("/policies"))
-          return {
-            success: true,
-            result: {
-              id: app,
-              aud: options.badAudience ? "incorrect" : env.CF_ACCESS_AUD,
-              domain: "pilot.example.test",
-              type: "self_hosted",
-              policies: [{ id: policyId }],
-            },
-          };
-        if (method === "PUT") {
-          writes.push("access");
-          lastWrite = structuredClone(payload);
-          policy = { id: policyId, ...(payload as object) };
-          if (options.mutatePolicy) policy.session_duration = "1h";
-          return { success: true, result: policy };
-        }
-        return {
-          success: true,
-          result: [
-            options.unknownField ? { ...policy, unrecognized: true } : policy,
-            ...(options.alternate ? [{ id: "other" }] : []),
-          ],
-          result_info: { page: 1, total_pages: 1 },
-        };
-      },
       async aws(service, action, input) {
         calls.push(action);
+        if (options.externalError)
+          throw new Error("secret-token guest@example.test");
         if (service === "sts")
           return {
             Account: options.badAccount ? "000000000000" : awsAccount,
@@ -1106,8 +1089,6 @@ describe("private People adapters", () => {
       options,
       port,
       t,
-      policy: () => policy,
-      lastWrite: () => lastWrite,
       setGuest: () => {
         guest = {
           ...account(guestEmail, guestSub, "immutable-guest"),
@@ -1173,7 +1154,7 @@ describe("private People adapters", () => {
     ).rejects.toThrow("protected");
     expect(f.writes.filter((w) => w === "permission")).toEqual(["permission"]);
   });
-  it("binds exact providers, paginates, preserves policy fields and removes in order", async () => {
+  it("binds exact providers, paginates, and revokes in order without Access", async () => {
     const f = adapterFixture();
     const invited = await runPeopleSteps(
       f.port("invite"),
@@ -1182,17 +1163,7 @@ describe("private People adapters", () => {
       "invite",
     );
     expect(invited.ok).toBe(true);
-    expect(f.writes).toEqual(["access", "create", "grant"]);
-    expect(f.lastWrite()).toMatchObject({
-      include: [
-        { email: { email: producerEmail } },
-        { email: { email: guestEmail } },
-      ],
-      name: "Pilot",
-      precedence: 1,
-      session_duration: "24h",
-      purpose_justification_required: false,
-    });
+    expect(f.writes).toEqual(["create", "grant"]);
     const listed = await f.port("invite").list(projectId);
     expect(listed.rows.find((r) => r.email === guestEmail)).toMatchObject({
       accountStatus: "pending-password",
@@ -1207,15 +1178,12 @@ describe("private People adapters", () => {
       (await runPeopleSteps(f.port("remove"), f.journal, removal, "remove")).ok,
     ).toBe(true);
     expect(f.writes).toEqual([
-      "access",
       "create",
       "grant",
       "remove",
       "disable",
       "signout",
-      "access",
     ]);
-    expect(f.policy().include).toEqual([{ email: { email: producerEmail } }]);
     const reinvite = {
       ...f.t,
       operationId: "00000000-0000-4000-8000-000000000009",
@@ -1224,31 +1192,26 @@ describe("private People adapters", () => {
       (await runPeopleSteps(f.port("invite"), f.journal, reinvite, "invite"))
         .ok,
     ).toBe(true);
-    expect(f.writes.slice(-3)).toEqual(["access", "enable", "grant"]);
+    expect(f.writes.slice(-2)).toEqual(["enable", "grant"]);
   });
-  it.each([
-    "badAudience",
-    "badAccount",
-    "badPool",
-    "alternate",
-    "repeatToken",
-    "unknownField",
-    "externalError",
-  ] as const)("refuses %s as unknown rather than missing", async (flag) => {
-    const f = adapterFixture();
-    f.options[flag] = true;
-    const result = await runPeopleSteps(
-      f.port("invite"),
-      f.journal,
-      f.t,
-      "invite",
-    );
-    expect(result).toMatchObject({ ok: false, reason: "unverified" });
-    expect(f.writes).toEqual([]);
-    expect(JSON.stringify(result)).not.toContain("secret-token");
-    const roster = await f.port("invite").list(projectId);
-    expect(Object.values(roster.complete)).toContain(false);
-  });
+  it.each(["badAccount", "badPool", "repeatToken", "externalError"] as const)(
+    "refuses %s as unknown rather than missing",
+    async (flag) => {
+      const f = adapterFixture();
+      f.options[flag] = true;
+      const result = await runPeopleSteps(
+        f.port("invite"),
+        f.journal,
+        f.t,
+        "invite",
+      );
+      expect(result).toMatchObject({ ok: false, reason: "unverified" });
+      expect(f.writes).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain("secret-token");
+      const roster = await f.port("invite").list(projectId);
+      expect(Object.values(roster.complete)).toContain(false);
+    },
+  );
   it("protects disabled untracked accounts", async () => {
     const f = adapterFixture();
     f.setGuest();
@@ -1304,7 +1267,7 @@ describe("private People adapters", () => {
     expect(f.writes).toEqual([]);
     // Retry, with the new list confirmed.
     expect((await run(f.state().revision)).ok).toBe(true);
-    expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+    expect(f.writes).toEqual(["remove", "disable", "signout"]);
   });
   it("says when a pending invitation is what stops a removal (#1114)", async () => {
     const f = await invited();
@@ -1369,17 +1332,11 @@ describe("private People adapters", () => {
             )
           ).ok,
         ).toBe(true);
-        expect(f.writes).toEqual([
-          "remove",
-          "remove",
-          "disable",
-          "signout",
-          "access",
-        ]);
+        expect(f.writes).toEqual(["remove", "remove", "disable", "signout"]);
       } else {
         // The lost answer is recognised in the same run.
         expect(first.ok).toBe(true);
-        expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+        expect(f.writes).toEqual(["remove", "disable", "signout"]);
       }
       expect(f.state()).toMatchObject({ disabled: true, otherMemberships: 0 });
       expect((await f.journal.load(t.operationId))?.status).toBe("complete");
@@ -1429,7 +1386,7 @@ describe("private People adapters", () => {
     f.setMembership(true);
     f.options.removal = "whole";
     expect((await run()).ok).toBe(true);
-    expect(f.writes).toEqual(["remove", "disable", "signout", "access"]);
+    expect(f.writes).toEqual(["remove", "disable", "signout"]);
   });
   it("undoing an invitation still refuses an account with other projects", async () => {
     const f = await invited();
@@ -1465,14 +1422,12 @@ describe("private People adapters", () => {
       (await runPeopleSteps(f.port("remove"), f.journal, t, "remove")).ok,
     ).toBe(true);
     expect(f.writes).toEqual([
-      "access",
       "create",
       "grant",
       "remove",
       "disable",
       "signout",
       "signout",
-      "access",
     ]);
   });
   it("undo fences a confirmed new account even when its grant failed", async () => {
@@ -1485,46 +1440,212 @@ describe("private People adapters", () => {
       (await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite", "undo"))
         .ok,
     ).toBe(true);
-    expect(f.writes).toEqual([
-      "access",
-      "create",
-      "undo-remove",
-      "disable",
-      "signout",
-      "access",
-    ]);
+    expect(f.writes).toEqual(["create", "undo-remove", "disable", "signout"]);
   });
-  it("retries and undoes a half-finished invite after another person's Access entry changes", async () => {
+  it("retries and undoes a half-finished invite without replaying account creation", async () => {
     for (const mode of ["retry", "undo"] as const) {
       const f = adapterFixture();
       f.options.failGrant = true;
       expect(
         await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
       ).toMatchObject({ ok: false, layer: "membership" });
-      // Someone else is invited: the shared Access list changes (including
-      // its metadata) but this person's own entry does not.
-      (f.policy().include as unknown[]).push({
-        email: { email: "other@example.test" },
-      });
-      f.policy().updated_at = "2026-12-10T00:00:00Z";
       f.options.failGrant = false;
-      const result = await runPeopleSteps(
-        f.port("invite"),
-        f.journal,
-        f.t,
-        "invite",
-        mode === "undo" ? "undo" : undefined,
-      );
-      expect(result).toMatchObject({ ok: true });
+      expect(
+        await runPeopleSteps(
+          f.port("invite"),
+          f.journal,
+          f.t,
+          "invite",
+          mode === "undo" ? "undo" : undefined,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(f.writes.filter((w) => w === "create")).toHaveLength(1);
     }
   });
-  it("does not advance after a conflicting policy readback", async () => {
-    const f = adapterFixture();
-    f.options.mutatePolicy = true;
+  it("requires the explicit VERA mode and binds deployment independently of obsolete Access settings", () => {
+    expect(() =>
+      peopleBinding({ ...env, PILOT_PUBLIC_AUTH_MODE: "" }),
+    ).toThrow();
+    expect(peopleBinding({ ...env, CF_ACCESS_AUD: "obsolete" })).toEqual(
+      peopleBinding(env),
+    );
     expect(
-      await runPeopleSteps(f.port("invite"), f.journal, f.t, "invite"),
-    ).toMatchObject({ ok: false, reason: "conflict" });
-    expect(f.writes).toEqual(["access"]);
+      peopleBinding({ ...env, PILOT_PEOPLE_AWS_ACCOUNT: "000000000000" })
+        .deployment,
+    ).not.toBe(peopleBinding(env).deployment);
+    expect(
+      peopleBinding({ ...env, PILOT_PEOPLE_PRODUCER_SUBJECT: guestSubject })
+        .deployment,
+    ).not.toBe(peopleBinding(env).deployment);
+  });
+  it("migrates completed v1 receipts only after exact binding proof, preserving the original and re-invite authority", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-people-migration-"));
+    try {
+      const file = new FilePeopleJournal(dir);
+      const f = adapterFixture(file);
+      expect(
+        (await runPeopleSteps(f.port("invite"), file, f.t, "invite")).ok,
+      ).toBe(true);
+      const removal = { ...f.t, operationId: "fixture-removal" };
+      expect(
+        (await runPeopleSteps(f.port("remove"), file, removal, "remove")).ok,
+      ).toBe(true);
+      const path = join(dir, "journal.json");
+      const current = JSON.parse(await readFile(path, "utf8"));
+      const oldEnv = {
+        ...env,
+        CF_ACCESS_AUD: "b".repeat(64),
+        PILOT_PEOPLE_CF_ACCOUNT: cfAccount,
+        PILOT_PEOPLE_CF_APP: app,
+        PILOT_PEOPLE_CF_POLICY: policyId,
+      };
+      const oldDeployment = createHash("sha256")
+        .update(
+          JSON.stringify([
+            issuer,
+            env.BROWSER_PUBLIC_ORIGIN,
+            oldEnv.CF_ACCESS_AUD,
+            producerSubject,
+            awsAccount,
+            cfAccount,
+            app,
+            policyId,
+          ]),
+        )
+        .digest("hex");
+      const legacy = {
+        version: 1,
+        records: current.records.map((record: PeopleRecord) => {
+          const access = (present: boolean, revision: string) => ({
+            state: present ? "present" : "absent",
+            revision,
+            identity: present ? guestEmail : null,
+            subject: null,
+            role: null,
+            removalConfirmed: !present,
+            operationProof: null,
+          });
+          const before = access(record.goal === "remove", "legacy-edge-before");
+          const confirmed = access(
+            record.goal === "invite",
+            "legacy-edge-after",
+          );
+          return {
+            ...record,
+            version: 1,
+            target: { ...record.target, deployment: oldDeployment },
+            baseline: { ...record.baseline, access: before },
+            steps: {
+              ...record.steps,
+              access: {
+                before,
+                desired: confirmed.state,
+                intermediate: null,
+                confirmed,
+              },
+            },
+          };
+        }),
+        confirmations: Object.fromEntries(
+          Object.entries(current.confirmations).map(([key, value]) => [
+            key.replace(f.binding.deployment, oldDeployment),
+            value,
+          ]),
+        ),
+      };
+      const original = JSON.stringify(legacy);
+      await writeFile(path, original);
+      const next = new FilePeopleJournal(dir);
+      await expect(next.records()).rejects.toThrow("legacy-people-journal");
+      const before = f.writes.slice();
+      expect(
+        await runPeopleSteps(
+          f.port("invite"),
+          next,
+          { ...f.t, operationId: "new-op" },
+          "invite",
+        ),
+      ).toMatchObject({ ok: false, reason: "journal" });
+      expect(f.writes).toEqual(before);
+      await expect(
+        migrateLegacyPeopleJournal(
+          next,
+          { ...oldEnv, CF_ACCESS_AUD: "c".repeat(64) },
+          env,
+        ),
+      ).rejects.toThrow();
+      expect(await readFile(path, "utf8")).toBe(original);
+      const pending = JSON.stringify({
+        ...legacy,
+        records: legacy.records.map((record: object, i: number) =>
+          i === 0 ? { ...record, status: "pending" } : record,
+        ),
+      });
+      await writeFile(path, pending);
+      await expect(
+        migrateLegacyPeopleJournal(next, oldEnv, env),
+      ).rejects.toThrow();
+      expect(await readFile(path, "utf8")).toBe(pending);
+      await writeFile(path, original);
+      const archivePath = join(dir, "journal.v1.json");
+      await writeFile(archivePath, "different archive", { mode: 0o600 });
+      await expect(
+        migrateLegacyPeopleJournal(next, oldEnv, env),
+      ).rejects.toThrow();
+      expect(await readFile(path, "utf8")).toBe(original);
+      expect(await readFile(archivePath, "utf8")).toBe("different archive");
+      await rm(archivePath);
+      await migrateLegacyPeopleJournal(next, oldEnv, env);
+      expect(await readFile(join(dir, "journal.v1.json"), "utf8")).toBe(
+        original,
+      );
+      expect((await stat(join(dir, "journal.v1.json"))).mode & 0o777).toBe(
+        0o600,
+      );
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(current);
+      expect(
+        await runPeopleSteps(
+          f.port("invite"),
+          next,
+          { ...f.t, operationId: "reinvite" },
+          "invite",
+        ),
+      ).toMatchObject({ ok: true });
+      expect(f.writes.slice(-2)).toEqual(["enable", "grant"]);
+      await rm(path);
+      await expect(next.records()).rejects.toThrow("journal");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("refuses a fresh cross-project operation ID while a durable operation is unresolved", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-people-pending-"));
+    try {
+      const file = new FilePeopleJournal(dir);
+      const f = adapterFixture(file);
+      f.options.failGrant = true;
+      expect(
+        await runPeopleSteps(f.port("invite"), file, f.t, "invite"),
+      ).toMatchObject({ ok: false, layer: "membership" });
+      const next = new FilePeopleJournal(dir);
+      const original = await next.load(f.t.operationId);
+      expect(original?.status).toBe("pending");
+      await expect(
+        next.exclusive(() =>
+          next.save({
+            ...original!,
+            target: {
+              ...original!.target,
+              operationId: "new-project-op",
+              projectId: "00000000-0000-4000-8000-000000000099",
+            },
+          }),
+        ),
+      ).rejects.toThrow("journal");
+      expect(await next.records()).toEqual([original]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   it("keeps records private, durable, restartable and exclusive", async () => {
     const dir = await mkdtemp(join(tmpdir(), "vera-people-test-"));

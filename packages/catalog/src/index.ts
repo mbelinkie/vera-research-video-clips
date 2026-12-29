@@ -1,3 +1,15 @@
+export { sourceKeywordPageChanges } from "./source-keyword-hits.ts";
+import {
+  discoverSourceTextInputs,
+  sourceTextAliases,
+  countSourceText,
+  publishSourceTextHits,
+  type PdfTextReader,
+} from "./source-keyword-text-cache.ts";
+import {
+  readSourceKeywordHits,
+  resolveSourceKeywordHit,
+} from "./source-keyword-hits.ts";
 import {
   ObservedShellModeSchema,
   OwnProjectShellStateSchema,
@@ -24,6 +36,11 @@ export type {
   EvidenceScope,
 } from "./page-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { AccountRegistrationRequests } from "./account-registration.ts";
+export {
+  AccountRegistrationRequests,
+  registrationThanks,
+} from "./account-registration.ts";
 import { gunzipSync } from "node:zlib";
 import {
   withAuthorityWriter,
@@ -57,6 +74,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type SourceKeywordHitsQuery,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
@@ -542,6 +560,7 @@ import {
   type ManualTimedTranscriptCandidateReviewPage,
   type ManualTimedTranscriptCandidateReviewQuery,
 } from "@research-video/contracts";
+import { type SourceKeywordResolveRequest } from "@research-video/contracts/source-keyword-target";
 import {
   canonicalJson,
   artifactVersionMatchesRequirements,
@@ -614,7 +633,12 @@ import {
   readExactAuthoringLibraryClip,
 } from "./authoring-library-clips.ts";
 import { deleteUnpublishedVersions } from "./library-still-assets.ts";
-import { addTopics, normalizeTagName } from "./topics.ts";
+import {
+  addTopics,
+  addSourceTopics,
+  readSourceTopics,
+  normalizeTagName,
+} from "./topics.ts";
 import {
   ProjectRightsBasisExportCountChangedError,
   requireConfirmedRightsBasis,
@@ -717,6 +741,8 @@ export interface CreateTranscriptionBatchInput {
   name: string;
   options: BatchOptions;
   items: BatchPreflightItem[];
+  /** Allow reuse of a transcript that appeared after preflight. */
+  sourcePolicyInherited?: boolean;
   acceptedEstimateMicros?: number;
   /**
    * The caller verified active transcript artifacts while producing `items`.
@@ -1236,19 +1262,38 @@ const RESEARCH_CHANGES = `(
     GROUP BY 1
   UNION ALL SELECT created_by, max(created_at)
     FROM clip_candidates WHERE project_id=p.id GROUP BY 1
-  UNION ALL SELECT editorial_actor_id, max(updated_at)
-    FROM clip_candidates WHERE project_id=p.id AND editorial_version=version GROUP BY 1
-  -- An export since the last edit: the edit's own event still has its time.
+  -- Starting an export can change updated_at without advancing the version.
   UNION ALL SELECT clip.editorial_actor_id, max(edit.created_at)
     FROM clip_candidates clip
     JOIN sync_events edit ON edit.project_id=clip.project_id AND edit.entity_id=clip.id
       AND edit.server_version=clip.editorial_version AND edit.event_type='clip_candidate.updated'
-    WHERE clip.project_id=p.id AND clip.editorial_version<clip.version GROUP BY 1
+    WHERE clip.project_id=p.id GROUP BY 1
+  -- A later manual edit replaces the earlier one; timing does not.
+  UNION ALL SELECT latest.actor, max(latest.created_at)
+    FROM (
+      SELECT DISTINCT ON (edit.entity_id)
+        (edit.payload->>'editorId')::uuid AS actor, edit.created_at
+      FROM sync_events edit WHERE edit.project_id=p.id
+        AND edit.event_type='clip_candidate.range_revised'
+        AND edit.payload->>'editorId' IS NOT NULL
+      ORDER BY edit.entity_id, edit.server_version DESC
+    ) latest GROUP BY 1
+  -- Older range events have no editorId. Only a completed timing job on
+  -- this video can have tightened a transcript range.
   UNION ALL SELECT range_revised_by, max(range_revised_at)
     FROM clip_candidates clip
-    WHERE project_id=p.id AND range_revised_by IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
-        AND timing.kind='word_timing' AND timing.updated_at=clip.range_revised_at)
+    WHERE clip.project_id=p.id AND range_revised_by IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM sync_events edit
+        WHERE edit.project_id=clip.project_id AND edit.entity_id=clip.id
+          AND edit.event_type='clip_candidate.range_revised'
+          AND edit.server_version=clip.range_revision_first_version
+          AND edit.payload ? 'editorId')
+      AND (clip.selection_kind <> 'transcript_range' OR NOT EXISTS (
+        SELECT 1 FROM jobs timing WHERE timing.project_id=clip.project_id
+          AND timing.kind='word_timing' AND timing.state='complete'
+          AND timing.payload->>'catalogVideoId'=clip.video_id::text
+          AND timing.updated_at=clip.range_revised_at))
     GROUP BY 1
   -- A Producer may delete somebody else's comment.
   UNION ALL SELECT COALESCE(deleted_by, author_id), max(updated_at)
@@ -1268,6 +1313,7 @@ const RESEARCH_REVISION = `(
 export class SharedProjectCatalog {
   readonly library: ProjectLibrary;
   private readonly database: CloudDatabase;
+  readonly accountRegistrationRequests: AccountRegistrationRequests;
   /** SqlDatabase view for the library modules; its transactions share this.database's connection. */
   private readonly sql: SqlDatabase;
 
@@ -1283,6 +1329,11 @@ export class SharedProjectCatalog {
     private readonly hostedProjectCreation?: { ownerSubject?: string },
   ) {
     this.database = asCloudDatabase(database);
+    this.accountRegistrationRequests = new AccountRegistrationRequests(
+      this.database,
+      this.hostedProjectCreation?.ownerSubject,
+      this.now,
+    );
     const cloud = this.database;
     this.sql = {
       query: (statement, parameters) => cloud.query(statement, parameters),
@@ -1709,7 +1760,8 @@ export class SharedProjectCatalog {
   }
 
   /** Presentation only: derive methods from the canonical, currently admitted
-   * account, never from a provider token, name, or email observation. */
+   * account, never from a provider token or name. The account’s verified email
+   * is presentation only, not a condition of admission. */
   async readOwnSignInMethods(
     actor: AuthenticatedActor,
     generation: number,
@@ -1722,10 +1774,12 @@ export class SharedProjectCatalog {
     )
       return undefined;
     const result = await this.database.query<DbRow>(
-      `SELECT u.external_subject, d.username FROM users u
+      `SELECT u.external_subject, d.username, e.email AS own_verified_email FROM users u
        LEFT JOIN discord_account_identities d ON d.user_id = u.id
          AND NOT EXISTS (SELECT 1 FROM users conflict
            WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)
+       LEFT JOIN verified_member_emails e ON e.user_id = u.id
+         AND u.external_subject LIKE 'cognito:%'
        WHERE u.id = $1 AND u.external_subject = $2
          AND u.admission_generation = $3 AND NOT u.admission_disabled AND NOT u.profile_pending
          AND NOT EXISTS (SELECT 1 FROM browser_session_revocations WHERE session_key_digest = $4)
@@ -1737,6 +1791,9 @@ export class SharedProjectCatalog {
     return OwnSignInMethodsSchema.parse({
       emailPassword: String(row.external_subject).startsWith("cognito:"),
       discordUsername: row.username ?? null,
+      ...(row.own_verified_email == null
+        ? {}
+        : { verifiedEmail: row.own_verified_email }),
     });
   }
 
@@ -2292,6 +2349,82 @@ export class SharedProjectCatalog {
     );
   }
 
+  /** Public registration is never an alternative to reviewed shared admission.
+   * Only a separately configured private provider may finish a frozen request.
+   */
+  get accountRegistrationSupported(): boolean {
+    return Boolean(this.hostedProjectCreation?.ownerSubject);
+  }
+
+  async finishAccountRegistration(
+    actor: AuthenticatedActor,
+    requestId: string,
+    verifiedNewSubject: string,
+  ) {
+    const owner = this.hostedProjectCreation?.ownerSubject;
+    const prefix = owner?.slice(0, owner.lastIndexOf("#") + 1);
+    if (
+      !this.accountRegistrationSupported ||
+      !owner ||
+      !prefix?.startsWith("cognito:") ||
+      !verifiedNewSubject.startsWith(prefix) ||
+      !z.uuid().safeParse(verifiedNewSubject.slice(prefix.length)).success ||
+      verifiedNewSubject === owner ||
+      verifiedNewSubject.length > 512
+    )
+      throw new AuthorizationError("Private account admission is unavailable.");
+    return this.accountRegistrationRequests.finishApproval(
+      actor,
+      requestId,
+      verifiedNewSubject,
+      async (request, approval) => {
+        // Never repurpose an existing catalog account or treat a supplied
+        // email address as verified. The private identity adapter verifies
+        // a new Cognito subject before invoking this method.
+        const known = await this.database.query(
+          "SELECT 1 FROM verified_member_emails WHERE email = $1 LIMIT 1",
+          [request.email],
+        );
+        if (known.rows.length)
+          throw new CatalogConflictError("That email already has an account.");
+        const clock = await this.database.query<{ generation: string }>(
+          "UPDATE pilot_admission_clock SET generation = generation + 1 WHERE singleton RETURNING generation",
+        );
+        const userId = randomUUID();
+        const handle = normalizeUserHandle(
+          `user_${userId.replaceAll("-", "").slice(0, 20)}`,
+        );
+        const inserted = await this.database.query(
+          `INSERT INTO users(id, external_subject, handle, normalized_handle,
+            display_name, created_at, updated_at, admission_generation,
+            can_start_projects, profile_pending)
+           VALUES ($1,$2,$3,$3,$4,$5,$5,$6,$7,false)
+           ON CONFLICT (external_subject) DO NOTHING RETURNING id`,
+          [
+            userId,
+            verifiedNewSubject,
+            handle,
+            request.displayName,
+            this.now().toISOString(),
+            clock.rows[0]!.generation,
+            approval.canStartProjects,
+          ],
+        );
+        if (!inserted.rows.length)
+          throw new CatalogConflictError(
+            "That identity already has an account.",
+          );
+        for (const project of approval.projects)
+          await this.grantMember(
+            this.database,
+            project.projectId,
+            userId,
+            project.role,
+          );
+      },
+    );
+  }
+
   /** Reserve the canonical account for a subject that has never signed in. */
   private async reservePilotAccount(subject: string): Promise<string> {
     const userId = randomUUID();
@@ -2795,6 +2928,7 @@ export class SharedProjectCatalog {
            ON existing_delivery.export_request_id = er.id
          WHERE j.state = 'queued' AND ${inActiveProject("er")}
            AND er.source_rights_snapshot IS NOT NULL
+           AND (er.target_worker_id IS NULL OR er.target_worker_id = $5)
            AND NOT EXISTS (
              SELECT 1 FROM logged_export_cancel_intents cancel
              WHERE cancel.export_request_id = er.id
@@ -2835,6 +2969,7 @@ export class SharedProjectCatalog {
           nowIso,
           JSON.stringify(worker.capability),
           JSON.stringify(worker.installedCapabilities),
+          parsed.workerId,
         ],
       );
       const candidate = candidates.rows[0];
@@ -4467,6 +4602,32 @@ export class SharedProjectCatalog {
     );
   }
 
+  async chromeConnectionInfo(
+    actor: AuthenticatedActor,
+    origin: string,
+    digest: string,
+  ) {
+    await this.requireRegistered(actor);
+    const { rows } = await this.database.query<{
+      expires_at: Date | string;
+      display_name: string;
+    }>(
+      `SELECT c.expires_at, u.display_name
+       FROM chrome_capture_connections c JOIN users u ON c.user_id=u.id
+       WHERE c.key_digest=$1 AND c.extension_origin=$2 AND c.user_id=$3 AND u.external_subject=$4
+       AND c.expires_at > now() AND NOT u.admission_disabled AND c.admission_generation=u.admission_generation`,
+      [digest, origin, actor.userId, actor.externalSubject],
+    );
+    const row = rows[0];
+    return (
+      row && {
+        accountId: actor.userId,
+        account: row.display_name,
+        expiresAt: new Date(row.expires_at).toISOString(),
+      }
+    );
+  }
+
   async disconnectChrome(actor: AuthenticatedActor, digest?: string) {
     await this.requireRegistered(actor);
     await this.database.query(
@@ -4479,6 +4640,7 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     targetProjectId: string,
     input: LibraryImportRequest,
+    chargeWrites?: (records: number) => void,
   ) {
     const now = this.now().toISOString();
     return this.transaction(() =>
@@ -4492,6 +4654,7 @@ export class SharedProjectCatalog {
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+        chargeWrites,
       ),
     );
   }
@@ -6783,7 +6946,15 @@ export class SharedProjectCatalog {
               : undefined,
           )
         : undefined;
-      await this.saveClipRange(actor, projectId, row, selection, verified, now);
+      await this.saveClipRange(
+        actor,
+        projectId,
+        row,
+        selection,
+        verified,
+        now,
+        "manual",
+      );
     });
     return this.getClipCandidate(actor, projectId, clipId);
   }
@@ -6799,6 +6970,7 @@ export class SharedProjectCatalog {
       | { selection: TranscriptSelection; evidence: ClipLanguageEvidenceV2 }
       | undefined,
     now: string,
+    origin: "manual" | "word_timing",
   ): Promise<void> {
     const clipId = String(row.id);
     const [tags, evidence] = await Promise.all([
@@ -6939,6 +7111,7 @@ export class SharedProjectCatalog {
         JSON.stringify({
           clipId,
           rangeRevision: Number(updated.rows[0]!.range_revision),
+          editorId: origin === "manual" ? actor.userId : null,
         }),
         now,
       ],
@@ -7008,6 +7181,7 @@ export class SharedProjectCatalog {
               }),
             },
             now,
+            "word_timing",
           );
       } catch {
         await this.database.query("ROLLBACK TO SAVEPOINT tighten_clip");
@@ -7962,6 +8136,7 @@ export class SharedProjectCatalog {
         persisted.resolvedSettingsSnapshot?.resolutionFingerprint;
       const divergent =
         persisted.clipId !== clipId ||
+        (row.target_worker_id ?? undefined) !== input.targetWorkerId ||
         persisted.sourceLanguageClass !== input.sourceLanguageClass ||
         sha256Fingerprint(persisted.subtitleTracks ?? null) !==
           sha256Fingerprint(input.subtitleTracks ?? null) ||
@@ -7991,6 +8166,8 @@ export class SharedProjectCatalog {
       [idempotencyKey, projectId],
     );
     if (existing.rows[0]) return adoptCompatibleReplay(existing.rows[0]);
+
+    await this.requireOwnedExportWorker(actor, input.targetWorkerId);
 
     // A concurrent caller may enqueue this key before we acquire the clip
     // lock. Replay that request before validating the current range.
@@ -8192,8 +8369,8 @@ export class SharedProjectCatalog {
             (id, job_id, clip_id, project_id, mode, video_snapshot,
             selection_snapshot, source_language_class, subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
-            created_at, updated_at, rights_basis_version)
-         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
+            created_at, updated_at, rights_basis_version, target_worker_id)
+         VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16)`,
         [
           requestId,
           jobId,
@@ -8210,6 +8387,7 @@ export class SharedProjectCatalog {
           input.requestOrigin ?? "selection_action",
           now,
           rightsBasisVersion,
+          input.targetWorkerId ?? null,
         ],
       );
       const queued = await this.database.query<{ version: number }>(
@@ -8246,6 +8424,22 @@ export class SharedProjectCatalog {
       );
     });
     return this.getLoggedExportRequest(actor, projectId, resolvedRequestId);
+  }
+
+  private async requireOwnedExportWorker(
+    actor: AuthenticatedActor,
+    targetWorkerId: string | undefined,
+  ): Promise<void> {
+    if (!targetWorkerId) return;
+    const result = await this.database.query(
+      "SELECT id FROM registered_export_workers WHERE id = $1 AND owner_user_id = $2",
+      [targetWorkerId, actor.userId],
+    );
+    if (!result.rows[0]) {
+      throw new AuthorizationError(
+        "The selected export worker is not registered to this account.",
+      );
+    }
   }
 
   async createLoggedExportBatch(
@@ -8306,6 +8500,11 @@ export class SharedProjectCatalog {
         preset: ExportPresetSnapshot;
         snapshot: ReturnType<typeof resolveExportSettings>["snapshot"];
       }> = [];
+      for (const workerId of new Set(
+        parsed.items.map(({ export: item }) => item.targetWorkerId),
+      )) {
+        await this.requireOwnedExportWorker(actor, workerId);
+      }
       for (const item of parsed.items) {
         const clipResult = await this.database.query<DbRow>(
           `SELECT c.* FROM clip_candidates c
@@ -8487,9 +8686,9 @@ export class SharedProjectCatalog {
               subtitle_tracks_snapshot, preset_snapshot,
               source_rights_snapshot, resolved_settings_snapshot, requested_by, request_origin,
               batch_item_id,
-              created_at, updated_at, rights_basis_version)
+              created_at, updated_at, rights_basis_version, target_worker_id)
          VALUES ($1, $2, $3, $4, 'logged', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $15, $16)`,
+                   $11, $12, $13, $14, $15, $15, $16, $17)`,
           [
             requestId,
             jobId,
@@ -8509,6 +8708,7 @@ export class SharedProjectCatalog {
             batchItemId,
             now,
             rightsBasisVersion,
+            resolved.input.targetWorkerId ?? null,
           ],
         );
         await this.database.query(
@@ -8795,14 +8995,14 @@ export class SharedProjectCatalog {
             subtitle_tracks_snapshot, preset_snapshot,
             source_rights_snapshot, resolved_settings_snapshot, requested_by, retry_of_request_id,
             retry_ordinal, retry_idempotency_key, request_origin, batch_item_id,
-            created_at, updated_at, rights_basis_version)
+            created_at, updated_at, rights_basis_version, target_worker_id)
          SELECT $1, $2, parent.clip_id, parent.project_id, parent.mode,
                 parent.video_snapshot, parent.selection_snapshot,
                 parent.source_language_class, parent.subtitle_tracks_snapshot,
                 parent.preset_snapshot, parent.source_rights_snapshot,
                 parent.resolved_settings_snapshot, $3, parent.id, $4, $5,
                 parent.request_origin, parent.batch_item_id, $6, $6,
-                parent.rights_basis_version
+                parent.rights_basis_version, parent.target_worker_id
          FROM export_requests parent
          WHERE parent.id = $7
          ON CONFLICT DO NOTHING
@@ -11134,6 +11334,86 @@ export class SharedProjectCatalog {
       );
       return response;
     });
+  }
+
+  private sourceTextRefresh: Promise<void> | undefined;
+
+  /** Bounded read-through lane: no paid work, and no request waits for PDF
+   * parsing. Missing exact cache rows survive restart and are rediscovered
+   * on the next authorized Sources read. */
+  refreshSourceKeywordText(
+    actor: AuthenticatedActor,
+    projectId: string,
+    readPdf: PdfTextReader,
+  ): Promise<void> {
+    if (this.sourceTextRefresh) return this.sourceTextRefresh;
+    const refresh = async () => {
+      const snapshot = await this.transaction(
+        async () => {
+          await this.authorize(actor, projectId, "read");
+          const inputs = await discoverSourceTextInputs(this.sql, projectId);
+          const aliases = inputs.length
+            ? await sourceTextAliases(this.sql, projectId)
+            : [];
+          return { inputs, aliases };
+        },
+        { repeatableRead: true },
+      );
+      for (const input of snapshot.inputs) {
+        let result:
+          | Awaited<ReturnType<typeof countSourceText>>
+          | { state: "error"; counts: [] };
+        try {
+          result = await countSourceText(
+            this.sql,
+            this.store,
+            input,
+            snapshot.aliases,
+            readPdf,
+          );
+        } catch {
+          result = { state: "error", counts: [] };
+        }
+        await this.transaction(async () => {
+          await this.authorize(actor, projectId, "read");
+          await publishSourceTextHits(this.sql, input, result);
+        });
+      }
+    };
+    this.sourceTextRefresh = refresh().finally(() => {
+      this.sourceTextRefresh = undefined;
+    });
+    return this.sourceTextRefresh;
+  }
+
+  /** Authorization, enabled vocabulary and current hit projection share one
+   * consistent read snapshot. Keep the legacy Sources query untouched. */
+  async listSourceKeywordHits(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: SourceKeywordHitsQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return readSourceKeywordHits(this.sql, projectId, query);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async resolveSourceKeywordHit(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: SourceKeywordResolveRequest,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        return resolveSourceKeywordHit(this.sql, this.store, projectId, input);
+      },
+      { repeatableRead: true },
+    );
   }
 
   async getProjectRightsBasis(
@@ -15795,8 +16075,8 @@ export class SharedProjectCatalog {
     const detailsFingerprint = details
       ? createHash("sha256")
           .update(
-            JSON.stringify(
-              details.kind !== "moment"
+            JSON.stringify([
+              ...(details.kind !== "moment"
                 ? [
                     details.kind,
                     details.reason,
@@ -15804,8 +16084,9 @@ export class SharedProjectCatalog {
                       ? []
                       : [details.expectedReasonVersion]),
                   ]
-                : [details.kind, details.timecodeMs, details.note],
-            ),
+                : [details.kind, details.timecodeMs, details.note]),
+              ...(details.topics?.length ? [details.topics] : []),
+            ]),
           )
           .digest("hex")
       : null;
@@ -15885,6 +16166,25 @@ export class SharedProjectCatalog {
             actor.userId,
           ],
         );
+      }
+      if (details?.topics?.length) {
+        if (details.kind === "moment")
+          await addTopics(
+            tx,
+            "moment",
+            input.projectId,
+            id,
+            details.topics,
+            createdAt,
+          );
+        else
+          await addSourceTopics(
+            tx,
+            input.projectId,
+            sourceId,
+            details.topics,
+            createdAt,
+          );
       }
     };
     await this.transaction(async () => {
@@ -16134,6 +16434,7 @@ export class SharedProjectCatalog {
           },
           Boolean(input.chromeRequestId),
           input.paidStart?.requestId,
+          input.sourcePolicyInherited,
         );
         if (input.chromeRequestId && catalogVideoId)
           await recordSubmission(
@@ -16307,6 +16608,9 @@ export class SharedProjectCatalog {
       [projectId, videoId],
     );
     const row = rows[0];
+    const topics = row
+      ? await readSourceTopics(this.database, projectId, String(row.id))
+      : [];
     if (reasonScope === "author") {
       const own = row
         ? (
@@ -16318,6 +16622,7 @@ export class SharedProjectCatalog {
         : undefined;
       return {
         sourceId: row ? String(row.id) : null,
+        ...(topics.length ? { topics } : {}),
         reasonVersion: Number(own?.version ?? 0),
         reason: own?.note
           ? {
@@ -16331,6 +16636,7 @@ export class SharedProjectCatalog {
     }
     return {
       sourceId: row ? String(row.id) : null,
+      ...(topics.length ? { topics } : {}),
       reasonVersion: Number(row?.youtube_reason_version ?? 0),
       reason: youtubeReason(row),
     };
@@ -16352,7 +16658,10 @@ export class SharedProjectCatalog {
       [projectId, sourceId],
     );
     const { rows: moments } = await this.database.query<DbRow>(
-      `SELECT m.id,m.timecode_ms,m.note,m.created_by,m.created_at,u.display_name
+      `SELECT m.id,m.timecode_ms,m.note,m.created_by,m.created_at,u.display_name,
+       ARRAY(SELECT t.name FROM youtube_source_moment_topics mt
+         JOIN clip_tags t ON (t.project_id,t.id)=(mt.project_id,mt.tag_id)
+         WHERE mt.project_id=m.project_id AND mt.moment_id=m.id ORDER BY t.normalized_name,t.id) AS topics
        FROM youtube_source_moments m JOIN users u ON u.id=m.created_by
        WHERE m.project_id=$1 AND m.source_id=$2
        ORDER BY m.timecode_ms,m.id`,
@@ -16380,6 +16689,9 @@ export class SharedProjectCatalog {
         id: row.id,
         timecodeMs: Number(row.timecode_ms),
         note: row.note,
+        ...(Array.isArray(row.topics) && row.topics.length
+          ? { topics: row.topics }
+          : {}),
         authorId: row.created_by,
         authorName: row.display_name,
         createdAt: iso(row.created_at),
@@ -17598,6 +17910,8 @@ export class SharedProjectCatalog {
     leaseSeconds: number,
     requireQueueDelivery = false,
     producerOnly = false,
+    /** #1179: which lane is asking. Left out, one lane takes everything. */
+    lane?: "captions" | "speech",
   ): Promise<ClaimedTranscriptionJob | undefined> {
     await this.requireRegistered(actor);
     const fair = producerOnly && Boolean(this.pilotAdmission);
@@ -17654,6 +17968,7 @@ export class SharedProjectCatalog {
            AND ($2 = 'hosted' OR p.local_processing_state = 'automatic')
            ${producerOnly ? submission : ""}
            ${requireQueueDelivery ? "AND (j.state <> 'queued' OR j.payload->>'queueDeliveredAt' IS NOT NULL)" : ""}
+           ${lane ? `AND (j.payload->>'speechLane' IS ${lane === "speech" ? "NOT DISTINCT" : "DISTINCT"} FROM 'true')` : ""}
            AND EXISTS (
              SELECT 1
              FROM transcription_batch_items bi
@@ -17799,6 +18114,51 @@ export class SharedProjectCatalog {
           expiresAt: expiresAt.toISOString(),
         },
       });
+    });
+  }
+
+  /** #1179: a captions lane found that a job needs the video's audio. The job
+   * waits its turn again, kept for the speech lane, and has not failed. */
+  async sendTranscriptionJobToSpeechLane(
+    actor: AuthenticatedActor,
+    jobId: string,
+    attempt: number,
+  ): Promise<void> {
+    const at = this.now().toISOString();
+    await this.transaction(async () => {
+      await this.database.query(
+        "SELECT id FROM jobs WHERE id = $1 FOR UPDATE",
+        [jobId],
+      );
+      await this.requireActiveWorkerLease(actor, jobId, attempt);
+      // Putting it back would strand a cancellation that expects running work.
+      // Its lease runs out instead, and the next claim settles both.
+      const canceling = await this.database.query(
+        `SELECT 1 FROM transcription_job_cancel_requests
+         WHERE job_id = $1 AND revoked_at IS NULL AND completed_at IS NULL`,
+        [jobId],
+      );
+      if (canceling.rows[0])
+        throw new CatalogConflictError("The job is being canceled.");
+      await this.database.query(
+        `UPDATE jobs
+         SET state = 'queued', updated_at = $1,
+             payload = payload || '{"speechLane": true}'::jsonb
+         WHERE id = $2`,
+        [at, jobId],
+      );
+      await this.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'queued', version = version + 1, updated_at = $1
+         WHERE job_id = $2 AND attempt = $3
+           AND state NOT IN ('ready_for_review', 'canceling', 'canceled')`,
+        [at, jobId, attempt],
+      );
+      await this.database.query(
+        `DELETE FROM worker_leases
+         WHERE job_id = $1 AND worker_id = $2 AND attempt = $3`,
+        [jobId, actor.userId, attempt],
+      );
     });
   }
 
@@ -23695,6 +24055,7 @@ export class SharedProjectCatalog {
     onSourceDisposition?: (value: "created" | "reused") => void,
     isChromeIntake = false,
     paidRequestId?: string,
+    sourcePolicyInherited = false,
   ): Promise<string | undefined> {
     let sourceDisposition: "created" | "reused" | undefined;
     let catalogVideoId = item.catalogVideoId;
@@ -23722,7 +24083,9 @@ export class SharedProjectCatalog {
       item.status === "ready" &&
       catalogVideoId &&
       !trustVerifiedPreflight &&
-      (options.sourcePolicy !== "force-generate" || isChromeIntake)
+      (options.sourcePolicy !== "force-generate" ||
+        isChromeIntake ||
+        sourcePolicyInherited)
     ) {
       const active = await this.database.query<DbRow>(
         `SELECT active_transcript_version_id

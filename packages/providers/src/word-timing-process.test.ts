@@ -79,4 +79,22 @@ describe("worker word alignment lifecycle", () => {
       ).rejects.toBeInstanceOf(AlignmentShutdownUnconfirmedError);
     },
   );
+
+  it("keeps a tool's structured timeout without changing the failure class", async () => {
+    await expect(
+      runCancelableAlignment(
+        process.execPath,
+        [
+          "-e",
+          `process.stdout.write(${JSON.stringify(refusal("timeout"))}); process.exitCode = 3;`,
+          "--",
+        ],
+        "unused-cancellation-marker",
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      code: "provider_execution_failed",
+      cause: { name: "TimeoutError" },
+    });
+  });
 });

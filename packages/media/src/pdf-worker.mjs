@@ -16,10 +16,11 @@ import {
 const { bytes, page, inspection } = workerData;
 const inspectOnly = inspection === "native-page";
 const inspectCapture = inspection === "capture";
+const extractText = inspection === "text";
 const prepare = inspection === "prepare";
 // PDF.js may transfer the backing buffer. Preserve exact bytes for the
 // independent page-box and import image-dictionary readers.
-const validateImport = page === undefined && !inspectCapture;
+const validateImport = page === undefined && !inspectCapture && !extractText;
 const original =
   inspectOnly || validateImport ? Uint8Array.from(bytes) : undefined;
 const root = dirname(
@@ -99,6 +100,25 @@ async function process() {
     document.numPages > 1000
   )
     return { error: "Choose a PDF with 1 to 1,000 pages." };
+  if (extractText) {
+    const textPages = [];
+    let characters = 0;
+    for (let n = 1; n <= document.numPages; n++) {
+      const selected = await document.getPage(n);
+      const content = await selected.getTextContent();
+      const parts = [];
+      for (const item of content.items) {
+        if (typeof item.str !== "string") continue;
+        characters += item.str.length + 1;
+        if (characters > 2_000_000)
+          return { error: "PDF text exceeds the scanning limit." };
+        parts.push(item.str + (item.hasEOL ? "\n" : " "));
+      }
+      textPages.push(parts.join(""));
+      selected.cleanup();
+    }
+    return { textPages };
+  }
   if (inspectCapture) {
     if (document.numPages !== 1)
       return { error: "Capture must contain exactly one page." };

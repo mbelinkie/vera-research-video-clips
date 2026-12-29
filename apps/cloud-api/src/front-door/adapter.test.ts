@@ -31,6 +31,7 @@ import {
   MemorySessionStore,
   SESSION_COOKIE,
 } from "../browser-auth/sessions.ts";
+import { publicClientKey } from "../public-client-limit.ts";
 import { createCloudflareAccessGuard } from "../cloudflare-access.ts";
 import { UsageControl } from "../usage-control.ts";
 import { usageLimits } from "../usage-limits.ts";
@@ -290,6 +291,13 @@ function fakeCatalog() {
       getAudioPlayback: async () => ({
         contentType: "audio/mpeg",
         bytes: Buffer.from("synthetic audio bytes"),
+      }),
+      getSavedPageWords: async () => ({
+        object: { bytes: Buffer.from("[]") },
+      }),
+      getSavedPageStrip: async () => ({
+        contentType: "image/png",
+        bytes: Buffer.from("synthetic saved page strip"),
       }),
     },
     createProject: async (_actor: unknown, input: { name: string }) => ({
@@ -849,6 +857,7 @@ describe("the tunnel switch", () => {
       issuer,
       subject: `cognito:${issuer}#${randomUUID()}`,
       port,
+      authoringAvailable: true,
       publicPort: 1,
       operatorPort: 2,
       sessionAbsoluteMs: 3_600_000,
@@ -884,7 +893,13 @@ describe("the tunnel switch", () => {
       const cookie = opened.headers["set-cookie"]![0]!.split(";")[0]!;
       const session = JSON.parse(
         (await send(port, "GET", "/api/session", { host, cookie })).body,
-      ) as { csrfToken: string };
+      ) as {
+        csrfToken: string;
+        authoringAvailable?: boolean;
+        authoringGated?: boolean;
+      };
+      expect(session.authoringAvailable).toBe(true);
+      expect(session.authoringGated).toBe(false);
       return {
         host,
         cookie,
@@ -1319,7 +1334,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
   }, 15_000);
 
-  it("keeps sign-out, playback and original downloads available with every ordinary place occupied", async () => {
+  it("keeps sign-out, playback, original and saved-page downloads available with every ordinary place occupied", async () => {
     const { lifetime, lockPath } = await sharedLock();
     const enter = vi.spyOn(lifetime, "enter");
     const usage = new UsageControl();
@@ -1335,6 +1350,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       f.app.inject({ method: "GET", url, headers: f.headers(who) });
     const still = `/api/projects/${project}/stills/${other}/assets`;
     const picture = `/api/projects/${project}/library-reference-pictures/source/${other}`;
+    const savedPage = `/api/projects/${project}/saved-pages/${other}`;
     await mkdir(lockPath, { mode: 0o700 });
     const busy = Promise.all(
       Array.from({ length: perPerson }, () =>
@@ -1348,6 +1364,8 @@ describe("Research request places with the maintenance lock (#1052)", () => {
         get(`/api/projects/${project}/audio/${other}/playback`),
         get(still + "/original"),
         get(picture + "/original"),
+        get(savedPage + "/words"),
+        get(savedPage + "/strips/0"),
       ]);
     let independent: ReturnType<typeof open> | undefined;
     let previews: Promise<Awaited<ReturnType<typeof get>>[]> = Promise.resolve(
@@ -1364,13 +1382,20 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       );
       independent = open();
       await vi.waitFor(() =>
-        expect(enter).toHaveBeenCalledTimes(perPerson + 5),
+        expect(enter).toHaveBeenCalledTimes(perPerson + 7),
       );
     } finally {
       await rmdir(lockPath);
     }
-    const [research, authoring, audio, originalStill, originalPicture] =
-      (await independent)!;
+    const [
+      research,
+      authoring,
+      audio,
+      originalStill,
+      originalPicture,
+      words,
+      strip,
+    ] = (await independent)!;
     for (const reply of [research, authoring]) {
       expect(reply.statusCode).toBe(200);
       expect(reply.headers["set-cookie"]).toEqual(
@@ -1379,6 +1404,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     }
     expect(audio.statusCode).toBe(200);
     expect(audio.headers["content-type"]).toBe("audio/mpeg");
+    expect(words.statusCode).toBe(200);
+    expect(words.json()).toEqual([]);
+    expect(strip.statusCode).toBe(200);
+    expect(strip.body).toBe("synthetic saved page strip");
     for (const [image, bytes] of [
       [originalStill, "synthetic still bytes"],
       [originalPicture, "synthetic reference picture bytes"],
@@ -1514,6 +1543,48 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     expect((await batch).map((reply) => reply.statusCode)).toEqual([
       401, 403, 401,
     ]);
+  });
+
+  it("shares the same small allowance across signed-out requests from one network", async () => {
+    const { lifetime, lockPath } = await sharedLock();
+    const enter = vi.spyOn(lifetime, "enter");
+    const f = await frontDoor({
+      extra: {
+        sharedAdmission: lifetime,
+        publicClientKey: publicClientKey(["127.0.0.1"]),
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          waiting: { perPerson: 1 },
+        }),
+      },
+    });
+    // async, so each request starts when it is made.
+    const from = async (ip: string, url: string = reads) =>
+      f.app.inject({
+        method: url === reads ? "GET" : "POST",
+        url,
+        headers: { host: f.host, "cf-connecting-ip": ip },
+      });
+    const { access } = usageLimits.ingress;
+    await mkdir(lockPath, { mode: 0o700 });
+    const batch = [
+      from("203.0.113.1"),
+      from("203.0.113.1"),
+      from("203.0.113.1"),
+    ];
+    const others: ReturnType<typeof from>[] = [];
+    try {
+      await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(access));
+      expect((await from("203.0.113.1")).statusCode).toBe(429);
+      // Neither another network nor a paired Chrome waits behind them.
+      others.push(from("203.0.113.2"));
+      others.push(from("203.0.113.1", "/extension/v1/projects"));
+      await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(access + 2));
+    } finally {
+      await rmdir(lockPath);
+    }
+    for (const reply of await Promise.all([...batch, ...others]))
+      expect(reply.statusCode).not.toBe(429);
   });
 
   it("paces what the browser has and presence across tabs without renewing activity", async () => {

@@ -21,6 +21,7 @@ import {
   enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
+  requirePublicResponse,
   supervisorPermission,
   withAccessLock,
   writeAccessIntent,
@@ -82,12 +83,13 @@ import { KeepAwake, powerSource } from "./keep-awake.ts";
 import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
+  awaitPublicSession,
   databaseHealthy,
   HEARTBEAT_PERIOD_MS,
   keepAwakeWanted,
   pilotApiIsOrigin,
   positiveReachability,
-  protectedResponse,
+  publicSessionResponse,
   tunnelReady,
 } from "./reachability.ts";
 import {
@@ -156,17 +158,17 @@ type SharedLoaded = Loaded & { shared: SharedSettings };
 const isShared = (loaded: Loaded): loaded is SharedLoaded =>
   loaded.shared !== undefined;
 
-/** The friend-facing API must be production, Mac pilot, browser auth and Access. */
+/** The friend-facing API must be production, Mac pilot, explicit VERA browser auth. */
 export function assertFriendFacing(env: Record<string, string>) {
   const config = loadConfig(env);
   if (
     config.nodeEnv !== "production" ||
     config.runtimeMode !== "mac-pilot" ||
     config.cloudAuthMode !== "browser" ||
-    !config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera"
   )
     throw new Error(
-      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and Cloudflare Access",
+      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and PILOT_PUBLIC_AUTH_MODE=vera",
     );
   // The development API defaults to 43111 and trusts bearer identities. The
   // tunnel must point at a port a development server never uses.
@@ -656,18 +658,13 @@ async function runTunnel(): Promise<number> {
             const [
               exactOrigin,
               operatorDatabaseHealthy,
-              publicProtectedResponse,
+              publicSessionResponseOk,
             ] =
               allowed && ready && pid
                 ? await Promise.all([
                     isOrigin(),
                     databaseHealthy(settings.operatorPort),
-                    protectedResponse(
-                      settings.publicOrigin,
-                      settings.monitor?.access,
-                      fetch,
-                      signal,
-                    ),
+                    publicSessionResponse(settings.publicOrigin, fetch, signal),
                   ])
                 : [false, false, false];
             const positive =
@@ -678,10 +675,12 @@ async function runTunnel(): Promise<number> {
                 operatorDatabaseHealthy,
                 tunnelRunning: Boolean(pid),
                 tunnelReady: ready && (await tunnelReady(settings.metricsPort)),
-                publicProtectedResponse,
+                publicSessionResponse: publicSessionResponseOk,
               });
             if (!signal.aborted) {
               await recordReachability(settings.home, {
+                mode: "vera",
+                origin: config.browserPublicOrigin!,
                 at: new Date().toISOString(),
                 positive,
                 assertion: assertion.active,
@@ -707,6 +706,8 @@ async function runTunnel(): Promise<number> {
         assertion.stop();
         signal.removeEventListener("abort", release);
         await recordReachability(settings.home, {
+          mode: "vera",
+          origin: config.browserPublicOrigin!,
           at: new Date().toISOString(),
           positive: false,
           assertion: false,
@@ -1143,10 +1144,6 @@ async function writeTunnelConfig(
     originPort: config.cloudApiPort,
     operatorPort: config.operatorPort,
     metricsPort: settings.metricsPort,
-    accessTeamName: new URL(config.cloudflareAccessTeamDomain!).hostname.split(
-      ".",
-    )[0]!,
-    accessAud: config.cloudflareAccessAud!,
   });
   const path = join(settings.home, "cloudflared.yml");
   const temp = `${path}.${process.pid}.tmp`;
@@ -1189,7 +1186,7 @@ async function check() {
     : await activeRelease(settings.home);
   const results: Array<[string, () => Promise<unknown>]> = [
     [
-      "Pilot settings are valid (production, Mac pilot, browser sign-in, Access)",
+      "Pilot settings are valid (production, Mac pilot, VERA browser sign-in)",
       async () => assertFriendFacing({ PATH: process.env.PATH ?? "", ...env }),
     ],
     [
@@ -1323,7 +1320,7 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back or is still in another project. Then block the others in Cloudflare Access or Cognito.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back or is still in another project. Then disable the others in Cognito and reconcile VERA admission.\n`,
     );
 };
 
@@ -1525,7 +1522,7 @@ export async function main(argv: string[]): Promise<number> {
       // Speech tools inherit this, so the website stays responsive beside them.
       setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
-      const ready = async () => {
+      const allowedToClaim = async () => {
         await assertNoPendingUpdate(settings.home);
         // In shared mode prepareStart has already matched release and folder.
         const release = isShared(loaded)
@@ -1538,8 +1535,7 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await pilotPermission(settings.home, "worker")) === "allowed" &&
-          (await exactOrigin(env))
+          (await pilotPermission(settings.home, "worker")) === "allowed"
         );
       };
       const infrastructure = isShared(loaded)
@@ -1554,7 +1550,7 @@ export async function main(argv: string[]): Promise<number> {
           config,
           settings.producerSubject,
           settings.home,
-          ready,
+          allowedToClaim,
           infrastructure,
         );
       } catch {
@@ -1811,7 +1807,19 @@ export async function main(argv: string[]): Promise<number> {
       }
       await withAccessLock(settings.home, async () => {
         let changed = false;
+        let connectRejected = false;
         try {
+          if (command === "connect") {
+            await writeTunnelConfig(env, settings);
+            // Do not carry a prior connection's positive sample into a new open.
+            await recordReachability(settings.home, {
+              mode: "vera",
+              origin: settings.publicOrigin!,
+              at: new Date().toISOString(),
+              positive: false,
+              assertion: false,
+            });
+          }
           await changeAccess(
             settings.home,
             isShared(loaded) ? sharedLaunchd : accessLaunchd,
@@ -1826,13 +1834,34 @@ export async function main(argv: string[]): Promise<number> {
               await enableAccessJob(accessLaunchd, "worker");
             else await disableAccessJob(accessLaunchd, "worker");
           }
+          if (command === "connect") {
+            try {
+              await requirePublicResponse(
+                settings.home,
+                isShared(loaded) ? sharedLaunchd : accessLaunchd,
+                () =>
+                  awaitPublicSession(
+                    async () =>
+                      (await tunnelReady(settings.metricsPort)) &&
+                      (await exactOrigin(env)) &&
+                      (await databaseHealthy(settings.operatorPort)) &&
+                      (await publicSessionResponse(settings.publicOrigin)),
+                  ),
+              );
+            } catch (error) {
+              connectRejected = true;
+              throw error;
+            }
+          }
           changed = true;
         } finally {
           const intent = await readAccessIntent(settings.home);
           const action =
             command === "connect" && changed && intent.intent.tunnel
               ? "resume"
-              : (command === "disconnect" || command === "stop") &&
+              : (command === "disconnect" ||
+                    command === "stop" ||
+                    connectRejected) &&
                   !intent.intent.tunnel
                 ? "pause"
                 : undefined;
@@ -1852,7 +1881,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         {
           connect:
-            "Tunnel requested: check status for observed reachability.\n",
+            "Fresh anonymous VERA session response observed; check status for ongoing reachability. Individual sign-in is not verified.\n",
           disconnect:
             "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
           start:

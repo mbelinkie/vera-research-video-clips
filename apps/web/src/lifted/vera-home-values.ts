@@ -32,6 +32,7 @@ export type HomeRoster =
   | { status: "ready"; members: readonly HomeMember[] };
 export type HomeStatus = "ready" | "loading" | "failed" | "offline";
 export type HomeSort = "updated" | "name";
+export const loadingProjects = "Loading your projects";
 type HomeInput = {
   projects: readonly HomeProject[];
   status: HomeStatus;
@@ -43,6 +44,7 @@ type HomeInput = {
   userId?: string | undefined;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  activityPending?: boolean | undefined;
   /** Tests only: the moment that "Today" is measured from. */
   now?: Date;
   tooltip: string | null;
@@ -60,6 +62,7 @@ const ROLE: Record<ProjectRole, string> = {
   researcher: "Researcher",
   viewer: "Viewer",
 };
+export const roleName = (role: ProjectRole) => ROLE[role];
 /** "Today 09:42", "Yesterday 10:30" or "28 Nov 14:12", in the reader's own
  * time. The design draws no other year, so one is named only when it differs. */
 export function changedWhen(at: string, now = new Date()) {
@@ -84,9 +87,14 @@ function lastUpdate(
   change: HomeLastChange | null | undefined,
   nothing: string,
   now: Date,
+  pending: boolean,
 ) {
   if (!change) {
-    const who = change === null ? nothing : "Last update unavailable";
+    const who = pending
+      ? loadingProjects
+      : change === null
+        ? nothing
+        : "Last update unavailable";
     return { who, sep: "", when: "", line: who };
   }
   const who = change.who === "member" ? change.name : WHO[change.who];
@@ -164,6 +172,7 @@ export function veraHomeValues(
               : "Roster unavailable";
           const tipOn = input.tooltip === p.id;
           const own = input.own?.projects.find((o) => o.projectId === p.id);
+          const pending = !own && input.activityPending === true;
           const gated = input.own?.authoringGated === true;
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
@@ -172,11 +181,13 @@ export function veraHomeValues(
             own?.researchLastChange,
             "Nothing logged yet",
             now,
+            pending,
           );
           const authoring = lastUpdate(
             own?.authoringLastChange,
             "No script yet",
             now,
+            pending,
           );
           const aNew = !gated && own?.authoringUpdated === true;
           return {

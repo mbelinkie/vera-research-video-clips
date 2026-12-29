@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { SharedProjectCatalog } from "../../catalog/src/index.ts";
+import { deliverRegistrationMail } from "../../../apps/cloud-api/src/registration-mail.ts";
+import { MemoryTranscriptObjectStore } from "../../storage/src/index.ts";
 
 import {
   hasPostgres,
@@ -39,6 +42,13 @@ it.skipIf(!hasPostgres)(
     };
     const writer = restricted(runtime);
     const registrar = restricted(broker);
+    const writerUrl = new URL(url);
+    writerUrl.username = runtime;
+    writerUrl.password = "";
+    const catalogDb = createPostgresCloudDatabase({
+      connectionString: writerUrl.toString(),
+      options: `-c search_path=${schema},public`,
+    });
     const [deployment, owner, target, other, project] = Array.from(
       { length: 5 },
       () => randomUUID(),
@@ -184,10 +194,11 @@ it.skipIf(!hasPostgres)(
           grantees: [broker],
         },
       ]);
+      const ownerSubject = `cognito:fixture#${owner}`;
       for (const [i, id] of [owner, target, other].entries()) {
         await admin.query(
           "INSERT INTO users(id,external_subject,handle,normalized_handle) VALUES ($1,$2,$3,$3)",
-          [id, `fixture:${id}`, `fixture_${i}`],
+          [id, i === 0 ? ownerSubject : `fixture:${id}`, `fixture_${i}`],
         );
       }
       await admin.query(
@@ -208,6 +219,195 @@ it.skipIf(!hasPostgres)(
         "UPDATE authority_enforcement_state SET enabled=true,deployment=$1,epoch=1",
         [deployment],
       );
+      // New-user admission is intentionally an INSERT, never re-admission by
+      // UPDATE. Exercise the actual catalog through the restricted login.
+      await admin.query(`
+        GRANT INSERT ON users,project_members TO ${runtime};
+        GRANT SELECT,UPDATE ON pilot_admission_clock TO ${runtime};
+        GRANT SELECT ON verified_member_emails,chrome_capture_connections TO ${runtime};
+        GRANT SELECT,INSERT,UPDATE,DELETE ON account_registration_requests,
+          account_registration_mail,account_registration_attempts,
+          account_registration_rate_lock,account_registration_password_links TO ${runtime};
+      `);
+      const ownerActor = { userId: owner!, externalSubject: ownerSubject };
+      const authorityBroker = {
+        begin: vi.fn(async () => {
+          throw new Error("Unexpected authority action");
+        }),
+        complete: vi.fn(async () => {}),
+        writerFailed: vi.fn(async () => {}),
+      };
+      const catalog = new SharedProjectCatalog(
+        catalogDb,
+        new MemoryTranscriptObjectStore(),
+        undefined,
+        undefined,
+        undefined,
+        authorityBroker,
+        { ownerSubject },
+      );
+      expect(catalog.accountRegistrationSupported).toBe(true);
+      const secondProject = randomUUID();
+      await admin.query(
+        "INSERT INTO projects(id,name,created_by) VALUES ($1,'Second project',$2)",
+        [secondProject, owner],
+      );
+      await admin.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES ($1,$2,'owner')",
+        [secondProject, owner],
+      );
+      const requests = catalog.accountRegistrationRequests;
+      const submitted = await requests.submit(
+        { displayName: "New Person", email: "new@example.test" },
+        "source",
+      );
+      if (submitted.kind !== "new") throw new Error("Expected new request");
+      const choices = {
+        projects: [
+          { projectId: project!, role: "researcher" },
+          { projectId: secondProject, role: "administrator" },
+        ],
+        canStartProjects: true,
+      };
+      const subject = `cognito:fixture#${randomUUID()}`;
+      await requests.prepareApproval(ownerActor, submitted.id, choices);
+      await expect(
+        catalog.finishAccountRegistration(
+          ownerActor,
+          submitted.id,
+          `cognito:fixture#${owner}`,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      await expect(
+        catalog.finishAccountRegistration(ownerActor, submitted.id, subject),
+      ).resolves.toMatchObject({ state: "approved" });
+      await expect(
+        catalog.finishAccountRegistration(ownerActor, submitted.id, subject),
+      ).resolves.toMatchObject({ state: "approved" });
+      const admitted = (
+        await admin.query(
+          "SELECT id, display_name, can_start_projects, profile_pending, admission_disabled, admission_generation::integer AS generation FROM users WHERE external_subject=$1",
+          [subject],
+        )
+      ).rows;
+      expect(admitted).toEqual([
+        {
+          id: expect.any(String),
+          display_name: "New Person",
+          can_start_projects: true,
+          profile_pending: false,
+          admission_disabled: false,
+          generation: expect.any(Number),
+        },
+      ]);
+      expect(admitted[0]!.generation).toBeGreaterThan(0);
+      expect(
+        (
+          await admin.query(
+            "SELECT project_id,role FROM project_members WHERE user_id=$1",
+            [admitted[0]!.id],
+          )
+        ).rows,
+      ).toEqual(
+        expect.arrayContaining([
+          { project_id: project, role: "researcher" },
+          { project_id: secondProject, role: "administrator" },
+        ]),
+      );
+      expect(
+        (
+          await admin.query(
+            "SELECT project_id FROM project_members WHERE user_id=$1",
+            [admitted[0]!.id],
+          )
+        ).rows,
+      ).toHaveLength(2);
+      await expect(
+        writer.query(
+          "UPDATE users SET admission_generation=admission_generation+1 WHERE id=$1",
+          [admitted[0]!.id],
+        ),
+      ).rejects.toThrow("Shared admission grant is unavailable");
+      const existing = await requests.submit(
+        { displayName: "Another", email: "another@example.test" },
+        "source",
+      );
+      if (existing.kind !== "new") throw new Error("Expected new request");
+      await requests.prepareApproval(ownerActor, existing.id, choices);
+      await expect(
+        catalog.finishAccountRegistration(ownerActor, existing.id, subject),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(authorityBroker.begin).not.toHaveBeenCalled();
+      expect(authorityBroker.complete).not.toHaveBeenCalled();
+      const send = vi.fn(
+        async (_message: {
+          id: string;
+          to: string;
+          subject: string;
+          text: string;
+        }) => {},
+      );
+      await deliverRegistrationMail(
+        requests,
+        ownerActor,
+        "owner@example.test",
+        "Owner",
+        "https://vera.example",
+        { send },
+      );
+      const approvalMail = send.mock.calls
+        .map(([m]) => m)
+        .find((m) => m.subject === "Your VERA account is ready")!;
+      expect(approvalMail.to).toBe("new@example.test");
+      expect(approvalMail.text).toContain("Owner added you to");
+      expect(approvalMail.text).toContain("Second project as a Producer");
+      expect(approvalMail.text).toContain("You can start your own projects");
+      const token = /#([\w-]+)/u.exec(approvalMail.text)![1]!;
+      expect(
+        send.mock.calls.some(
+          ([m]) =>
+            m.to === "owner@example.test" &&
+            m.text.includes("/?account-review=" + submitted.id),
+        ),
+      ).toBe(true);
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const stored = (
+        await admin.query(
+          "SELECT token_hash FROM account_registration_password_links WHERE request_id=$1",
+          [submitted.id],
+        )
+      ).rows[0]!;
+      expect(stored.token_hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(stored.token_hash).not.toContain(token);
+      const password = vi.fn(async () => {});
+      await admin.query(
+        "UPDATE account_registration_password_links SET expires_at=now()-interval '1 second' WHERE request_id=$1",
+        [submitted.id],
+      );
+      await expect(
+        requests.choosePassword(token, "syntheticPassword", password),
+      ).rejects.toMatchObject({ statusCode: 410 });
+      expect(password).not.toHaveBeenCalled();
+      await admin.query(
+        "UPDATE account_registration_password_links SET expires_at=now()+interval '7 days' WHERE request_id=$1",
+        [submitted.id],
+      );
+      await requests.choosePassword(token, "syntheticPassword", password);
+      await expect(
+        requests.choosePassword(token, "syntheticPassword", password),
+      ).rejects.toMatchObject({ statusCode: 410 });
+      expect(password).toHaveBeenCalledTimes(1);
+      expect(password).toHaveBeenCalledWith({
+        requestId: submitted.id,
+        subject,
+        email: "new@example.test",
+        password: "syntheticPassword",
+      });
+      const newActor = { userId: admitted[0]!.id, externalSubject: subject };
+      expect(await requests.needsFirstVisit(newActor)).toBe(true);
+      expect(await requests.needsFirstVisit(ownerActor)).toBe(false);
+      await requests.finishFirstVisit(newActor);
+      expect(await requests.needsFirstVisit(newActor)).toBe(false);
       const member = await current(target!);
       const denial = {
         kind: "member-role",
@@ -497,6 +697,7 @@ it.skipIf(!hasPostgres)(
         writer.query("DELETE FROM projects WHERE id=$1", [project]),
       ).rejects.toThrow("Shared project closure is unavailable");
     } finally {
+      await catalogDb.close();
       await writer.end();
       await registrar.end();
       await migration.close();

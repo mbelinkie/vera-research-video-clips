@@ -12,7 +12,7 @@ import {
 import { requestProjectSettings } from "./project-settings-request.ts";
 import type { ResearchAuth } from "./research-library-data.ts";
 
-const PATH = "/settings/source-captions";
+export const SOURCE_CAPTIONS_SETTINGS_PATH = "/settings/source-captions";
 
 export type SourceCaptionsScope = Readonly<{
   projectId: string;
@@ -46,7 +46,7 @@ async function read(scope: SourceCaptionsScope, init: RequestInit = {}) {
   return ProjectSourceCaptionsSchema.parse(
     await requestProjectSettings(
       scope.projectId,
-      PATH,
+      SOURCE_CAPTIONS_SETTINGS_PATH,
       init,
       scope.auth,
       scope.signal,

@@ -6,6 +6,7 @@ import {
   waitReason,
 } from "./off-reason.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
+import { helpText, useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import {
   ProjectDraftContext,
   SOURCE_BULK_DRAFT,
@@ -15,6 +16,7 @@ import {
 import {
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useSyncExternalStore,
@@ -379,7 +381,7 @@ export async function openSingleYouTube({
     }
 > {
   signal.throwIfAborted();
-  let retained = singleAdmission.current;
+  const retained = singleAdmission.current;
   const action = singleAdmissionAction(
     retained ? (retained.receipt ? "admitted" : "uncertain") : undefined,
   );
@@ -406,21 +408,23 @@ export async function openSingleYouTube({
         signal,
       );
   } else {
-    const target = await findYouTubeSource(
-      request,
-      projectId,
-      retained?.url ?? url,
-      signal,
-    );
-    signal.throwIfAborted();
-    source = target.source;
-    if (source)
-      identity = {
+    for (const canRetry of [true, false]) {
+      const target = await findYouTubeSource(
+        request,
         projectId,
-        sourceId: source.id,
-        ...normalizeYouTubeUrl(target.canonicalUrl),
-      };
-    if (!source) {
+        retained?.url ?? url,
+        signal,
+      );
+      signal.throwIfAborted();
+      source = target.source;
+      if (source) {
+        identity = {
+          projectId,
+          sourceId: source.id,
+          ...normalizeYouTubeUrl(target.canonicalUrl),
+        };
+        break;
+      }
       if (action === "reconcile")
         throw new Error(
           "The previous admission is unconfirmed. Check the worklist and retry opening; another batch will not be created.",
@@ -438,8 +442,13 @@ export async function openSingleYouTube({
       }
       // Latch before dispatch: an error or lost response is not proof of
       // non-admission. Only a typed atomic server refusal clears it.
-      retained = { projectId, request, url: target.canonicalUrl, note };
-      singleAdmission.current = retained;
+      const admission: RetainedSingleAdmission = {
+        projectId,
+        request,
+        url: target.canonicalUrl,
+        note,
+      };
+      singleAdmission.current = admission;
       try {
         const receipt = await submitOrdinaryYouTube(
           request,
@@ -449,29 +458,32 @@ export async function openSingleYouTube({
           signal,
         );
         signal.throwIfAborted();
-        retained.receipt = receipt;
+        admission.receipt = receipt;
       } catch (cause) {
         // These typed refusals prove no batch was admitted; a failed
         // item in a successful receipt cannot establish that.
         if (cause instanceof VideoNotFoundError || isDefiniteBulkRefusal(cause))
           singleAdmission.current = undefined;
+        // A teammate may have added this video while we were waiting on YouTube.
+        if (canRetry && cause instanceof VideoNotFoundError) continue;
         throw cause;
       }
       onBatchCreated();
       signal.throwIfAborted();
       identity = verifyAdmittedYouTubeIdentity(
         projectId,
-        retained.url,
-        retained.receipt,
+        admission.url,
+        admission.receipt,
       );
       if (note.trim())
         source = await resolveAddedVideo(
           request,
           projectId,
-          retained.url,
-          retained.receipt,
+          admission.url,
+          admission.receipt,
           signal,
         );
+      break;
     }
   }
   signal.throwIfAborted();
@@ -514,9 +526,9 @@ export function AddSourceDialog({
   onBatchCreated(): void;
   onClose(): void;
   onChooseTypedSource(): void;
-  /** A web page, image, audio or PDF is saved: open it. */
+  /** A web page, image, audio or PDF is saved. */
   onAdded(source: AddedSource): void;
-  /** `another`: Save and add another, which continues in the source's panel. */
+  /** Only `another` (Save and add another) opens the source's panel. */
   onSaved(
     id?: string,
     quote?: QuoteItem,
@@ -526,6 +538,7 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const bulkEscape = useRef<() => boolean>(null);
   const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
   const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
     "add:typed-kind",
@@ -801,6 +814,7 @@ export function AddSourceDialog({
         if (
           sibling !== node &&
           sibling instanceof HTMLElement &&
+          !sibling.matches("[data-help-host]") &&
           !sibling.inert
         ) {
           sibling.inert = true;
@@ -1154,8 +1168,8 @@ export function AddSourceDialog({
         onSource: setExistingSourceId,
       });
       if (!item || controller.signal.aborted) return;
-      // r14: both close Add and open the new source; Save and add another
-      // opens its Type a quote panel there.
+      // Both close Add. Only Save and add another opens the new source, in its
+      // Type a quote panel (#1176).
       onSaved(item.sourceId, item, another);
     } catch (cause) {
       if (!controller.signal.aborted)
@@ -1392,10 +1406,13 @@ export function AddSourceDialog({
     const at = why.getBoundingClientRect();
     return { left: at.left - frame.left, top: at.bottom - frame.top + 6 };
   };
-  function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function keyDown(
+    event: KeyboardEvent<HTMLDivElement> | globalThis.KeyboardEvent,
+  ) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (bulkEscape.current?.()) return;
       const filters = root.current?.querySelector<HTMLButtonElement>(
         '[data-f="yt-morefilters"][aria-expanded="true"]',
       );
@@ -1434,6 +1451,41 @@ export function AddSourceDialog({
     }
     if (root.current) wrapDialogTab(root.current, event);
   }
+
+  useHelpScreen("add-source", 3, {
+    ref: root,
+    after: bulk === undefined ? '[role="dialog"] > h3' : "#research-bulk-title",
+    containPanel: true,
+  });
+  const besideHelp = useHelpWidth() > 0;
+  const dialogKeys = useEffectEvent(keyDown);
+  useLayoutEffect(() => {
+    const frame = root.current;
+    if (!helpText || !frame) return;
+    const dialog = frame.querySelector('[role="dialog"]');
+    if (besideHelp) dialog?.removeAttribute("aria-modal");
+
+    // The Help controls are portaled here, so their React events go to the
+    // header. Keep Tab in the window and let Escape close Add a source once
+    // Help has closed.
+    const keys = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("[data-help-host], [data-help-btn]"))
+        wrapDialogTab(frame, event);
+      if (
+        event.key === "Escape" &&
+        target.closest('[data-help-btn][aria-expanded="false"]')
+      )
+        dialogKeys(event);
+    };
+    frame.addEventListener("keydown", keys, true);
+    return () => {
+      if (besideHelp) dialog?.setAttribute("aria-modal", "true");
+      frame.removeEventListener("keydown", keys, true);
+    };
+  }, [besideHelp, bulk]);
+
   return (
     <div
       ref={root}
@@ -1459,6 +1511,7 @@ export function AddSourceDialog({
             ? { onDraftChange: onBulkDraftChange }
             : {})}
           onClose={searchReview ? finishClose : close}
+          escapeRef={bulkEscape}
           {...(searchReview
             ? {
                 searchOrigin: {

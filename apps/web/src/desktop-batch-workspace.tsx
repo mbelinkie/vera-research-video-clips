@@ -57,6 +57,7 @@ import {
   languagesEquivalent,
   isTranscriptionItemCancelable,
   type BatchPreflightResponse,
+  type BatchSourcePolicy,
   type CreateTranscriptionBatchResponse,
   type ClipSelection,
   type ClipCommentNoticePage,
@@ -109,6 +110,11 @@ import {
 } from "./spoken-language-choice.ts";
 import { selectTranscriptionBatchId } from "./transcription-action-batch.ts";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import { ResearchRequestError } from "./research-library-data.ts";
 import {
   cancelBatchItem as cancelBatchItemRequest,
   payloadIdempotencyKey,
@@ -218,7 +224,7 @@ export function BatchWorkspace({
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState("");
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
+  const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
@@ -328,6 +334,7 @@ export function BatchWorkspace({
   }
 
   function clearProjectState() {
+    setSourcePolicy(undefined);
     setBatchList(undefined);
     setSelectedBatch(undefined);
     selectBatchId("");
@@ -458,6 +465,12 @@ export function BatchWorkspace({
     [inputsText],
   );
 
+  const settingsRequest = useCallback(
+    (path: string, init?: RequestInit) =>
+      apiFetch("cloud", path, init, authorization),
+    [authorization],
+  );
+
   const request = useCallback(
     async (
       path: string,
@@ -468,11 +481,12 @@ export function BatchWorkspace({
       if (!response.ok) {
         const error = memberRequestError(response.status, payload);
         throw Object.assign(
-          new CloudRequestError(
+          new ResearchRequestError(
+            error.status,
             error.code ? error.message : "Cloud request failed.",
             error.code ?? "request_failed",
           ),
-          { status: error.status, current: error.current },
+          { current: error.current },
         );
       }
       return payload;
@@ -838,6 +852,7 @@ export function BatchWorkspace({
             ...intent,
             ...paidStart.start,
             submissionId: submission.id,
+            reviewedSourcePolicy: preflight.options.sourcePolicy,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
@@ -868,6 +883,7 @@ export function BatchWorkspace({
       await refreshProject(projectId, created.batch.id);
       window.requestAnimationFrame(() => batchNameRef.current?.focus());
     } catch (error) {
+      if (batchSourcePolicyChanged(error)) setPreflight(undefined);
       setMessage(errorMessage(error));
     } finally {
       createBatchInFlight.current = false;
@@ -1811,7 +1827,10 @@ export function BatchWorkspace({
             }));
           }
         } catch (error) {
-          if (error instanceof CloudRequestError && error.code === "not_found")
+          if (
+            error instanceof ResearchRequestError &&
+            error.code === "not_found"
+          )
             return;
           if (isCurrentRead()) {
             setTimedImportDrafts((current) => ({
@@ -2731,22 +2750,16 @@ export function BatchWorkspace({
                   ) : null}
                 </div>
                 <div className="option-grid">
-                  <label>
-                    Source policy
-                    <select
-                      value={sourcePolicy}
-                      onChange={(event) => {
-                        setSourcePolicy(event.target.value);
-                        setPreflight(undefined);
-                      }}
-                    >
-                      <option value="prefer-existing">Prefer existing</option>
-                      <option value="captions-then-generate">
-                        Captions, then generate
-                      </option>
-                      <option value="force-generate">Force generation</option>
-                    </select>
-                  </label>
+                  <BatchSourcePolicyField
+                    projectId={projectId}
+                    request={settingsRequest}
+                    value={sourcePolicy}
+                    reviewedSourcePolicy={preflight?.options.sourcePolicy}
+                    onChange={(value) => {
+                      setSourcePolicy(value);
+                      setPreflight(undefined);
+                    }}
+                  />
                   <label>
                     Worker
                     <select
@@ -5042,13 +5055,4 @@ function titleCase(value: string) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Unexpected request failure.";
-}
-
-class CloudRequestError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-  }
 }

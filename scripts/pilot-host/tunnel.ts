@@ -3,7 +3,7 @@
  *
  * The tunnel is outbound-only: no router port is opened. It forwards exactly
  * one public hostname to the loopback BFF port, refuses operator paths at the
- * edge connector, asks cloudflared to validate the Access token as well, and
+ * edge connector, leaves authentication to VERA, and
  * ends with a catch-all 404 so no other hostname or service is reachable.
  */
 export type TunnelSettings = {
@@ -13,8 +13,6 @@ export type TunnelSettings = {
   originPort: number;
   operatorPort: number;
   metricsPort: number;
-  accessTeamName: string;
-  accessAud: string;
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -50,12 +48,8 @@ export function validateTunnelSettings(settings: TunnelSettings): void {
       .size !== 3
   )
     problems.push("origin, operator and metrics ports must all differ");
-  if (!label.test(settings.accessTeamName))
-    problems.push(
-      "Access team name must be the <team> in <team>.cloudflareaccess.com",
-    );
-  if (!/^[0-9a-f]{64}$/u.test(settings.accessAud))
-    problems.push("Access audience tag must be 64 hex characters");
+  if (settings.originPort === 43_111)
+    problems.push("origin port must not be the development API port");
   if (problems.length > 0)
     throw new Error(`Invalid tunnel settings: ${problems.join("; ")}`);
 }
@@ -79,12 +73,6 @@ ingress:
     service: http://127.0.0.1:${settings.originPort}
     originRequest:
       connectTimeout: 10s
-      # cloudflared also rejects requests without a valid Access token.
-      access:
-        required: true
-        teamName: ${settings.accessTeamName}
-        audTag:
-          - ${settings.accessAud}
   # Anything else (other hostnames, direct IP access) gets a 404.
   - service: http_status:404
 `;

@@ -119,6 +119,12 @@ assert.ok(
 for (const [key, chunk] of pdf) {
   assert.ok(!startup.has(chunk.file), `Unexpected startup PDF output ${key}`);
 }
+const webPage = manifest["src/web-page-workspace.tsx"];
+assert.ok(webPage, "Missing on-demand Web page workspace");
+assert.ok(
+  !startup.has(webPage.file),
+  "Web page workspace is loaded at startup",
+);
 for (const key of [
   "src/discord-sign-in-screen.tsx",
   "src/discord-settings.tsx",

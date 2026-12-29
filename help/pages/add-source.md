@@ -4,7 +4,7 @@ summary: PLACEHOLDER. Waiting for the approved text (#841).
 status: placeholder
 kind: page
 order: 3
-screens: sources 1, sources-empty 2, source 1
+screens: add-source 1, sources 1, sources-empty 2, source 1
 related: log-clip, log-quote
 ---
 
@@ -24,3 +24,7 @@ If your session ends while a picture is saving, sign back in to the same
 account. In the reopened form, select the same picture and choose **Add file**
 again with the same details. If the first upload finished, VERA opens the still
 already saved in the Library.
+
+For a saved web page, turn on **Show images** to see available article pictures. Older pages may not have saved picture references. If a page couldn't be read, choose **Try reading it again** to retry the existing source without making a duplicate. You can still type a quote if reading fails.
+
+In the image crop editor, press Escape to discard the unsaved crop.

@@ -21,9 +21,7 @@ export type LiftedLibraryDetailExportProps = {
     exportRange: ReactNode;
     exDest: ReactNode;
     exDestDisabled: ComponentProps<"button">["disabled"];
-    exDestReason: ComponentProps<"button">["title"];
     exPickDest: ComponentProps<"button">["onClick"];
-    exDestAttr: ComponentProps<"button">["aria-expanded"];
     exDestPicking: unknown;
     exDests: readonly {
       label: ReactNode;
@@ -135,9 +133,9 @@ export function LiftedLibraryDetailExport({
                     type="button"
                     data-f="ex-dest"
                     disabled={d.exDestDisabled}
-                    title={d.exDestReason}
+                    aria-label="Change export destination"
+                    aria-haspopup="dialog"
                     onClick={d.exPickDest}
-                    aria-expanded={d.exDestAttr}
                     style={css(
                       "height:26px;padding:0 10px;border:1px solid #2f3540;border-radius:5px;background:#1c2028;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap",
                     )}

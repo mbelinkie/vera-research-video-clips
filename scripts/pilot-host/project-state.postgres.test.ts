@@ -309,6 +309,11 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
 
   it("guards every table that hangs off a project, or names why not", async () => {
     const exempt: Record<string, string> = {
+      account_registration_requests:
+        "a request for an account; its project is only a later invitation",
+      account_registration_mail: "email about an account request",
+      account_registration_password_links:
+        "a new account's password link, not a project's",
       project_members: "access",
       project_invitations: "access",
       revoked_project_member_versions: "access",
@@ -343,6 +348,80 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
     expect(rows.map((r) => r.name)).toEqual(
       expect.arrayContaining(await tablesOf()),
     );
+  });
+
+  it("guards source and moment topic writes while archived or closed", async () => {
+    const id = await create("Topic project", false);
+    const source = randomUUID();
+    const moment = randomUUID();
+    const tag = randomUUID();
+    const extraTag = randomUUID();
+    await admin.query(
+      "INSERT INTO library_sources(project_id,id,kind) VALUES($1,$2,'youtube')",
+      [id, source],
+    );
+    await admin.query(
+      "INSERT INTO youtube_source_moments(id,project_id,source_id,timecode_ms,note,created_by,created_at) VALUES($1,$2,$3,1000,'Moment',$4,now())",
+      [moment, id, source, owner.userId],
+    );
+    for (const [tagId, name] of [
+      [tag, "first"],
+      [extraTag, "second"],
+    ])
+      await admin.query(
+        "INSERT INTO clip_tags(id,project_id,name,normalized_name,created_at) VALUES($1,$2,$3,$3,now())",
+        [tagId, id, name],
+      );
+    const tables = [
+      ["library_source_topics", "source_id", source],
+      ["youtube_source_moment_topics", "moment_id", moment],
+    ] as const;
+    for (const [table, column, parent] of tables)
+      await admin.query(
+        `INSERT INTO ${table}(project_id,${column},tag_id,used_at) VALUES($1,$2,$3,now())`,
+        [id, parent, tag],
+      );
+    const before = await rowsOf(id);
+    const refuseWrites = async () => {
+      for (const [table, column, parent] of tables) {
+        const commands = [
+          [
+            `INSERT INTO ${table}(project_id,${column},tag_id,used_at) VALUES($1,$2,$3,now())`,
+            [id, parent, extraTag],
+          ],
+          [
+            `UPDATE ${table} SET used_at=used_at + interval '1 second' WHERE project_id=$1 AND ${column}=$2 AND tag_id=$3`,
+            [id, parent, tag],
+          ],
+          [
+            `DELETE FROM ${table} WHERE project_id=$1 AND ${column}=$2 AND tag_id=$3`,
+            [id, parent, tag],
+          ],
+        ] as const;
+        for (const [sql, args] of commands)
+          await expect(admin.query(sql, [...args]), sql).rejects.toMatchObject(
+            guarded,
+          );
+        expect((await rowsOf(id))[table]).toEqual(before[table]);
+      }
+    };
+    await change(owner, id, "archive");
+    await refuseWrites();
+    await change(owner, id, "restore");
+    for (const [table, column, parent] of tables) {
+      const inserted = await admin.query(
+        `INSERT INTO ${table}(project_id,${column},tag_id,used_at) VALUES($1,$2,$3,now())`,
+        [id, parent, extraTag],
+      );
+      expect(inserted.rowCount).toBe(1);
+      const deleted = await admin.query(
+        `DELETE FROM ${table} WHERE project_id=$1 AND ${column}=$2 AND tag_id=$3`,
+        [id, parent, extraTag],
+      );
+      expect(deleted.rowCount).toBe(1);
+    }
+    await change(owner, id, "delete");
+    await refuseWrites();
   });
 
   it("lets any Producer archive and restore, and nobody else", async () => {

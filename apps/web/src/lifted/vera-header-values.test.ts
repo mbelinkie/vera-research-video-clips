@@ -153,13 +153,53 @@ it("keeps the generated old tooltip off and describes each deferred or refused h
   expect(v.naTip).toBe(false);
   expect(v.swA.dis).toBe("true");
   expect(v.vsToggle).toBeUndefined();
+  const opened = veraHeaderValues(
+    input({
+      viewSettings: true,
+      ui: { open: "vs", naTip: false, gearTip: false },
+    }),
+  );
+  expect(opened.vsExp).toBe("true");
+  expect(headerControlReason("view", true)).toBeUndefined();
   expect(headerControlReason("authoring", false)).toBe("Coming later");
   // The account's rollout gate closes Authoring only (#306).
   expect(headerControlReason("authoring", false, true)).toBe(
     "Not available yet",
   );
-  expect(headerControlReason("view", false, true)).toBe("Coming later");
+  expect(headerControlReason("view", false, true)).toContain("context");
   expect(headerControlReason("gear", false)).toContain("context");
   expect(headerControlReason("gear", true)).toBeUndefined();
   expect(headerControlReason("home", true)).toBeUndefined();
+});
+
+it("uses the existing Authoring control for the admitted same-origin project", () => {
+  const href = "/p/11111111-1111-4111-8111-111111111111/authoring";
+  const v = veraHeaderValues(input({ authoringHref: href }));
+  expect(v.swA.href).toBe(href);
+  expect(v.swA.dis).toBe("false");
+  expect(v.swA.desc).toBeUndefined();
+  expect(v.swA.go).toBeUndefined();
+  expect(v.swA.style).not.toContain("cursor:not-allowed");
+  expect(headerControlReason("authoring", true)).toBeUndefined();
+  expect(
+    veraHeaderValues(input({ authoringHref: href, home: { onNew: () => {} } }))
+      .swA.dis,
+  ).toBe("true");
+});
+
+it("keeps a gated owner's Authoring control disabled even with a configured link", () => {
+  const href = "/p/11111111-1111-4111-8111-111111111111/authoring";
+  const v = veraHeaderValues(
+    input({ authoringHref: href, authoringGated: true }),
+  );
+  expect(v.swA.href).toBe("#authoring");
+  expect(v.swA.dis).toBe("true");
+  expect(v.swA.desc).toBe("na-tip");
+  expect(v.swA.style).toContain("cursor:not-allowed");
+  let prevented = false;
+  v.swA.go?.({ preventDefault: () => (prevented = true) } as never);
+  expect(prevented).toBe(true);
+  expect(headerControlReason("authoring", true, true)).toBe(
+    "Not available yet",
+  );
 });

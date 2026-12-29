@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "papaparse": "^5.5.4",
+    "papaparse": "^5.7.2",
     "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {

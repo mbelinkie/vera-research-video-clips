@@ -1,3 +1,8 @@
+import {
+  SourceKeywordHitsDeltaSchema,
+  SourceKeywordHitsReadRequestSchema,
+  type SourceKeywordHitsQuery,
+} from "@research-video/contracts";
 import { PERF_ORIGIN, SAMPLE_COUNT, VIEWPORT } from "./measurement.ts";
 import { projectId } from "./fixtures/large-project.ts";
 import {
@@ -13,7 +18,7 @@ export const REFRESH_VIEWS = [
 export const REFRESH_STAGES = ["baseline", "idle", "changed"] as const;
 export type RefreshView = (typeof REFRESH_VIEWS)[number];
 export type RefreshStage = (typeof REFRESH_STAGES)[number];
-type RowKind = "full" | "compact" | "delta" | "other";
+type RowKind = "full" | "compact" | "delta" | "keyword" | "other";
 
 export type RefreshRequest = {
   url: string;
@@ -23,6 +28,7 @@ export type RefreshRequest = {
   jsonBytes: number;
   fullRows: number;
   compactRows: number;
+  keywordQuery?: SourceKeywordHitsQuery;
 };
 
 export function refreshRequest(input: {
@@ -34,15 +40,22 @@ export function refreshRequest(input: {
   // Pass the exact JSON text sent by the synthetic route, not an estimate
   // from a row count or a reserialized/truncated response.
   body: string;
+  requestBody?: string | null;
   rowKind: RowKind;
 }): RefreshRequest {
   const url = new URL(input.url);
+  const keyword =
+    input.rowKind === "keyword" &&
+    url.pathname ===
+      `/cloud-api/api/projects/${projectId}/sources/keyword-hits` &&
+    !url.search &&
+    input.method === "POST";
   if (
     url.origin !== PERF_ORIGIN ||
     url.username ||
     url.password ||
     !url.pathname.startsWith(`/cloud-api/api/projects/${projectId}/`) ||
-    input.method !== "GET" ||
+    (input.rowKind === "keyword" ? !keyword : input.method !== "GET") ||
     input.status !== 200
   )
     throw new Error("Unexpected refresh response");
@@ -54,6 +67,40 @@ export function refreshRequest(input: {
   )
     throw new Error("Invalid refresh request timing");
   const payload: unknown = JSON.parse(input.body);
+  if (keyword) {
+    const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+      JSON.parse(input.requestBody ?? ""),
+    );
+    const page = SourceKeywordHitsDeltaSchema.parse(payload);
+    if (
+      !known ||
+      page.projectId !== projectId ||
+      JSON.stringify(page.query) !== JSON.stringify(query) ||
+      new Set(page.rows.map((r) => r.id)).size !== page.rows.length ||
+      page.rows.length !==
+        Math.max(
+          0,
+          Math.min(query.limit, page.matchedSourceCount - query.offset),
+        ) ||
+      page.rows.some(({ id, revision, row }) =>
+        row
+          ? row.source.id !== id || row.source.projectId !== projectId
+          : !known.includes(revision),
+      )
+    )
+      throw new Error("Invalid keyword refresh page");
+    return {
+      url: url.pathname,
+      startedMs: input.startedMs,
+      settledMs: input.settledMs,
+      status: input.status,
+      jsonBytes: Buffer.byteLength(input.body, "utf8"),
+      fullRows: page.rows.filter((entry) => entry.row !== undefined).length,
+      compactRows: page.rows.length,
+      keywordQuery: query,
+    };
+  }
+
   // List responses are arrays; a full detail GET returns a single row.
   const singleton =
     input.rowKind === "full" &&

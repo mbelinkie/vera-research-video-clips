@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
@@ -13,16 +13,122 @@ import {
   createTranscriptPipelineExecutor,
   type TranscriptAlignmentProvider,
 } from "../../apps/worker/src/pipeline.ts";
+import { ClaimingProjectKeywordScanWorker } from "../../apps/worker/src/keyword-scan.ts";
 import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
+import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
-import { ClaimingTranscriptionWorker } from "../../apps/worker/src/worker.ts";
 import {
+  ClaimingTranscriptionWorker,
+  SpeechLaneRequiredError,
+} from "../../apps/worker/src/worker.ts";
+import * as maintenance from "../../packages/db-cloud/src/maintenance.ts";
+import {
+  createPilotKeywordScanAdapter,
   createPilotWordTimingAdapter,
   createPilotWorkerAdapter,
   checkPilotTools,
   pilotProducerSubject,
   pilotWorkerDiskWrite,
+  runPilotWorker,
 } from "../../scripts/pilot-host/worker.ts";
+
+it.each(["readiness probe", "unexpected poll"] as const)(
+  "logs and flushes repeated %s failures from the running pilot worker",
+  async (source) => {
+    const root = await mkdtemp(join(tmpdir(), "vera-worker-poll-"));
+    const issuer = "https://issuer.example.test";
+    const subject = `cognito:${issuer}#${randomUUID()}`;
+    const config = {
+      ...loadConfig({}),
+      cognitoIssuer: issuer,
+      browserPublicOrigin: "https://research.example.test",
+      pilotObjectRoot: root,
+      workerPollIntervalMs: 11,
+      workerErrorBackoffMs: 23,
+    };
+    const existingListeners = process.listeners("SIGTERM");
+    // The keyword lane would interleave its own polls with the ones counted
+    // here; hold it until the worker is told to stop.
+    let releaseScanLane = () => {};
+    vi.spyOn(
+      ClaimingProjectKeywordScanWorker.prototype,
+      "runOnce",
+    ).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseScanLane = () => resolve("idle");
+        }),
+    );
+    const stopWorker = () => {
+      process
+        .listeners("SIGTERM")
+        .find((listener) => !existingListeners.includes(listener))?.("SIGTERM");
+      releaseScanLane();
+    };
+    const error = new TypeError("Fixture fetch failed", {
+      cause: Object.assign(new Error("Fixture connection refused"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    vi.spyOn(maintenance, "assertStandalonePilotCatalog").mockResolvedValue();
+    const now = new Date().toISOString();
+    vi.spyOn(
+      SharedProjectCatalog.prototype,
+      "findUserByVerifiedSubject",
+    ).mockResolvedValue({
+      id: randomUUID(),
+      externalSubject: subject,
+      handle: "pilot_fixture",
+      displayName: "Pilot Fixture",
+      preferredLanguage: "en",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const claim = vi.spyOn(
+      SharedProjectCatalog.prototype,
+      "claimTranscriptionJob",
+    );
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const delay = vi.spyOn(globalThis, "setTimeout");
+    let polls = 0;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockRejectedValue(error);
+    try {
+      await runPilotWorker(config, subject, root, async () => {
+        if (++polls === 3) setImmediate(stopWorker);
+        if (source === "unexpected poll") throw error;
+        return true;
+      });
+      expect(polls).toBe(3);
+      expect(fetcher).toHaveBeenCalledTimes(
+        source === "readiness probe" ? 3 : 0,
+      );
+      expect(claim).not.toHaveBeenCalled();
+      const intervals = delay.mock.calls
+        .map(([, ms]) => ms)
+        .filter(
+          (ms) =>
+            ms === config.workerPollIntervalMs ||
+            ms === config.workerErrorBackoffMs,
+        );
+      const expectedInterval =
+        source === "readiness probe"
+          ? config.workerPollIntervalMs
+          : config.workerErrorBackoffMs;
+      expect(intervals).toEqual(Array(3).fill(expectedInterval));
+      const entry = {
+        time: expect.any(String),
+        stage: "getting the audio",
+        reason: "lost contact with Research",
+      };
+      expect(
+        write.mock.calls.map(([line]) => JSON.parse(String(line))),
+      ).toEqual([entry, { ...entry, repeated: 2 }]);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("requires the configured issuer, exact Producer UUID and local providers", async () => {
   const issuer =
@@ -55,10 +161,8 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
   const root = await mkdtemp(join(tmpdir(), "vera-270-worker-"));
   const database = await createMigratedCloudTestDatabase();
   try {
-    const catalog = new SharedProjectCatalog(
-      database,
-      new LocalTranscriptObjectStore(join(root, "objects")),
-    );
+    const store = new LocalTranscriptObjectStore(join(root, "objects"));
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
     const other = { userId: randomUUID(), externalSubject: "fixture:other" };
     await catalog.registerUser(owner, "Pilot Owner", "pilot_owner");
@@ -182,7 +286,13 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       project.id,
       "OwnerVideo1",
     );
-    const writesBeforeTiming = writes;
+    const privateDetails = [
+      "/Users/fixture/private/audio.wav",
+      "https://private.example.test/audio",
+      "synthetic-private-token",
+    ];
+    const log: string[] = [];
+    let firstTimingAttempt = true;
     const timingWorker = new ClaimingWordTimingWorker({
       controlPlane: createPilotWordTimingAdapter(
         catalog,
@@ -194,10 +304,47 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
         120,
       ),
       media,
-      alignment: async () => alignment,
+      alignment: async () => {
+        if (firstTimingAttempt) {
+          firstTimingAttempt = false;
+          throw new Error(privateDetails.join(" "));
+        }
+        return alignment;
+      },
       scratchRoot,
       heartbeatIntervalMs: 40_000,
+      logFailure: createWorkerFailureLog((line) => log.push(line)).report,
     });
+    expect(await timingWorker.runOnce()).toBe("failed");
+    const stored = await database.query<{ id: string }>(
+      "SELECT id, state, payload FROM jobs WHERE kind = 'word_timing'",
+    );
+    expect(stored.rows).toEqual([
+      {
+        id: expect.any(String),
+        state: "queued",
+        payload: expect.objectContaining({
+          lastError: {
+            attempt: 1,
+            code: "word_timing_failed",
+            retryable: true,
+            failedAt: expect.any(String),
+          },
+        }),
+      },
+    ]);
+    expect(log).toHaveLength(1);
+    expect(JSON.parse(log[0]!)).toMatchObject({
+      jobId: stored.rows[0]!.id,
+      attempt: 1,
+      stage: "timing the words",
+      reason: "timing tool refused or crashed",
+    });
+    for (const detail of privateDetails) {
+      expect(log[0]).not.toContain(detail);
+      expect(JSON.stringify(stored.rows)).not.toContain(detail);
+    }
+    const writesBeforeTiming = writes;
     expect(await timingWorker.runOnce()).toBe("processed");
     expect(await timingWorker.runOnce()).toBe("idle");
     expect(writes).toBe(writesBeforeTiming + 3);
@@ -209,6 +356,29 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     );
     expect(timed.transcriptVersionId).not.toBe(captions.transcriptVersionId);
     expect(timed.transcript.track.timingPrecision).toBe("word");
+
+    // Queued scans are claimed and finished without any HTTP object URL.
+    await catalog.createProjectKeyword(owner, project.id, {
+      label: "closely",
+      idempotencyKey: "pilot-scan",
+    });
+    const scanWorker = new ClaimingProjectKeywordScanWorker(
+      createPilotKeywordScanAdapter(
+        catalog,
+        store,
+        owner,
+        async (action) => action(),
+        120,
+      ),
+    );
+    const scanResults: string[] = [];
+    do scanResults.push(await scanWorker.runOnce());
+    while (scanResults.at(-1) === "processed");
+    expect(scanResults.at(-1)).toBe("idle");
+    expect(scanResults.length).toBeGreaterThan(1);
+    expect(
+      await catalog.getProjectKeywordScanSummary(owner, project.id, video.id),
+    ).toMatchObject({ status: "current", occurrenceCount: 1 });
     await submit(owner, "ToolsGone01");
     const missing = new ClaimingTranscriptionWorker(adapter, async () =>
       checkPilotTools({
@@ -258,6 +428,122 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     expect(
       (await catalog.claimTranscriptionJob(owner, "local", 120))?.job,
     ).toBeDefined();
+  } finally {
+    await database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("publishes captioned videos while one without captions waits for speech", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-1179-lanes-"));
+  const database = await createMigratedCloudTestDatabase();
+  try {
+    const catalog = new SharedProjectCatalog(
+      database,
+      new LocalTranscriptObjectStore(join(root, "objects")),
+    );
+    const owner = { userId: randomUUID(), externalSubject: "fixture:owner" };
+    await catalog.registerUser(owner, "Pilot Owner", "pilot_owner");
+    const project = await catalog.createProject(owner, { name: "Lanes" });
+    for (const id of ["NoCaptions1", "HasCaption1", "HasCaption2"])
+      await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: id,
+          title: id,
+          canonicalUrl: "https://www.youtube.com/watch?v=" + id,
+          sourceLanguage: "en",
+          durationMs: 60000,
+        },
+        { automaticLocalProcessing: true },
+      );
+    const vtt = await readFile(
+      new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
+    );
+    const adapter = createPilotWorkerAdapter(
+      catalog,
+      owner,
+      (action) => action(),
+      120,
+      "captions",
+    );
+    const listened = vi.fn(() => Promise.reject(new SpeechLaneRequiredError()));
+    const captionsLane = new ClaimingTranscriptionWorker(
+      adapter,
+      createTranscriptPipelineExecutor({
+        scratchRoot: join(root, "scratch"),
+        publication: adapter,
+        media: { acquireAuthorizedSource: listened },
+        speechToText: {
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: "fixture",
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+          }),
+          detectLanguage: async () => "en",
+          transcribe: async () => {
+            throw new Error("The captions lane must not transcribe.");
+          },
+        },
+        captions: {
+          discover: async (id) =>
+            id === "NoCaptions1"
+              ? []
+              : [
+                  {
+                    id: "english:auto",
+                    language: "en",
+                    kind: "automatic",
+                    translatable: false,
+                    downloadAccess: "available",
+                  },
+                ],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "captions.vtt");
+            await writeFile(path, vtt);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: vtt.length,
+              provider: "fixture",
+            };
+          },
+        },
+      }),
+    );
+    // The first video in line has no captions. It goes back once, unfailed.
+    expect(await captionsLane.runOnce()).toBe("sent-to-speech");
+    expect(listened).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await database.query(
+          `SELECT bi.state, j.state AS job, j.payload->'speechLane' AS lane,
+             (SELECT count(*)::int FROM worker_leases) AS leases
+           FROM jobs j JOIN transcription_batch_items bi ON bi.job_id = j.id
+           WHERE j.payload->>'youtubeVideoId' = 'NoCaptions1'`,
+        )
+      ).rows,
+    ).toEqual([{ state: "queued", job: "queued", lane: true, leases: 0 }]);
+    expect(await captionsLane.runOnce()).toBe("processed");
+    expect(await captionsLane.runOnce()).toBe("processed");
+    expect(await captionsLane.runOnce()).toBe("idle");
+
+    const speech = createPilotWorkerAdapter(
+      catalog,
+      owner,
+      (action) => action(),
+      120,
+      "speech",
+    );
+    const claim = await speech.claim();
+    expect(claim?.job.payload).toMatchObject({ youtubeVideoId: "NoCaptions1" });
+    expect(claim?.lease.attempt).toBe(2);
+    expect(await speech.claim()).toBeUndefined();
+    expect(speech.sendToSpeechLane).toBeUndefined();
   } finally {
     await database.close();
     await rm(root, { recursive: true, force: true });

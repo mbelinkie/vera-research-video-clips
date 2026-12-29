@@ -38,7 +38,7 @@ export function createSwitchRoutes(
     return ProjectSummarySchema.array().parse(reply.json);
   });
   return (
-    request: { url: string; method: string },
+    request: Parameters<(typeof models)[number]["route"]>[0],
     revoked: ReadonlySet<string> = new Set(),
   ) => {
     const url = new URL(request.url);
@@ -56,7 +56,11 @@ export function createSwitchRoutes(
       url.pathname.startsWith(`${base}/${p.id}/`),
     );
     if (!project) return models[0]!.route(request);
-    if (revoked.has(project.id) && request.method === "GET")
+    if (
+      revoked.has(project.id) &&
+      (request.method === "GET" ||
+        url.pathname === `${base}/${project.id}/sources/keyword-hits`)
+    )
       return {
         kind: "json" as const,
         status: 403,

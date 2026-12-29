@@ -1,3 +1,6 @@
+import { publicClientKey } from "../public-client-limit.ts";
+import { UsageControl } from "../usage-control.ts";
+import { usageLimits } from "../usage-limits.ts";
 import { inviteAndAcceptFixtureMember } from "../../../../tests/fixtures/project-membership.ts";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,6 +83,8 @@ async function setup(
   pilotQuota = false,
   sourceLanguage?: string,
   accountCreator = false,
+  publicPilot = false,
+  smallWriteLimit = false,
   discordEnabled = false,
 ) {
   let now = 1000;
@@ -110,7 +115,11 @@ async function setup(
         }
       : undefined,
   );
+  const publicNetwork = publicPilot
+    ? publicClientKey(["127.0.0.1"])
+    : undefined;
   const auth = createBrowserAuth({
+    publicClientKey: publicNetwork,
     publicOrigin: origin,
     trustedProxyPeers: ["127.0.0.1"],
     catalog,
@@ -153,6 +162,18 @@ async function setup(
       catalog,
       authenticate: (request) => auth.authenticate(request),
       browserAuth: auth,
+      publicClientKey: publicNetwork,
+      ...(smallWriteLimit
+        ? {
+            usage: new UsageControl(
+              {
+                ...usageLimits.writes,
+                count: { ...usageLimits.writes.count, perPerson: 2 },
+              },
+              () => now,
+            ),
+          }
+        : {}),
       ...(accountCreator
         ? { accountCreatorSubject: identitySubject("alice") }
         : {}),
@@ -1489,7 +1510,13 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup(undefined, true);
+  const { db, login, inject } = await setup(
+    undefined,
+    true,
+    undefined,
+    false,
+    true,
+  );
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -1711,12 +1738,34 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect(
     entry.videoComments.map((comment: { id: string }) => comment.id),
   ).toEqual(comments.map((comment: { id: string }) => comment.id));
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/story",
+    metadata: { title: "Synthetic story" },
+    quote: { text: "A synthetic quote from the paired extension." },
+  };
+  const savedQuote = await post(path, client, quote);
+  expect(savedQuote.statusCode, savedQuote.body).toBe(201);
+  expect(savedQuote.json()).toMatchObject({
+    captureId: quote.requestId,
+    kind: "quote",
+  });
+  expect(await read(base + "/items/" + savedQuote.json().itemId)).toMatchObject(
+    {
+      content: { text: quote.quote.text },
+    },
+  );
   await db.query(
     "UPDATE project_members SET role='viewer' WHERE project_id=$1",
     [project.id],
   );
   expect((await post(projects, client)).json()).toEqual([]);
   expect((await post(path, client, video)).statusCode).toBe(403);
+  expect(
+    (await post(path, client, { ...quote, requestId: randomUUID() }))
+      .statusCode,
+  ).toBe(403);
   expect((await post("/extension/v1/disconnect", client)).statusCode).toBe(200);
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);
@@ -2979,6 +3028,8 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
   expect(opened.statusCode, opened.body).toBe(303);
   const cookie = opened.headers["set-cookie"]!.toString().split(";")[0]!;
   const state = (await get({ cookie })).json();
+  expect(state).not.toHaveProperty("authoringAvailable");
+  expect(state.authoringGated).toBe(true);
   expect(state).toMatchObject({
     authenticated: true,
     registered: true,
@@ -3516,11 +3567,46 @@ it("owner session logs a published English clip and reads the same Library item 
   ).toEqual([]);
 }, 45_000);
 
+it("charges pre-profile writes to the verified account across browser sessions, not visitor headers", async () => {
+  const { login, inject } = await setup(
+    undefined,
+    false,
+    undefined,
+    false,
+    true,
+    true,
+  );
+  const first = await login("alice");
+  const second = await login("alice");
+  const other = await login("bob");
+  const register = (session: typeof first, ip: string, displayName: string) =>
+    inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: {
+        origin,
+        cookie: session.cookie,
+        "x-vera-csrf": session.csrf,
+        "cf-connecting-ip": ip,
+      },
+      payload: { displayName },
+    });
+  expect(first.state.registered).toBe(false);
+  expect((await register(first, "203.0.113.1", " ")).statusCode).toBe(400);
+  expect((await register(second, "203.0.113.2", " ")).statusCode).toBe(400);
+  const refused = await register(first, "203.0.113.3", "Alice");
+  expect(refused.statusCode).toBe(429);
+  expect(refused.json().error.code).toBe("person_write_limit");
+  expect((await register(other, "203.0.113.1", "Bob")).statusCode).toBe(200);
+});
+
 it("denies an unknown Discord identity at real catalog endpoints and fences approved sessions across removal and regrant", async () => {
   const { db, catalog, inject } = await setup(
     undefined,
     false,
     undefined,
+    false,
+    false,
     false,
     true,
   );
