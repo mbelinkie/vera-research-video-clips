@@ -6130,6 +6130,12 @@ for (const fixture of [
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .locator(
+        `[data-srow="${web ? id(951) : id(fixture.source!)}"] [data-f="stitle"]`,
+      )
+      .click();
     await expect(workspace.getByRole("heading").first()).toContainText(
       web
         ? expected
@@ -6231,6 +6237,9 @@ for (const viewport of [
       .fill("A newly typed quotation.");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(dialog).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await row("New print article").locator('[data-f="stitle"]').click();
     await expect(
       workspace.getByRole("heading", { name: "New print article" }),
     ).toBeVisible();
@@ -19222,7 +19231,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
 });
 
 for (const desktop of [false, true]) {
-  test(`Add YouTube link opens the exact existing source without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
+  test(`Add YouTube link keeps the list and its existing row opens without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
     page,
   }) => {
     const { sent } = await research(page, { desktop });
@@ -19241,9 +19250,13 @@ for (const desktop of [false, true]) {
       .click();
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
-    ).toBeFocused();
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Open transcript and log clips" }),
     ).toHaveCount(0);
@@ -19319,6 +19332,8 @@ for (const viewport of [
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog.locator(`[data-srow="${videoId}"] [data-f="stitle"]`).click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
     ).toBeVisible();
@@ -19389,6 +19404,9 @@ for (const viewport of [
     expect(writes).toEqual([]);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${sourceId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.locator('[data-f="why"]')).toContainText(text);
     expect(addedSources).toHaveLength(1);
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
@@ -19501,6 +19519,11 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
       .fill(`https://youtu.be/${source.media}`);
     await add.getByLabel(/^Why this\?/).fill(source.draft);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
     await expectDraft(source);
   };
   for (const source of existing) {
@@ -19648,12 +19671,7 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
         `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
       ]);
       if (mode === "hit") {
-        await expect(
-          workspace.getByRole("heading", { name: "A fixture video" }),
-        ).toBeVisible();
-        await workspace
-          .getByRole("button", { name: "← Sources", exact: true })
-          .click();
+        await expect(workspace).toHaveCount(0);
       } else {
         await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
           `https://youtu.be/${videoId}`,
@@ -19852,6 +19870,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   expect(writes).toEqual([]);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(add).toHaveCount(0);
+  await catalog.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
   await expect(page.locator('[data-f="why"]')).toContainText(text);
   expect(creates).toBe(1);
   expect(preflights).toBe(0);

@@ -432,10 +432,11 @@ export function ResearchProject({
     tab === "sources"
       ? detailsRefusal.message
       : undefined;
+  // A just-added video's identity waits on the list until a source is opened.
   useLayoutEffect(() => {
-    if (!playbackIdentity) setPlayback(undefined);
+    if (sourceId && !playbackIdentity) setPlayback(undefined);
     if (!refusedDetails) setDetailsRefusal(undefined);
-  }, [playbackIdentity, refusedDetails]);
+  }, [sourceId, playbackIdentity, refusedDetails]);
   const revokePlayback = useCallback(() => {
     setPlayback((current) =>
       current &&
@@ -474,8 +475,9 @@ export function ResearchProject({
     offlineReceipt.item.sourceId === sourceId
       ? offlineReceipt.item
       : undefined;
+  // A receipt waits on the list until its source is opened.
   useEffect(() => {
-    if (!activeOfflineReceipt) setOfflineReceipt(undefined);
+    if (sourceId && !activeOfflineReceipt) setOfflineReceipt(undefined);
   }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
   useEffect(() => {
     setManualQuote(undefined);
@@ -1104,6 +1106,8 @@ export function ResearchProject({
               focusAddPending.current = false;
               setTypedQuotes(true);
             }}
+            // Adding never opens the source (#1176): the person stays on
+            // the list, ready to add the next one.
             onAdded={({ id, note, reusedUrl, audioFile }) => {
               bump();
               if (note) rememberWhy(id, note);
@@ -1112,32 +1116,38 @@ export function ResearchProject({
                   addReuseDraft(drafts, projectId, id, reusedUrl),
                 );
               if (audioFile) setLocalAudio({ sourceId: id, file: audioFile });
-              close(false);
-              onOpenSource(id);
+              close();
             }}
             onSaved={(id, item, another, note, identity) => {
               bump();
-              if (id) {
-                if (note) rememberWhy(id, note);
-                if (
-                  identity &&
-                  identity.projectId === projectId &&
-                  identity.sourceId === id
-                )
-                  setPlayback({ request, identity });
-                if (item?.projectId === projectId && item.sourceId === id) {
-                  if (another)
-                    setTypeQuote({
-                      request,
-                      projectId,
-                      sourceId: id,
-                      receipt: addAnotherReceipt(item),
-                    });
-                  else setOfflineReceipt({ item, request });
-                }
+              if (!id) return;
+              if (note) rememberWhy(id, note);
+              // Lets the video play at once when its row is opened.
+              if (
+                identity &&
+                identity.projectId === projectId &&
+                identity.sourceId === id
+              )
+                setPlayback({ request, identity });
+              const saved =
+                item?.projectId === projectId && item.sourceId === id
+                  ? item
+                  : undefined;
+              // "Save and add another" asks to carry on in the source's panel.
+              if (saved && another) {
+                setTypeQuote({
+                  request,
+                  projectId,
+                  sourceId: id,
+                  receipt: addAnotherReceipt(saved),
+                });
                 close(false);
                 onOpenSource(id);
+                return;
               }
+              // Shown when the source is opened.
+              if (saved) setOfflineReceipt({ item: saved, request });
+              close();
             }}
           />
         )}
