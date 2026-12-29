@@ -270,6 +270,7 @@ import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
   registerProjectEnrollmentRoutes,
+  projectEnrollmentAvailable,
   type EnrollmentAdmission,
 } from "./project-enrollment-routes.ts";
 import {
@@ -680,6 +681,7 @@ export function createCloudApi(
     dependencies.plannedDowntime,
     authoringGated,
     researchSessions && signOut,
+    projectEnrollmentAvailable(dependencies),
   );
 
   if (dependencies.localArtifacts) {

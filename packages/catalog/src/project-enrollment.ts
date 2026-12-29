@@ -108,6 +108,7 @@ type InvitationRow = {
   idempotency_key: string;
   token_hash: string | null;
   discord_subject: string | null;
+  proof_at: Date | string | null;
   created_at: Date | string;
   expires_at: Date | string;
   consumed_user_id: string | null;
@@ -661,7 +662,44 @@ export class ProjectEnrollment {
       | { kind: "discord"; observation: DiscordIdentityObservation },
     admitAndGrant: (invitation: EnrollmentInvitation) => Promise<string>,
   ) {
-    const row = await this.tokenRowLocked(token);
+    return this.consumeRowLocked(
+      await this.tokenRowLocked(token),
+      proof,
+      admitAndGrant,
+    );
+  }
+
+  /** Owner approval after arrival uses only the durable, immutable OAuth binding. */
+  async consumeBoundDiscordLocked(
+    id: string,
+    admitAndGrant: (
+      invitation: EnrollmentInvitation,
+      observation: DiscordIdentityObservation,
+    ) => Promise<string>,
+  ) {
+    const row = await this.locked(id);
+    if (row.target_kind !== "discord" || !row.discord_subject || !row.proof_at)
+      return undefined;
+    const observation = DiscordIdentityObservationSchema.parse({
+      subject: row.discord_subject,
+      username: row.target,
+      observedAt: new Date(row.proof_at).toISOString(),
+    });
+    return this.consumeRowLocked(
+      row,
+      { kind: "discord", observation },
+      (invitation) => admitAndGrant(invitation, observation),
+    );
+  }
+
+  private async consumeRowLocked(
+    row: InvitationRow,
+    proof:
+      | { kind: "email"; email: string }
+      | { kind: "discord"; observation: DiscordIdentityObservation },
+    admitAndGrant: (invitation: EnrollmentInvitation) => Promise<string>,
+  ) {
+    this.requireUsable(row, this.now());
     if (row.state !== "approved" || row.target_kind !== proof.kind)
       throw unavailableEnrollment();
     if (proof.kind === "email") {

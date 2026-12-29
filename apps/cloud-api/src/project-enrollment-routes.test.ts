@@ -14,6 +14,12 @@ import {
 import { deliverProjectEnrollmentMail } from "./registration-mail.ts";
 import { registerProjectEnrollmentRoutes } from "./project-enrollment-routes.ts";
 import type { CloudApiDependencies } from "./app.ts";
+import { createBrowserAuth } from "./browser-auth/routes.ts";
+import { loginCookieName, SESSION_COOKIE } from "./browser-auth/sessions.ts";
+import type {
+  IdentityProvider,
+  DiscordVerifiedTokens,
+} from "./browser-auth/provider.ts";
 
 const issuer = "https://idp.example/pool",
   site = "https://vera.example";
@@ -427,4 +433,248 @@ it("keeps owner policy prospective and cancellation, expiration and inviter down
   expect(pool.has("expire@example.test")).toBe(false);
   expect((await app.inject(path)).json().invitations).toEqual([]);
   expect(expire.state).toBe("approved");
+});
+
+it("admits email-free Discord identities through real invite, OAuth, request and approval routes", async () => {
+  const enrollment = Fastify();
+  const browser = Fastify();
+  enrollment.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ZodError)
+      return reply.code(400).send({ error: "Invalid request" });
+    return reply.send(error);
+  });
+  registerProjectEnrollmentRoutes(enrollment, {
+    ...deps,
+    browserAuth: { ...deps.browserAuth!, discordSignInEnabled: true },
+  });
+  let subject: `discord:${string}` = "discord:9007199254740994";
+  let username = "person_0";
+  const tokens = (): DiscordVerifiedTokens => ({
+    provider: "discord",
+    subject,
+    username,
+    accessToken: "synthetic-access",
+    refreshToken: "synthetic-refresh",
+    expiresAtMs: time + 90_000,
+  });
+  const discord: IdentityProvider<DiscordVerifiedTokens> = {
+    authorizeUrl: ({ state }) => "https://idp.example/?state=" + state,
+    exchange: async () => tokens(),
+    refresh: async () => tokens(),
+    revoke: vi.fn(async () => {}),
+    logoutUrl: () => site,
+  };
+  createBrowserAuth({
+    publicOrigin: site,
+    trustedProxyPeers: [],
+    catalog,
+    provider: discord,
+    discordProvider: discord,
+    now: () => time,
+  }).routes(browser, undefined, undefined, undefined, true);
+  const send = (url: string, payload: object) =>
+    enrollment.inject({
+      method: "POST",
+      url,
+      payload,
+      headers: { origin: site },
+    });
+  const start = async (token?: string) => {
+    const response = await browser.inject(
+      token
+        ? {
+            method: "POST",
+            url: "/auth/discord/enrollment",
+            payload: { token },
+            headers: { host: "vera.example", origin: site },
+          }
+        : { url: "/auth/discord/login", headers: { host: "vera.example" } },
+    );
+    expect(response.statusCode).toBe(token ? 200 : 303);
+    const state = new URL(
+      token ? response.json().authorizeUrl : response.headers.location!,
+    ).searchParams.get("state")!;
+    const binding = response.cookies.find(
+      (c) => c.name === loginCookieName(state),
+    )!.value;
+    return { state, cookie: loginCookieName(state) + "=" + binding };
+  };
+  const callback = (attempt: Awaited<ReturnType<typeof start>>) =>
+    browser.inject({
+      url: "/auth/discord/callback?code=fixture&state=" + attempt.state,
+      headers: { host: "vera.example", cookie: attempt.cookie },
+    });
+  const request = (state: string, cookie: string) =>
+    browser.inject({
+      method: "POST",
+      url: "/auth/discord/request",
+      payload: { state },
+      headers: { host: "vera.example", origin: site, cookie },
+    });
+  const find = async () =>
+    (
+      await db.query("SELECT id,handle FROM users WHERE external_subject=$1", [
+        subject,
+      ])
+    ).rows[0];
+  const create = async (name: string) => {
+    actor = producer;
+    const response = await send(path, {
+      target: { kind: "discord", username: name },
+      role: "viewer",
+      idempotencyKey: randomUUID(),
+    });
+    expect(response.statusCode).toBe(201);
+    return response.json();
+  };
+  const approve = async (id: string) => {
+    actor = owner;
+    const version = (
+      await db.query(
+        "SELECT version FROM project_enrollment_invitations WHERE id=$1",
+        [id],
+      )
+    ).rows[0]!.version;
+    return send("/api/enrollment/review/" + id + "/approve", {
+      expectedVersion: version,
+    });
+  };
+  try {
+    actor = owner;
+    const policy = (await enrollment.inject("/api/enrollment/policy")).json();
+    if (policy.policy !== "owner")
+      expect(
+        (
+          await enrollment.inject({
+            method: "PUT",
+            url: "/api/enrollment/policy",
+            payload: { policy: "owner", expectedVersion: policy.version },
+          })
+        ).statusCode,
+      ).toBe(200);
+    const pending = await create("person_0");
+    expect(pending.invitation.state).toBe("awaiting_approval");
+    username = "wrong.account";
+    expect((await callback(await start(pending.token))).json().error.code).toBe(
+      "discord_wrong_account",
+    );
+    expect(await find()).toBeUndefined();
+    username = "person_0";
+    const first = await start(pending.token);
+    const waiting = await callback(first);
+    expect(waiting.headers.location).toBe(
+      "/?signin=discord_enrollment_waiting",
+    );
+    expect(waiting.cookies.some((c) => c.name === SESSION_COOKIE)).toBe(false);
+    expect((await callback(first)).statusCode).toBe(400);
+    expect(await find()).toBeUndefined();
+    const wrongSubject = subject;
+    subject = "discord:9007199254740995";
+    expect((await callback(await start(pending.token))).json().error.code).toBe(
+      "discord_wrong_account",
+    );
+    subject = wrongSubject;
+    const stale = await start();
+    expect((await approve(pending.invitation.id)).json().state).toBe(
+      "consumed",
+    );
+    const admitted = await find();
+    expect(admitted).toBeDefined();
+    expect(admitted!.handle).not.toBe("person_0");
+    expect(await roleFor(String(admitted!.id))).toBe("viewer");
+    expect((await callback(stale)).json().error.code).toBe(
+      "discord_not_approved",
+    );
+    expect(
+      (await callback(await start())).cookies.some(
+        (c) => c.name === SESSION_COOKIE && c.value,
+      ),
+    ).toBe(true);
+    expect(
+      (
+        await db.query(
+          "SELECT 1 FROM verified_member_emails WHERE user_id=$1",
+          [admitted!.id],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (await db.query("SELECT handle FROM users WHERE id=$1", [owner.userId]))
+        .rows[0]!.handle,
+    ).toBe("person_0");
+    await db.query("UPDATE users SET admission_disabled=true WHERE id=$1", [
+      admitted!.id,
+    ]);
+    expect((await callback(await start())).json().error.code).toBe(
+      "discord_not_approved",
+    );
+
+    subject = "discord:9007199254740996";
+    username = "approved.first";
+    const early = await create(username);
+    expect((await approve(early.invitation.id)).json().state).toBe("approved");
+    expect(await find()).toBeUndefined();
+    const ready = await callback(await start(early.token));
+    expect(ready.headers.location).toBe("/?signin=discord_enrollment_ready");
+    expect(ready.cookies.some((c) => c.name === SESSION_COOKIE)).toBe(false);
+    expect(await roleFor(String((await find())!.id))).toBe("viewer");
+
+    subject = "discord:9007199254740997";
+    username = "standalone";
+    const continuation = async () => {
+      const response = await callback(await start());
+      expect(response.headers.location).toContain("signin=discord_request");
+      const state = new URLSearchParams(
+        new URL(response.headers.location!, site).hash.slice(1),
+      ).get("proof")!;
+      const cookie =
+        loginCookieName(state) +
+        "=" +
+        response.cookies.find((c) => c.name === loginCookieName(state))!.value;
+      return { state, cookie };
+    };
+    let proof = await continuation();
+    expect((await request(proof.state, "")).statusCode).toBe(400);
+    proof = await continuation();
+    time += 301_000;
+    expect((await request(proof.state, proof.cookie)).statusCode).toBe(400);
+    proof = await continuation();
+    expect((await request(proof.state, proof.cookie)).statusCode).toBe(202);
+    expect((await request(proof.state, proof.cookie)).statusCode).toBe(400);
+    expect(await find()).toBeUndefined();
+    actor = owner;
+    const review = (await enrollment.inject("/api/enrollment/review"))
+      .json()
+      .requests.find((r: { kind: string }) => r.kind === "discord_request");
+    expect(review.request.username).toBe(username);
+    const approvePath =
+      "/api/enrollment/discord-requests/" + review.request.id + "/approve";
+    actor = producer;
+    expect(
+      (await send(approvePath, { projects: [], canStartProjects: true }))
+        .statusCode,
+    ).toBe(403);
+    actor = owner;
+    expect(
+      (await send(approvePath, { projects: [], canStartProjects: true })).json()
+        .state,
+    ).toBe("approved");
+    expect(await find()).toBeDefined();
+    expect(
+      (await callback(await start())).cookies.some(
+        (c) => c.name === SESSION_COOKIE && c.value,
+      ),
+    ).toBe(true);
+    expect(
+      (
+        await db.query(
+          "SELECT 1 FROM verified_member_emails WHERE user_id=$1",
+          [(await find())!.id],
+        )
+      ).rows,
+    ).toEqual([]);
+  } finally {
+    await browser.close();
+    await enrollment.close();
+  }
 });

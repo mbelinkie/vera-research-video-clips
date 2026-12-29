@@ -3,6 +3,7 @@ import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LocalFileNativeSelectionPath,
+  EnrollmentTokenSchema,
   PlannedDowntimeDismissalSchema,
   type AuthenticatedActor,
   type PlannedDowntimeProjection,
@@ -87,6 +88,7 @@ export interface BrowserAuth {
     /** Whether Authoring is closed to whoever asks (#306). */
     authoringGated?: (request: FastifyRequest) => boolean,
     sharedSignOut?: SignOutHandler,
+    enrollmentEnabled?: boolean,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
   onRequest(request: FastifyRequest): Promise<void>;
@@ -465,7 +467,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime, authoringGated, sharedSignOut) {
+    routes(
+      app,
+      downtime,
+      authoringGated,
+      sharedSignOut,
+      enrollmentEnabled = false,
+    ) {
       app.addHook("onRequest", (request) => this.onRequest(request));
       app.addHook("onSend", async (request, reply, payload) => {
         if (
@@ -625,6 +633,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           request: FastifyRequest,
           reply: FastifyReply,
           link: boolean,
+          enrollmentToken?: string,
         ) => {
           const identity = accessIdentity(request);
           const waitMs = options.publicClientKey
@@ -645,6 +654,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                   retryable: false,
                 },
               });
+          if (enrollmentToken) {
+            const inspection =
+              await options.catalog.inspectEnrollment(enrollmentToken);
+            if (
+              inspection.state !== "setup" ||
+              inspection.target.kind !== "discord"
+            )
+              return reply.code(410).send({ state: "unavailable" });
+          }
           const query = z
             .object({ returnTo: z.string().optional() })
             .parse(request.query);
@@ -669,8 +687,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           await attempts.put({
             ...login.pending,
             provider: "discord",
-            purpose: link ? "link" : "login",
+            purpose: link ? "link" : enrollmentToken ? "enrollment" : "login",
             admissionClock,
+            ...(enrollmentToken ? { enrollmentToken } : {}),
             ...(binding ? { link: binding } : {}),
           });
           reply.header("set-cookie", [
@@ -688,7 +707,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           });
           // The link starts with an authenticated CSRF-header POST from the
           // page. Return a navigation target, not a cross-origin fetch redirect.
-          return link
+          return link || enrollmentToken
             ? reply.send({ authorizeUrl })
             : reply.code(303).redirect(authorizeUrl);
         };
@@ -698,6 +717,79 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         app.post("/auth/discord/link", (request, reply) =>
           startDiscord(request, reply, true),
         );
+        // The invitation secret is submitted in a same-origin POST, never
+        // placed in an OAuth URL. Only the provider callback can bind it.
+        if (enrollmentEnabled) {
+          app.post(
+            "/auth/discord/enrollment",
+            { bodyLimit: 1024 },
+            async (request, reply) => {
+              if (
+                !matchesExactOrigin(
+                  request.headers.origin,
+                  options.publicOrigin,
+                )
+              )
+                throw forbidden();
+              const { token } = z
+                .strictObject({ token: EnrollmentTokenSchema })
+                .parse(request.body);
+              return startDiscord(request, reply, false, token);
+            },
+          );
+          app.post(
+            "/auth/discord/request",
+            { bodyLimit: 1024 },
+            async (request, reply) => {
+              if (
+                !matchesExactOrigin(
+                  request.headers.origin,
+                  options.publicOrigin,
+                )
+              )
+                throw forbidden();
+              const { state } = z
+                .strictObject({ state: EnrollmentTokenSchema })
+                .parse(request.body);
+              reply.header("set-cookie", clearCookie(loginCookieName(state)));
+              const proof = await attempts.take(digestSecret(state));
+              if (
+                !proof ||
+                proof.provider !== "discord" ||
+                proof.purpose !== "request-proof" ||
+                !proof.requestProof ||
+                !matchesCallback(
+                  proof,
+                  state,
+                  readCookie(request.headers.cookie, loginCookieName(state)),
+                  now(),
+                )
+              )
+                return reply.code(400).send({
+                  error: {
+                    code: "discord_invalid",
+                    message: "Sign in with Discord again.",
+                  },
+                });
+              if (
+                await options.catalog.discordEnrollmentIdentityKnown(
+                  proof.requestProof,
+                )
+              )
+                return reply.code(409).send({ state: "unavailable" });
+              const submitted =
+                await options.catalog.accountRegistrationRequests.submitDiscord(
+                  proof.requestProof,
+                  options.publicClientKey?.(request) ?? request.ip,
+                );
+              if (submitted.kind === "limited")
+                return reply.code(429).send({ state: "limited" });
+              if (submitted.kind === "known")
+                return reply.code(409).send({ state: "unavailable" });
+              return reply.code(202).send({ state: "waiting" });
+            },
+          );
+        }
         app.get("/auth/discord/callback", async (request, reply) => {
           const messages = {
             discord_invalid:
@@ -709,6 +801,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             discord_link_refused:
               "That Discord account could not be connected.",
             discord_not_approved: "Discord account approval is required.",
+            discord_wrong_account:
+              "This invitation is for a different Discord account.",
+            discord_invitation_unavailable:
+              "Ask the person who sent the invitation for a new one.",
           } as const;
           const result = (code: keyof typeof messages, status = 400) => {
             if (
@@ -737,8 +833,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           if (
             !pending ||
             pending.provider !== "discord" ||
-            (pending.purpose !== "login" && pending.purpose !== "link") ||
-            (pending.purpose === "link") !== Boolean(pending.link)
+            (pending.purpose !== "login" &&
+              pending.purpose !== "link" &&
+              !(enrollmentEnabled && pending.purpose === "enrollment")) ||
+            (pending.purpose === "link") !== Boolean(pending.link) ||
+            (pending.purpose === "enrollment") !==
+              Boolean(pending.enrollmentToken)
           )
             return result("discord_invalid");
           if (now() >= pending.expiresAtMs) return result("discord_expired");
@@ -845,6 +945,50 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             }
             if (pending.admissionClock === undefined)
               return result("discord_invalid");
+            if (pending.purpose === "enrollment" && pending.enrollmentToken) {
+              const claim = await options.catalog.claimDiscordEnrollment(
+                pending.enrollmentToken,
+                observation,
+              );
+              return reply
+                .code(303)
+                .redirect(
+                  "/?signin=" +
+                    (claim.state === "joined"
+                      ? "discord_enrollment_ready"
+                      : "discord_enrollment_waiting"),
+                );
+            }
+            // Unknown accounts may explicitly request admission. Disabled,
+            // pre-existing and conflicting mappings must never fall through.
+            if (
+              enrollmentEnabled &&
+              !(await options.catalog.discordEnrollmentIdentityKnown(
+                observation,
+              ))
+            ) {
+              const continuation = beginLogin(now(), "/");
+              await attempts.put({
+                ...continuation.pending,
+                provider: "discord",
+                purpose: "request-proof",
+                requestProof: observation,
+              });
+              reply.header("set-cookie", [
+                clearCookie(loginCookieName(state.data.state)),
+                cookieHeader(
+                  loginCookieName(continuation.state),
+                  continuation.browserBinding,
+                  300,
+                ),
+                ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+              ]);
+              return reply
+                .code(303)
+                .redirect(
+                  "/?signin=discord_request#proof=" + continuation.state,
+                );
+            }
             const { user, generation } =
               await options.catalog.resolveDiscordIdentity(
                 observation,
@@ -901,6 +1045,18 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
                 (error as { code?: unknown })?.code === "conflict")
             )
               return result("discord_link_refused", 403);
+            if (
+              (error as { code?: unknown })?.code ===
+              "enrollment_wrong_discord_account"
+            )
+              return result("discord_wrong_account", 403);
+            if (
+              pending.purpose === "enrollment" &&
+              ((error as { statusCode?: number })?.statusCode === 410 ||
+                (error as { statusCode?: number })?.statusCode === 403 ||
+                (error as { statusCode?: number })?.statusCode === 409)
+            )
+              return result("discord_invitation_unavailable", 410);
             if (error instanceof AuthenticationError)
               return result("discord_not_approved", 403);
             return result("discord_unavailable", 503);

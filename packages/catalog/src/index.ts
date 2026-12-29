@@ -9551,6 +9551,286 @@ export class SharedProjectCatalog {
     return rows[0]!.user_id;
   }
 
+  async inviteEnrollmentByDiscord(
+    actor: AuthenticatedActor,
+    projectId: string,
+    input: unknown,
+    takeAttempt: () => void,
+  ) {
+    const command = EnrollmentInviteCommandSchema.parse(input);
+    if (command.target.kind !== "discord" || !this.accountRegistrationSupported)
+      throw new AuthorizationError("Discord enrollment is unavailable.");
+    const kind = "enrollment.invite_discord";
+    return this.memberWrite(
+      actor,
+      projectId,
+      async (tx, actorRole, project) => {
+        await this.requireRegistered(actor);
+        requireActiveState(project);
+        requireProjectDecision({ operation: "manage_project", actorRole });
+        const replay = await this.readGovernanceReplay(
+          actor,
+          projectId,
+          command.idempotencyKey,
+          kind,
+          command,
+        );
+        if (replay) {
+          const receipt = EnrollmentInviteReceiptSchema.parse(replay);
+          if (receipt.kind !== "discord_invitation")
+            throw unavailableEnrollment();
+          return EnrollmentInviteReceiptSchema.parse({
+            kind: "discord_invitation",
+            invitation: await this.enrollment.currentLocked(
+              receipt.invitation.id,
+            ),
+          });
+        }
+        takeAttempt();
+        requireProjectDecision({
+          operation: "invite",
+          actorRole,
+          targetRole: undefined,
+          proposedRole: command.role,
+          selfTarget: false,
+        });
+        const now = this.now().toISOString();
+        if (project.kind === "personal") {
+          await tx.query(
+            "UPDATE projects SET kind='shared',visibility='invitation_only',version=version+1,updated_at=$2 WHERE id=$1",
+            [projectId, now],
+          );
+          await insertGovernanceEvent(
+            tx,
+            projectId,
+            "project_converted",
+            actor.userId,
+            undefined,
+            now,
+          );
+        }
+        const { invitation, token } = await this.enrollment.createPendingLocked(
+          actor,
+          projectId,
+          command,
+        );
+        const receipt = EnrollmentInviteReceiptSchema.parse({
+          kind: "discord_invitation",
+          invitation,
+        });
+        await this.storeGovernanceCommand(
+          actor,
+          projectId,
+          command.idempotencyKey,
+          kind,
+          command,
+          receipt,
+          now,
+        );
+        return EnrollmentInviteReceiptSchema.parse({
+          ...receipt,
+          ...(token ? { token } : {}),
+        });
+      },
+    );
+  }
+
+  /** Existing immutable mapping is authoritative; never infer from username. */
+  async discordEnrollmentIdentityKnown(input: DiscordIdentityObservation) {
+    const proof = DiscordIdentityObservationSchema.parse(input);
+    const existing = await this.database.query(
+      "SELECT 1 FROM users WHERE external_subject=$1 UNION ALL SELECT 1 FROM discord_account_identities WHERE discord_id=$2",
+      [proof.subject, proof.subject.slice("discord:".length)],
+    );
+    return existing.rows.length > 0;
+  }
+
+  private async admitDiscordEnrollmentLocked(
+    tx: CatalogQuery,
+    input: DiscordIdentityObservation,
+    canStartProjects: boolean,
+    allowExisting: boolean,
+  ) {
+    const proof = DiscordIdentityObservationSchema.parse(input);
+    const discordId = proof.subject.slice("discord:".length);
+    const mapped = await tx.query<DbRow>(
+      "SELECT u.* FROM users u JOIN discord_account_identities d ON d.user_id=u.id WHERE d.discord_id=$1 FOR UPDATE OF u,d",
+      [discordId],
+    );
+    const existing = mapped.rows[0];
+    if (existing) {
+      if (
+        !allowExisting ||
+        existing.admission_disabled ||
+        existing.profile_pending ||
+        (existing.external_subject !== proof.subject &&
+          !String(existing.external_subject).startsWith("cognito:")) ||
+        (await this.hasConflictingDiscordCanonical(
+          proof.subject,
+          String(existing.id),
+        ))
+      )
+        throw unavailableEnrollment();
+      return String(existing.id);
+    }
+    if (await this.discordEnrollmentIdentityKnown(proof))
+      throw unavailableEnrollment();
+    const clock = await tx.query<{ generation: string }>(
+      "UPDATE pilot_admission_clock SET generation=generation+1 WHERE singleton RETURNING generation",
+    );
+    const userId = randomUUID();
+    const suffix = userId.replaceAll("-", "").slice(0, 12);
+    let base: string;
+    try {
+      base = normalizeUserHandle(proof.username);
+    } catch {
+      base = "user_" + suffix;
+    }
+    for (let i = 0; i < 16; i++) {
+      const ending = "_" + suffix + (i ? "_" + i : "");
+      const handle =
+        i === 0 ? base : base.slice(0, 32 - ending.length) + ending;
+      const now = this.now().toISOString();
+      const inserted = await tx.query(
+        `INSERT INTO users(id,external_subject,handle,normalized_handle,display_name,created_at,updated_at,admission_generation,can_start_projects,profile_pending)
+         VALUES($1,$2,$3,$3,$4,$5,$5,$6,$7,false) ON CONFLICT DO NOTHING RETURNING id`,
+        [
+          userId,
+          proof.subject,
+          handle,
+          proof.username,
+          now,
+          clock.rows[0]!.generation,
+          canStartProjects,
+        ],
+      );
+      if (!inserted.rows.length) {
+        if (await this.discordEnrollmentIdentityKnown(proof))
+          throw unavailableEnrollment();
+        continue;
+      }
+      const mapping = await tx.query(
+        "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING user_id",
+        [discordId, userId, proof.username, proof.observedAt],
+      );
+      if (!mapping.rows.length) throw unavailableEnrollment();
+      return userId;
+    }
+    throw new CatalogConflictError("A handle is unavailable.");
+  }
+
+  async approveDiscordRegistration(
+    actor: AuthenticatedActor,
+    id: string,
+    input: unknown,
+  ) {
+    await this.accountRegistrationRequests.prepareDiscordApproval(
+      actor,
+      id,
+      input,
+    );
+    return this.accountRegistrationRequests.finishDiscordApproval(
+      actor,
+      id,
+      async (proof, approval) => {
+        const userId = await this.admitDiscordEnrollmentLocked(
+          this.database,
+          proof,
+          approval.canStartProjects,
+          false,
+        );
+        for (const grant of approval.projects)
+          await this.grantMember(
+            this.database,
+            grant.projectId,
+            userId,
+            grant.role,
+          );
+        return userId;
+      },
+    );
+  }
+
+  private async grantDiscordEnrollmentLocked(
+    tx: CatalogQuery,
+    invitation: import("@research-video/contracts").EnrollmentInvitation,
+    proof: DiscordIdentityObservation,
+  ) {
+    const userId = await this.admitDiscordEnrollmentLocked(
+      tx,
+      proof,
+      false,
+      true,
+    );
+    if (
+      userId === invitation.inviterUserId ||
+      (await this.readMember(tx, invitation.projectId, userId))
+    )
+      throw unavailableEnrollment();
+    const pending = await tx.query(
+      "SELECT 1 FROM project_invitations WHERE project_id=$1 AND invitee_user_id=$2 AND state='pending' AND expires_at>$3",
+      [invitation.projectId, userId, this.now().toISOString()],
+    );
+    if (pending.rows.length) throw unavailableEnrollment();
+    await this.grantMember(tx, invitation.projectId, userId, invitation.role);
+    await tx.query(
+      "UPDATE revoked_project_member_versions SET open_join_blocked=false WHERE project_id=$1 AND user_id=$2",
+      [invitation.projectId, userId],
+    );
+    await this.advanceMemberGovernance(
+      tx,
+      invitation.projectId,
+      invitation.inviterUserId,
+      "invitation_accepted",
+      userId,
+      this.now().toISOString(),
+    );
+    return userId;
+  }
+
+  /** Only the verified OAuth callback may call this. It never returns a session. */
+  async claimDiscordEnrollment(
+    token: string,
+    proof: DiscordIdentityObservation,
+  ) {
+    const locator = await this.enrollment.locateToken(token);
+    if (locator.target.kind !== "discord") throw unavailableEnrollment();
+    const inviter = await this.database.query<{ external_subject: string }>(
+      "SELECT external_subject FROM users WHERE id=$1",
+      [locator.inviterUserId],
+    );
+    if (!inviter.rows[0]) throw unavailableEnrollment();
+    const authority = {
+      userId: locator.inviterUserId,
+      externalSubject: inviter.rows[0].external_subject,
+    };
+    return this.memberWrite(
+      authority,
+      locator.projectId,
+      async (tx, actorRole, project) => {
+        await this.requireRegistered(authority);
+        requireActiveState(project);
+        requireProjectDecision({
+          operation: "invite",
+          actorRole,
+          targetRole: undefined,
+          proposedRole: locator.role,
+          selfTarget: false,
+        });
+        const bound = await this.enrollment.bindDiscordLocked(token, proof);
+        if (bound.state === "awaiting_approval")
+          return { state: "waiting" as const };
+        await this.enrollment.consumeLocked(
+          token,
+          { kind: "discord", observation: proof },
+          (invitation) =>
+            this.grantDiscordEnrollmentLocked(tx, invitation, proof),
+        );
+        return { state: "joined" as const };
+      },
+    );
+  }
+
   async inviteEnrollmentByEmail(
     actor: AuthenticatedActor,
     projectId: string,
@@ -9783,6 +10063,18 @@ export class SharedProjectCatalog {
             },
             this.now(),
           );
+        if (result.target.kind === "discord") {
+          const consumed = await this.enrollment.consumeBoundDiscordLocked(
+            id,
+            (invitation, proof) =>
+              this.grantDiscordEnrollmentLocked(
+                this.database,
+                invitation,
+                proof,
+              ),
+          );
+          if (consumed) return consumed;
+        }
         return result;
       },
       [row.inviterUserId],

@@ -24,15 +24,11 @@ export interface EnrollmentAdmission {
   }): Promise<void>;
 }
 
-export function registerProjectEnrollmentRoutes(
-  app: FastifyInstance,
-  deps: CloudApiDependencies,
-) {
-  const admission = deps.enrollmentAdmission;
-  const enabled = Boolean(
+export function projectEnrollmentAvailable(deps: CloudApiDependencies) {
+  return Boolean(
     deps.projectEnrollmentEnabled === true &&
     deps.accountRegistrationEnabled === true &&
-    admission &&
+    deps.enrollmentAdmission &&
     deps.registrationAdmission &&
     deps.registrationPassword &&
     deps.registrationMail &&
@@ -42,6 +38,16 @@ export function registerProjectEnrollmentRoutes(
     deps.catalog.accountRegistrationSupported &&
     !deps.ownerSubject,
   );
+}
+
+export function registerProjectEnrollmentRoutes(
+  app: FastifyInstance,
+  deps: CloudApiDependencies,
+) {
+  const admission = deps.enrollmentAdmission;
+  const enabled = projectEnrollmentAvailable(deps);
+  const discordEnabled =
+    enabled && deps.browserAuth?.discordSignInEnabled === true;
   app.get("/auth/enrollment-capability", async (request, reply) => {
     reply.header("cache-control", "no-store").header("vary", "Origin");
     const origin = request.headers.origin;
@@ -50,7 +56,7 @@ export function registerProjectEnrollmentRoutes(
       /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
     )
       reply.header("access-control-allow-origin", origin);
-    return { enabled };
+    return { enabled, ...(discordEnabled ? { discordEnabled: true } : {}) };
   });
   if (!enabled || !admission) return;
   const origin = new URL(deps.publicApiOrigin!).origin;
@@ -85,6 +91,20 @@ export function registerProjectEnrollmentRoutes(
       const actor = await authenticate(request);
       const { projectId } = projectParams.parse(request.params);
       const command = EnrollmentInviteCommandSchema.parse(request.body);
+      if (command.target.kind === "discord") {
+        if (!discordEnabled)
+          throw new AuthorizationError("Discord enrollment is unavailable.");
+        return reply
+          .code(201)
+          .send(
+            await catalog.inviteEnrollmentByDiscord(
+              actor,
+              projectId,
+              command,
+              () => limit("actor:" + actor.userId),
+            ),
+          );
+      }
       return reply
         .code(201)
         .send(
@@ -155,6 +175,22 @@ export function registerProjectEnrollmentRoutes(
         );
       },
     );
+  }
+  if (discordEnabled) {
+    for (const decision of ["approve", "decline"] as const) {
+      app.post(
+        "/api/enrollment/discord-requests/:id/" + decision,
+        { bodyLimit: 4096 },
+        async (request, reply) => {
+          reply.header("cache-control", "no-store");
+          const actor = await authenticate(request);
+          const { id } = idParams.parse(request.params);
+          return decision === "approve"
+            ? catalog.approveDiscordRegistration(actor, id, request.body)
+            : catalog.accountRegistrationRequests.declineDiscord(actor, id);
+        },
+      );
+    }
   }
   app.post(
     "/auth/enrollment/inspect",

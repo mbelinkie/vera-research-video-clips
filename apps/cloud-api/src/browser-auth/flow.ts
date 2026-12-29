@@ -1,3 +1,4 @@
+import type { DiscordIdentityObservation } from "@research-video/contracts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const TEST_ORIGIN = "https://local.invalid";
@@ -45,7 +46,9 @@ export type PendingLogin = Readonly<{
   expiresAtMs: number;
   admissionClock?: number;
   provider?: "cognito" | "discord";
-  purpose?: "login" | "link";
+  purpose?: "login" | "link" | "enrollment" | "request-proof";
+  enrollmentToken?: string;
+  requestProof?: DiscordIdentityObservation;
   link?: Readonly<{
     keyDigest: string;
     actor: { userId: string; externalSubject: string };

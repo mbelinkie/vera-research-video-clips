@@ -154,7 +154,10 @@ export class AccountRegistrationRequests {
         "SELECT singleton FROM account_registration_rate_lock WHERE singleton FOR UPDATE",
       );
       const now = this.now();
-      if (Date.parse(proof.observedAt) > now.getTime())
+      if (
+        Date.parse(proof.observedAt) > now.getTime() ||
+        Date.parse(proof.observedAt) < now.getTime() - 10 * 60_000
+      )
         throw conflict("Discord identity observation is invalid.");
       const cutoff = new Date(now.getTime() - hour).toISOString();
       await this.db.query(
@@ -187,8 +190,8 @@ export class AccountRegistrationRequests {
         [identityKey, source, now.toISOString()],
       );
       const existing = await this.db.query(
-        "SELECT user_id FROM discord_account_identities WHERE discord_id=$1",
-        [proof.subject.slice("discord:".length)],
+        "SELECT id FROM users WHERE external_subject=$1 UNION ALL SELECT user_id FROM discord_account_identities WHERE discord_id=$2",
+        [proof.subject, proof.subject.slice("discord:".length)],
       );
       if (existing.rows.length) return { kind: "known" as const };
       const id = randomUUID();
