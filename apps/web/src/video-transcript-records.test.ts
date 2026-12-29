@@ -1169,3 +1169,28 @@ describe("desktop preferred evidence policy", () => {
     ).toEqual({ state: "not_required" });
   });
 });
+
+it("recovers a transient initial transcript failure on the next second without waiting for a normal poll", async () => {
+  vi.useFakeTimers();
+  let attempts = 0;
+  const published = publication(first, "Recovered words");
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path === keywordsPath) return Response.json(catalog());
+    if (path === transcriptPath(first))
+      return ++attempts === 1
+        ? apiError(500, "Temporary failure")
+        : Response.json(receipt(published));
+    throw new Error("Unexpected request");
+  });
+  try {
+    const hook = await video(request);
+    expect(hook.current.load.state).toBe("error");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expectReady(hook.current.load, published, ["Recovered", "words"]);
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(attempts).toBe(2);
+  } finally {
+    await cleanup?.();
+    vi.useRealTimers();
+  }
+});

@@ -307,3 +307,49 @@ it("shares mounted state across equal row sets and suppresses old scope data and
     await panel.unmount();
   }
 });
+
+it("refreshes a page of distinct Library sources in one scoped read and clears missing rows", async () => {
+  vi.useFakeTimers();
+  const ids = Array.from(
+    { length: 30 },
+    (_, i) => first.slice(0, -2) + (i + 1).toString(16).padStart(2, "0"),
+  );
+  let rows = ids.map((id) => source(id, "Current"));
+  const request = vi.fn<ResearchRequest>(async () => Response.json(rows));
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(
+        request.mock.calls[0]![0],
+        "https://fixture.invalid",
+      ).searchParams.get("ids"),
+    ).toBe(ids.join(","));
+    expect(publish).toHaveBeenCalledWith(first, {
+      data: source(first, "Current"),
+      loaded: true,
+    });
+    rows = rows.filter((row) => row.id !== first);
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledWith(first, {
+      refused: true,
+      error: expect.any(String),
+    });
+    rows = [source(first, "Wrong", 1, second)];
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    expect(
+      publish.mock.calls.filter(([id]) => id === first).at(-1)?.[1],
+    ).toMatchObject({ refused: true });
+  } finally {
+    reader.stop();
+  }
+});

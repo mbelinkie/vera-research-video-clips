@@ -422,3 +422,46 @@ describe("source rail refresh records", () => {
     ).toThrow();
   });
 });
+
+it("refreshes only changed pages of long video clip lists and removes deleted clips", async () => {
+  let items = Array.from({ length: 310 }, (_, i) => clip(i + 10));
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path === membersPath) return Response.json(members);
+    const url = new URL(path, "https://fixture.invalid");
+    expect(url.searchParams.get("sourceId")).toBe(source);
+    expect(url.searchParams.get("kind")).toBe("clip");
+    if (url.pathname.endsWith("/snapshot"))
+      return Response.json(
+        items.map(
+          ({ id, version, projectId, sourceId, createdBy, createdAt }) => ({
+            id,
+            version,
+            projectId,
+            sourceId,
+            createdBy,
+            createdAt,
+            hidden: false,
+          }),
+        ),
+      );
+    const offset = Number(url.searchParams.get("offset"));
+    return Response.json(items.slice(offset, offset + 100));
+  });
+  const hook = await rail(request);
+  expect(hook.current.clips).toHaveLength(310);
+  request.mockClear();
+  items = [clip(500), ...items.slice(0, -1)];
+  items[2] = { ...items[2]!, notes: "Edited", version: 2 };
+  await hook.rerender({ sourceId: source, refresh: 1 });
+  expect(hook.current.clips).toStrictEqual(items.flatMap(railClipRecord));
+  expect(
+    request.mock.calls.filter(([path]) => path.includes("/items?")),
+  ).toHaveLength(1);
+  const previous = hook.current.clips;
+  request.mockClear();
+  await hook.rerender({ sourceId: source, refresh: 2 });
+  expect(hook.current.clips).toBe(previous);
+  expect(
+    request.mock.calls.filter(([path]) => path.includes("/items?")),
+  ).toHaveLength(0);
+});

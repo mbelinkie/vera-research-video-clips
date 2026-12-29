@@ -261,6 +261,9 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     visible: 2,
     hidden: 0,
   });
+  expect(
+    ids(await sources({ ids: [old.id, recent.id, foreign.id].join(",") })),
+  ).toEqual(sorted(old.id, recent.id));
   expect(ids(await sources())).toEqual(sourceIds);
   expect(ids(await sources({ sort: "recent" }))).toEqual(recentIds);
   expect(ids(await sources({ sort: "recent", limit: 2, offset: 1 }))).toEqual(
