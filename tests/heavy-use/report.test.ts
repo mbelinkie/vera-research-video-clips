@@ -7,7 +7,7 @@ import {
   summary,
   type Report,
   type RequestSample,
-} from "../heavy-use/report.ts";
+} from "./report.ts";
 
 describe("Research heavy-use measurements", () => {
   it("uses nearest-rank percentiles and keeps missing samples distinct from zero", () => {
