@@ -3897,11 +3897,14 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
-      if (canManage)
-        await expect(
-          bar.getByRole("button", { name: "Account options" }),
-        ).toBeVisible();
-      else await expect(bar).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      await page.locator("[data-acct-btn]").click();
+      const account = page.getByRole("menu", { name: "Account" });
+      await expect(account.locator("[data-acct-downtime]")).toHaveCount(
+        canManage ? 1 : 0,
+      );
+      await page.keyboard.press("Escape");
+      await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
     for (const name of ["A fixture video", "A fixture article"]) {

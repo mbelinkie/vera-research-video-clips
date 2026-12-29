@@ -1,3 +1,4 @@
+import type { PlannedDowntimeSource } from "./planned-downtime.tsx";
 import type { DiscordSettingsSource } from "./discord-settings.tsx";
 import {
   useEffect,
@@ -141,6 +142,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  plannedDowntime,
   discordSettings,
   canStartProjects = true,
 }: {
@@ -162,6 +164,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
   discordSettings?: DiscordSettingsSource | undefined;
   canStartProjects?: boolean;
 }) {
@@ -505,6 +508,7 @@ export function FirstProjectPage({
         role="viewer"
         account={{ name }}
         discordSettings={discordSettings}
+        plannedDowntime={plannedDowntime}
         tab="sources"
         counts={{}}
         sync="synced"
