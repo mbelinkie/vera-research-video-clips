@@ -78,6 +78,7 @@ export type LiftedLibraryDetailProps = {
   nextStyle: string;
   docked: unknown;
   detailAria: ComponentProps<"section">["aria-label"];
+  importMark: ReactNode;
   pagePreview: ReactNode;
   itemMenu: ReactNode;
   pvFrame: ReactNode;
@@ -103,6 +104,7 @@ export function LiftedLibraryDetail({
   nextStyle,
   docked,
   detailAria,
+  importMark,
   pagePreview,
   itemMenu,
   pvFrame,
@@ -495,6 +497,7 @@ export function LiftedLibraryDetail({
             </>
           ) : null}
         </div>
+        {importMark}
         <dl
           style={css(
             "margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif",

@@ -33,6 +33,14 @@ import {
   type LibraryNavigationTarget,
   type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
+import {
+  importProvenance,
+  libraryImportMark,
+  type LibraryImportMark,
+} from "./library-import-mark.ts";
+import { useLibraryImportOrigin } from "./library-import-origin-read.ts";
+import { LibraryImportMarkView } from "./library-import-mark-view.tsx";
+import type { LibraryAddress } from "./project-address.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
 import {
@@ -284,6 +292,7 @@ export function ResearchCatalog({
   userId,
   libraryTarget,
   onLibraryTargetHandled,
+  onOpenLibraryAddress,
   notificationTarget,
   onNotificationHandled,
   renderQuotePersonEditor,
@@ -1863,6 +1872,22 @@ export function ResearchCatalog({
       ? undefined
       : selectedCandidate;
 
+  const importScope = useMemo(
+    () => ({}),
+    [visitScope, canWrite, canHide, viewer],
+  );
+  const importOrigin = useLibraryImportOrigin(
+    request,
+    projectId,
+    selectedItem,
+    importScope,
+    active && visible && !sources,
+    refresh + retry,
+  );
+  const selectedMark =
+    selectedItem &&
+    libraryImportMark(selectedItem, importerName(selectedItem), importOrigin);
+
   useHelpScreen(
     !sources && active && visible && selectedItem ? "library-item" : undefined,
     1,
@@ -2182,6 +2207,17 @@ export function ResearchCatalog({
     return (
       memberList.find(({ user }) => user.id === id)?.user.displayName ??
       "Former member"
+    );
+  }
+
+  function importerName(item: LibraryEntry) {
+    const p = importProvenance(item);
+    if (!p) return "";
+    return (
+      p.importerDisplayName ??
+      memberList?.find(({ user }) => user.id === p.importedBy)?.user
+        .displayName ??
+      ""
     );
   }
 
@@ -2711,6 +2747,7 @@ export function ResearchCatalog({
                             item={item}
                             sourceRead={librarySources?.get(item.sourceId)}
                             loggedBy={memberName(item.createdBy)}
+                            importerName={importerName(item)}
                             fresh={
                               (arrivalIds?.has(item.id) ?? false) ||
                               (!!previousSeenAt &&
@@ -2754,6 +2791,8 @@ export function ResearchCatalog({
                             selectedItem.sourceId,
                           )}
                           loggedBy={memberName(selectedItem.createdBy)}
+                          mark={selectedMark}
+                          onOpenLibraryAddress={onOpenLibraryAddress}
                           index={selectedPlace.index}
                           count={selectedPlace.count}
                           hasPrevious={!!selectedPlace.previous}
@@ -3002,6 +3041,8 @@ function LibraryDetail({
   desktopExportAuthorization,
   clipTargets,
   webClipExports,
+  mark,
+  onOpenLibraryAddress,
   onOpenSource,
   ...options
 }: {
@@ -3013,6 +3054,8 @@ function LibraryDetail({
   item: LibraryEntry;
   sourceRead?: ResearchReadState<LibrarySource> | undefined;
   loggedBy: string;
+  mark?: LibraryImportMark | undefined;
+  onOpenLibraryAddress?: ((address: LibraryAddress) => void) | undefined;
   index: number;
   count: number | undefined;
   hasPrevious: boolean;
@@ -3379,6 +3422,7 @@ function LibraryDetail({
   }, [menuOpen]);
   const detailState = {
     ...options,
+    mark,
     onOpenSource: () => void openSource(),
     menu: {
       open: menuOpen,
@@ -3480,6 +3524,13 @@ function LibraryDetail({
     >
       <Detail
         {...values}
+        importMark={
+          <LibraryImportMarkView
+            key={mark?.href ?? mark?.name}
+            mark={mark}
+            onOpen={onOpenLibraryAddress}
+          />
+        }
         itemMenu={
           <LiftedLibraryItemMenu {...libraryItemMenuValues(detailState)} />
         }
@@ -3872,6 +3923,7 @@ function LibraryRow({
   sourceRead?: ResearchReadState<LibrarySource> | undefined;
   thumbnailVisible: boolean;
   loggedBy: string;
+  importerName?: string | undefined;
   fresh: boolean;
   open: boolean;
   focusable: boolean;
