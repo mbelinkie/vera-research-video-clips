@@ -8,6 +8,7 @@ import {
   AccountRegistrationNotice,
   AccountRequestsReview,
   askedAt,
+  useAccountRequests,
 } from "./account-registration-review.tsx";
 import type { HomeProject } from "./lifted/vera-home-values.ts";
 import { renderPanel } from "./test-support/render-panel.ts";
@@ -107,6 +108,80 @@ it("875 counts the people waiting, and stays out of the way when there are none"
     );
     expect(ui.host.textContent).toBe(text);
     await ui.unmount();
+  }
+});
+
+it.each([
+  ["retrying", "It’ll try again automatically."],
+  ["unconfirmed", "Check with the person you approved."],
+] as const)(
+  "shows %s approval mail to the owner",
+  async (approvalMailProblem, text) => {
+    const notice = await renderPanel(
+      <AccountRegistrationNotice count={0} mailProblem onReview={() => {}} />,
+    );
+    try {
+      expect(notice.host.textContent).toContain(
+        "problem with an approval email",
+      );
+      expect(button(notice.host, "Review")).toBeDefined();
+    } finally {
+      await notice.unmount();
+    }
+    const review = await renderPanel(
+      <AccountRequestsReview
+        requests={[{ ...request, state: "approved", approvalMailProblem }]}
+        projects={[]}
+        csrf="token"
+        onRefresh={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    try {
+      expect(review.find("[role=alert]").textContent).toContain(text);
+      expect(review.host.querySelector("fieldset")).toBeNull();
+    } finally {
+      await review.unmount();
+    }
+  },
+);
+
+it("refreshes a queued approval until its failed delivery is visible", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const approved = { ...request, state: "approved" };
+  const response = (item: object) => ({
+    ok: true,
+    json: async () => ({ requests: [item], projects: [] }),
+  });
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response(approved))
+    .mockResolvedValueOnce(
+      response({ ...approved, approvalMailProblem: "unconfirmed" }),
+    );
+  vi.stubGlobal("fetch", fetcher);
+  function OwnerReview() {
+    const review = useAccountRequests(true, "token", request.id);
+    return (
+      <AccountRequestsReview
+        requests={review.requests}
+        projects={review.projects}
+        csrf="token"
+        onRefresh={review.refresh}
+        onClose={review.close}
+      />
+    );
+  }
+  const ui = await renderPanel(<OwnerReview />);
+  try {
+    expect(ui.host.textContent).toContain("The approval email is queued.");
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(ui.find("[role=alert]").textContent).toContain("couldn’t confirm");
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    await ui.unmount();
+    vi.useRealTimers();
   }
 });
 

@@ -3988,7 +3988,7 @@ function App() {
           accountRequests.reviewing
             ? () => (
                 <AccountRequestsReview
-                  requests={accountRequests.waiting}
+                  requests={accountRequests.requests}
                   projects={accountRequests.projects}
                   csrf={session.csrfToken}
                   onRefresh={accountRequests.refresh}
@@ -4047,7 +4047,8 @@ function App() {
             {youtubeComments.overlay}
             {!accountRequests.reviewing && (
               <AccountRegistrationNotice
-                count={accountRequests.waiting.length}
+                count={accountRequests.waitingCount}
+                mailProblem={accountRequests.mailProblem}
                 onReview={accountRequests.review}
               />
             )}
