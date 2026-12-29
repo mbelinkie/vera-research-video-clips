@@ -90,6 +90,8 @@ export interface BrowserAuth {
       verifiedUserId?: string,
     ) => boolean,
     sharedSignOut?: SignOutHandler,
+    /** Whether this server checks released videos for YouTube comments (#981). */
+    youtubeComments?: boolean,
     /** An additional Authoring gate after transport trust, before API mutation checks. */
     beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
     /** Positive reachability only for the verified named outside account. */
@@ -484,6 +486,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       downtime,
       authoringGated,
       sharedSignOut,
+      youtubeComments = false,
       beforeApiMutation,
       namedAuthoringAccess,
     ) {
@@ -979,6 +982,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           ...(user && namedAuthoringAccess?.(request, user.id)
             ? { namedAuthoringAccess: true }
             : {}),
+          ...(user && youtubeComments ? { youtubeComments: true } : {}),
           ...(user && downtime
             ? {
                 plannedDowntime: await noticeFor(downtime, {

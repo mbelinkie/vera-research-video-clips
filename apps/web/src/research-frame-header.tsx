@@ -97,6 +97,8 @@ export type ResearchFrameHeaderProps = Readonly<{
   ownProjectNames?: readonly string[] | undefined;
   /** Native-only interim account and local setup controls, reached from Account. */
   nativeAccount?: { content: ReactNode; unreadCount: number };
+  /** The YouTube comments switch, shown inside Your settings (#981). */
+  personalSettings?: ReactNode;
   projectSwitcher?: {
     currentId: string;
     projects: readonly { id: string; name: string }[];
@@ -669,6 +671,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             key={accountSettingsScope}
             source={props.discordSettings}
             reading={props.accountReading}
+            personalSettings={props.personalSettings}
             name={props.account.name}
             hideHelp={props.hideHelp === true}
             onClose={() => {

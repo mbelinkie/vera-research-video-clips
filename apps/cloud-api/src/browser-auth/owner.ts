@@ -187,7 +187,13 @@ export function createOwnerEntry(options: {
       async register() {
         throw denied();
       },
-      routes(app, _downtime, authoringGated, sharedSignOut) {
+      routes(
+        app,
+        _downtime,
+        authoringGated,
+        sharedSignOut,
+        youtubeComments = false,
+      ) {
         app.addHook("onRequest", async (request, reply) => {
           reply
             .header("cache-control", "no-store")
@@ -261,6 +267,7 @@ export function createOwnerEntry(options: {
               ...(authoringGated
                 ? { authoringGated: authoringGated(request, user.id) }
                 : {}),
+              ...(youtubeComments ? { youtubeComments: true } : {}),
             };
           } catch (error) {
             // Status is a snapshot, not a protected action. Only a missing or

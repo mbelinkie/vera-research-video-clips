@@ -1,3 +1,4 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import { createAccountReadingClient } from "./account-reading-settings.ts";
 import type { AccountReadingSource } from "./account-reading-panel.tsx";
 import {
@@ -1289,6 +1290,18 @@ function App() {
       return payload;
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
+  );
+  const youtubeComments = useYouTubeComments(
+    browserMode &&
+      session?.authenticated &&
+      session.registered &&
+      session.youtubeComments
+      ? sessionUserId
+      : undefined,
+    // A failed optional notification read must not take the signed-in
+    // workspace offline. An actual expired session still follows the
+    // normal account boundary.
+    (path, init) => accountRequest(path, init, true),
   );
   const currentHome =
     homeState?.generation === generation ? homeState : undefined;
@@ -3637,6 +3650,7 @@ function App() {
               : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
+        personalSettings={youtubeComments.settings}
         discordSettings={discordSettings}
         accountReading={accountReading}
         account={{
@@ -4027,8 +4041,10 @@ function App() {
         onBeginCreate={() => {
           homeOpen.current++;
         }}
+        personalSettings={youtubeComments.settings}
         accountNotice={
           <>
+            {youtubeComments.overlay}
             {!accountRequests.reviewing && (
               <AccountRegistrationNotice
                 count={accountRequests.waiting.length}
@@ -4161,6 +4177,7 @@ function App() {
     );
   return (
     <main className="shell" ref={projectView}>
+      {youtubeComments.overlay}
       <ProjectDraftContext.Provider value={projectDraftRegistry}>
         {frameHeader}
       </ProjectDraftContext.Provider>

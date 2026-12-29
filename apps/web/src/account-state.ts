@@ -56,6 +56,8 @@ export const BrowserSessionSchema = z
       namedAuthoringAccess: z.literal(true).optional(),
       /** Authoring is closed to this person for now (#306). */
       authoringGated: z.boolean().optional(),
+      /** This server checks released videos for new YouTube comments (#981). */
+      youtubeComments: z.literal(true).optional(),
     }),
   ])
   .refine(

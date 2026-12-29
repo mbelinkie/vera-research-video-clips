@@ -152,6 +152,7 @@ export function FirstProjectPage({
   onBeginCreate,
   accountNotice,
   accountControls,
+  personalSettings,
   plannedDowntime,
   renderInstead,
   discordSettings,
@@ -177,6 +178,7 @@ export function FirstProjectPage({
   onBeginCreate?(): void;
   accountNotice?: ReactNode;
   accountControls?: ReactNode;
+  personalSettings?: ReactNode;
   plannedDowntime?: PlannedDowntimeSource | undefined;
   /** A page that takes the place of the project list, under the same header. */
   renderInstead?: ((actions: { openNew(): void }) => ReactNode) | undefined;
@@ -562,6 +564,7 @@ export function FirstProjectPage({
         projectName=""
         role="viewer"
         account={{ name }}
+        personalSettings={personalSettings}
         discordSettings={discordSettings}
         accountReading={accountReading}
         plannedDowntime={plannedDowntime}

@@ -11987,3 +11987,5 @@ export type HeartbeatExportWorkerRequest = z.infer<
 export type RevokeExportWorkerRequest = z.infer<
   typeof RevokeExportWorkerRequestSchema
 >;
+
+export * from "./youtube-comments.ts";

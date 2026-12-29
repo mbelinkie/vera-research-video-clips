@@ -1,3 +1,5 @@
+import { YouTubeCommentPreferencesSchema } from "@research-video/contracts";
+import type { YouTubeComments } from "./youtube-comments.ts";
 import {
   budgetedYouTubeSearch,
   type SearchBudget,
@@ -389,6 +391,7 @@ export interface CloudApiDependencies {
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
   youtubeSearchBudget?: SearchBudget;
   releaseVideoProvider?: ReleaseVideoProvider;
+  youtubeComments?: YouTubeComments;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -729,6 +732,7 @@ export function createCloudApi(
     dependencies.plannedDowntime,
     authoringGated,
     researchSessions && signOut,
+    dependencies.youtubeComments?.available === true,
     dependencies.authoring?.people?.length
       ? async (request) => {
           // The report route is both an Authoring address and an /api mutation.
@@ -1639,6 +1643,45 @@ export function createCloudApi(
     },
   );
 
+  if (dependencies.youtubeComments) {
+    const comments = dependencies.youtubeComments;
+    app.get("/api/session/youtube-comments", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return comments.preference(user.id);
+    });
+    app.patch("/api/session/youtube-comments", async (request) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      const { enabled } = YouTubeCommentPreferencesSchema.strict().parse(
+        request.body,
+      );
+      return comments.setPreference(user.id, enabled);
+    });
+    app.post("/api/session/youtube-comments/claim", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return { card: await comments.claim(user.id) };
+    });
+    app.post(
+      "/api/session/youtube-comments/present",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        const { reservationId } = z
+          .strictObject({ reservationId: z.uuid() })
+          .parse(request.body);
+        reply.header("cache-control", "no-store");
+        return { card: await comments.present(user.id, reservationId) };
+      },
+    );
+    app.post(
+      "/api/session/youtube-comments/guidance",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        reply.header("cache-control", "no-store");
+        return { show: await comments.claimGuidance(user.id) };
+      },
+    );
+  }
   // The authenticated actor always keeps the real canonical subject on the
   // server. The historical profile wire field is not an authentication proof;
   // do not expose a standalone Discord snowflake to the browser.

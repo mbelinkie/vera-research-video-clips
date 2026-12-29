@@ -511,6 +511,69 @@ test("1170 Reading settings save the real account language and select or clear a
   }
 });
 
+test("981 Your settings has a YouTube comments line only where VERA checks comments", async ({
+  context,
+}, testInfo) => {
+  const page = await signIn(context, "alice");
+  const open = async () => {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    return page.getByRole("dialog", { name: "Your settings" });
+  };
+  let dialog = await open();
+  await expect(dialog.getByRole("button", { name: "Reading" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "YouTube comments" }),
+  ).toHaveCount(0);
+
+  // The fixture has no YouTube key, so say the server checks comments.
+  await page.route("**/cloud-api/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), youtubeComments: true },
+    });
+  });
+  let enabled = true;
+  await page.route(
+    "**/cloud-api/api/session/youtube-comments",
+    async (route) => {
+      if (route.request().method() === "PATCH")
+        enabled = route.request().postDataJSON().enabled;
+      await route.fulfill({ json: { enabled } });
+    },
+  );
+  await page.route("**/cloud-api/api/session/youtube-comments/claim", (route) =>
+    route.fulfill({ json: { card: null } }),
+  );
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  const choice = dialog.getByRole("switch", { name: "YouTube comments" });
+  await expect(choice).toBeChecked();
+  await expect(choice).toBeEnabled();
+  for (const width of [1280, 1024, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(choice).toBeInViewport({ ratio: 1 });
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const path = testInfo.outputPath(`981-settings-${width}.png`);
+    await page.screenshot({ path, animations: "disabled" });
+    await testInfo.attach(`981-settings-${width}`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  await choice.click();
+  await expect(choice).not.toBeChecked();
+  expect(enabled).toBe(false);
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  await expect(choice).not.toBeChecked();
+});
+
 test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
   browser,
 }, testInfo) => {

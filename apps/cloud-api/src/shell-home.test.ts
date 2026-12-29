@@ -1,5 +1,7 @@
 // The data behind home and the shared header (#306), on the real routes with a
 // real catalog and real sign-in sessions.
+import { asCloudDatabase } from "@research-video/db-cloud";
+import { YouTubeComments } from "./youtube-comments.ts";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -56,6 +58,8 @@ async function setup(
     /** What Authoring says about last changes; nothing leaves it an older one. */
     report?: (answer: import("node:http").ServerResponse) => unknown;
     limits?: Partial<WriteLimits>;
+    /** Whether this VERA has a YouTube key, or not even the service. */
+    youtubeComments?: "with key" | "without key";
   } = {},
 ) {
   // Every change gets its own later moment.
@@ -142,6 +146,16 @@ async function setup(
       : {}),
     authenticate: (request) => auth.authenticate(request),
     plannedDowntime: new PlannedDowntime(home, administrator, () => now),
+    ...(options.youtubeComments
+      ? {
+          youtubeComments: new YouTubeComments(
+            asCloudDatabase(database),
+            options.youtubeComments === "with key"
+              ? async () => ({ comments: [] })
+              : undefined,
+          ),
+        }
+      : {}),
     ...(options.authoring
       ? {
           authoring: {
@@ -588,6 +602,22 @@ it("306 does not call a mode used when its page did not open", async () => {
     { lastMode: null, authoringSeenRevision: null },
   );
 });
+
+it.each([
+  ["with key", true],
+  ["without key", undefined],
+  [undefined, undefined],
+] as const)(
+  "981 a session offers YouTube comments only where they are checked (%s)",
+  async (youtubeComments, offered) => {
+    const f = await setup(youtubeComments ? { youtubeComments } : {});
+    const alex = await f.person("alex");
+    expect(
+      (await f.get(alex, "/api/session")).json<{ youtubeComments?: boolean }>()
+        .youtubeComments,
+    ).toBe(offered);
+  },
+);
 
 it("306 tells a gated person that Authoring is closed, and opens their projects in Research", async () => {
   const f = await setup({

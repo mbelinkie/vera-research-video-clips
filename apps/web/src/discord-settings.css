@@ -234,3 +234,9 @@ dialog.discord-settings :is(button, select):focus-visible {
     border-bottom: 1px solid #262b33;
   }
 }
+dialog.discord-settings .yt-comment-setting {
+  font:
+    600 14px/1.4 Inter,
+    sans-serif;
+  color: #f2efe8;
+}
