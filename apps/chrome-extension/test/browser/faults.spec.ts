@@ -300,6 +300,42 @@ const switchTabs = (worker: Worker, after: number) =>
     }, ms);
   }, after);
 
+/**
+ * A quick look at another tab, over before the second photograph. The capture
+ * asks whether its tab is in front around each photograph, so a look timed by
+ * the clock can be caught by that too. This one never is.
+ */
+const lookBetweenPhotographs = (worker: Worker) =>
+  worker.evaluate(() => {
+    const env = globalThis as any;
+    const { chrome } = env;
+    const real = chrome.tabs.get.bind(chrome.tabs);
+    let asked = 0;
+    env.looks = 0;
+    chrome.tabs.get = async (id: number) => {
+      // Asked before and after the first photograph, then before the second.
+      if (++asked === 3) {
+        const other = await chrome.tabs.create({ url: "about:blank" });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await chrome.tabs.update(id, { active: true });
+        await chrome.tabs.remove(other.id);
+        env.looks++;
+      }
+      return real(id);
+    };
+  });
+const looks = (worker: Worker) =>
+  worker.evaluate(() => (globalThis as any).looks as number);
+
+test("a quick look at another tab between photographs stops the save", async ({
+  lab,
+}) => {
+  const page = await lab.open("zoom");
+  await lookBetweenPhotographs(lab.worker);
+  expect((await lab.capture(page)).stopped).toBe("switched");
+  expect(await looks(lab.worker)).toBe(1);
+});
+
 test("switching tabs stops the save and puts the page back", async ({
   lab,
 }) => {
@@ -364,8 +400,9 @@ test("control: unnoticed, a switched tab does not stop the save", async () => {
     ],
     async (broken) => {
       const page = await broken.open("zoom");
-      await switchTabs(broken.worker, 700);
+      await lookBetweenPhotographs(broken.worker);
       expect((await broken.capture(page)).stopped).toBeUndefined();
+      expect(await looks(broken.worker)).toBe(1);
     },
   );
 });
