@@ -216,6 +216,7 @@
   "/history-panel.css",
   "/history-panel.js",
   "/history-restore.js",
+  "/internal/authoring/v1/credential",
   "/live-authoring.js",
   "/lower-third.js",
   "/member-controls.js",

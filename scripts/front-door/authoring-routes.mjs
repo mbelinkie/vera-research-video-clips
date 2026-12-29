@@ -106,6 +106,18 @@ function declarations(file) {
   const found = new Set();
   walk((node) => {
     if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      /_(?:PATH|ROUTE)$/u.test(node.name.text) &&
+      ts.isVariableStatement(node.parent.parent) &&
+      node.parent.parent.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      )
+    ) {
+      const path = literal(node.initializer);
+      if (path && plain.test(path)) found.add(path);
+    }
+    if (
       ts.isBinaryExpression(node) &&
       [
         ts.SyntaxKind.EqualsEqualsEqualsToken,
@@ -166,7 +178,9 @@ const ts = require("typescript");
 const inventory = new Set();
 for (const name of packages) {
   const root = resolve(checkout, "packages", name, "src");
-  for (const file of readdirSync(root).filter((file) => file.endsWith(".ts"))) {
+  for (const file of readdirSync(root, { recursive: true }).filter((file) =>
+    file.endsWith(".ts"),
+  )) {
     for (const path of declarations(join(root, file))) {
       // The browser handler removes /authoring. Some of its requests then
       // go to the same dispatchers that own /v1.
