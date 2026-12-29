@@ -23,6 +23,7 @@ export type Fault = [file: string, from: string, to: string];
 export type Outcome = {
   page?: SavedPageRequest;
   stopped?: string;
+  timings?: Record<string, number>;
   ms: number;
 };
 
@@ -144,6 +145,7 @@ export async function openLab({
               `${location.href}|${performance.timeOrigin}|${(performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming).type}`,
           });
         let opened: any;
+        const timings: Record<string, number> = {};
         try {
           opened = await lab.openPage({
             tabId: tab.id,
@@ -153,9 +155,11 @@ export async function openLab({
           return {
             page: await lab.captureLongPage({
               page: opened.page,
-              photograph: () => opened.photograph(),
+              photograph: (taken: () => void) => opened.photograph(taken),
               quote: withQuote,
+              timings,
             }),
+            timings,
           };
         } catch (error: any) {
           return { stopped: error.reason ?? String(error.stack ?? error) };

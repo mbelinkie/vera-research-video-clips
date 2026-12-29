@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   stat,
+  writeFile,
 } from "node:fs/promises";
 import { basename as fileBasename, join } from "node:path";
 
@@ -119,6 +120,9 @@ export type YtDlpCaptionProviderOptions = {
   executable?: string;
   runner?: CommandRunner;
   timeoutMs?: number;
+  fetcher?: typeof fetch;
+  /** Called when a direct download failed and yt-dlp is started again. */
+  onDirectDownloadFailed?: (durationMs: number) => void;
 };
 
 export type CaptionProviderConfiguration = {
@@ -129,11 +133,13 @@ export type CaptionProviderConfiguration = {
 export function createCaptionProvider(
   configuration: CaptionProviderConfiguration,
   runner?: CommandRunner,
+  onDirectDownloadFailed?: (durationMs: number) => void,
 ): CaptionProvider | undefined {
   return configuration.mode === "yt-dlp"
     ? new YtDlpCaptionProvider({
         executable: configuration.ytDlpPath,
         ...(runner ? { runner } : {}),
+        ...(onDirectDownloadFailed ? { onDirectDownloadFailed } : {}),
       })
     : undefined;
 }
@@ -147,16 +153,24 @@ const CAPTIONS_ONLY = [
   "youtube:player_client=tv_samsung,visionos",
 ];
 
+const DIRECT_DOWNLOAD_TIMEOUT_MS = 15_000;
+const MAX_CAPTION_BYTES = 16 * 1024 * 1024;
+
 export class YtDlpCaptionProvider implements CaptionProvider {
   readonly #executable: string;
   readonly #runner: CommandRunner;
   readonly #timeoutMs: number;
+  readonly #fetcher: typeof fetch;
+  readonly #onDirectDownloadFailed: ((durationMs: number) => void) | undefined;
 
   constructor(options: YtDlpCaptionProviderOptions = {}) {
     this.#executable = options.executable ?? "yt-dlp";
     validateExecutable(this.#executable);
     this.#runner = options.runner ?? new SpawnCommandRunner();
     this.#timeoutMs = options.timeoutMs ?? 120_000;
+    this.#fetcher =
+      options.fetcher ?? ((input, init) => globalThis.fetch(input, init));
+    this.#onDirectDownloadFailed = options.onDirectDownloadFailed;
   }
 
   async discover(
@@ -252,7 +266,15 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     let path: string | undefined;
     if (await isNonemptyFile(lookup)) {
       try {
-        path = await download(["--load-info-json", lookup]);
+        path =
+          (await this.#downloadDirectly(
+            lookup,
+            track,
+            providerLanguage,
+            scratchDirectory,
+            basename,
+            signal,
+          )) ?? (await download(["--load-info-json", lookup]));
       } catch (error) {
         if (signal?.aborted) throw error;
       } finally {
@@ -262,6 +284,52 @@ export class YtDlpCaptionProvider implements CaptionProvider {
     }
     path ??= await download(["--", canonicalVideoUrl(videoId)]);
     return acquiredCaption(videoId, track, path);
+  }
+
+  /** Starting yt-dlp takes seconds on a busy computer, and the lookup already
+   * says where the file is (#1179). Nothing when it can't be had this way. */
+  async #downloadDirectly(
+    lookup: string,
+    track: CaptionTrackCandidate,
+    providerLanguage: string,
+    scratchDirectory: string,
+    basename: string,
+    signal: AbortSignal | undefined,
+  ): Promise<string | undefined> {
+    const address = await captionAddress(lookup, track.kind, providerLanguage);
+    if (!address) return undefined;
+    const started = performance.now();
+    const attempt = await mkdtemp(join(scratchDirectory, `.${basename}-`));
+    try {
+      const deadline = AbortSignal.timeout(DIRECT_DOWNLOAD_TIMEOUT_MS);
+      const response = await this.#fetcher(address, {
+        redirect: "error",
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      });
+      if (!response.ok || !response.body) throw new Error("No captions.");
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > MAX_CAPTION_BYTES) throw new Error("Captions too large.");
+        chunks.push(chunk);
+      }
+      const contents = Buffer.concat(chunks);
+      // YouTube can answer 200 with an empty body or an error page.
+      if (!/^\uFEFF?WEBVTT(?:\s|$)/u.test(contents.toString("utf8", 0, 16)))
+        throw new Error("Not a caption file.");
+      const name = `${basename}.${providerLanguage}.vtt`;
+      await writeFile(join(attempt, name), contents, { mode: 0o600 });
+      const completed = join(scratchDirectory, name);
+      await rename(join(attempt, name), completed);
+      return completed;
+    } catch {
+      signal?.throwIfAborted();
+      this.#onDirectDownloadFailed?.(performance.now() - started);
+      return undefined;
+    } finally {
+      await rm(attempt, { recursive: true, force: true });
+    }
   }
 
   async #download(
@@ -440,6 +508,31 @@ function lookupPath(scratchDirectory: string, videoId: string) {
 function validateScratchDirectory(scratchDirectory: string) {
   if (!scratchDirectory || scratchDirectory.includes("\0")) {
     throw new ProviderExecutionError("Caption scratch directory is invalid.");
+  }
+}
+
+/** Where the saved lookup says the track's VTT is. YouTube addresses only. */
+async function captionAddress(
+  lookup: string,
+  kind: CaptionTrackCandidate["kind"],
+  providerLanguage: string,
+): Promise<URL | undefined> {
+  try {
+    const info = JSON.parse(await readFile(lookup, "utf8")) as Record<
+      string,
+      Record<string, { ext?: unknown; url?: unknown }[]> | undefined
+    >;
+    const tracks = info[kind === "manual" ? "subtitles" : "automatic_captions"];
+    const file = tracks?.[providerLanguage]?.find(({ ext }) => ext === "vtt");
+    if (typeof file?.url !== "string") return undefined;
+    const address = new URL(file.url);
+    return address.protocol === "https:" &&
+      address.hostname === "www.youtube.com" &&
+      address.pathname === "/api/timedtext"
+      ? address
+      : undefined;
+  } catch {
+    return undefined;
   }
 }
 

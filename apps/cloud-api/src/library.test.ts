@@ -167,6 +167,22 @@ function clipFixture(idempotencyKey: string, identity = sourceIdentity) {
 const addProjectState =
   "ALTER TABLE projects ADD COLUMN state text NOT NULL DEFAULT 'active'";
 
+// A server never answers on a schema this old: a standalone one migrates before
+// it listens and a shared one refuses to start (runtime.test.ts,
+// shared-research-database.test.ts). These fixtures ask today's API to read a
+// clip there anyway, so they lend it 0074's column for just that read.
+async function readBeforeRangeRevisions<T>(
+  database: PGlite,
+  read: () => Promise<T>,
+): Promise<T> {
+  await database.exec(
+    "ALTER TABLE clip_candidates ADD COLUMN range_revision integer NOT NULL DEFAULT 1",
+  );
+  const result = await read();
+  await database.exec("ALTER TABLE clip_candidates DROP COLUMN range_revision");
+  return result;
+}
+
 async function migrateBefore(database: PGlite, upperExclusive: string) {
   const migrations = fileURLToPath(
     new URL("../../../packages/db-cloud/migrations/", import.meta.url),
@@ -3081,7 +3097,9 @@ describe("project Library API", () => {
       ALTER TABLE projects DROP COLUMN rights_basis_version;
       ALTER TABLE export_requests DROP COLUMN rights_basis_version;
       ALTER TABLE export_requests DROP COLUMN target_worker_id;`);
-    const savedClip = await read("GET", clipUrl);
+    const savedClip = await readBeforeRangeRevisions(database, () =>
+      read("GET", clipUrl),
+    );
     const exportRows = () =>
       database.query(
         `SELECT id, job_id, video_snapshot, selection_snapshot, preset_snapshot
@@ -3314,7 +3332,9 @@ describe("project Library API", () => {
       "UPDATE clip_candidates SET version=version+1 WHERE id=$1",
       [legacy.id],
     );
-    const savedClip = await read("GET", clipUrl);
+    const savedClip = await readBeforeRangeRevisions(database, () =>
+      read("GET", clipUrl),
+    );
     expect(savedClip.version).toBeGreaterThan(1);
     await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);

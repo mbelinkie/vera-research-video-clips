@@ -106,7 +106,6 @@ import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
 import { useVideoRailRecords } from "./video-rail-records.ts";
 import { VideoTranscript } from "./video-transcript.tsx";
 import { useTranslationOffer } from "./translation-offer.tsx";
-import { wordTimingNotice } from "./word-timing-notice.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import {
   useVideoTranscript,
@@ -436,6 +435,16 @@ export function ResearchProject({
     if (!playbackIdentity) setPlayback(undefined);
     if (!refusedDetails) setDetailsRefusal(undefined);
   }, [playbackIdentity, refusedDetails]);
+  // A just-added video's identity waits here until its row is opened (#1176).
+  const justAdded = useRef<ScopedYouTubePlayback>(undefined);
+  function openJustAdded(id: string) {
+    const seed = justAdded.current;
+    if (seed?.request !== request || seed.identity.sourceId !== id)
+      return false;
+    justAdded.current = undefined;
+    setPlayback(seed);
+    return true;
+  }
   const revokePlayback = useCallback(() => {
     setPlayback((current) =>
       current &&
@@ -474,8 +483,9 @@ export function ResearchProject({
     offlineReceipt.item.sourceId === sourceId
       ? offlineReceipt.item
       : undefined;
+  // A receipt waits on the list until its source is opened.
   useEffect(() => {
-    if (!activeOfflineReceipt) setOfflineReceipt(undefined);
+    if (sourceId && !activeOfflineReceipt) setOfflineReceipt(undefined);
   }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
   useEffect(() => {
     setManualQuote(undefined);
@@ -829,17 +839,6 @@ export function ResearchProject({
         transcript.load.transcript.track.contentSha256);
 
   useEffect(() => {
-    if (
-      video &&
-      (transcript.load.state === "error" ||
-        transcript.load.state === "terminal" ||
-        transcript.load.state === "pending" ||
-        transcript.load.state === "unavailable")
-    )
-      captureRecovery?.discard();
-  }, [video, transcript.load.state, captureRecovery]);
-
-  useEffect(() => {
     if (tab !== "sources") return;
     if (sourceId) {
       focusSource.current = sourceId;
@@ -1072,10 +1071,17 @@ export function ResearchProject({
         onOpenSource={(id, target) => {
           setSelectedSourceReceipt(undefined);
           setTypedQuotes(false);
+          openJustAdded(id);
           onOpenSource(id, target);
         }}
         onOpenSourceReceipt={(receipt) => {
-          setSelectedSourceReceipt({ source: receipt, request, canWrite });
+          // A video added a moment ago has no offline copy to fall back on,
+          // and looking for one would drop its player.
+          setSelectedSourceReceipt(
+            openJustAdded(receipt.id)
+              ? undefined
+              : { source: receipt, request, canWrite },
+          );
           setTypedQuotes(false);
           onOpenSource(receipt.id);
         }}
@@ -1085,6 +1091,7 @@ export function ResearchProject({
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
+            website={browserSession}
             {...(bulkPolicy ? { bulkPolicy } : {})}
             bulkDraft={bulkDraftRef.current}
             onBulkDraftChange={(text) => {
@@ -1104,6 +1111,8 @@ export function ResearchProject({
               focusAddPending.current = false;
               setTypedQuotes(true);
             }}
+            // Adding never opens the source (#1176): the person stays on
+            // the list, ready to add the next one.
             onAdded={({ id, note, reusedUrl, audioFile }) => {
               bump();
               if (note) rememberWhy(id, note);
@@ -1112,32 +1121,38 @@ export function ResearchProject({
                   addReuseDraft(drafts, projectId, id, reusedUrl),
                 );
               if (audioFile) setLocalAudio({ sourceId: id, file: audioFile });
-              close(false);
-              onOpenSource(id);
+              close();
             }}
             onSaved={(id, item, another, note, identity) => {
               bump();
-              if (id) {
-                if (note) rememberWhy(id, note);
-                if (
-                  identity &&
-                  identity.projectId === projectId &&
-                  identity.sourceId === id
-                )
-                  setPlayback({ request, identity });
-                if (item?.projectId === projectId && item.sourceId === id) {
-                  if (another)
-                    setTypeQuote({
-                      request,
-                      projectId,
-                      sourceId: id,
-                      receipt: addAnotherReceipt(item),
-                    });
-                  else setOfflineReceipt({ item, request });
-                }
+              if (!id) return;
+              if (note) rememberWhy(id, note);
+              // Lets the video play at once when its row is opened.
+              if (
+                identity &&
+                identity.projectId === projectId &&
+                identity.sourceId === id
+              )
+                justAdded.current = { request, identity };
+              const saved =
+                item?.projectId === projectId && item.sourceId === id
+                  ? item
+                  : undefined;
+              // "Save and add another" asks to carry on in the source's panel.
+              if (saved && another) {
+                setTypeQuote({
+                  request,
+                  projectId,
+                  sourceId: id,
+                  receipt: addAnotherReceipt(saved),
+                });
                 close(false);
                 onOpenSource(id);
+                return;
               }
+              // Shown when the source is opened.
+              if (saved) setOfflineReceipt({ item: saved, request });
+              close();
             }}
           />
         )}
@@ -1483,7 +1498,6 @@ export function ResearchProject({
                 captureTextLoad={
                   video && reviewLoad.state === "ready" ? reviewLoad : undefined
                 }
-                captureTiming={transcript.wordTiming?.state}
                 capturePublication={
                   video && transcript.load.state === "ready"
                     ? transcript.load.published
@@ -1537,14 +1551,6 @@ export function ResearchProject({
                   <VideoTranscript
                     load={reviewLoad}
                     translation={translation}
-                    timing={
-                      reviewLoad.state === "ready" && !alternateReviewTrack
-                        ? wordTimingNotice(
-                            transcript.wordTiming,
-                            1_000 * (reviewLoad.text.VSENT.at(-1)?.e ?? 0),
-                          )
-                        : undefined
-                    }
                     keywordTarget={playback.keywordTarget}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}

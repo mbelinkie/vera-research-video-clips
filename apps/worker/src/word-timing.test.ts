@@ -9,11 +9,11 @@ import {
   applyAcousticAlignment,
   normalizeGeneratedTranscript,
 } from "@research-video/transcript";
-import type { TranscriptAlignmentProvider } from "./pipeline.ts";
 import { createWorkerFailureLog } from "./failure-log.ts";
 import {
   ClaimingWordTimingWorker,
   HttpWordTimingControlPlane,
+  type TranscriptAlignmentProvider,
   type WordTimingControlPlane,
 } from "./word-timing.ts";
 import { WorkerControlPlaneError } from "./worker.ts";
@@ -39,18 +39,24 @@ async function fixture(
   overrides: Partial<WordTimingControlPlane> = {},
   alignment: TranscriptAlignmentProvider["align"] = align,
   signal?: AbortSignal,
+  schedule?: () => Promise<Date | undefined>,
 ) {
+  const transcript = await normalizeGeneratedTranscript({
+    videoId: "M7lc1UVf-VE",
+    language: "en",
+    provider: "fixture",
+    model: "fixture",
+    segments: [
+      { startMs: 0, endMs: 1_000, text: "Hello world." },
+      { startMs: 1_000, endMs: 2_000, text: "Nobody asked." },
+    ],
+  });
   const job = {
     jobId: randomUUID(),
     attempt: 1,
     providerMediaId: "M7lc1UVf-VE",
-    transcript: await normalizeGeneratedTranscript({
-      videoId: "M7lc1UVf-VE",
-      language: "en",
-      provider: "fixture",
-      model: "fixture",
-      segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
-    }),
+    transcript,
+    segmentIds: [transcript.segments[0]!.id],
   };
   const controlPlane = {
     claim: vi.fn(async () => job),
@@ -78,12 +84,13 @@ async function fixture(
   const worker = new ClaimingWordTimingWorker({
     controlPlane,
     media,
-    alignment: async () => ({ supports: () => true, align: alignment }),
+    alignment: async () => ({ align: alignment }),
     scratchRoot,
     heartbeatIntervalMs: 5,
     completionRetryMs: 1,
     logFailure: failureLog.report,
     ...(signal ? { signal } : {}),
+    ...(schedule ? { schedule } : {}),
   });
   return { job, controlPlane, media, worker, log, failureLog };
 }
@@ -115,6 +122,16 @@ describe("word-timing worker", () => {
     );
     expect(f.controlPlane.fail).not.toHaveBeenCalled();
     expect(await readdir(scratchRoot)).toEqual([]);
+  });
+
+  it("asks for nothing until the schedule says so", async () => {
+    let since: Date | undefined;
+    const f = await fixture({}, align, undefined, async () => since);
+    await expect(f.worker.runOnce()).resolves.toBe("idle");
+    expect(f.controlPlane.claim).not.toHaveBeenCalled();
+    since = new Date("2026-12-29T09:00:00.000Z");
+    await expect(f.worker.runOnce()).resolves.toBe("processed");
+    expect(f.controlPlane.claim).toHaveBeenCalledExactlyOnceWith(since);
   });
 
   it("does nothing when no transcript is waiting", async () => {

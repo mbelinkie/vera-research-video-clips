@@ -2134,11 +2134,11 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
-for (const viewport of [
-  { width: 1280, height: 800 },
-  { width: 1024, height: 768 },
+for (const { refusals, ...viewport } of [
+  { width: 1280, height: 800, refusals: 1 },
+  { width: 1024, height: 768, refusals: 2 },
 ]) {
-  test(`#1028 direct YouTube metadata refusal leaves no worklist batch and retry opens one at ${viewport.width}`, async ({
+  test(`#1028 #1181 direct YouTube add after ${refusals} metadata refusal(s) at ${viewport.width}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -2190,7 +2190,7 @@ for (const viewport of [
         });
         expect(route.request().postDataJSON().reviewId).toBeUndefined();
         posts++;
-        if (posts === 1)
+        if (posts <= refusals)
           return route.fulfill({
             status: 422,
             json: {
@@ -2201,7 +2201,7 @@ for (const viewport of [
               },
             },
           });
-        expect(posts).toBe(2);
+        expect(posts).toBe(refusals + 1);
         admitted = true;
         rows.push(source);
         return route.fulfill({ status: 201, json: receipt });
@@ -2258,26 +2258,32 @@ for (const viewport of [
     await link.fill(linkText);
     await why.fill(note);
     await submit.click();
-    await expect(add.getByRole("alert")).toBeVisible();
-    await expect(add.getByRole("alert")).toContainText(
-      "YouTube did not return this video. Try again.",
-    );
-    await expect(link).toHaveValue(linkText);
-    await expect(why).toHaveValue(note);
-    await expect(submit).toBeEnabled();
-    await expect(
-      page.getByRole("region", { name: "Source workspace" }),
-    ).toHaveCount(0);
-    await expect(listed).toHaveCount(0);
-    expect({ posts, preflights, reasonWrites, admitted }).toEqual({
-      posts: 1,
-      preflights: 0,
-      reasonWrites: 0,
-      admitted: false,
-    });
-    await submit.click();
+    if (refusals === 2) {
+      await expect(add.getByRole("alert")).toBeVisible();
+      await expect(add.getByRole("alert")).toContainText(
+        "YouTube did not return this video. Try again.",
+      );
+      await expect(link).toHaveValue(linkText);
+      await expect(why).toHaveValue(note);
+      await expect(submit).toBeEnabled();
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      await expect(listed).toHaveCount(0);
+      expect({ posts, preflights, reasonWrites, admitted }).toEqual({
+        posts: 2,
+        preflights: 0,
+        reasonWrites: 0,
+        admitted: false,
+      });
+      await submit.click();
+    }
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await page
+      .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
+      .click();
     await expect(
       workspace.getByRole("heading", {
         name: "Retry fixture video",
@@ -2299,7 +2305,7 @@ for (const viewport of [
     await expect.poll(() => listReads).toBeGreaterThan(beforeReload);
     await expect(listed).toHaveCount(1);
     expect({ posts, preflights, reasonWrites }).toEqual({
-      posts: 2,
+      posts: refusals + 1,
       preflights: 0,
       reasonWrites: 1,
     });
@@ -2488,6 +2494,13 @@ for (const refusal of [
       await add
         .getByRole("button", { name: "Add source", exact: true })
         .click();
+      await expect(add).toHaveCount(0);
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      await page
+        .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
+        .click();
       try {
         await expect.poll(() => detailReads).toBeGreaterThan(0);
         await expect.poll(() => youtubeReads).toBeGreaterThan(0);
@@ -2578,6 +2591,10 @@ for (const refusal of [
       await add.getByLabel("Link", { exact: true }).fill(url);
       await add
         .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await expect(add).toHaveCount(0);
+      await page
+        .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
         .click();
       await expect(page.locator(".video-rail-embed")).toHaveAttribute(
         "data-player-state",
@@ -3581,6 +3598,8 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   });
   await direct.getByLabel("Link", { exact: true }).fill(url);
   await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(direct).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   try {
     await expect.poll(() => detailReads).toBeGreaterThan(0);
     await expect.poll(() => youtubeDetailReads).toBeGreaterThan(0);
@@ -3633,6 +3652,8 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   const add = page.getByRole("dialog", { name: "Add a source", exact: true });
   await add.getByLabel("Link", { exact: true }).fill(url);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     page.getByLabel("YouTube source view", { exact: true }),
   ).toBeVisible();
@@ -3925,6 +3946,8 @@ test("desktop staged file picker commits only the selected receipt and opens its
     .click();
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     workspace.getByRole("heading", { name: "Synthetic local video" }),
   ).toBeVisible();
@@ -4034,6 +4057,8 @@ test("desktop typed offline add saves its quote and opens the rebuilt source wor
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     workspace.getByRole("heading", { name: "Desktop offline source" }),
   ).toBeVisible();
@@ -4173,7 +4198,7 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           desktopCatalogRead(
             request,
             liveProject,
-            [],
+            batchReceipt ? [source] : [],
             [],
             batchReceipt ? [batchReceipt.batch] : [],
           ) ?? desktopCatalogRead(request, secondProject, [], []);
@@ -4247,6 +4272,9 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
   });
   await direct.getByLabel("Link", { exact: true }).fill(url);
   await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(direct).toHaveCount(0);
+  // Opening the new row starts the detail read that finishes late.
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect.poll(() => detailStarted).toBe(true);
   const projectPicker = page.getByLabel("Target project", { exact: true });
   await projectPicker.selectOption(secondProject, { force: true });
@@ -7375,11 +7403,12 @@ for (const runtime of ["desktop", "hosted"] as const) {
         await expect(create).toBeEnabled();
         await create.click();
         await expect(bulk).toHaveCount(0);
-        if (runtime === "hosted")
-          await page
-            .getByRole("button", { name: "Timing fixture video", exact: true })
-            .click();
       }
+      // Adding stays on Sources (#1176): open the row the way a person would.
+      if (!baseline || runtime === "hosted")
+        await page
+          .getByRole("button", { name: "Timing fixture video", exact: true })
+          .click();
       await expect(page.locator(".video-rail-embed")).toHaveAttribute(
         "data-player-state",
         "ready",

@@ -672,7 +672,6 @@ test("the VERA header is locked with only the original five and #644 differences
       "tl1104-subpixel-offset",
       "tl1104-sample-data",
       "authoring-gated-in-research",
-      "account-menu-downtime",
       "rs-644-refusal-accessibility",
     ],
   );
