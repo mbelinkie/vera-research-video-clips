@@ -73,6 +73,19 @@ If another export is requested while you review, check the updated count and
 select **Change basis** again. Press Escape to cancel the draft and stay in
 Project settings.
 
+## Choose who can start paid jobs
+
+Open **Project settings**, then **Paid services**. Producers can choose who
+can start online transcription, online translation and narration jobs for
+this project. Choose **Off** to turn a service off, or choose who may start it.
+Other project members can read the settings but cannot change them. A service
+without a configured provider cannot start jobs here; narration provider setup
+is managed by Authoring. Changing a setting does not start a job.
+
+If another Producer changed the setting first, VERA shows their current
+setting and your attempted change. Choose **Keep current** or **Apply again**
+after reviewing both.
+
 ## Connect Discord
 
 When Discord sign-in is enabled, open your account menu and choose **Your

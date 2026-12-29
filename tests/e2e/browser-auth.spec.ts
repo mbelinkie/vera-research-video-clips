@@ -28,6 +28,8 @@ import {
   type ExportSettingsPreview,
   type OwnSignInMethods,
   type ProjectRightsBasis,
+  type ProjectPaidServices,
+  type PaidService,
   type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
@@ -36,6 +38,7 @@ import {
   peopleFixture,
   role285Codes,
   settings735Codes,
+  settings735RosterCodes,
 } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
@@ -82,7 +85,8 @@ type FakeCode =
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number]
-  | (typeof settings735Codes)[keyof typeof settings735Codes];
+  | (typeof settings735Codes)[keyof typeof settings735Codes]
+  | (typeof settings735RosterCodes)[keyof typeof settings735RosterCodes];
 
 /** Every opened project notes the person's own last mode (#306). That is never a
  * change to the project, so tests that count changes leave it out. */
@@ -6757,6 +6761,13 @@ for (const view of ["Sources", "Library"] as const) {
         libraryPageSize,
       );
 
+      // The fixture writes directly to the API while the empty project is
+      // already mounted. Start with a fresh read of the completed fixture
+      // instead of depending on the background polling phase. The separate
+      // instrumented reload below still measures every read of the full page.
+      await page.reload();
+      await openProjectInUi(page, p.id);
+
       const sources = view === "Sources";
       if (!sources)
         await page
@@ -6815,14 +6826,24 @@ for (const view of ["Sources", "Library"] as const) {
       await expect(rows).toHaveCount(libraryPageSize);
       await page.waitForLoadState("networkidle");
 
-      const { pending, peak, reads } = await page.evaluate(
-        () =>
-          (
-            window as typeof window & {
-              researchReadMeasurement: ResearchReadMeasurement;
-            }
-          ).researchReadMeasurement,
-      );
+      // networkidle is a browser lifecycle signal, not a receipt for every
+      // measured fetch. Snapshot the same completed batch that proves zero
+      // pending reads, so a later background poll cannot race the assertion.
+      let settledMeasurement: ResearchReadMeasurement | undefined;
+      await expect
+        .poll(async () => {
+          settledMeasurement = await page.evaluate(
+            () =>
+              (
+                window as typeof window & {
+                  researchReadMeasurement: ResearchReadMeasurement;
+                }
+              ).researchReadMeasurement,
+          );
+          return settledMeasurement.pending;
+        })
+        .toBe(0);
+      const { pending, peak, reads } = settledMeasurement!;
       const urls = reads.map(({ url }) => new URL(url));
       const rowReads = new Set(
         urls.flatMap(({ pathname, searchParams }) => {
@@ -9759,7 +9780,67 @@ for (const { width, height } of [
         "video",
         "delivery",
       ]) {
-        await panel.locator(`[data-set-nav="${section}"]`).click();
+        if (section === "paid") {
+          // Hold the real read so the loading state is covered regardless of
+          // runner speed; then verify the same controls after it resolves.
+          const paidPath = `${accessListPath}/${project.id}/paid-services`;
+          const paid = await json<ProjectPaidServices>(
+            await api(ownerContext, paidPath),
+          );
+          const reading = deferred();
+          const releasePaid = deferred();
+          const paidReadSettled = deferred();
+          let paidReadIntercepted = false;
+          await owner.route(`**${paidPath}`, async (route) => {
+            if (route.request().method() !== "GET") {
+              await route.fallback();
+              return;
+            }
+            paidReadIntercepted = true;
+            reading.release();
+            try {
+              await releasePaid.promise;
+              await route.continue();
+            } finally {
+              paidReadSettled.release();
+            }
+          });
+          try {
+            await panel.locator('[data-set-nav="paid"]').click();
+            await reading.promise;
+            for (const id of Object.keys(settings735Paid)) {
+              const selector = settings735Card(panel, id).getByRole("combobox");
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+              await expect(selector).toHaveValue("");
+            }
+          } finally {
+            releasePaid.release();
+            // Do not unregister a route while its handler is still paused:
+            // Playwright may auto-handle the pending request during unroute.
+            // Wait for the explicit continue (or its error) to settle first.
+            if (paidReadIntercepted) await paidReadSettled.promise;
+            await owner.unroute(`**${paidPath}`);
+          }
+          for (const [id, service] of Object.entries(settings735Paid)) {
+            const entry = paid.services.find(
+              (item) => item.service === service,
+            )!;
+            const selector = settings735Card(panel, id).getByRole("combobox");
+            await expect(selector).toHaveValue(entry.policy);
+            if (
+              paid.canEdit &&
+              (service === "narration" || entry.provider?.state === "enabled")
+            ) {
+              await expect(selector).toBeEnabled();
+            } else {
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+            }
+          }
+        } else {
+          await panel.locator(`[data-set-nav="${section}"]`).click();
+        }
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
         if (section === "general") {
@@ -9767,12 +9848,21 @@ for (const { width, height } of [
             cards.getByRole("button", { name: "Confirm for this project" }),
           ).toBeDisabled();
         }
-        const disabledControls = cards.locator(
-          "button:disabled, input:disabled, textarea:disabled, select:disabled",
-        );
-        for (const control of await disabledControls.all()) {
-          await expect(control).toHaveAttribute("aria-description", /\S/);
-        }
+        // Inspect one DOM snapshot: locator.all() returns live nth locators,
+        // which can disappear or point at a different control when an async
+        // settings read enables a selector between assertions.
+        const disabledWithoutReason = await cards
+          .locator(
+            "button:disabled, input:disabled, textarea:disabled, select:disabled",
+          )
+          .evaluateAll((controls) =>
+            controls
+              .filter(
+                (control) => !control.getAttribute("aria-description")?.trim(),
+              )
+              .map((control) => control.outerHTML),
+          );
+        expect(disabledWithoutReason, section).toEqual([]);
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
@@ -15171,7 +15261,17 @@ async function expect735HeadingInView(heading: Locator) {
   await expect(heading).toBeInViewport();
 }
 
-async function inventory735(panel: Locator, producer: boolean) {
+const settings735Paid: Readonly<Record<string, PaidService>> = {
+  "svc-asr": "transcription",
+  "svc-mt": "translation",
+  "svc-tts": "narration",
+};
+
+async function inventory735(
+  panel: Locator,
+  producer: boolean,
+  paid: ProjectPaidServices,
+) {
   await expect(panel.locator("[data-set-nav] .ps-nav-label")).toHaveText([
     "Members",
     "General",
@@ -15200,6 +15300,44 @@ async function inventory735(panel: Locator, producer: boolean) {
     for (const [id] of cards) {
       const card = settings735Card(panel, id);
       await expect735HeadingInView(card.locator(".ps-title"));
+      const service = settings735Paid[id];
+      if (service) {
+        const entry = paid.services.find((item) => item.service === service)!;
+        const selector = card.getByRole("combobox");
+        await expect(selector).toHaveValue(entry.policy);
+        await expect(selector.locator("option")).toHaveText([
+          "Off",
+          "Approval required",
+          "Producers",
+          "Producers and Editors",
+          "Everyone except Viewers",
+        ]);
+        if (
+          producer &&
+          paid.canEdit &&
+          (service === "narration" || entry.provider?.state === "enabled")
+        ) {
+          await expect(selector).toBeEnabled();
+        } else {
+          await expect(selector).toBeDisabled();
+          await expect(selector).toHaveAccessibleDescription(
+            !producer || !paid.canEdit
+              ? "Only Producers can change project settings."
+              : "No provider is set up on this server.",
+          );
+        }
+        if (!entry.provider && service !== "narration")
+          await expect(
+            card.getByText(
+              "No provider is set up on this server. This service cannot start a job here.",
+            ),
+          ).toBeVisible();
+        if (service === "narration")
+          await expect(
+            card.getByText(/Narration providers are managed by Authoring/),
+          ).toBeVisible();
+        continue;
+      }
       if (settings735Writable.has(id)) continue;
       await expect(card.locator(".ps-note").last()).toHaveText(/\S/);
       await expect(
@@ -15221,6 +15359,79 @@ async function inventory735(panel: Locator, producer: boolean) {
   await expect(settings735Card(panel, "presets")).toBeInViewport();
 }
 
+type Settings735Codes = typeof settings735Codes | typeof settings735RosterCodes;
+
+async function create735Fixture(
+  browser: Browser,
+  viewport: { width: number; height: number },
+  contexts: BrowserContext[],
+  codes: Settings735Codes,
+) {
+  const actors: {
+    role: (typeof settings735Roles)[number][0];
+    label: string;
+    context: BrowserContext;
+  }[] = [];
+  for (const [role, label] of settings735Roles) {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    contexts.push(context);
+    await (await signIn(context, codes[role])).close();
+    actors.push({ role, label, context });
+  }
+  const owner = actors[0]!;
+  const invitee = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  contexts.push(invitee);
+  await (await signIn(invitee, codes.invitee)).close();
+  const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
+  const project = await json<{ id: string }>(
+    await api(owner.context, accessListPath, "POST", {
+      name: before,
+      description: "Starting outline",
+    }),
+  );
+  const base = `${accessListPath}/${project.id}`;
+  for (const actor of actors.slice(1)) {
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner.context, base + "/members/by-email", "POST", {
+        email: codes[actor.role] + "@example.test",
+        role: actor.role,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        actor.context,
+        "/cloud-api/api/project-invitations/" + invitation.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invitation.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+  }
+  const open = async (page: Page) => {
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    return openMembers(page);
+  };
+  const reload = async (page: Page) => {
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+    return panel;
+  };
+  return { actors, owner, project, before, base, open, reload };
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -15231,70 +15442,9 @@ for (const viewport of [
     test.setTimeout(120_000);
     const contexts: BrowserContext[] = [];
     try {
-      const actors: {
-        role: (typeof settings735Roles)[number][0];
-        label: string;
-        context: BrowserContext;
-      }[] = [];
-      for (const [role, label] of settings735Roles) {
-        const context = await browser.newContext({
-          ignoreHTTPSErrors: true,
-          viewport,
-        });
-        contexts.push(context);
-        await (await signIn(context, settings735Codes[role])).close();
-        actors.push({ role, label, context });
-      }
-      const owner = actors[0]!;
+      const { actors, owner, before, base, open, reload } =
+        await create735Fixture(browser, viewport, contexts, settings735Codes);
       const producer = actors[1]!;
-      const editor = actors[2]!;
-      const invitee = await browser.newContext({
-        ignoreHTTPSErrors: true,
-        viewport,
-      });
-      contexts.push(invitee);
-      await (await signIn(invitee, settings735Codes.invitee)).close();
-      const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
-      const project = await json<{ id: string }>(
-        await api(owner.context, accessListPath, "POST", {
-          name: before,
-          description: "Starting outline",
-        }),
-      );
-      const base = `${accessListPath}/${project.id}`;
-      for (const actor of actors.slice(1)) {
-        const invitation = await json<{ id: string; version: number }>(
-          await api(owner.context, base + "/members/by-email", "POST", {
-            email: settings735Codes[actor.role] + "@example.test",
-            role: actor.role,
-            idempotencyKey: randomUUID(),
-          }),
-        );
-        await json(
-          await api(
-            actor.context,
-            "/cloud-api/api/project-invitations/" + invitation.id,
-            "PATCH",
-            {
-              decision: "accept",
-              expectedVersion: invitation.version,
-              idempotencyKey: randomUUID(),
-            },
-          ),
-        );
-      }
-      const open = async (page: Page) => {
-        await page.goto("/");
-        await openProjectInUi(page, project.id);
-        return openMembers(page);
-      };
-      const reload = async (page: Page) => {
-        await page.reload();
-        await openProjectInUi(page, project.id);
-        const panel = await openMembers(page);
-        await expect(panel.locator("[data-mem-summary]")).toBeVisible();
-        return panel;
-      };
       const coverage = async (
         actor: (typeof actors)[number],
         panel: Locator,
@@ -15305,6 +15455,9 @@ for (const viewport of [
         await inventory735(
           panel,
           actor.role === "owner" || actor.role === "administrator",
+          await json<ProjectPaidServices>(
+            await api(actor.context, base + "/paid-services"),
+          ),
         );
       };
       const settingPath = base + "/settings/source-captions";
@@ -15568,14 +15721,37 @@ for (const viewport of [
           },
         );
       }
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
 
+  // Keep the complete roster and transfer journey, but give it an
+  // independent project and timeout rather than sharing the nearly full
+  // inventory test's budget. The fake identities preserve real quota checks.
+  test(`735 gear inventory roster mutations survive reload at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts: BrowserContext[] = [];
+    try {
+      const { actors, owner, open, reload } = await create735Fixture(
+        browser,
+        viewport,
+        contexts,
+        settings735RosterCodes,
+      );
+      const producer = actors[1]!;
+      const editor = actors[2]!;
       await test.step("invite, withdraw, change roles, remove and transfer survive reload", async () => {
         const ownerPage = await owner.context.newPage();
         const producerPage = await producer.context.newPage();
         const ownerPanel = await open(ownerPage);
         const producerPanel = await open(producerPage);
         const inviteEmail = ownerPanel.getByLabel("Email address to invite");
-        await inviteEmail.fill(settings735Codes.invitee + "@example.test");
+        await inviteEmail.fill(
+          settings735RosterCodes.invitee + "@example.test",
+        );
         await ownerPanel
           .getByLabel("Role for the invitation")
           .selectOption("V");
@@ -15585,7 +15761,7 @@ for (const viewport of [
         const withdraw = ownerPanel.getByRole("button", {
           name:
             "Withdraw the invitation to " +
-            settings735Codes.invitee +
+            settings735RosterCodes.invitee +
             "@example.test",
         });
         await expect(withdraw).toBeVisible();
@@ -15596,7 +15772,7 @@ for (const viewport of [
         await expect(withdraw).toHaveCount(0);
 
         const editorRole = producerPanel.getByLabel(
-          "Role for " + settings735Codes.editor,
+          "Role for " + settings735RosterCodes.editor,
         );
         await editorRole.selectOption("P");
         await producerPanel
@@ -15609,7 +15785,7 @@ for (const viewport of [
           "You: Producer",
         );
         await editorPanel
-          .getByLabel("Role for " + settings735Codes.editor)
+          .getByLabel("Role for " + settings735RosterCodes.editor)
           .selectOption("E");
         await editorPanel
           .getByRole("button", { name: "Change my role" })
@@ -15624,20 +15800,20 @@ for (const viewport of [
         await expect(editorRole).toHaveValue("E");
 
         const viewerRole = producerPanel.getByLabel(
-          "Role for " + settings735Codes.viewer,
+          "Role for " + settings735RosterCodes.viewer,
         );
         await viewerRole.selectOption("R");
         await expect(viewerRole).toHaveValue("R");
         await reload(producerPage);
         await expect(viewerRole).toHaveValue("R");
         const researcher = producerPanel.locator("[data-mem-row]").filter({
-          has: producerPage.getByText(settings735Codes.researcher, {
+          has: producerPage.getByText(settings735RosterCodes.researcher, {
             exact: true,
           }),
         });
         await researcher
           .getByRole("button", {
-            name: "More actions for " + settings735Codes.researcher,
+            name: "More actions for " + settings735RosterCodes.researcher,
           })
           .click();
         await researcher
@@ -15695,10 +15871,10 @@ for (const viewport of [
         );
         const formerOwner = ownerPanel
           .locator("[data-mem-row]")
-          .filter({ hasText: settings735Codes.owner + " (you)" });
+          .filter({ hasText: settings735RosterCodes.owner + " (you)" });
         await formerOwner
           .getByRole("button", {
-            name: "More actions for " + settings735Codes.owner,
+            name: "More actions for " + settings735RosterCodes.owner,
           })
           .click();
         await formerOwner
@@ -15712,7 +15888,9 @@ for (const viewport of [
         await expect(ownerPage.locator("[data-gear]")).toHaveCount(0);
         await reload(producerPage);
         await expect(
-          producerPanel.getByText(settings735Codes.owner, { exact: true }),
+          producerPanel.getByText(settings735RosterCodes.owner, {
+            exact: true,
+          }),
         ).toHaveCount(0);
       });
     } finally {
