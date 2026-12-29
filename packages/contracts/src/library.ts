@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { LibraryImportProvenanceSchema } from "./library-import.ts";
+import {
+  LibraryImportCopyStatusSchema,
+  LibraryImportProvenanceSchema,
+} from "./library-import.ts";
+import { ProjectRoleSchema } from "./project-role.ts";
 import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
@@ -1042,6 +1046,48 @@ export const ResearchSearchPageSchema = z.strictObject({
   hasMore: z.boolean(),
 });
 export type ResearchSearchPage = z.infer<typeof ResearchSearchPageSchema>;
+
+/** Separate destination-scoped dialog read; the general search stays unchanged. */
+export const DialogImportSearchQuerySchema = ResearchSearchQuerySchema.omit({
+  projectId: true,
+}).extend({
+  originProjectId: IdSchema.optional(),
+  logger: IdSchema.optional(),
+  sort: z.enum(["new", "old", "src", "proj"]).default("new"),
+  loggerOffset: ListQueryFields.offset,
+});
+export type DialogImportSearchQuery = z.infer<
+  typeof DialogImportSearchQuerySchema
+>;
+
+export const DialogImportProjectSchema =
+  ResearchSearchResultSchema.shape.project.extend({
+    role: ProjectRoleSchema,
+  });
+export const DialogImportLoggerSchema = z.strictObject({
+  id: IdSchema,
+  name: z.string().min(1).max(160),
+});
+export const DialogImportSearchResultSchema = ResearchSearchResultSchema.extend(
+  {
+    project: DialogImportProjectSchema,
+    loggerName: DialogImportLoggerSchema.shape.name,
+    copyStatus: LibraryImportCopyStatusSchema,
+    canImport: z.boolean(),
+  },
+);
+export const DialogImportSearchPageSchema = z.strictObject({
+  targetProjectId: IdSchema,
+  targetRole: ProjectRoleSchema,
+  projects: z.array(DialogImportProjectSchema),
+  loggers: z.array(DialogImportLoggerSchema).max(100),
+  hasMoreLoggers: z.boolean(),
+  results: z.array(DialogImportSearchResultSchema).max(100),
+  hasMore: z.boolean(),
+});
+export type DialogImportSearchPage = z.infer<
+  typeof DialogImportSearchPageSchema
+>;
 
 /** The Library's own list, which can include saved Pages (#808). */
 export const LibraryEntryQuerySchema = ItemListQuerySchema.extend({

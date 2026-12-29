@@ -74,6 +74,7 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type DialogImportSearchQuery,
   type SourceKeywordHitsQuery,
   type LibraryImportRequest,
   type PilotQueueCancelResult,
@@ -625,7 +626,7 @@ import {
 import { isNewBatchWork, updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
 import { importLibraryRecords } from "./library-import.ts";
-import { searchMemberResearch } from "./library-queries.ts";
+import { searchMemberResearch, searchDialogImport } from "./library-queries.ts";
 import {
   libraryClipBasis,
   lockLibraryClipForBuild,
@@ -4662,6 +4663,35 @@ export class SharedProjectCatalog {
   async searchResearch(actor: AuthenticatedActor, query: ResearchSearchQuery) {
     await this.requireRegistered(actor);
     return searchMemberResearch(this.sql, actor.userId, query);
+  }
+
+  async searchDialogImport(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    query: DialogImportSearchQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.requireRegistered(actor);
+        const {
+          rows: [membership],
+        } = await this.database.query<{ role: ProjectRole }>(
+          "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [targetProjectId, actor.userId],
+        );
+        const role = membership?.role;
+        requirePermission(role, "read");
+        await this.requireActiveProject(targetProjectId);
+        return searchDialogImport(
+          this.sql,
+          actor.userId,
+          targetProjectId,
+          role,
+          query,
+        );
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listProjects(

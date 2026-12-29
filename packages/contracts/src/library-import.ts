@@ -71,3 +71,40 @@ export function canonicalImportSelection(
     })),
   };
 }
+
+/** Dialog ticks identify a version in an origin, not a target item. */
+export const DialogImportSelectionSchema = LibraryImportSelectionSchema.extend({
+  originProjectId: Id,
+});
+export const DialogImportSelectionListSchema = z
+  .array(DialogImportSelectionSchema)
+  .min(1)
+  .max(500);
+export type DialogImportSelection = z.infer<typeof DialogImportSelectionSchema>;
+
+/** Search status is advisory; the write transaction rechecks current copies. */
+export const LibraryImportCopyStatusSchema = z.enum([
+  "new",
+  "earlier",
+  "already",
+]);
+
+export function canonicalDialogSelection(
+  items: readonly DialogImportSelection[],
+): { ok: true; items: DialogImportSelection[] } | { ok: false } {
+  const origins = new Map<string, LibraryImportSelection[]>();
+  for (const item of items) {
+    const origin = item.originProjectId.toLowerCase();
+    const entries = origins.get(origin) ?? [];
+    entries.push({ itemId: item.itemId, version: item.version });
+    origins.set(origin, entries);
+  }
+  const normalized: DialogImportSelection[] = [];
+  for (const originProjectId of [...origins.keys()].sort()) {
+    const selection = canonicalImportSelection(origins.get(originProjectId)!);
+    if (!selection.ok) return { ok: false };
+    for (const item of selection.items)
+      normalized.push({ originProjectId, ...item });
+  }
+  return { ok: true, items: normalized };
+}

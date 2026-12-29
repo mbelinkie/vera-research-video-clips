@@ -76,6 +76,7 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
+  DialogImportSearchQuerySchema,
   LibraryImportRequestSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
@@ -1691,6 +1692,20 @@ export function createCloudApi(
       ResearchSearchQuerySchema.parse(request.query),
     );
   });
+
+  app.get(
+    "/api/projects/:projectId/library/import-search",
+    async (request, reply) => {
+      const actor = await authenticate(request);
+      const { projectId } = IdParamsSchema.parse(request.params);
+      reply.header("cache-control", "private, no-store");
+      return catalog.searchDialogImport(
+        actor,
+        projectId,
+        DialogImportSearchQuerySchema.parse(request.query),
+      );
+    },
+  );
 
   app.get("/api/projects", async (request, reply) => {
     reply.header("cache-control", "private, no-store");

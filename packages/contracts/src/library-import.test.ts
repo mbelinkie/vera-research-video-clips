@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import {
   canonicalImportSelection,
+  canonicalDialogSelection,
+  DialogImportSelectionListSchema,
   LibraryImportRequestSchema,
   LibraryImportProvenanceSchema,
   LibraryImportReceiptSchema,
@@ -72,4 +74,47 @@ it("round trips historical provenance and a durable receipt", () => {
     ],
   };
   expect(LibraryImportReceiptSchema.parse(receipt)).toEqual(receipt);
+});
+
+it("canonicalizes dialog selections by composite origin and item without loosening the old request", () => {
+  const a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const itemId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const first = { originProjectId: a, itemId, version: 1 };
+  const second = { originProjectId: b, itemId, version: 2 };
+  expect(DialogImportSelectionListSchema.parse([first, second])).toEqual([
+    first,
+    second,
+  ]);
+  expect(
+    canonicalDialogSelection([
+      second,
+      first,
+      {
+        ...first,
+        originProjectId: a.toUpperCase(),
+        itemId: itemId.toUpperCase(),
+      },
+    ]),
+  ).toEqual({ ok: true, items: [first, second] });
+  expect(canonicalDialogSelection([first, { ...first, version: 2 }])).toEqual({
+    ok: false,
+  });
+  for (const input of [
+    [],
+    Array(501).fill(first),
+    [{ ...first, version: 0 }],
+    [{ ...first, targetProjectId: b }],
+    [{ itemId, version: 1 }],
+  ])
+    expect(DialogImportSelectionListSchema.safeParse(input).success).toBe(
+      false,
+    );
+  expect(
+    LibraryImportRequestSchema.safeParse({
+      originProjectId: a,
+      operationId: b,
+      items: [first],
+    }).success,
+  ).toBe(false);
 });
