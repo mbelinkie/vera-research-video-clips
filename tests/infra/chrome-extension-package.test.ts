@@ -109,6 +109,30 @@ function manifestFiles(
 
 const extensionOrigin = "https://extension.invalid/";
 
+function htmlReferences(html: string): string[] {
+  // The packager already needs Python. Use its parser for HTML attribute syntax.
+  return JSON.parse(
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        `import json, sys
+from html.parser import HTMLParser
+
+references = []
+
+class AssetParser(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        references.extend(value for name, value in attrs if name in ("src", "href") and value)
+
+AssetParser().feed(sys.stdin.read())
+print(json.dumps(references))`,
+      ],
+      { input: html, encoding: "utf8" },
+    ),
+  );
+}
+
 async function runtimeFiles(entries: string[], read: (file: string) => string) {
   const zipEntries = new Set(entries);
   const files = new Set(["manifest.json"]);
@@ -126,10 +150,8 @@ async function runtimeFiles(entries: string[], read: (file: string) => string) {
     const contents = read(file);
     const page = new URL(file, extensionOrigin);
     if (file.endsWith(".html")) {
-      for (const [, reference] of contents.matchAll(
-        /\b(?:src|href)\s*=\s*["']([^"']+)["']/g,
-      )) {
-        const link = new URL(reference!, page);
+      for (const reference of htmlReferences(contents)) {
+        const link = new URL(reference, page);
         if (link.origin === page.origin) files.add(link.pathname.slice(1));
       }
     } else {
@@ -240,6 +262,19 @@ function fixtureFiles(manifest: object, files: Record<string, string> = {}) {
     file === "manifest.json" ? JSON.stringify(manifest) : files[file]!,
   );
 }
+
+it("requires unquoted HTML asset paths in the ZIP", async () => {
+  const manifest = { action: { default_popup: "popup.html" } };
+  const files = {
+    "popup.html": "<img src=fixture-proof.png>",
+  };
+  await expect(fixtureFiles(manifest, files)).rejects.toThrow(
+    "ZIP is missing fixture-proof.png",
+  );
+  await expect(
+    fixtureFiles(manifest, { ...files, "fixture-proof.png": "" }),
+  ).resolves.toEqual(["fixture-proof.png", "manifest.json", "popup.html"]);
+});
 
 it.each([
   [
@@ -352,5 +387,11 @@ it("documents every manifest permission and host permission with a reason", () =
   );
   expect(Array.from(reasons, ([, permission]) => permission).sort()).toEqual(
     permissions.sort(),
+  );
+});
+
+it("discloses the account ID and timestamp sent for regular saves and retries", () => {
+  expect(readFileSync(draft, "utf8")).toContain(
+    "Regular saves and retries both send the original account ID and the time the save was recorded to the paired Research server.",
   );
 });
