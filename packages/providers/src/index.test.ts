@@ -798,6 +798,26 @@ describe("YouTubeOEmbedMetadataProvider", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it("classifies an interrupted oEmbed response body as a network failure", async () => {
+    const cause = new TypeError("terminated", {
+      cause: Object.assign(new Error("socket closed"), {
+        code: "UND_ERR_SOCKET",
+      }),
+    });
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(cause);
+      },
+    });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(body));
+    const provider = new YouTubeOEmbedMetadataProvider(fetcher);
+    await expect(provider.resolve("M7lc1UVf-VE")).rejects.toMatchObject({
+      reason: "network",
+      upstreamStatus: 200,
+      cause,
+    });
+  });
+
   it.each([
     ["private broken payload", "invalid-json"],
     ["null", "missing-title"],

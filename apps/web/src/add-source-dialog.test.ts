@@ -964,11 +964,38 @@ describe("direct Link admission and recovery", () => {
       retryable: false,
     },
   };
+  it("opens a source added by a teammate after the first metadata refusal", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(typedRefusal, { status: 422 }))
+      .mockImplementation(async (_path, init) =>
+        init?.method === "POST"
+          ? Response.json(typedRefusal, { status: 422 })
+          : Response.json([video]),
+      );
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      source: { id: sourceId },
+    });
+    const lookup = `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`;
+    expect(
+      request.mock.calls.map(([path, init]) => [path, init?.method]),
+    ).toEqual([
+      [lookup, undefined],
+      [`/api/projects/${projectId}/transcription-batches`, "POST"],
+      [lookup, undefined],
+    ]);
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+  });
   it("automatically retries a typed metadata refusal with the original Why", async () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json(typedRefusal, { status: 422 }))
+      .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json(receipt))
       .mockResolvedValueOnce(Response.json(video))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }));
@@ -994,9 +1021,10 @@ describe("direct Link admission and recovery", () => {
   it("shows the YouTube error after two typed metadata refusals", async () => {
     const request = vi
       .fn<ResearchRequest>()
-      .mockResolvedValueOnce(Response.json([]))
-      .mockImplementation(async () =>
-        Response.json(typedRefusal, { status: 422 }),
+      .mockImplementation(async (_path, init) =>
+        init?.method === "POST"
+          ? Response.json(typedRefusal, { status: 422 })
+          : Response.json([]),
       );
     const input = direct(request);
     await expect(openSingleYouTube(input)).rejects.toThrow(
@@ -1007,6 +1035,7 @@ describe("direct Link admission and recovery", () => {
     expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
       undefined,
       "POST",
+      undefined,
       "POST",
     ]);
   });

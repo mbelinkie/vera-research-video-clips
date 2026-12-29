@@ -837,16 +837,27 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
         response.status,
       );
     }
-    const payload = (await response.json().catch((cause: unknown) => {
+    const body = await response.text().catch((cause: unknown) => {
       signal?.throwIfAborted();
+      throw new VideoMetadataLookupError(
+        "network",
+        "The YouTube metadata response was interrupted.",
+        response.status,
+        { cause },
+      );
+    });
+    signal?.throwIfAborted();
+    let payload: Record<string, unknown> | null;
+    try {
+      payload = JSON.parse(body) as Record<string, unknown> | null;
+    } catch (cause) {
       throw new VideoMetadataLookupError(
         "invalid-json",
         "YouTube metadata response was not valid JSON.",
         response.status,
         { cause },
       );
-    })) as Record<string, unknown> | null;
-    signal?.throwIfAborted();
+    }
     const title =
       typeof payload?.title === "string" ? payload.title.trim() : "";
     const channel =
