@@ -12,18 +12,30 @@ import { createServer, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
+import { AccountRegistrationRequests } from "@research-video/catalog";
 import { loadConfig } from "@research-video/config";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { expect, it, vi } from "vitest";
 import { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { startSharedCloudApi, startStandaloneCloudApi } from "./runtime.ts";
+import type { RegistrationMail } from "./registration-mail.ts";
 
-const { startSharedResearchProcess } = vi.hoisted(() => ({
+const { send, startSharedResearchProcess } = vi.hoisted(() => ({
+  send: vi.fn<RegistrationMail["send"]>(async () => {}),
   startSharedResearchProcess: vi.fn(),
 }));
 vi.mock("../../../scripts/pilot-host/shared-research-runtime.ts", () => ({
   startSharedResearchProcess,
 }));
+vi.mock("./registration-smtp.ts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("./registration-smtp.ts")>();
+  return {
+    ...original,
+    smtpRegistrationMail: (settings: Record<string, string>) =>
+      original.smtpRegistrationMail(settings) ? { send } : undefined,
+  };
+});
 vi.mock("./front-door/web-app.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./front-door/web-app.ts")>()),
   registerWebApp: async () => {},
@@ -191,3 +203,124 @@ it("brings an older database up to date before it answers a clip read (#1180)", 
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.each([false, true])(
+  "drains queued mail only with private SMTP settings (%s) while registration stays off",
+  async (configured) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "pilot-mail-"));
+    const database = asCloudDatabase(new PGlite());
+    const listen = vi.spyOn(Server.prototype, "listen");
+    let running: Awaited<ReturnType<typeof startSharedCloudApi>> | undefined;
+    send.mockClear();
+    try {
+      const issuer =
+        "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
+      const subject = `cognito:${issuer}#${randomUUID()}`;
+      const privateFile = join(root, "pilot.env");
+      await writeFile(
+        privateFile,
+        configured
+          ? `VERA_SMTP_ADDRESS=sender@example.test\nVERA_SMTP_APP_PASSWORD=${randomUUID()}\n`
+          : "",
+        { mode: 0o600 },
+      );
+      vi.stubEnv("PILOT_ENV_FILE", privateFile);
+      vi.stubEnv("PILOT_PEOPLE_PRODUCER_SUBJECT", subject);
+      // Process settings alone cannot configure the sender.
+      vi.stubEnv("VERA_SMTP_ADDRESS", "shell@example.test");
+      vi.stubEnv("VERA_SMTP_APP_PASSWORD", randomUUID());
+      const config = loadConfig({
+        VERA_RUNTIME_MODE: "mac-pilot",
+        DATABASE_MODE: "postgres",
+        PILOT_PG_URL: "postgresql://fixture@127.0.0.1:5432/vera_fixture",
+        OBJECT_STORE_MODE: "local",
+        PILOT_OBJECT_ROOT: join(root, "objects"),
+        LOCAL_UPLOAD_SIGNING_SECRET: randomUUID(),
+        DATA_DIR: join(root, "data"),
+        CLOUD_AUTH_MODE: "browser",
+        CLOUD_API_HOST: "127.0.0.1",
+        BROWSER_PUBLIC_ORIGIN: "https://research.example",
+        BROWSER_CALLBACK_URL:
+          "https://research.example/cloud-api/auth/callback",
+        BROWSER_LOGOUT_URL: "https://research.example/",
+        COGNITO_ISSUER: issuer,
+        COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
+        COGNITO_CLIENT_ID: "synthetic-client",
+        COGNITO_CLIENT_SECRET: randomUUID(),
+      });
+      const infrastructure = {
+        identity: {
+          deployment: randomUUID(),
+          database: {
+            systemIdentifier: "1",
+            databaseOid: "1",
+            databaseName: "vera_fixture",
+          },
+          epoch: 1,
+        },
+        admissionRoot: root,
+        brokerSocket: join(root, "broker.sock"),
+      };
+      await runCloudMigrations(database);
+      const ownerId = randomUUID();
+      await database.query(
+        "INSERT INTO users(id, external_subject, handle, normalized_handle, display_name) VALUES ($1,$2,'owner','owner','Owner')",
+        [ownerId, subject],
+      );
+      await database.query(
+        "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES ($1,$2,now())",
+        [ownerId, "owner@example.test"],
+      );
+      await new AccountRegistrationRequests(
+        database,
+        subject,
+        () => new Date(),
+      ).submit(
+        { displayName: "Example Applicant", email: "applicant@example.test" },
+        "example-source",
+      );
+      const lifetime = await SharedProcessAdmission.start(
+        { admit: async () => ({ id: randomUUID(), release: async () => {} }) },
+        infrastructure.identity,
+        "research",
+      );
+      startSharedResearchProcess.mockResolvedValue({ database, lifetime });
+      running = await startSharedCloudApi(
+        { ...config, cloudApiPort: 0, operatorPort: 0 },
+        infrastructure,
+      );
+      const address = (listen.mock.contexts as Server[])[0]!.address();
+      if (!address || typeof address === "string")
+        throw new Error("No API port.");
+      const capability = await fetch(
+        `http://127.0.0.1:${address.port}/auth/registration-capability`,
+      );
+      expect(await capability.json()).toEqual({ enabled: false });
+      if (configured) {
+        await vi.waitFor(async () => {
+          const sent = await database.query(
+            "SELECT id FROM account_registration_mail WHERE sent_at IS NOT NULL",
+          );
+          expect(sent.rows).toHaveLength(2);
+        });
+        expect(send.mock.calls.map(([{ to }]) => to).sort()).toEqual([
+          "applicant@example.test",
+          "owner@example.test",
+        ]);
+      } else {
+        const attempted = await database.query(
+          "SELECT id FROM account_registration_mail WHERE attempted_at IS NOT NULL",
+        );
+        expect(attempted.rows).toHaveLength(0);
+        expect(send).not.toHaveBeenCalled();
+      }
+    } finally {
+      listen.mockRestore();
+      vi.unstubAllEnvs();
+      if (running) await running.stop();
+      else await database.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);

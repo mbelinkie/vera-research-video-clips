@@ -88,7 +88,8 @@ export function registerAccountRegistrationRoutes(
     await requests.finishFirstVisit(await deps.authenticate(request));
     return reply.code(204).send();
   });
-  app.get("/api/account-requests", async (request) => {
+  app.get("/api/account-requests", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const actor = await deps.authenticate(request);
     return {
       requests: await requests.list(actor),

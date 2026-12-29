@@ -65,6 +65,12 @@ type RequestRow = {
   admitted_subject: string | null;
   approval_mail_sent: boolean;
 };
+export type RegistrationMailIntent = {
+  id: string;
+  kind: "acknowledgement" | "owner_alert" | "approval";
+  request_id: string | null;
+  email: string;
+};
 
 const conflict = (message: string) =>
   Object.assign(new Error(message), {
@@ -198,8 +204,11 @@ export class AccountRegistrationRequests {
       [id],
     );
     await this.db.query(
-      "UPDATE account_registration_mail SET sent_at=NULL WHERE request_id=$1 AND kind='approval'",
-      [id],
+      `UPDATE account_registration_mail
+       SET id=$2, sent_at=NULL, attempt_count=0, attempted_at=NULL,
+           next_attempt_at=NULL, outcome_unknown=false
+       WHERE request_id=$1 AND kind='approval'`,
+      [id, randomUUID()],
     );
     await this.db.query(
       "UPDATE account_registration_requests SET approval_mail_sent=false WHERE id=$1",
@@ -208,7 +217,7 @@ export class AccountRegistrationRequests {
   }
 
   private async queueMail(
-    kind: "acknowledgement" | "owner_alert" | "approval",
+    kind: RegistrationMailIntent["kind"],
     requestId: string | null,
     email: string,
   ) {
@@ -218,71 +227,115 @@ export class AccountRegistrationRequests {
     );
   }
 
-  /** Private worker only. Never register this as a public HTTP endpoint.
-   * Delivery must be idempotent on the supplied mail ID across crashes.
-   */
+  /** Server-owned identity for the mail worker, independent of browser sessions. */
+  async mailOwner() {
+    return (
+      await this.db.query<{
+        userId: string;
+        externalSubject: string;
+        email: string | null;
+        displayName: string | null;
+      }>(
+        `SELECT u.id AS "userId", u.external_subject AS "externalSubject",
+                u.display_name AS "displayName", e.email
+         FROM users u LEFT JOIN verified_member_emails e ON e.user_id=u.id
+         WHERE u.external_subject=$1 AND NOT u.admission_disabled AND NOT u.profile_pending`,
+        [this.ownerSubject ?? null],
+      )
+    ).rows[0];
+  }
+
+  /** Private worker only. An in-flight or ambiguous attempt is never reclaimed. */
   async pendingMail(actor: AuthenticatedActor) {
     return this.db.transaction(async () => {
       await this.requireOwner(actor);
       return (
-        await this.db.query<{
-          id: string;
-          kind: "acknowledgement" | "owner_alert" | "approval";
-          request_id: string | null;
-          email: string;
-        }>(
-          "SELECT id,kind,request_id,email FROM account_registration_mail WHERE sent_at IS NULL ORDER BY created_at,id LIMIT 100",
+        await this.db.query<RegistrationMailIntent>(
+          `SELECT id,kind,request_id,email FROM account_registration_mail
+           WHERE sent_at IS NULL AND attempted_at IS NULL
+             AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+           ORDER BY created_at,id LIMIT 100`,
+          [this.now().toISOString()],
         )
       ).rows;
     });
   }
 
-  async markMailSent(actor: AuthenticatedActor, id: string) {
-    return this.db.transaction(async () => {
-      await this.requireOwner(actor);
-      await this.db.query(
-        "UPDATE account_registration_mail SET sent_at = $2 WHERE id = $1 AND sent_at IS NULL AND kind <> 'approval'",
-        [id, this.now().toISOString()],
-      );
-    });
-  }
-
-  /** Serialize approval delivery and persist only the hash. A lost database
-   * receipt may require a new email with a new link, never a recoverable token. */
-  async deliverApprovalMail(
+  /** Commit the attempt and any link hash before SMTP. A lost receipt leaves
+   * the attempt held and a link that was accepted by SMTP still usable. */
+  async deliverMail(
     actor: AuthenticatedActor,
-    id: string,
-    mailId: string,
-    send: (link: { token: string; deliveryId: string }) => Promise<void>,
+    mail: RegistrationMailIntent,
+    send: (token: string | undefined) => Promise<"sent" | "retry" | "unknown">,
   ) {
-    return this.db.transaction(async () => {
+    const requestId = mail.kind === "approval" ? mail.request_id! : null;
+    const attempt = await this.db.transaction(async () => {
       await this.requireOwner(actor);
-      const row = await this.locked(id);
-      if (row.state !== "approved")
-        throw conflict("No approval mail is pending.");
-      if (row.approval_mail_sent) return;
-      const pending = await this.db.query(
-        "SELECT id FROM account_registration_mail WHERE id=$1 AND request_id=$2 AND kind='approval' AND sent_at IS NULL FOR UPDATE",
-        [mailId, id],
+      // Renewal locks the request before changing its mail row, too.
+      if (requestId) {
+        const request = await this.locked(requestId);
+        if (request.state !== "approved" || request.approval_mail_sent) return;
+      }
+      const now = this.now();
+      const claimed = await this.db.query<{ attempt_count: number }>(
+        `UPDATE account_registration_mail
+         SET attempted_at=$2, attempt_count=attempt_count+1
+         WHERE id=$1 AND sent_at IS NULL AND attempted_at IS NULL
+           AND kind=$3 AND request_id IS NOT DISTINCT FROM $4
+           AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
+         RETURNING attempt_count`,
+        [mail.id, now.toISOString(), mail.kind, mail.request_id],
       );
-      if (!pending.rows.length) throw conflict("No approval mail is pending.");
-      const token = randomBytes(32).toString("base64url");
-      const tokenHash = hash(token);
-      const expires = new Date(this.now().getTime() + 7 * 24 * hour);
-      await this.db.query(
-        "INSERT INTO account_registration_password_links(request_id, token_hash, expires_at) VALUES ($1,$2,$3)",
-        [id, tokenHash, expires.toISOString()],
+      const count = claimed.rows[0]?.attempt_count;
+      if (count === undefined) return;
+      const token = requestId
+        ? randomBytes(32).toString("base64url")
+        : undefined;
+      if (token)
+        await this.db.query(
+          "INSERT INTO account_registration_password_links(request_id, token_hash, expires_at) VALUES ($1,$2,$3)",
+          [
+            requestId,
+            hash(token),
+            new Date(now.getTime() + 7 * 24 * hour).toISOString(),
+          ],
+        );
+      return { count, token };
+    });
+    if (!attempt) return;
+    const outcome = await send(attempt.token);
+    await this.db.transaction(async () => {
+      if (requestId) await this.locked(requestId);
+      const now = this.now();
+      const retryDelay = Math.min(hour, 30_000 * 2 ** (attempt.count - 1));
+      const updated = await this.db.query(
+        `UPDATE account_registration_mail SET sent_at=$2,
+           attempted_at=CASE WHEN $3::boolean THEN NULL ELSE attempted_at END,
+           next_attempt_at=$4, outcome_unknown=$5
+         WHERE id=$1 AND attempt_count=$6 AND attempted_at IS NOT NULL
+           AND sent_at IS NULL RETURNING id`,
+        [
+          mail.id,
+          outcome === "sent" ? now.toISOString() : null,
+          outcome === "retry",
+          outcome === "retry"
+            ? new Date(now.getTime() + retryDelay).toISOString()
+            : null,
+          outcome === "unknown",
+          attempt.count,
+        ],
       );
-      await send({ token, deliveryId: mailId + ":" + tokenHash });
-      const sentAt = this.now().toISOString();
-      await this.db.query(
-        "UPDATE account_registration_mail SET sent_at=$2 WHERE id=$1",
-        [mailId, sentAt],
-      );
-      await this.db.query(
-        "UPDATE account_registration_requests SET approval_mail_sent=true WHERE id=$1",
-        [id],
-      );
+      if (!requestId || !updated.rows.length) return;
+      if (outcome === "retry")
+        await this.db.query(
+          "DELETE FROM account_registration_password_links WHERE request_id=$1",
+          [requestId],
+        );
+      if (outcome === "sent")
+        await this.db.query(
+          "UPDATE account_registration_requests SET approval_mail_sent=true WHERE id=$1",
+          [requestId],
+        );
     });
   }
 
@@ -390,10 +443,24 @@ export class AccountRegistrationRequests {
   async list(actor: AuthenticatedActor) {
     return this.db.transaction(async () => {
       await this.requireOwner(actor);
-      const result = await this.db.query<RequestRow>(
-        "SELECT * FROM account_registration_requests WHERE state IN ('pending', 'approving') OR (state = 'approved' AND NOT approval_mail_sent) ORDER BY created_at, id",
+      const result = await this.db.query<
+        RequestRow & { mail_problem: "retrying" | "unconfirmed" | null }
+      >(
+        `SELECT r.*, CASE
+           WHEN m.outcome_unknown OR m.attempted_at <= $1 THEN 'unconfirmed'
+           WHEN m.next_attempt_at IS NOT NULL THEN 'retrying'
+         END AS mail_problem
+         FROM account_registration_requests r
+         LEFT JOIN account_registration_mail m ON m.request_id=r.id AND m.kind='approval'
+         WHERE r.state IN ('pending', 'approving')
+           OR (r.state='approved' AND NOT r.approval_mail_sent)
+         ORDER BY r.created_at, r.id`,
+        [new Date(this.now().getTime() - 60_000).toISOString()],
       );
-      return result.rows.map(view);
+      return result.rows.map((row) => ({
+        ...view(row),
+        ...(row.mail_problem && { approvalMailProblem: row.mail_problem }),
+      }));
     });
   }
 
