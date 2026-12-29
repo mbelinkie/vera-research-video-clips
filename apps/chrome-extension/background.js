@@ -1126,9 +1126,11 @@ const toolbarSaves = new ToolbarSaves({
       return {
         page,
         complete: !retry,
-        message:
-          (part ? part[1] + ". " + part[2] : "The whole page wasn’t saved.") +
-          " Your quick picture is saved.",
+        message: part
+          ? part[1] + ". " + part[2] + " Your quick picture is saved."
+          : retry
+            ? "The whole page wasn’t saved. Your quick picture is saved."
+            : "",
       };
     } finally {
       opened.close();
@@ -1576,6 +1578,7 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
           message.saveId,
           await toolbarTab(tab),
           await captureBinding(await connection()),
+          message.keepPart === true,
         );
       }
       const action = await lastFailedAction();

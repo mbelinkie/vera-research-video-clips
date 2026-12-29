@@ -350,6 +350,7 @@ function renderActions() {
       by("failure-message").textContent =
         save.state === "failed" ? save.message : "";
       by("retry-capture").hidden = save.state !== "failed";
+      by("keep-part").hidden = !save.canKeepPart;
       project.disabled = save.state === "saving" || save.state === "failed";
     } else project.disabled = false;
   }
@@ -536,14 +537,16 @@ for (const button of buttons) {
   });
 }
 
-document.querySelector("#retry-capture").onclick = async () => {
+async function retryCapture(keepPart = false) {
   const result = await chrome.runtime.sendMessage({
     type: "vera.capture.retry",
     windowId: await windowId,
-    ...(saveState() ? { saveId: saveState().id } : {}),
+    ...(saveState() ? { saveId: saveState().id, keepPart } : {}),
   });
   if (result?.ok) window.close();
   else
     document.querySelector("#failure-message").textContent =
       result?.error || "Return to the source and save again.";
-};
+}
+by("retry-capture").onclick = () => retryCapture();
+by("keep-part").onclick = () => retryCapture(true);

@@ -138,6 +138,13 @@ export class ToolbarSaves {
       topics: job.topics,
       selection: job.selection,
       quickSaved: Boolean(job.receipt),
+      canKeepPart: Boolean(
+        job.receipt &&
+        job.longResult &&
+        !job.longReady &&
+        !running &&
+        !job.annotationPending,
+      ),
       sourceId: job.receipt?.sourceId,
       annotate: job.annotate === true,
       annotationPending: Boolean(job.annotationPending),
@@ -200,14 +207,24 @@ export class ToolbarSaves {
     return job;
   }
 
-  async retry(id, tab, binding) {
+  async retry(id, tab, binding, keepPart = false) {
     const job = await this.owned(id, tab, binding);
     if (this.running.has(id) || this.edits.has(id))
       throw new Error("This save is still running.");
+    if (
+      keepPart &&
+      (!job.receipt ||
+        !job.longResult ||
+        job.longReady ||
+        job.annotationPending ||
+        job.state !== "failed")
+    )
+      throw new Error("There is no checked part to keep.");
     if (job.annotationPending) {
       this.edit(job);
     } else {
       if (job.state === "saved") throw new Error("Already saved.");
+      if (keepPart) job.longReady = true;
       job.state = "saving";
       job.progress = 0;
       job.message = "Trying again…";
@@ -277,6 +294,7 @@ export class ToolbarSaves {
           });
           job.longResult = result.page;
           job.longReady = result.complete;
+          job.longMessage = result.message;
           await this.store.put(job);
           if (!result.complete) throw new Error(result.message);
         }
@@ -288,7 +306,12 @@ export class ToolbarSaves {
       if (job.receipt.missingPictures?.length)
         throw new Error("Saved. Some pictures are missing; try again.");
       job.state = "saved";
-      job.message = "Saved to " + job.projectName + ".";
+      job.message =
+        "Saved to " +
+        job.projectName +
+        "." +
+        (job.longMessage ? " " + job.longMessage : "");
+      delete job.longMessage;
       // Keep only the receipt and annotation fields after completion.
       delete job.payload;
       delete job.longTarget;

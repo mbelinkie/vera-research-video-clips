@@ -203,3 +203,38 @@ test("an interrupted annotation is retryable, not presented as fully saved", asy
   assert.equal((await resumed.status(tab, binding)).state, "saved");
   assert.equal(f.jobs.get(id).confirmedNote, "pending");
 });
+
+test("checked partial capture is retained and can be kept explicitly without recapturing", async () => {
+  const sent = [];
+  let attempts = 0;
+  const part = { warnings: [{ code: "page_covered" }] };
+  const f = fixture({
+    capture: async () => ({
+      payload,
+      navigationKey: "nav",
+      longTarget: { quote: true },
+    }),
+    longPage: async () => {
+      attempts++;
+      return { page: part, complete: false, message: "Part of the page" };
+    },
+    uploadLong: async (_paired, _job, page) => {
+      sent.push(page);
+    },
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  const resumed = new ToolbarSaves(f.tools);
+  assert.equal((await resumed.status(tab, binding)).canKeepPart, true);
+  await assert.rejects(
+    resumed.retry(id, tab, { ...binding, keyScope: "other" }, true),
+  );
+  assert.equal(sent.length, 0);
+  await resumed.retry(id, tab, binding, true);
+  await finish(resumed, id);
+  assert.equal(attempts, 1);
+  assert.deepEqual(sent, [part]);
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.match(f.jobs.get(id).message, /Part of the page/);
+  assert.equal((await resumed.status(tab, binding)).canKeepPart, false);
+});

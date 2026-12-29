@@ -507,7 +507,8 @@ export async function servePages(): Promise<PageServer> {
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const path = url.pathname.replace("/extension/v1/", "");
-        sent.push({ path, body: JSON.parse(Buffer.concat(chunks).toString()) });
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        sent.push({ path, body });
         const reply = (status: number, value: unknown) => {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(value));
@@ -524,13 +525,13 @@ export async function servePages(): Promise<PageServer> {
           reply(200, { sourceId: null, quoteCount: 0 });
         else if (path === `projects/${project}/capture-topics`) reply(200, []);
         else if (
-          path ===
-          `projects/${project}/captures/22222222-2222-4222-8222-222222222222/saved-page`
+          path.startsWith(`projects/${project}/captures/`) &&
+          path.endsWith("/saved-page")
         )
           reply(answer.savedPage, {});
         else if (path === `projects/${project}/captures`)
           reply(201, {
-            captureId: "22222222-2222-4222-8222-222222222222",
+            captureId: body.requestId,
             sourceId: "33333333-3333-4333-8333-333333333333",
             sourceDisposition: "created",
             missingPictures: [],
