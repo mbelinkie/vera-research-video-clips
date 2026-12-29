@@ -1183,6 +1183,9 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            projectName={project.name}
+            onLibraryImported={bump}
+            viewer={viewer}
             onOpenSources={onOpenSources}
             textSizeControl={textSizeControl}
             webClipExports={browserSession}

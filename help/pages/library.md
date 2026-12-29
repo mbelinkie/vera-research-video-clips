@@ -17,3 +17,16 @@ folder before you can start the export.
 ### PDF evidence
 
 A saved PDF quote shows the retained page picture with the selected words marked (typed quotes have no marks). Choose **View larger** to see the full page; Escape closes the larger view. **Open source at p. N** returns to the saved item and its physical PDF page. If the retained picture is missing, Library says so instead of inventing a replacement.
+
+### Import from other projects
+
+Choose **Import from other projects…** in Library to search the other projects
+you belong to. Open results to read them, tick the items you want, and choose
+**Import**. You need permission to write in both projects to make a lasting
+copy; Viewers can search and preview but cannot import. Already-present copies
+cannot be ticked. If the connection is lost during import, **Check again**
+looks for the same operation rather than starting a second import.
+
+After a successful import, **Imported just now** shows the exact new copies in
+this Library, and the notice reports the actual outcomes. Choose **Show all**
+to return to the ordinary Library.

@@ -187,6 +187,17 @@ import {
   researchPageSize,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import {
+  ResearchImportDialog,
+  initialImportFilters,
+  type ImportFilters,
+} from "./research-import-dialog.tsx";
+import {
+  importedLibraryReader,
+  importedTargetIds,
+  ImportReceiptToast,
+} from "./research-import-library.tsx";
+import type { DialogImportReceipt } from "@research-video/contracts";
 import { VeraLoading } from "./vera-logo.tsx";
 
 const LibraryPdfPicture = lazy(() =>
@@ -290,8 +301,12 @@ export function ResearchCatalog({
   keywordSources,
   onClearKeywordSources,
   onEditKeywords,
+  projectName,
+  onLibraryImported,
 }: CatalogProps & {
   tab: "sources" | "library";
+  projectName?: string | undefined;
+  onLibraryImported?: (() => void) | undefined;
   /** Where an empty Library sends people. */
   onOpenSources?: (() => void) | undefined;
   webClipExports?: boolean;
@@ -415,6 +430,33 @@ export function ResearchCatalog({
     [request, projectId, userId, sources],
   );
   const visitScope = useMemo(() => ({}), [arrivalScope, active, visible]);
+  // Dialog filters live only for this Library visit, never in the draft cache.
+  const [importSession, setImportSession] = useState<{
+    scope: object;
+    filters: ImportFilters;
+    open: boolean;
+  }>();
+  const currentImport =
+    importSession?.scope === visitScope ? importSession : undefined;
+  const [importedView, setImportedView] = useState<{
+    scope: object;
+    ids: string[];
+    receipt: DialogImportReceipt;
+  }>();
+  const imported =
+    importedView?.scope === visitScope ? importedView : undefined;
+  const [importToast, setImportToast] = useState<typeof importedView>();
+  const currentToast =
+    importToast?.scope === visitScope ? importToast : undefined;
+  const dismissImportToast = useCallback(() => setImportToast(undefined), []);
+  const currentImportScope = useRef(visitScope);
+  currentImportScope.current = visitScope;
+  const importFocus = useRef<HTMLElement | null>(null);
+  const focusImported = useRef<object | undefined>(undefined);
+  function clearImported() {
+    setImportedView(undefined);
+    focusImported.current = undefined;
+  }
   const [visit, setVisit] = useState<{
     scope: object;
     receipt?: Awaited<ReturnType<typeof markLibrarySeen>>;
@@ -682,6 +724,17 @@ export function ResearchCatalog({
     libraryTarget.item.projectId === projectId
       ? libraryTarget
       : undefined;
+  const exactImport = !target && !clipNotification ? imported : undefined;
+  const loadImported = useMemo(
+    () => importedLibraryReader(request, projectId, exactImport?.ids ?? []),
+    [request, projectId, exactImport],
+  );
+  const importedRead = useResearchRead(
+    loadImported,
+    !!exactImport && active && visible,
+    refresh + retry,
+    true,
+  );
   const loadTarget = useCallback(
     async (signal: AbortSignal) => {
       if (!target) throw new Error("No Library item selected.");
@@ -710,7 +763,13 @@ export function ResearchCatalog({
       libHidden === foundTarget.hidden &&
       filters.page === foundTarget.page);
   const recoverEmptyLibrary =
-    !sources && active && visible && !target && !clipNotification && !emptyNew;
+    !sources &&
+    active &&
+    visible &&
+    !target &&
+    !clipNotification &&
+    !emptyNew &&
+    !exactImport;
   // Undo may restore an item beyond the page to which recovery retreated.
   // Its focus intent belongs to this view, not to a later search or project.
   const undoScope = useMemo(
@@ -751,7 +810,7 @@ export function ResearchCatalog({
   );
   const libraryRead = useResearchRead(
     load,
-    active && !sources && targetPageReady,
+    active && !sources && targetPageReady && !exactImport,
     refresh + retry,
     true,
   );
@@ -894,12 +953,25 @@ export function ResearchCatalog({
     [keywordPage],
   );
   const pageResult = libraryRead.data;
-  const pageData = sources ? sourcePageData : pageResult?.rows;
-  const error = sources ? keywordRead.error : libraryRead.error;
-  const refused = sources ? keywordRead.refused : libraryRead.refused;
+  const pageData = sources
+    ? sourcePageData
+    : exactImport
+      ? importedRead.data
+      : pageResult?.rows;
+  const error = sources
+    ? keywordRead.error
+    : exactImport
+      ? importedRead.error
+      : libraryRead.error;
+  const refused = sources
+    ? keywordRead.refused
+    : exactImport
+      ? importedRead.refused
+      : libraryRead.refused;
   // Even if new writes arrive during a first visit, its New view stays empty.
   // Still perform the scoped server read so an access refusal is not concealed.
-  const data = emptyNew && pageData ? emptyLibraryPage : pageData;
+  const data =
+    emptyNew && pageData && !exactImport ? emptyLibraryPage : pageData;
 
   // Kind offers PDF once this view is known to hold one. The first page
   // usually tells; a longer or filtered list needs one small read.
@@ -983,14 +1055,17 @@ export function ResearchCatalog({
     ["updatedSince", cutoff],
   ] as const)
     if (value) itemFilter[key] = value;
-  const filtered = emptyNew || !!Object.keys(itemFilter).length;
+  const filtered =
+    !!exactImport || emptyNew || !!Object.keys(itemFilter).length;
   const itemFilterKey = new URLSearchParams({
     ...itemFilter,
     ...(filters.sort === "new" ? {} : { sort: filters.sort }),
     hidden: libHidden ? "only" : "exclude",
   }).toString();
   const pageCount =
-    !sources && data && !filters.page && data.length < researchPageSize
+    !sources &&
+    data &&
+    (exactImport || (!filters.page && data.length < researchPageSize))
       ? data.length
       : undefined;
   // Reuse the complete Library identity read for both visible/hidden totals.
@@ -1036,6 +1111,7 @@ export function ResearchCatalog({
     active &&
       !sources &&
       (narrowed || filters.sort !== "new") &&
+      !exactImport &&
       !emptyNew &&
       pageCount === undefined,
     refresh + retry,
@@ -1045,8 +1121,9 @@ export function ResearchCatalog({
   const itemTotal =
     snapshot?.filter((item) => !item.hidden).length ??
     (!narrowed ? pageCount : undefined);
-  const itemMatched =
-    emptyNew && data
+  const itemMatched = exactImport
+    ? data?.length
+    : emptyNew && data
       ? 0
       : narrowed
         ? (pageCount ?? matchedRead?.length)
@@ -1143,6 +1220,7 @@ export function ResearchCatalog({
   }, [compact, data, selectedItemId, target]);
 
   function update<K extends keyof Filters>(key: K, value: Filters[K]) {
+    clearImported();
     onLibraryTargetHandled?.();
     onNotificationHandled?.();
     setTargetError("");
@@ -1158,6 +1236,7 @@ export function ResearchCatalog({
     patch: Partial<LibraryFilters & { sort: LibrarySort }>,
     focusSearch = false,
   ) {
+    clearImported();
     onLibraryTargetHandled?.();
     onNotificationHandled?.();
     setTargetError("");
@@ -1502,6 +1581,7 @@ export function ResearchCatalog({
     setRetry((value) => value + 1);
   }
   function showHiddenItems(on: boolean, fromChip = false) {
+    clearImported();
     onLibraryTargetHandled?.();
     onNotificationHandled?.();
     setTargetError("");
@@ -1622,7 +1702,31 @@ export function ResearchCatalog({
     refused,
     snapshotRead.refused,
   ]);
-  const itemRows = pageRows ?? stepping?.rows;
+  const itemRows = pageRows ?? (exactImport ? undefined : stepping?.rows);
+  useLayoutEffect(() => {
+    if (clipNotification) {
+      clearImported();
+      setImportSession(undefined);
+    }
+  }, [clipNotification]);
+  useLayoutEffect(() => {
+    if (
+      !exactImport ||
+      !itemRows ||
+      refused ||
+      snapshotRead.refused ||
+      focusImported.current !== exactImport.scope
+    )
+      return;
+    const first = itemRows[0];
+    focusImported.current = undefined;
+    if (first) {
+      setFocusId(first.id);
+      setFocusRow(first.id);
+    } else {
+      setFocusTarget('[data-f="import-projects"]');
+    }
+  }, [exactImport, itemRows, refused, snapshotRead.refused]);
   const itemOffset =
     !pageRows && stepping ? stepping.offset : filters.page * researchPageSize;
   const [targetError, setTargetError] = useState("");
@@ -1630,6 +1734,8 @@ export function ResearchCatalog({
   // have both been verified. No previous selection can flash on entry.
   useLayoutEffect(() => {
     if (!target) return;
+    clearImported();
+    setImportSession(undefined);
     selectedId.current = "";
     pendingNew.current = undefined;
     setSelectedItemId("");
@@ -1911,7 +2017,8 @@ export function ResearchCatalog({
   );
   // Paging comes and goes as a page loads. Give the list its new height at
   // once, before anything below scrolls a row into view.
-  const libraryPaged = !!(filters.page || data?.length === researchPageSize);
+  const libraryPaged =
+    !exactImport && !!(filters.page || data?.length === researchPageSize);
   useLayoutEffect(() => measureFrame.current?.(), [libraryPaged]);
   // The visible list has its own scrolling context in the design, but the
   // hosted page may also scroll. Keep a stable row at its previous viewport
@@ -1921,13 +2028,14 @@ export function ResearchCatalog({
     sources ? keywordQueryKey : filterKey,
     active && visible,
     compact && !!selectedItem,
-    !!showArrival,
+    !!showArrival || !!exactImport,
     arrivalScope,
     data,
     arrivals.length,
     !!selectedItem,
   );
   function showNewItems() {
+    clearImported();
     onNotificationHandled?.();
     const target = arrivals[0];
     if (
@@ -2190,6 +2298,108 @@ export function ResearchCatalog({
       !query &&
       !arrivals.length &&
       !targetError;
+  const canOpenImport =
+    !sources &&
+    active &&
+    visible &&
+    !!userId &&
+    !refused &&
+    !snapshotRead.refused;
+  useLayoutEffect(() => {
+    if (refused || snapshotRead.refused) {
+      setImportSession(undefined);
+      setImportToast(undefined);
+      clearImported();
+    }
+  }, [refused, snapshotRead.refused]);
+  const openImport = (event: MouseEvent<HTMLButtonElement>, seed?: string) => {
+    if (!canOpenImport) return;
+    importFocus.current = event.currentTarget;
+    setImportSession({
+      scope: visitScope,
+      open: true,
+      filters:
+        seed === undefined
+          ? (currentImport?.filters ?? initialImportFilters)
+          : {
+              ...(currentImport?.filters ?? initialImportFilters),
+              q: seed.trim(),
+            },
+    });
+  };
+  function closeImport() {
+    if (currentImportScope.current !== visitScope) return;
+    setImportSession((current) =>
+      current?.scope === visitScope ? { ...current, open: false } : current,
+    );
+    setRetry((value) => value + 1);
+    onLibraryImported?.();
+    if (importFocus.current?.isConnected) importFocus.current.focus();
+    else setFocusTarget('[data-f="import-projects"]');
+  }
+  function acceptImport(receipt: DialogImportReceipt) {
+    if (currentImportScope.current !== visitScope || !userId || !canOpenImport)
+      return;
+    const ids = importedTargetIds(receipt, projectId, userId);
+    if (!ids) return;
+    onLibraryTargetHandled?.();
+    onNotificationHandled?.();
+    setImportSession((current) =>
+      current?.scope === visitScope ? { ...current, open: false } : current,
+    );
+    pendingNew.current = undefined;
+    setQuery("");
+    setFilters(emptyFilters);
+    setLibHidden(false);
+    setShowArrival(undefined);
+    setStep(undefined);
+    setUndoFocus(undefined);
+    setUndoItem(undefined);
+    setItemNote("");
+    setTargetError("");
+    setFocusTarget("");
+    setSelectedItemId("");
+    selectedId.current = "";
+    setPeekId("");
+    setFocusRow("");
+    focusImported.current = visitScope;
+    const result = { scope: visitScope, ids, receipt };
+    setImportedView(result);
+    setImportToast(result);
+    setRetry((value) => value + 1);
+    onLibraryImported?.();
+  }
+  const importEntry = (seed?: string) =>
+    canOpenImport && (
+      <button
+        type="button"
+        data-f={seed === undefined ? "import-projects" : "import-search"}
+        className="ri-library-entry"
+        aria-haspopup="dialog"
+        data-imp-entry={seed === undefined ? "1" : undefined}
+        data-imp-entry-carry={seed !== undefined ? "1" : undefined}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          minHeight: 28,
+          padding: "0 10px",
+          border: "1px solid #2f3540",
+          borderRadius: 6,
+          background: "#1c2028",
+          color: "#e7e4dd",
+          font: "600 12px/1 Inter, sans-serif",
+          cursor: "pointer",
+          ...(seed === undefined
+            ? { marginLeft: "auto", whiteSpace: "nowrap" }
+            : { maxWidth: "100%", overflowWrap: "anywhere" }),
+        }}
+        onClick={(event) => openImport(event, seed)}
+      >
+        {seed?.trim()
+          ? `Search other projects for “${seed.trim()}”`
+          : "Import from other projects…"}
+      </button>
+    );
   const emptyWords =
     nothingYet && !error
       ? emptyScreen(sources ? "sources-empty" : "library-empty")
@@ -2505,7 +2715,10 @@ export function ResearchCatalog({
           onBlur={() => setTip(undefined)}
         >
           {emptyWords ? (
-            <HelpEmpty words={emptyWords} onAction={onOpenSources} />
+            <>
+              <HelpEmpty words={emptyWords} onAction={onOpenSources} />
+              {importEntry()}
+            </>
           ) : (
             <LiftedLibraryView
               {...liftedLibraryViewValues({
@@ -2528,6 +2741,12 @@ export function ResearchCatalog({
                 loggerName: (id) => memberName(id) || "a member",
                 total: itemTotal,
                 matched: itemMatched,
+                importedCount: exactImport?.ids.length,
+                onClearImported: () => {
+                  clearImported();
+                  setSelectedItemId("");
+                  setFocusTarget('[data-f="search"]');
+                },
                 hiddenCount: hiddenItems,
                 showHidden: libHidden,
                 onShowHidden: showHiddenItems,
@@ -2539,6 +2758,7 @@ export function ResearchCatalog({
                   onNotificationHandled?.();
                   setTargetError("");
                   setShowArrival(undefined);
+                  clearImported();
                   setQuery(text.slice(0, 500));
                 },
                 onFilter: filterLibrary,
@@ -2570,6 +2790,7 @@ export function ResearchCatalog({
                   liveShow={showNewItems}
                 />
               }
+              importEntry={importEntry()}
               libraryBody={
                 <div className="research-library-main">
                   {/* Topic and Logger have no control in r14: today's filters
@@ -2675,7 +2896,12 @@ export function ResearchCatalog({
                   {data?.length === 0 && !recoveringPage && (
                     <p>
                       No {libHidden ? "hidden" : "logged"} items match this
-                      view.
+                      view.{" "}
+                      {!libHidden &&
+                        !exactImport &&
+                        query.trim() &&
+                        filters.query === query.trim() &&
+                        importEntry(query)}
                     </p>
                   )}
                   {!target && (itemRows || selectedItem) && (
@@ -2830,6 +3056,32 @@ export function ResearchCatalog({
                   )}
                 </div>
               }
+            />
+          )}
+          {currentImport?.open && canOpenImport && userId && (
+            <ResearchImportDialog
+              request={request}
+              targetProjectId={projectId}
+              actorId={userId}
+              projectName={projectName ?? "this project"}
+              filters={currentImport.filters}
+              onFilters={(next) =>
+                setImportSession((current) =>
+                  current?.scope === visitScope
+                    ? { ...current, filters: next }
+                    : current,
+                )
+              }
+              onClose={closeImport}
+              onImported={acceptImport}
+              refreshRevision={refresh + retry}
+            />
+          )}
+          {currentToast && canOpenImport && (
+            <ImportReceiptToast
+              key={currentToast.receipt.operationId}
+              receipt={currentToast.receipt}
+              onDismiss={dismissImportToast}
             />
           )}
           {tip && (

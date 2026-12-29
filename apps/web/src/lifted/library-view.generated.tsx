@@ -42,6 +42,7 @@ export type LiftedLibraryViewProps = {
   anyFilter: unknown;
   resetAll: ComponentProps<"button">["onClick"];
   arrivals: ReactNode;
+  importEntry: ReactNode;
   libraryBody: ReactNode;
 };
 
@@ -67,6 +68,7 @@ export function LiftedLibraryView({
   anyFilter,
   resetAll,
   arrivals,
+  importEntry,
   libraryBody,
 }: LiftedLibraryViewProps) {
   return (
@@ -242,6 +244,7 @@ export function LiftedLibraryView({
             </button>
           </>
         ) : null}
+        {importEntry}
       </div>
       {libraryBody}
     </div>

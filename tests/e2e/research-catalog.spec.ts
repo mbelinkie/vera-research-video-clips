@@ -22439,3 +22439,141 @@ test("RS-1046 retained speech opens the exact cue without autoplay or logging", 
   ).toBeInViewport();
   expect(sent).toEqual([]);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS#292 exact imported Library view at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires signed-in browser fixture",
+    );
+    await page.setViewportSize(viewport);
+    const { items, sources } = await research(page, {
+      attribution: { browserSession: true, roster: async () => [] },
+    });
+    const origin = {
+      id: otherProjectId,
+      name: "Other fixture",
+      role: "owner" as const,
+    };
+    const source = { ...sources[0]!, projectId: otherProjectId };
+    const originItem = LibraryItemSchema.parse({
+      id: id(7001),
+      projectId: otherProjectId,
+      sourceId: source.id,
+      kind: "quote",
+      content: { text: "Cross-project exact quotation" },
+      notes: "",
+      topics: [],
+      version: 1,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const copy = LibraryItemSchema.parse({
+      ...originItem,
+      id: id(7002),
+      projectId,
+      sourceId: sources[0]!.id,
+    });
+    // Same-time non-receipt record must not appear.
+    const decoy = LibraryItemSchema.parse({
+      ...copy,
+      id: id(7003),
+      content: { text: "Not in receipt" },
+    });
+    const prefix = `**/cloud-api/api/projects/${projectId}/library`;
+    await page.route(prefix + "/import-search?**", (route) =>
+      route.fulfill({
+        json: {
+          targetProjectId: projectId,
+          targetRole: "owner",
+          projects: [origin],
+          loggers: [{ id: userId, name: "Fixture Owner" }],
+          hasMoreLoggers: false,
+          results: [
+            {
+              project: origin,
+              item: originItem,
+              source,
+              loggerName: "Fixture Owner",
+              canImport: true,
+              copyStatus: "new",
+            },
+          ],
+          hasMore: false,
+        },
+      }),
+    );
+    let posts = 0;
+    await page.route(prefix + "/imports", async (route) => {
+      posts++;
+      const body = route.request().postDataJSON();
+      expect(body.items).toEqual([
+        { originProjectId: otherProjectId, itemId: originItem.id, version: 1 },
+      ]);
+      items.push(copy, decoy);
+      await route.fulfill({
+        json: {
+          kind: "dialog",
+          operationId: body.operationId,
+          targetProjectId: projectId,
+          importedBy: userId,
+          importedAt: now,
+          imported: 1,
+          already: 0,
+          deleted: 0,
+          unavailable: 0,
+          changed: 0,
+          items: [
+            {
+              status: "imported",
+              originProjectId: otherProjectId,
+              originItemId: originItem.id,
+              requestedVersion: 1,
+              originVersion: 1,
+              targetItemId: copy.id,
+              targetVersion: 1,
+            },
+          ],
+        },
+      });
+    });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("button", { name: "Import from other projects…", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Import from other projects",
+    });
+    await expect(
+      dialog.getByText("Cross-project exact quotation"),
+    ).toBeVisible();
+    await dialog.getByRole("checkbox", { name: /Tick for import/ }).check();
+    await dialog.getByRole("button", { name: "Import 1 item" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      library.getByRole("button", { name: "Remove imported just now filter" }),
+    ).toContainText("Imported just now (1)");
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", copy.id);
+    await expect(rows.first()).toBeFocused();
+    await expect(
+      library.getByRole("status").filter({ hasText: "Imported 1 item" }),
+    ).toBeVisible();
+    expect(posts).toBe(1);
+    await library
+      .getByRole("button", { name: "Show all", exact: true })
+      .click();
+    await expect(rows).toHaveCount(5);
+  });
+}
