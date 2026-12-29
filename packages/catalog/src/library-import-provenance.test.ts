@@ -11,6 +11,7 @@ import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrate
 import {
   readLibraryItemChanges,
   readLibraryItemRow,
+  readLibraryImportOrigin,
   listLibraryItems,
   searchMemberResearch,
 } from "./library-queries.ts";
@@ -108,6 +109,16 @@ it("returns historical provenance for copied items after origin deletion and omi
       access: "member",
       currentProjectName: "Old name",
     });
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:import-outsider",
+    };
+    await catalog.registerUser(outsider, "Outside both");
+    // Exercise the query's own defense in depth, independently of the API's
+    // project authorization.
+    await expect(
+      readLibraryImportOrigin(db, outsider.userId, target, copied),
+    ).rejects.toThrow("Library item import not found");
     await db.query("UPDATE projects SET name='New name' WHERE id=$1", [origin]);
     expect(
       await catalog.library.resolveImportOrigin(actor, target, copied),
@@ -194,6 +205,15 @@ it("returns historical provenance for copied items after origin deletion and omi
     expect(
       changes.find((item) => item.id === copied)?.row?.importProvenance,
     ).toMatchObject(expected);
+    // Historical rows may outlive the copy itself; an orphan is never a
+    // resolvable target, even for a member of the target project.
+    await db.query("DELETE FROM library_items WHERE project_id=$1 AND id=$2", [
+      target,
+      copied,
+    ]);
+    await expect(
+      readLibraryImportOrigin(db, user, target, copied),
+    ).rejects.toThrow("Library item import not found");
   } finally {
     await db.close();
   }
