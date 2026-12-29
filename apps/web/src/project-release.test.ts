@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import {
+  administratorOwnerNote,
   releaseMenuActions,
   releaseDate,
   dayMarked,
@@ -49,6 +50,26 @@ test("role-based menu and video removal date", () => {
   // YouTube's date is the same everywhere; the marking day is this person's.
   expect(releaseDate(release)).toBe("December 1, 2026");
   expect(releaseDate(withoutVideo)).toBe(dayMarked(withoutVideo.markedAt));
+});
+test("names the real owner in an Administrator’s project menu, without claiming ownership", () => {
+  for (const membershipRole of [null, "viewer", "administrator"] as const)
+    expect(
+      administratorOwnerNote({
+        administratorAccess: { membershipRole },
+        ownerDisplayName: "Mira Chen",
+      }),
+    ).toBe(
+      "Mira Chen owns this project. You have these options as VERA’s administrator.",
+    );
+  expect(
+    administratorOwnerNote({
+      administratorAccess: { membershipRole: "owner" },
+      ownerDisplayName: "Mira Chen",
+    }),
+  ).toBeUndefined();
+  expect(
+    administratorOwnerNote({ ownerDisplayName: "Mira Chen" }),
+  ).toBeUndefined();
 });
 test("a project marked in the evening was marked that day, not UTC's next", () => {
   const zone = process.env.TZ;

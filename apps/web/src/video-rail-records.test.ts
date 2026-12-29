@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LibraryItemSchema,
@@ -14,6 +14,7 @@ import {
 import {
   railClipRecord,
   resolveMemberName,
+  VeraAdministratorContext,
   verifyMemberRoster,
   recordAuthorDescription,
   useMemberNames,
@@ -314,6 +315,25 @@ describe("useVideoRailRecords", () => {
 });
 
 describe("useMemberNames", () => {
+  it("names VERA's Administrator, who is not on the member list", async () => {
+    const administrator = { userId: id(999), displayName: "Robin Hale" };
+    const request = vi.fn<ResearchRequest>(async () => Response.json(members));
+    const hook = await renderRecordHook(
+      () => useMemberNames(request, project, true, 0),
+      undefined,
+      (probe) =>
+        createElement(
+          VeraAdministratorContext.Provider,
+          { value: administrator },
+          probe,
+        ),
+    );
+    cleanup = hook.unmount;
+    expect(hook.current.memberName(author)).toBe("Fixture Member");
+    expect(hook.current.memberName(id(999))).toBe("Robin Hale");
+    expect(hook.current.memberName(id(998))).toBe("Former member");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it("loads names directly, distinguishes unknown members, and refreshes", async () => {
     const request = vi.fn<ResearchRequest>(async (path) => {
       if (path !== membersPath) throw new Error(`Unexpected request: ${path}`);
@@ -402,6 +422,10 @@ describe("source rail refresh records", () => {
     expect(resolveMemberName(undefined, savedClip.createdBy)).toBe("");
     expect(resolveMemberName([bob], savedClip.createdBy)).toBe("Bob");
     expect(resolveMemberName([bob], "departed")).toBe("Former member");
+    const robin = { userId: "robin", displayName: "Robin Hale" };
+    expect(resolveMemberName([bob], "robin", robin)).toBe("Robin Hale");
+    expect(resolveMemberName([bob], "departed", robin)).toBe("Former member");
+    expect(resolveMemberName(undefined, "robin", robin)).toBe("");
     expect(
       recordAuthorDescription(savedClip.createdBy, "alice", (id) =>
         resolveMemberName([bob], id),

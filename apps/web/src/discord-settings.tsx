@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { OwnSignInMethods } from "@research-video/contracts";
 import { useHelpScreen } from "./help/help-state.ts";
 import {
@@ -18,20 +18,34 @@ export function DiscordSettings({
   reading,
   name,
   hideHelp,
+  personalSettings,
   onClose,
 }: {
   source?: DiscordSettingsSource | undefined;
   reading?: AccountReadingSource | undefined;
   name: string;
   hideHelp?: boolean;
+  /** The YouTube comments switch. It reads the saved choice when shown. */
+  personalSettings?: ReactNode;
   onClose(): void;
 }) {
-  const [section, setSection] = useState<"you" | "reading">(
-    source ? "you" : "reading",
-  );
+  const [chosen, setSection] = useState<
+    "you" | "reading" | "youtube" | undefined
+  >(source ? "you" : reading ? "reading" : undefined);
   const [closed, setClosed] = useState(false);
   const [readingOpened, setReadingOpened] = useState(!source);
-  const showReading = Boolean(reading && (!source || section === "reading"));
+  const sections = [
+    ...(source ? [{ id: "you" as const, label: "You" }] : []),
+    ...(reading ? [{ id: "reading" as const, label: "Reading" }] : []),
+    ...(personalSettings
+      ? [{ id: "youtube" as const, label: "YouTube comments" }]
+      : []),
+  ];
+  // A section that goes away, such as sign-in, falls back to the first left.
+  const section = sections.some(({ id }) => id === chosen)
+    ? chosen
+    : sections[0]?.id;
+  const showReading = section === "reading";
   const dialog = useRef<HTMLDialogElement>(null);
   useHelpScreen(hideHelp ? undefined : "your-settings", 3, {
     ref: dialog,
@@ -119,7 +133,7 @@ export function DiscordSettings({
       </header>
       <div
         className={
-          reading
+          reading || sections.length > 1
             ? "discord-settings-card reading-settings-card"
             : "discord-settings-card"
         }
@@ -128,32 +142,21 @@ export function DiscordSettings({
           <h1 id="discord-settings-title">Your settings</h1>
           <p>Yours on every project.</p>
         </div>
-        {reading && source && (
+        {(reading || sections.length > 1) && (
           <nav className="account-settings-nav" aria-label="Your settings">
-            <button
-              type="button"
-              aria-current={!showReading ? "page" : undefined}
-              onClick={() => setSection("you")}
-            >
-              You
-            </button>
-            <button
-              type="button"
-              aria-current={showReading ? "page" : undefined}
-              onClick={() => {
-                setReadingOpened(true);
-                setSection("reading");
-              }}
-            >
-              Reading
-            </button>
-          </nav>
-        )}
-        {reading && !source && (
-          <nav className="account-settings-nav" aria-label="Your settings">
-            <button type="button" aria-current="page">
-              Reading
-            </button>
+            {sections.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-current={section === id ? "page" : undefined}
+                onClick={() => {
+                  if (id === "reading") setReadingOpened(true);
+                  setSection(id);
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </nav>
         )}
         {reading && (showReading || readingOpened) && !closed && (
@@ -162,7 +165,7 @@ export function DiscordSettings({
           </div>
         )}
         {source && (
-          <section aria-labelledby="discord-methods" hidden={showReading}>
+          <section aria-labelledby="discord-methods" hidden={section !== "you"}>
             <h2 id="discord-methods">How you sign in</h2>
             {source.methods.emailPassword && (
               <div className="discord-settings-row">
@@ -198,6 +201,7 @@ export function DiscordSettings({
             {error && <p role="alert">{error}</p>}
           </section>
         )}
+        {section === "youtube" && !closed && personalSettings}
       </div>
     </dialog>
   );

@@ -3,6 +3,7 @@ import {
   accessDenied,
   archivedIn,
   changeProjectState,
+  readProjectNow,
   takeHandedOver,
   withArchived,
 } from "./project-closure.ts";
@@ -30,6 +31,9 @@ const summary = (state?: "archived" | "closed", projectId = id) => ({
   ...(state && { state }),
 });
 const access = (state: "active" | "archived", role = "owner") => ({
+  kind: "member",
+  userId,
+  effectiveRole: role,
   membership: {
     projectId: id,
     userId,
@@ -40,6 +44,35 @@ const access = (state: "active" | "archived", role = "owner") => ({
     admissionEpoch: 1,
   },
   project: { id, name: "Synthetic", version: 4, state },
+});
+it("973 reads project state without inventing a membership for the Administrator", async () => {
+  const ordinary = access("active", "viewer");
+  const administrator = {
+    ...ordinary,
+    kind: "vera-administrator",
+    effectiveRole: "owner",
+    membership: null,
+  };
+  const ask = vi.fn(async () => administrator);
+  expect(await readProjectNow(ask, id)).toEqual({
+    name: "Synthetic",
+    version: 4,
+    state: "active",
+    role: "owner",
+  });
+  expect(ask).toHaveBeenCalledWith("/research-access", undefined);
+  expect(await readProjectNow(async () => ordinary, id)).toMatchObject({
+    role: "viewer",
+  });
+  await expect(
+    readProjectNow(async () => administrator, userId),
+  ).rejects.toThrow();
+  await expect(
+    readProjectNow(async () => ({ ...ordinary, membership: null }), id),
+  ).rejects.toThrow();
+  await expect(
+    readProjectNow(async () => ({ ...ordinary, effectiveRole: "owner" }), id),
+  ).rejects.toThrow();
 });
 const refusal = (status: number, code = "x") =>
   Object.assign(new Error("No"), { status, code });
@@ -165,4 +198,37 @@ it("286 shows Authoring's note once, to the person it is for", () => {
   expect(take({ ...note, kind: "other" })).toBeUndefined();
   expect(take("damaged")).toBeUndefined();
   expect(takeHandedOver(userId)).toBeUndefined();
+});
+
+it("973 confirms the actual owner before offering a nonowner Administrator deletion", async () => {
+  const admin = {
+    ...access("active"),
+    kind: "vera-administrator",
+    membership: null,
+  };
+  const project = {
+    ...summary(),
+    administratorAccess: { membershipRole: null },
+    ownerDisplayName: "Real owner",
+  };
+  const ask = vi.fn(async (path: string) =>
+    path === "/research-access" ? admin : project,
+  );
+  expect(await readProjectNow(ask, id, undefined, true)).toMatchObject({
+    ownerName: "Real owner",
+    role: "owner",
+  });
+  expect(ask.mock.calls.map(([path]) => path)).toEqual([
+    "/research-access",
+    "/release",
+  ]);
+  await expect(
+    readProjectNow(
+      async (path) =>
+        path === "/research-access" ? admin : { ...project, version: 5 },
+      id,
+      undefined,
+      true,
+    ),
+  ).rejects.toThrow("owner could not be confirmed");
 });

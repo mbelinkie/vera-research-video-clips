@@ -112,16 +112,23 @@ describe.skipIf(!enabled)(
             if (
               mode === "write" &&
               !observedWrite &&
-              sql.includes("SELECT role FROM project_members") &&
-              sql.includes("FOR SHARE")
+              sql.includes("SELECT m.role FROM project_members m") &&
+              params?.length === 3 &&
+              params[0] === project.id &&
+              params[1] === owner.userId &&
+              params[2] === owner.externalSubject
             ) {
               observedWrite = true;
+              // Match the authority lookup independently of its lock clause:
+              // removing the lock must fail the competing database operation,
+              // not merely prevent this observer from running.
               await expect(
                 second.query(
                   "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
                   [project.id, owner.userId],
                 ),
               ).rejects.toMatchObject({ code: "55P03" });
+              expect(sql.trim()).toMatch(/ FOR SHARE OF m$/);
             }
             return result;
           },

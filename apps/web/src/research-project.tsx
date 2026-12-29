@@ -202,6 +202,7 @@ export function ResearchProject({
   onBulkDraftChange,
   captureRecovery,
   userId,
+  personalMarkers = true,
   onCounts,
   onSync,
   readAgain = 0,
@@ -242,6 +243,7 @@ export function ResearchProject({
   captureRecovery?: CaptureRecoveryBinding | undefined;
   /** The signed-in member, whom the Library calls "you". */
   userId?: string | undefined;
+  personalMarkers?: boolean;
   /** Sources and Library counts for the header's row 2 (RS-DF-10). */
   onCounts?(counts: { sources: number; library: number }): void;
   /** Whether the project's reads reach VERA, for the header (#819). */
@@ -1057,6 +1059,7 @@ export function ResearchProject({
         request={request}
         projectId={projectId}
         tab="sources"
+        personalMarkers={personalMarkers}
         keywordSources={keywordSources}
         onClearKeywordSources={onClearKeywordSources}
         onEditKeywords={onEditKeywords}
@@ -1172,6 +1175,7 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            personalMarkers={personalMarkers}
             onOpenSources={onOpenSources}
             textSizeControl={textSizeControl}
             webClipExports={browserSession}
@@ -1433,6 +1437,7 @@ export function ResearchProject({
               comments={(onOpen) => (
                 <div className="research-toolbar">
                   <SourceDiscussion
+                    personalMarkers={personalMarkers}
                     key={JSON.stringify([projectId, source.id, userId])}
                     canWrite={canWrite}
                     request={request}
@@ -1572,6 +1577,7 @@ export function ResearchProject({
                         </p>
                       )}
                       <SourceDiscussion
+                        personalMarkers={personalMarkers}
                         key={JSON.stringify([projectId, video.id, userId])}
                         canWrite={canWrite}
                         request={request}

@@ -1149,6 +1149,13 @@ export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
 export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
 export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
 
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
@@ -1161,6 +1168,13 @@ export const ProjectSummarySchema = z
     archivedByDisplayName: UserSchema.shape.displayName.optional(),
     archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
+    /** Present only for the configured VERA Administrator. The effective
+     * role above governs project actions; this is their real membership. */
+    administratorAccess: z
+      .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
+      .optional(),
+    /** Names their work in a project whose member list they aren't on. */
+    veraAdministrator: VeraAdministratorSchema.optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
@@ -1256,6 +1270,48 @@ export const OwnProjectAccessSchema = z.object({
     state: z.enum(["active", "archived"]),
   }),
 });
+
+/** Research project access is not the same thing as project membership.
+ * In particular, the configured VERA Administrator has no admission epoch
+ * or member version when visiting a project they have never joined. Keep the
+ * membership-only contract above for callers that require a real admission. */
+export const ResearchProjectAccessSchema = z
+  .discriminatedUnion("kind", [
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("member"),
+      userId: IdSchema,
+      effectiveRole: ProjectRoleSchema,
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("vera-administrator"),
+      userId: IdSchema,
+      membership: OwnProjectMembershipSchema.nullable(),
+      effectiveRole: z.literal("owner"),
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+  ])
+  .superRefine((access, ctx) => {
+    if (
+      access.membership &&
+      (access.membership.projectId !== access.project.id ||
+        access.membership.userId !== access.userId)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["membership"],
+        message: "Membership must belong to this project and person.",
+      });
+    if (
+      access.kind === "member" &&
+      access.effectiveRole !== access.membership.role
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["effectiveRole"],
+        message: "Member authority must match the stored role.",
+      });
+  });
 
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
@@ -10794,6 +10850,8 @@ export type UpdateSessionProfileRequest = z.infer<
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
+export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
+export type VeraAdministrator = z.infer<typeof VeraAdministratorSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
@@ -11939,3 +11997,5 @@ export type HeartbeatExportWorkerRequest = z.infer<
 export type RevokeExportWorkerRequest = z.infer<
   typeof RevokeExportWorkerRequestSchema
 >;
+
+export * from "./youtube-comments.ts";

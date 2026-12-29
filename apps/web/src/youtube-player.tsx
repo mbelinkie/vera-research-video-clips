@@ -258,7 +258,11 @@ const DesktopYouTubePlayer = forwardRef<
 
   return (
     <>
-      <div className="player-frame" data-player-state={state}>
+      <div
+        className="player-frame"
+        data-player-state={state}
+        data-youtube-playing={playing}
+      >
         <iframe
           ref={iframeRef}
           className="player-mount"

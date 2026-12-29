@@ -1151,3 +1151,68 @@ describe("#632 Members target presentation contracts", () => {
     },
   );
 });
+
+it("973 Administrator manages real members and transfers the actual owner's membership", () => {
+  for (const selfUserId of ["nonmember", "dana"]) {
+    const onUi = vi.fn();
+    const v = projectSettingsValues(
+      input({ selfUserId, veraAdministrator: true, onUi }),
+    );
+    expect(v.youRole).toBe("Administrator");
+    expect(v.canManage).toBe(true);
+    expect(v.ownCan).toBe(true);
+    expect(
+      v.memGroups
+        .flatMap((g) => g.rows)
+        .map((r) => r.k)
+        .sort(),
+    ).toEqual(HARBOR.map((m) => m.userId).sort());
+    v.ownGo?.({} as never);
+    expect(onUi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirm: expect.objectContaining({
+          command: expect.objectContaining({
+            kind: "transfer",
+            userId: "mira",
+            ownerVersion: 1,
+          }),
+          text: expect.stringContaining("Alex Rivera stays a Producer"),
+        }),
+      }),
+    );
+  }
+  const archived = projectSettingsValues(
+    input({ selfUserId: "nonmember", veraAdministrator: true, readOnly: true }),
+  );
+  expect(archived.canManage).toBe(false);
+  expect(archived.ownCan).toBe(false);
+});
+
+it("keeps Administrator visibility controls within the shared-project rule", () => {
+  const onUi = vi.fn();
+  const base = {
+    selfUserId: "nonmember",
+    veraAdministrator: true,
+    onUi,
+    projectVersion: 1,
+  };
+  const personal = projectSettingsValues(
+    input({ ...base, projectKind: "personal" }),
+  );
+  expect(personal.otjRO).toBe(true);
+  expect(personal.otjText).toBe("Only shared projects can be open to join.");
+  personal.otjToggle?.({} as never);
+  expect(onUi).not.toHaveBeenCalled();
+  const shared = projectSettingsValues(
+    input({ ...base, projectKind: "shared" }),
+  );
+  expect(shared.otjRO).toBe(false);
+  shared.otjToggle?.({} as never);
+  expect(onUi).toHaveBeenCalledWith(
+    expect.objectContaining({
+      confirm: expect.objectContaining({
+        command: expect.objectContaining({ kind: "visibility" }),
+      }),
+    }),
+  );
+});
