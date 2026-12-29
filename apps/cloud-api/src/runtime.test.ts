@@ -109,7 +109,14 @@ it.each([false, true])(
           { ...config, cloudApiPort: 0, operatorPort: 0 },
           infrastructure,
         );
-        const options = vi.mocked(createCloudApi).mock.calls[0]?.[0]?.authoring;
+        // The opt-in private Research API is constructed first, without
+        // Authoring admission options. Only the browser front door gets them.
+        const frontDoors = vi
+          .mocked(createCloudApi)
+          .mock.calls.map(([dependencies]) => dependencies?.authoring)
+          .filter((options) => options !== undefined);
+        expect(frontDoors).toHaveLength(1);
+        const options = frontDoors[0];
         expect(options?.throughTunnel).toBe(false);
         expect(options?.people).toEqual(enabled ? [namedPerson] : []);
         expect(Object.isFrozen(options?.people)).toBe(true);
