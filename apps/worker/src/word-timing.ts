@@ -18,7 +18,6 @@ import type {
   createWorkerFailureLog,
   WorkerFailureStage,
 } from "./failure-log.ts";
-import type { TranscriptAlignmentProvider } from "./pipeline.ts";
 import {
   timeTranscriptStage,
   type TranscriptTimingSink,
@@ -30,8 +29,20 @@ import {
   type ClaimingWorkerRunner,
 } from "./worker.ts";
 
+export interface TranscriptAlignmentProvider {
+  /** Measures the words of these lines only; every other word stays untimed. */
+  align(input: {
+    transcript: NormalizedTranscript;
+    segmentIds: readonly string[];
+    inputPath: string;
+    scratchDirectory: string;
+    signal: AbortSignal;
+  }): Promise<NormalizedTranscript>;
+}
+
 export interface WordTimingControlPlane {
-  claim(): Promise<ClaimedWordTimingJob | undefined>;
+  /** Only clips last saved by `savedBefore` count; now when omitted. */
+  claim(savedBefore?: Date): Promise<ClaimedWordTimingJob | undefined>;
   heartbeat(jobId: string, attempt: number): Promise<void>;
   complete(
     jobId: string,
@@ -50,9 +61,10 @@ class PreviousAlignmentPendingError extends Error {
   }
 }
 
-export async function alignExclusively(input: {
+async function alignExclusively(input: {
   alignment: TranscriptAlignmentProvider;
   transcript: NormalizedTranscript;
+  segmentIds: readonly string[];
   inputPath: string;
   scratchDirectory: string;
   attemptMarker: string;
@@ -74,6 +86,7 @@ export async function alignExclusively(input: {
     const aligned = await timeTranscriptStage(input.timing, "alignment", () =>
       input.alignment.align({
         transcript: input.transcript,
+        segmentIds: input.segmentIds,
         inputPath: input.inputPath,
         scratchDirectory: input.scratchDirectory,
         signal: input.signal,
@@ -95,6 +108,8 @@ export type WordTimingWorkerOptions = {
   alignment: () => Promise<TranscriptAlignmentProvider>;
   scratchRoot: string;
   heartbeatIntervalMs: number;
+  /** Asked before every video: how far back to look, or nothing to wait. */
+  schedule?: () => Promise<Date | undefined>;
   /** Stops an alignment in progress; unlike captions it can simply resume. */
   signal?: AbortSignal;
   timing?: TranscriptTimingSink;
@@ -102,14 +117,16 @@ export type WordTimingWorkerOptions = {
   completionRetryMs?: number;
 };
 
-/** Measures word times for transcripts people can already read. It shares no
- * lane with transcription, so it never holds up the next pasted link. */
+/** Measures the words of logged clips, one video at a time. It shares no lane
+ * with transcription, so it never holds up the next pasted link. */
 export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
   constructor(private readonly options: WordTimingWorkerOptions) {}
 
   async runOnce(): Promise<ClaimingWorkerResult> {
     const { controlPlane } = this.options;
-    const job = await controlPlane.claim();
+    const savedBefore = await this.options.schedule?.();
+    if (this.options.schedule && !savedBefore) return "idle";
+    const job = await controlPlane.claim(savedBefore);
     if (!job) return "idle";
 
     const lease = new AbortController();
@@ -182,33 +199,37 @@ export class ClaimingWordTimingWorker implements ClaimingWorkerRunner {
       const aligned = await alignExclusively({
         alignment,
         transcript: job.transcript,
+        segmentIds: job.segmentIds,
         inputPath: audio.scratchPath,
         scratchDirectory: scratch,
         attemptMarker: join(scratchRoot, `.alignment-${job.jobId}`),
         signal,
         timing,
       });
+      const asked = new Set(job.segmentIds);
       return CompleteWordTimingRequestSchema.parse({
         attempt: job.attempt,
         artifactId: aligned.track.alignment?.artifactId,
         ...(aligned.track.alignment?.audio
           ? { audio: aligned.track.alignment.audio }
           : {}),
-        tokens: aligned.tokens.map((token) =>
-          token.alignmentStatus === "acoustic"
-            ? {
-                tokenId: token.id,
-                status: "acoustic",
-                startMs: token.startMs,
-                endMs: token.endMs,
-              }
-            : {
-                tokenId: token.id,
-                status: "unaligned",
-                startMs: null,
-                endMs: null,
-              },
-        ),
+        tokens: aligned.tokens
+          .filter(({ segmentId }) => asked.has(segmentId))
+          .map((token) =>
+            token.alignmentStatus === "acoustic"
+              ? {
+                  tokenId: token.id,
+                  status: "acoustic",
+                  startMs: token.startMs,
+                  endMs: token.endMs,
+                }
+              : {
+                  tokenId: token.id,
+                  status: "unaligned",
+                  startMs: null,
+                  endMs: null,
+                },
+          ),
       });
     } catch (error) {
       retainScratch = error instanceof AlignmentShutdownUnconfirmedError;
@@ -261,9 +282,10 @@ export class HttpWordTimingControlPlane implements WordTimingControlPlane {
     },
   ) {}
 
-  async claim() {
+  async claim(savedBefore?: Date) {
     const claimed = await this.post("claim", {
       leaseSeconds: this.options.leaseSeconds,
+      ...(savedBefore ? { savedBefore: savedBefore.toISOString() } : {}),
     });
     return claimed === undefined
       ? undefined

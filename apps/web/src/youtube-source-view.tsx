@@ -23,7 +23,6 @@ import {
   type YouTubeSourceDetails,
   type TranscriptSelection,
   type NormalizedTranscript,
-  type TranscriptWordTimingStatus,
   type PublishedClipEvidenceTracks,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -130,8 +129,6 @@ type YouTubeSourceViewProps = Readonly<{
   capturePublication?: PublishedClipEvidenceTracks | undefined;
   captureTranscript?: NormalizedTranscript | undefined;
   captureTextLoad?: Extract<TranscriptLoad, { state: "ready" }> | undefined;
-  /** Whether that transcript's word times are still on their way. */
-  captureTiming?: TranscriptWordTimingStatus["state"] | undefined;
   captureScope?: string | undefined;
   captureLog?: CaptureLogContext | undefined;
   /** Research: open a clip logged here in Library. */
@@ -398,7 +395,6 @@ function ScopedYouTubeSourceView({
   transcript,
   captureTranscript: latestTranscript,
   captureTextLoad,
-  captureTiming,
   capturePublication: latestPublication,
   desktopPreferredEvidence,
   captureLog,
@@ -896,7 +892,7 @@ function ScopedYouTubeSourceView({
     (marks.inMs !== undefined && marks.outMs !== undefined && !range
       ? "Out must be after In, within the video."
       : "");
-  const approximate = approximateTimes(draft.selection, captureTiming);
+  const approximate = approximateTimes(draft.selection);
   const captureActions = {
     marks,
     selection: draft.selection,
