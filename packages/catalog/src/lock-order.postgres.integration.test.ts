@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type TranscriptManifest,
   TranscriptionJobPayloadSchema,
@@ -8,7 +8,6 @@ import {
   buildClipLanguageEvidence,
   normalizeGeneratedTranscript,
 } from "@research-video/transcript";
-import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -18,13 +17,14 @@ import {
   type CloudDatabase,
 } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
-import { SharedProjectCatalog } from "./index.ts";
-
 import {
   hasPostgres,
   startDisposablePostgres,
   type DisposablePostgres,
 } from "../../../scripts/pilot-host/disposable-postgres.ts";
+
+import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import { SharedProjectCatalog } from "./index.ts";
 
 const pgUrl = process.env.VERA1214_TEST_PG_URL;
 
@@ -101,7 +101,7 @@ describe.skipIf(!hasPostgres && !pgUrl)(
     ) {
       const pid = (await right.query("SELECT pg_backend_pid() AS pid")).rows[0]!
         .pid;
-      let pending: Promise<B> | undefined;
+      let pending: Promise<[PromiseSettledResult<B>]> | undefined;
       const observed: CloudDatabase = {
         ...left,
         query: async <Row extends Record<string, unknown>>(
@@ -110,9 +110,8 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         ) => {
           const result = await left.query<Row>(sql, params);
           if (!pending && afterLock.test(sql)) {
-            pending = second();
-            // Either side can be the deadlock victim. Await both before returning.
-            void pending.catch(() => {});
+            // Either side can be the deadlock victim. Collect both outcomes.
+            pending = Promise.allSettled([second()]);
             await expect
               .poll(
                 async () =>
@@ -129,13 +128,14 @@ describe.skipIf(!hasPostgres && !pgUrl)(
           return result;
         },
       };
-      const result = await first(
-        new SharedProjectCatalog(observed, store),
-      ).finally(async () => {
-        await pending;
-      });
-      if (!pending) throw new Error("Did not observe the expected lock");
-      return [result, await pending] as const;
+      const [one] = await Promise.allSettled([
+        first(new SharedProjectCatalog(observed, store)),
+      ]);
+      const two = (await pending)?.[0];
+      if (one.status === "rejected") throw one.reason;
+      if (!two) throw new Error("Did not observe the expected lock");
+      if (two.status === "rejected") throw two.reason;
+      return [one.value, two.value] as const;
     }
 
     async function claimedBatch() {
@@ -387,5 +387,130 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       });
       expect(list.items[0]!.ownFlag?.active).toBe(true);
     });
+
+    it.each([
+      "captions",
+      "create",
+      "rescan",
+      "suggest",
+      "review",
+      "withdraw",
+      "update",
+      "details",
+      "alias",
+    ] as const)(
+      "checks the new role when a Producer loses access during %s",
+      async (action) => {
+        const { id } = await catalog.createProject(owner, {
+          name: randomUUID(),
+        });
+        const admin = {
+          userId: randomUUID(),
+          externalSubject: "fixture:" + randomUUID(),
+        };
+        await catalog.registerUser(admin, "Fixture producer");
+        await inviteAndAcceptFixtureMember(
+          catalog,
+          owner,
+          id,
+          admin.userId,
+          "administrator",
+        );
+        const { version } = await catalog.getOwnMembership(admin, id);
+        const { keyword, keywordSetVersion: expectedKeywordSetVersion } =
+          await catalog.createProjectKeyword(owner, id, {
+            label: "Winter",
+            idempotencyKey: randomUUID(),
+          });
+        const alias = keyword.aliases[0]!;
+        const proposed = await catalog.suggestProjectKeyword(admin, id, {
+          language: "en",
+          proposedLabel: "Summer",
+          phrase: "Summer",
+          idempotencyKey: randomUUID(),
+        });
+        if (!("suggestion" in proposed))
+          throw new Error("Expected a new suggestion");
+        const { suggestion } = proposed;
+        const idempotencyKey = randomUUID();
+        const expectedSuggestionVersion = suggestion.version;
+        const expectedKeywordVersion = keyword.version;
+        const edits = {
+          captions: () =>
+            other.updateProjectSourceCaptions(admin, id, {
+              preferred: false,
+              expectedVersion: 1,
+              idempotencyKey,
+            }),
+          create: () =>
+            other.createProjectKeyword(admin, id, {
+              label: "Spring",
+              idempotencyKey,
+            }),
+          rescan: () =>
+            other.rescanProjectKeywords(admin, id, { idempotencyKey }),
+          suggest: () =>
+            other.suggestProjectKeyword(admin, id, {
+              proposedLabel: "Fall",
+              language: "en",
+              phrase: "Fall",
+              idempotencyKey,
+            }),
+          review: () =>
+            other.reviewProjectKeywordSuggestion(admin, id, suggestion.id, {
+              action: "approve",
+              expectedSuggestionVersion,
+              expectedKeywordSetVersion,
+              idempotencyKey,
+            }),
+          withdraw: () =>
+            other.withdrawProjectKeywordSuggestion(admin, id, suggestion.id, {
+              expectedSuggestionVersion,
+              idempotencyKey,
+            }),
+          update: () =>
+            other.updateProjectKeyword(admin, id, keyword.id, {
+              label: "Cold",
+              expectedKeywordVersion,
+              expectedKeywordSetVersion,
+              idempotencyKey,
+            }),
+          details: () =>
+            other.updateProjectKeywordDetails(admin, id, keyword.id, {
+              label: "Winter",
+              description: "Cold",
+              expectedKeywordVersion,
+              aliases: [
+                {
+                  id: alias.id,
+                  expectedAliasVersion: alias.version,
+                  language: alias.language,
+                  phrase: alias.phrase,
+                  enabled: true,
+                },
+              ],
+              idempotencyKey,
+            }),
+          alias: () =>
+            other.updateProjectKeywordAlias(admin, id, keyword.id, alias.id, {
+              phrase: "Cold",
+              expectedAliasVersion: alias.version,
+              expectedKeywordSetVersion,
+              idempotencyKey,
+            }),
+        };
+        await race(
+          /SELECT \* FROM projects WHERE id = \$1 FOR UPDATE/,
+          (db) =>
+            db.changeMemberRole(owner, id, admin.userId, "viewer", version),
+          async () => {
+            await expect(edits[action]()).rejects.toMatchObject({
+              statusCode: 403,
+            });
+          },
+        );
+        expect((await catalog.getOwnMembership(admin, id)).role).toBe("viewer");
+      },
+    );
   },
 );

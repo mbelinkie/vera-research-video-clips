@@ -11351,11 +11351,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const locked = await this.database.query<DbRow>(
         "SELECT source_captions_version FROM projects WHERE id=$1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!locked.rows[0]) throw new CatalogNotFoundError("Project not found.");
       const replay = await this.database.query<DbRow>(
         "SELECT setting, request_sha256, response_json FROM project_settings_commands WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
@@ -12580,11 +12580,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     try {
       return await this.transaction(async () => {
-        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         const replay = await this.loadProjectKeywordCommandReplay(
@@ -12707,11 +12707,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -12769,11 +12769,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -12882,12 +12882,12 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects
          WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13144,11 +13144,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13226,11 +13226,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13363,11 +13363,11 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     try {
       return await this.transaction(async () => {
-        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version, state FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         requireActiveState(project.rows[0]);
@@ -13666,11 +13666,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
