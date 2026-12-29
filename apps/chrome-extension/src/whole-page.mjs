@@ -63,6 +63,9 @@ export const PARTS = [
   ["page_longer_than_capture", "Top of the page", "The rest is too long."],
 ];
 
+/** Left out because of the length of the page: trying again can't change it. */
+const CAPPED = new Set(["page_longer_than_capture", "quote_below_capture"]);
+
 /** Connects the page being saved to `captureLongPage`. */
 export async function openPage(target) {
   const { tabId, windowId, navigationKey } = target;
@@ -253,7 +256,11 @@ export class WholePage {
       });
       if (this.stopped || this.closing) return;
       this.result = result;
-      if (result.warnings.length) this.part = result;
+      if (
+        result.warnings.some(({ code }) => !CAPPED.has(code)) ||
+        this.timeLimited
+      )
+        this.part = result;
     } catch (error) {
       if (this.stopped || this.closing) return;
       const reason = this.released
@@ -339,7 +346,9 @@ export class WholePage {
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
-    const held = this.save && !this.finished;
+    const retry =
+      this.timeLimited || [...codes].some((code) => !CAPPED.has(code));
+    const held = retry && this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited
       ? [null, "Part of the page", notice?.[2] ?? ""]
@@ -353,10 +362,14 @@ export class WholePage {
         : [title, detail],
       {
         careful: part !== undefined,
-        again: part && !this.finished ? () => void this.capture() : undefined,
+        again:
+          part && retry && !this.finished
+            ? () => void this.capture()
+            : undefined,
       },
     );
-    return part === undefined;
+    // Nothing to try again for, so it is saved like a whole page.
+    return part === undefined || !retry;
   }
 
   async upload() {

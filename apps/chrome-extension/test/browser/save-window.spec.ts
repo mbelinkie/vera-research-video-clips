@@ -213,6 +213,12 @@ test("a page that reaches the length cap still says the rest is too long", async
   await expect(window.locator("#whole-page-detail")).toContainText(
     "The rest is too long.",
   );
+  // Trying again can't make the page shorter, and Save sends what there is.
+  await expect(window.locator("#whole-page-again")).toBeHidden();
+  await window.locator("#submit").click();
+  await expect
+    .poll(() => real.server.sent.at(-1)!.path)
+    .toMatch(/\/saved-page$/u);
 });
 
 test("a quote's window waits for the whole page, then closes", async ({
