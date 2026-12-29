@@ -80,7 +80,7 @@ describe("overview answers the Producer's three questions", () => {
     "first-run": [/Remote access is off/u, "open-filevault"],
     "recovery-needed": [/Remote access is off/u, "test-recovery"],
     ready: [/Remote access is off/u, "open-access"],
-    "access-on": [/Protected public check passed/u, "pause-access"],
+    "access-on": [/Anonymous VERA public check passed/u, "pause-access"],
     paused: [/Remote access is off/u, "open-access"],
     "wrong-sign-in": [/something needs fixing/u, "open-cognito"],
     "backup-stale": [/something needs fixing/u, "choose-backup-folder"],
@@ -278,9 +278,9 @@ describe("overview answers the Producer's three questions", () => {
     expect(o.headline).toMatch(/public reachability is unverified/i);
     expect(remote.state).toBe("attention");
     for (const copy of [o.detail, remote.text]) {
-      expect(copy).toMatch(/configured protected public check/i);
+      expect(copy).toMatch(/anonymous VERA public check/i);
       expect(copy).not.toMatch(/no external public probe is configured/i);
-      expect(copy).not.toMatch(/recent protected public probe passed/i);
+      expect(copy).not.toMatch(/recent anonymous VERA public probe passed/i);
     }
     expect(o.primary?.action).toBe("check-again");
     expect(o.secondary).toContain("pause-access");
@@ -288,19 +288,19 @@ describe("overview answers the Producer's three questions", () => {
     s.service.monitoring.publicProof = true;
     const recovered = overview(s, now);
     expect(recovered.tone).toBe("live");
-    expect(recovered.headline).toMatch(/Protected public check passed/u);
+    expect(recovered.headline).toMatch(/Anonymous VERA public check passed/u);
     expect(recovered.detail).toContain("not an individual tester's sign-in");
     expect(recovered.primary?.action).toBe("pause-access");
     const recoveredRemote = recovered.areas.find((a) => a.id === "remote")!;
     expect(recoveredRemote.state).toBe("on");
     expect(recoveredRemote.text).toContain(
-      "Recent protected public probe passed",
+      "Recent anonymous VERA public probe passed",
     );
     expect(recoveredRemote.text).toContain(
       "friend-specific sign-in is not verified",
     );
   });
-  it("does not require the optional external monitor for a connected tunnel", () => {
+  it("does not require an alert monitor, but does require an observed public response", () => {
     const s = scenario("access-on", now);
     s.service.monitoring = {
       ...s.service.monitoring!,
@@ -308,22 +308,19 @@ describe("overview answers the Producer's three questions", () => {
       publicProof: false,
     };
     const o = overview(s, now);
-    expect(o.headline).toMatch(/Tunnel connected while this Mac/u);
-    expect(o.headline).not.toMatch(/unverified/u);
-    expect(o.primary?.action).toBe("pause-access");
-    expect(o.tone).toBe("live");
-    expect(o.detail).toContain("no external public probe is configured");
-    const remote = o.areas.find((a) => a.id === "remote")!;
-    expect(remote.state).toBe("on");
-    expect(remote.text).toContain("no external public probe is configured");
-    expect(remote.text).toContain("friend-specific sign-in is not verified");
-    expect(remote.text).not.toContain("not configured correctly");
+    expect(o.headline).toMatch(/public reachability is unverified/u);
+    expect(o.tone).toBe("warn");
+    expect(o.areas.find((a) => a.id === "remote")?.state).toBe("attention");
     expect(openAccessGate(s, now)).toEqual(
       openAccessGate(scenario("access-on", now), now),
     );
-    // Configuration wins even if a contradictory proof flag is supplied.
     s.service.monitoring.publicProof = true;
-    expect(overview(s, now)).toEqual(o);
+    const observed = overview(s, now);
+    expect(observed.tone).toBe("live");
+    expect(observed.headline).toMatch(/Anonymous VERA public check passed/u);
+    expect(observed.areas.find((a) => a.id === "remote")?.text).toContain(
+      "External reachability monitor not configured.",
+    );
   });
   it.each([false, true])(
     "warns on invalid monitor configuration (proof=%s)",
@@ -341,7 +338,7 @@ describe("overview answers the Producer's three questions", () => {
       for (const copy of [o.detail, remote.text]) {
         expect(copy).toMatch(/monitor configuration is invalid/i);
         expect(copy).not.toMatch(
-          /no external public probe is configured|recent protected public probe passed/i,
+          /no external public probe is configured|recent anonymous VERA public probe passed/i,
         );
       }
       expect(o.primary?.action).toBe("check-again");
@@ -358,7 +355,7 @@ describe("overview answers the Producer's three questions", () => {
     for (const copy of [o.detail, remote.text]) {
       expect(copy).toContain("external monitoring status is unknown");
       expect(copy).not.toMatch(
-        /no external public probe is configured|recent protected public probe passed/i,
+        /no external public probe is configured|recent anonymous VERA public probe passed/i,
       );
     }
     expect(o.primary?.action).toBe("check-again");
@@ -496,6 +493,21 @@ describe("outside access stays off until setup and recovery evidence pass", () =
       expect(openAccessGate(scenario(id, now), now).allowed).toBe(false);
   });
 
+  it("requires the new boundary confirmation and exact local pilot even while paused", () => {
+    const s = readySnapshot(now);
+    expect(s.edge.publicSession).toBe("unknown");
+    expect(openAccessGate(s, now).allowed).toBe(true);
+    delete s.confirmations["public-vera-boundary"];
+    Object.assign(s.confirmations, { "access-invite-list": now.toISOString() });
+    expect(openAccessGate(s, now).allowed).toBe(false);
+    s.confirmations["public-vera-boundary"] = now.toISOString();
+    s.service.exactPilot = false;
+    expect(openAccessGate(s, now).allowed).toBe(false);
+    s.service.exactPilot = true;
+    s.settings.tunnelConfigured = false;
+    expect(openAccessGate(s, now).allowed).toBe(false);
+  });
+
   it("refuses a stale recovery test and an unconfirmed key", () => {
     const stale = readySnapshot(now);
     stale.recovery.lastDrillAt = "2026-11-01T00:00:00Z";
@@ -530,6 +542,22 @@ describe("#48 walkthrough record", () => {
     reachableByFriends: true,
   });
 
+  it("does not record public reachability from local tunnel readiness alone", () => {
+    expect(() => recordItem(on, newRecord(now), "access-open", now)).toThrow(
+      /fresh public response/u,
+    );
+    const passed = live({
+      remoteLoaded: true,
+      remoteConnected: true,
+      reachableByFriends: true,
+      monitoring: { ...on.service.monitoring!, publicProof: true },
+    });
+    expect(
+      recordItem(passed, newRecord(now), "access-open", now).items[
+        "access-open"
+      ]?.evidence,
+    ).toMatch(/individual sign-in not verified/u);
+  });
   it("needs remote access on for tester observations", () => {
     expect(() => recordItem(live(), newRecord(now), "tester-a", now)).toThrow(
       /remote access on/u,
@@ -620,62 +648,113 @@ describe("secrets and personal data stay out of what the page shows", () => {
 
 describe("edge checks", () => {
   const origin = "https://research.example.test";
-  const fake =
-    (routes: Record<string, [number, string?]>) => async (url: string) => {
-      const match = Object.entries(routes).find(([prefix]) =>
-        url.startsWith(prefix),
-      );
-      if (!match) throw new Error("offline");
-      const [status, location] = match[1];
-      return { status, headers: { get: () => location ?? null } };
-    };
-
-  it("passes when Access guards the site and Cognito returns to it", async () => {
-    const edge = await probeEdge(
-      { origin, cognitoDomain: "https://pool.auth.test", clientId: "c" },
-      fake({
-        [`${origin}/`]: [
-          302,
-          "https://team.cloudflareaccess.com/cdn-cgi/access/login/x",
-        ],
-        "https://pool.auth.test/oauth2/authorize": [
-          302,
-          "https://pool.auth.test/login?x",
-        ],
-        "https://pool.auth.test/logout": [302, `${origin}/`],
-      }),
-      now,
-    );
-    expect(edge).toMatchObject({ access: "ok", signIn: "ok", signOut: "ok" });
+  const options = {
+    origin,
+    cognitoDomain: "https://pool.auth.test",
+    clientId: "c",
+  };
+  const cognito = (url: string) => {
+    if (url.startsWith("https://pool.auth.test/oauth2/authorize"))
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://pool.auth.test/login?x" },
+      });
+    if (url.startsWith("https://pool.auth.test/logout"))
+      return new Response(null, {
+        status: 302,
+        headers: { location: origin + "/" },
+      });
+    throw new Error("unexpected request");
+  };
+  it("checks Cognito without requiring a live public response while paused", async () => {
+    const fake = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (url) => cognito(String(url)));
+    const edge = await probeEdge(options, fake, now);
+    expect(edge).toMatchObject({
+      mode: "vera",
+      origin,
+      publicSession: "unknown",
+      signIn: "ok",
+      signOut: "ok",
+    });
+    expect(fake).toHaveBeenCalledTimes(2);
+    expect(
+      fake.mock.calls.every(([url]) =>
+        String(url).startsWith("https://pool.auth.test/"),
+      ),
+    ).toBe(true);
   });
-
-  it("names the exact fix for an open site or a wrong callback", async () => {
-    const edge = await probeEdge(
-      { origin, cognitoDomain: "https://pool.auth.test", clientId: "c" },
-      fake({
-        [`${origin}/`]: [200],
-        "https://pool.auth.test/oauth2/authorize": [
-          302,
-          "https://pool.auth.test/error?error=redirect_mismatch",
-        ],
-        "https://pool.auth.test/logout": [302, "https://pool.auth.test/error"],
-      }),
-      now,
+  it("requires an actual fresh anonymous session once open; redirects and cached responses fail", async () => {
+    const valid = () =>
+      Response.json(
+        { authenticated: false, registered: false },
+        { headers: { "cache-control": "no-store" } },
+      );
+    for (const [response, expected] of [
+      [valid(), "ok"],
+      [
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://team.cloudflareaccess.com/login" },
+        }),
+        "problem",
+      ],
+      [
+        Response.json(
+          { authenticated: false, registered: false },
+          {
+            headers: { "cache-control": "no-store", "cf-cache-status": "HIT" },
+          },
+        ),
+        "problem",
+      ],
+    ] as const) {
+      const fake = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async (url) =>
+          String(url) === origin + "/cloud-api/api/session"
+            ? response
+            : cognito(String(url)),
+        );
+      const edge = await probeEdge({ ...options, remoteOpen: true }, fake, now);
+      expect(edge).toMatchObject({
+        publicSession: expected,
+        signIn: "ok",
+        signOut: "ok",
+      });
+      expect(fake).toHaveBeenCalledWith(
+        origin + "/cloud-api/api/session",
+        expect.objectContaining({ credentials: "omit", redirect: "error" }),
+      );
+    }
+  });
+  it("names the exact wrong Cognito callback and sign-out", async () => {
+    const fake = vi.fn<typeof fetch>().mockImplementation(
+      async (url) =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: String(url).includes("authorize")
+              ? "https://pool.auth.test/error?error=redirect_mismatch"
+              : "https://pool.auth.test/error",
+          },
+        }),
     );
-    expect(edge.access).toBe("problem");
-    expect(edge.accessDetail).toMatch(/without Cloudflare Access/u);
-    expect(edge.signInDetail).toContain(`${origin}/cloud-api/auth/callback`);
+    const edge = await probeEdge(options, fake, now);
+    expect(edge.signInDetail).toContain(origin + "/cloud-api/auth/callback");
     expect(edge.signOut).toBe("problem");
   });
-
-  it("reports unknown, not ok, when nothing answers", async () => {
+  it("reports unknown, not ok, when nothing answers and paused", async () => {
     const edge = await probeEdge(
-      { origin, cognitoDomain: "https://pool.auth.test", clientId: "c" },
-      fake({}),
+      options,
+      async () => {
+        throw new Error("offline");
+      },
       now,
     );
     expect(edge).toMatchObject({
-      access: "unknown",
+      publicSession: "unknown",
       signIn: "unknown",
       signOut: "unknown",
     });
@@ -749,6 +828,8 @@ describe("settings file", () => {
   it("template parses and keeps derived sign-in URLs in step", () => {
     const text = settingsTemplate("/private/pilot");
     const env = parseEnvFile(text);
+    expect(env.PILOT_PUBLIC_AUTH_MODE).toBe("vera");
+    expect(env).not.toHaveProperty("CF_ACCESS_AUD");
     expect(env.BROWSER_CALLBACK_URL).toBe(
       `${env.BROWSER_PUBLIC_ORIGIN}/cloud-api/auth/callback`,
     );
@@ -1300,7 +1381,6 @@ describe("local-only server", () => {
           (r: { email: string }) => r.email === email,
         ).layers,
       ).toEqual({
-        access: "present",
         account: "present",
         membership: "present",
       });

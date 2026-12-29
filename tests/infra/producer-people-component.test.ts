@@ -32,12 +32,11 @@ class Element {
 it("renders account-wide permission, protects the Owner, and confirms exact roster and invite changes", async () => {
   const requests: unknown[] = [],
     confirmations: unknown[] = [];
-  const complete = { access: true, account: true, membership: true };
+  const complete = { account: true, membership: true };
   const guest = {
     email: "guest@example.test",
     subject: "fixture-guest",
     layers: {
-      access: "present",
       account: "present",
       membership: "present",
     },

@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
 import { createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
@@ -257,6 +258,144 @@ describe("Cloudflare Access verification at the laptop", () => {
   });
 });
 
+describe("VERA public browser boundary without Access", () => {
+  it("limits public login before catalog or provider work, even with rotating spoofed headers", async () => {
+    let now = 0;
+    const pilotAdmissionClock = vi.fn(async () => 0);
+    const authorizeUrl = vi.fn(() => "https://idp.example/authorize");
+    const catalog = { pilotAdmissionClock } as unknown as SharedProjectCatalog;
+    const auth = createBrowserAuth({
+      publicOrigin: "https://research.example",
+      trustedProxyPeers: ["127.0.0.1"],
+      publicClientKey: publicClientKey(["127.0.0.1"]),
+      catalog,
+      provider: { authorizeUrl } as unknown as IdentityProvider,
+      now: () => now,
+    });
+    const enter = vi.fn(async () => ({ complete: async () => {} }));
+    const app = createCloudApi({
+      sharedAdmission: { enter } as unknown as NonNullable<
+        NonNullable<Parameters<typeof createCloudApi>[0]>["sharedAdmission"]
+      >,
+      catalog,
+      browserAuth: auth,
+      authenticate: auth.authenticate,
+    });
+    const login = (ip?: string, peer = "127.0.0.1") =>
+      app.inject({
+        url: "/cloud-api/auth/login",
+        remoteAddress: peer,
+        headers: {
+          host: "research.example",
+          ...(ip ? { "cf-connecting-ip": ip } : {}),
+          "cf-access-authenticated-user-email": "ignored@example.test",
+        },
+      });
+    try {
+      for (let i = 0; i < 15; i++)
+        expect((await login("203.0.113.9")).statusCode).toBe(303);
+      const refused = await login("::ffff:203.0.113.9");
+      expect(refused.statusCode).toBe(429);
+      expect(refused.headers["retry-after"]).toBe("300");
+      expect(refused.headers["set-cookie"]).toBeUndefined();
+      for (let i = 0; i < 15; i++)
+        expect((await login("203.0.113." + i, "192.0.2.1")).statusCode).toBe(
+          303,
+        );
+      expect((await login()).statusCode).toBe(429);
+      expect((await login("malformed")).statusCode).toBe(429);
+      for (let i = 0; i < 90; i++)
+        expect((await login("198.51.100." + i)).statusCode).toBe(303);
+      expect((await login("192.0.2.200")).statusCode).toBe(429);
+      expect(pilotAdmissionClock).toHaveBeenCalledTimes(120);
+      expect(authorizeUrl).toHaveBeenCalledTimes(120);
+      expect(enter).toHaveBeenCalledTimes(120);
+      now += 300_000;
+      expect((await login("203.0.113.9")).statusCode).toBe(303);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("allows anonymous session and sign-in but refuses data, private paths and a wrong Host", async () => {
+    const pilotAdmissionClock = vi.fn(async () => 0);
+    const listProjects = vi.fn(async () => []);
+    const catalog = {
+      pilotAdmissionClock,
+      listProjects,
+    } as unknown as SharedProjectCatalog;
+    const auth = createBrowserAuth({
+      publicOrigin: "https://research.example",
+      trustedProxyPeers: ["127.0.0.1"],
+      catalog,
+      provider: {
+        authorizeUrl: () => "https://idp.example/authorize",
+      } as unknown as IdentityProvider,
+    });
+    const app = createCloudApi({
+      catalog,
+      browserAuth: auth,
+      authenticate: (request) => auth.authenticate(request),
+    });
+    const headers = {
+      host: "research.example",
+      "cf-connecting-ip": "203.0.113.9",
+    };
+    try {
+      const session = await app.inject({
+        url: "/cloud-api/api/session",
+        headers,
+      });
+      expect(session.statusCode).toBe(200);
+      expect(session.json()).toMatchObject({
+        authenticated: false,
+        registered: false,
+      });
+      expect(session.headers["cache-control"]).toBe("no-store");
+      const login = await app.inject({ url: "/cloud-api/auth/login", headers });
+      expect(login.statusCode).toBe(303);
+      expect(pilotAdmissionClock).toHaveBeenCalledTimes(1);
+      for (const extra of [
+        {},
+        { "cf-access-jwt-assertion": accessToken({}) },
+      ]) {
+        const data = await app.inject({
+          url: "/cloud-api/api/projects",
+          headers: { ...headers, ...extra },
+        });
+        expect(data.statusCode).toBe(401);
+      }
+      expect(listProjects).not.toHaveBeenCalled();
+      for (const url of [
+        "/__operator/diagnostics",
+        "/cloud-api/__operator/diagnostics",
+        "/__maintenance/status",
+        "/cloud-api/__maintenance/status",
+      ]) {
+        expect((await app.inject({ url, headers })).statusCode).toBe(404);
+      }
+      expect(
+        (
+          await app.inject({
+            url: "/cloud-api/api/session",
+            headers: { ...headers, host: "wrong.example" },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            url: "/cloud-api/api/session",
+            headers: { ...headers, authorization: "Bearer fake" },
+          })
+        ).statusCode,
+      ).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe("loopback operator listener", () => {
   it("keeps an uncommitted release closed to browser requests until promotion", async () => {
     const marker = join(await newRoot(), ".pilot-pending");
@@ -283,6 +422,7 @@ describe("loopback operator listener", () => {
       port: 43114,
       counters: new OperatorCounters(),
       release,
+      pilotPublicAuthMode: "vera",
       checkDatabase: async () => {
         if (!reachable) throw new Error("private connection details");
       },
@@ -300,7 +440,10 @@ describe("loopback operator listener", () => {
         url: "/__operator/diagnostics",
         headers,
       });
-      expect(diagnostics.json().release).toBe(release);
+      expect(diagnostics.json()).toMatchObject({
+        release,
+        pilotPublicAuthMode: "vera",
+      });
     } finally {
       await app.close();
     }
@@ -552,7 +695,7 @@ it("private people operator binds deployment, token and maintenance admission, w
     people: {
       issuer,
       publicOrigin,
-      audience,
+      protocol: 2,
       producerSubject,
       token,
       sessions: { invalidateSubject },
@@ -563,7 +706,8 @@ it("private people operator binds deployment, token and maintenance admission, w
   const payload = {
     issuer,
     publicOrigin,
-    audience,
+    protocol: 2,
+    producerSubject,
     subject,
     projectId: randomUUID(),
     action: "remove",
@@ -598,6 +742,20 @@ it("private people operator binds deployment, token and maintenance admission, w
     expect(
       (await post({}, { ...payload, subject: "cognito:other#invalid" }))
         .statusCode,
+    ).toBe(403);
+    expect(
+      (await post({}, { ...payload, protocol: 1, audience })).statusCode,
+    ).toBe(400);
+    expect((await post({}, { ...payload, protocol: 1 })).statusCode).toBe(400);
+    expect((await post({}, { ...payload, audience })).statusCode).toBe(400);
+    const {
+      protocol: _protocol,
+      producerSubject: _producer,
+      ...oldPayload
+    } = payload;
+    expect((await post({}, { ...oldPayload, audience })).statusCode).toBe(400);
+    expect(
+      (await post({}, { ...payload, producerSubject: subject })).statusCode,
     ).toBe(403);
     expect((await post({}, payload, "/health")).statusCode).toBe(404);
     await mkdir(join(root, ".vera-backup-writes-blocked"));
@@ -656,7 +814,12 @@ it("private transcription operator strictly binds Producer and deployment; reads
   const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test";
   const producerSubject = "cognito:" + issuer + "#" + randomUUID();
   const publicOrigin = "https://research.example";
-  const binding = { issuer, publicOrigin, audience, producerSubject };
+  const binding = {
+    issuer,
+    publicOrigin,
+    protocol: 2 as const,
+    producerSubject,
+  };
   const token = "a".repeat(43);
   const list = vi.fn(async () => ({ jobs: [], truncated: false }));
   const cancel = vi.fn(async () => {
@@ -721,9 +884,13 @@ it("private transcription operator strictly binds Producer and deployment; reads
         })
       ).statusCode,
     ).toBe(403);
-    expect((await post({ ...payload, audience: "wrong" })).statusCode).toBe(
-      403,
+    expect((await post({ ...payload, protocol: 1, audience })).statusCode).toBe(
+      400,
     );
+    expect((await post({ ...payload, protocol: 1 })).statusCode).toBe(400);
+    expect((await post({ ...payload, audience })).statusCode).toBe(400);
+    const { protocol: _protocol, ...oldPayload } = payload;
+    expect((await post({ ...oldPayload, audience })).statusCode).toBe(400);
     expect(
       (await post({ ...payload, publicOrigin: "https://wrong.example" }))
         .statusCode,

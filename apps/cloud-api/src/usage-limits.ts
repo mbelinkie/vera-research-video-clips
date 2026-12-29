@@ -8,12 +8,15 @@
  */
 export const usageLimits = {
   signIn: {
-    /** New sign-ins one Cloudflare Access identity may start per window. */
+    /** New sign-ins per network (or verified legacy Access identity). */
     perIdentity: 15,
+    /** Public sign-ins across all networks, below pending-store capacity. */
+    total: 120,
     windowMs: 5 * 60_000,
     /** Browsers one account may keep signed in. The oldest is signed out. */
     sessionsPerAccount: 20,
   },
+  pairing: { perNetwork: 12, total: 128, windowMs: 5 * 60_000 },
   /** Separate running places before the shared maintenance lock. */
   ingress: { access: 2, signOut: 2 },
   writes: {
@@ -114,6 +117,35 @@ export class RollingLimit {
     const wait = this.waitMs(key, amount);
     if (wait === 0) this.add(key, amount);
     return wait;
+  }
+}
+
+/**
+ * Admission to both public ceilings is synchronous. Check global first so
+ * refused traffic cannot grow the network map or consume another allowance.
+ */
+export class PublicWindowLimit {
+  private readonly global: RollingLimit;
+  private readonly networks: RollingLimit;
+
+  constructor(
+    perNetwork: number,
+    total: number,
+    windowMs: number,
+    now = Date.now,
+  ) {
+    this.global = new RollingLimit(total, windowMs, now);
+    this.networks = new RollingLimit(perNetwork, windowMs, now);
+  }
+
+  take(network: string): number {
+    const globalWait = this.global.waitMs("all");
+    if (globalWait) return globalWait;
+    const wait = this.networks.waitMs(network);
+    if (wait) return wait;
+    this.global.add("all");
+    this.networks.add(network);
+    return 0;
   }
 }
 

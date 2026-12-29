@@ -1230,12 +1230,18 @@ export async function collectStatus(
         release?: string | null;
         publicOrigin?: string | null;
         publicPort?: number | null;
+        pilotPublicAuthMode?: string | null;
         maintenance: { writesBlocked: boolean; diskPaused: boolean } | null;
       }
     | undefined;
   const tunnelReady = await probeTunnelReady(s.metricsPort);
   const access = await readAccessIntent(s.home);
-  const monitor = await readMonitorStatus(s.home, s.monitor, now);
+  const monitor = await readMonitorStatus(
+    s.home,
+    s.monitor,
+    now,
+    s.publicOrigin,
+  );
   const pgUrl = new URL(s.pgUrl);
   const database = await tcpOpen(
     Number(pgUrl.port || 5432),
@@ -1366,7 +1372,7 @@ export async function collectStatus(
     !monitor.publicProof
   )
     warnings.push(
-      "Tunnel connected but protected public reachability is unverified.",
+      "Tunnel connected but anonymous VERA public reachability is unverified.",
     );
   if (monitor.configuration !== "configured")
     warnings.push(
@@ -1413,6 +1419,10 @@ export async function collectStatus(
       ...monitor,
       publicProof:
         access.intent.tunnel &&
+        diagnostics?.publicOrigin === s.publicOrigin &&
+        diagnostics?.publicPort === s.publicPort &&
+        diagnostics?.pilotPublicAuthMode === "vera" &&
+        database &&
         jobs.tunnel.running &&
         tunnelReady &&
         monitor.publicProof,
@@ -1425,6 +1435,7 @@ export async function collectStatus(
       access.intent.tunnel &&
       diagnostics?.publicOrigin === s.publicOrigin &&
       diagnostics?.publicPort === s.publicPort &&
+      diagnostics?.pilotPublicAuthMode === "vera" &&
       database &&
       jobs.tunnel.running &&
       tunnelReady,
@@ -1470,11 +1481,11 @@ function friendReachabilitySummary(
   if (!locallyReady) return "NO positive proof";
   switch (proof) {
     case "passed":
-      return "recent protected public probe passed (not a friend sign-in)";
+      return "recent anonymous VERA public probe passed (not a friend sign-in)";
     case "not-configured":
-      return "tunnel and API are up; no external public probe configured (not a friend sign-in)";
+      return "tunnel and API are up; no external alert monitor configured; public reachability unverified (not a friend sign-in)";
     case "unverified":
-      return "UNVERIFIED — tunnel and API are up, but the configured protected public check has not passed recently (not a friend sign-in)";
+      return "UNVERIFIED — tunnel and API are up, but the anonymous VERA public check has not passed recently (not a friend sign-in)";
     case "invalid":
       return "UNVERIFIED — tunnel and API are up, but the external reachability monitor configuration is invalid (not a friend sign-in)";
     case "unknown":

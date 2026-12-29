@@ -11,7 +11,6 @@ import {
   PilotWriteGate,
 } from "./pilot-operations.ts";
 
-const audience = "b".repeat(64);
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -49,7 +48,7 @@ it("private people operator forwards explicit invitation and account permission 
     people: {
       issuer,
       publicOrigin,
-      audience,
+      protocol: 2,
       producerSubject,
       token,
       sessions: { invalidateSubject },
@@ -60,7 +59,8 @@ it("private people operator forwards explicit invitation and account permission 
   const payload = {
     issuer,
     publicOrigin,
-    audience,
+    protocol: 2,
+    producerSubject,
     subject,
     projectId: randomUUID(),
     action: "remove",

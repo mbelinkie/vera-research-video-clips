@@ -7538,7 +7538,8 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
           subject,
           issuer: peopleFixture.issuer,
           publicOrigin: peopleFixture.publicOrigin,
-          audience: peopleFixture.audience,
+          protocol: peopleFixture.protocol,
+          producerSubject: `cognito:${peopleFixture.issuer}#${peopleFixture.subjects.producer280}`,
           ...(revision === undefined
             ? {}
             : { expectedRevision: revision, role: "researcher" }),
