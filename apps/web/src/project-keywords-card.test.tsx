@@ -1,4 +1,9 @@
 import { act } from "react";
+import {
+  ProjectKeywordCatalogSchema,
+  type ProjectKeywordCatalog,
+} from "@research-video/contracts";
+import { visibleKeywordFixture } from "./test-support/source-keyword-fixtures.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
@@ -10,6 +15,38 @@ import {
   keywordUser,
   keywordId,
 } from "./test-support/keyword-fixtures.ts";
+
+// Keep the legacy write assertions on their own requests. The newly mounted
+// read is a separate scoped POST with a current-version fixture.
+function stubKeywordFetch(
+  fetch: (...args: any[]) => Promise<Response>,
+  projectTotals?: (catalog: ProjectKeywordCatalog) => ProjectKeywordCatalog,
+) {
+  let catalog: ProjectKeywordCatalog | undefined;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path.endsWith("/sources/keyword-hits")) {
+      if (!catalog) return new Response(null, { status: 404 });
+      return Response.json(
+        visibleKeywordFixture(
+          projectTotals?.(catalog) ?? catalog,
+          JSON.parse(String(init.body)),
+        ),
+      );
+    }
+    const result = await fetch(path, init);
+    if (
+      path.endsWith("/keywords") &&
+      (!init.method || init.method === "GET") &&
+      result.ok
+    ) {
+      const parsed = ProjectKeywordCatalogSchema.safeParse(
+        await result.clone().json(),
+      );
+      if (parsed.success) catalog = parsed.data;
+    }
+    return result;
+  });
+}
 
 const changed = vi.fn();
 const source = {
@@ -67,7 +104,7 @@ describe("mounted project keywords", () => {
       .mockResolvedValueOnce(
         Response.json(keywordCatalogFixture([enabled], false, 4)),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="owner" />,
     );
@@ -119,10 +156,7 @@ describe("mounted project keywords", () => {
   });
 
   it("reads for read-only members and never exposes write controls on an archived project", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(keywordCatalogFixture())),
-    );
+    stubKeywordFetch(vi.fn(async () => Response.json(keywordCatalogFixture())));
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="viewer" />,
     );
@@ -156,7 +190,7 @@ describe("mounted project keywords", () => {
         ),
       )
       .mockResolvedValueOnce(Response.json(keywordCatalogFixture()));
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     const scoped = { ...source, onKeywordPermissionDenied: denied };
     panel = await renderPanel(
       <ProjectKeywordsCard source={scoped} role="administrator" />,
@@ -196,7 +230,7 @@ describe("mounted project keywords", () => {
       .fn()
       .mockReturnValueOnce(old.promise)
       .mockReturnValueOnce(next.promise);
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="owner" />,
     );
@@ -237,7 +271,7 @@ describe("mounted project keywords", () => {
       .mockResolvedValueOnce(
         Response.json(keywordCatalogFixture([k], false, 2)),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="administrator" />,
     );
@@ -304,7 +338,14 @@ describe("keyword details and filtering", () => {
       .mockResolvedValueOnce(
         Response.json(keywordCatalogFixture([saved], false, 2)),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch, (catalog) => ({
+      ...catalog,
+      keywords: catalog.keywords.map((k) => ({
+        ...k,
+        matchCount: 19,
+        sourceCount: 1,
+      })),
+    }));
     const navigate = vi.fn();
     panel = await renderPanel(
       <ProjectKeywordsCard
@@ -359,6 +400,9 @@ describe("keyword details and filtering", () => {
       panel!.type(panel!.find('[aria-label="Find keywords"]'), "mar"),
     );
     expect(panel.host.textContent).toContain("Showing 1 of 1 · matching “mar”");
+    expect(panel.find("[data-kw-count]").textContent).toContain(
+      "19 in 1 source",
+    );
     await act(async () => panel!.click(panel!.find("[data-kw-count]")));
     expect(navigate).toHaveBeenCalledWith(saved);
     await act(async () =>
@@ -444,7 +488,7 @@ describe("Researcher keyword suggestions", () => {
           withSuggestions([newPhrase, approved], [ocean, saved], 2),
         ),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="administrator" />,
     );
@@ -488,7 +532,7 @@ describe("Researcher keyword suggestions", () => {
         }),
       )
       .mockResolvedValueOnce(Response.json(withSuggestions([rejected])));
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="owner" />,
     );
@@ -508,7 +552,7 @@ describe("Researcher keyword suggestions", () => {
       const fetch = vi.fn(async () =>
         Response.json(withSuggestions([newKeyword])),
       );
-      vi.stubGlobal("fetch", fetch);
+      stubKeywordFetch(fetch);
       panel = await renderPanel(
         <ProjectKeywordsCard source={source} role={role} />,
       );
@@ -537,7 +581,7 @@ describe("Researcher keyword suggestions", () => {
           "You do not have access to this project.",
         ),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard
         source={{ ...source, onKeywordPermissionDenied: denied }}
@@ -580,7 +624,7 @@ describe("Researcher keyword suggestions", () => {
           withSuggestions([reviewed(newKeyword, "rejected")], [ocean], 2),
         ),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="owner" />,
     );
@@ -607,7 +651,7 @@ describe("Researcher keyword suggestions", () => {
           withSuggestions([newKeyword], [keywordFixture(12, "Riptide")]),
         ),
       );
-    vi.stubGlobal("fetch", fetch);
+    stubKeywordFetch(fetch);
     panel = await renderPanel(
       <ProjectKeywordsCard source={source} role="owner" />,
     );

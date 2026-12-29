@@ -19,8 +19,13 @@ import {
 
 import type { CloudApiDependencies } from "./app.ts";
 import { registerSavedPageRoutes } from "./saved-pages.ts";
-import { mediaSlots } from "./usage-control.ts";
 import { extensionAudioLoader } from "./audio-import.ts";
+import type { mediaSlots } from "./usage-control.ts";
+
+export type CaptureSlots = {
+  picture: ReturnType<typeof mediaSlots>;
+  savedPage: ReturnType<typeof mediaSlots>;
+};
 
 const ProjectCaptureParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectCaptureParams.extend({ captureId: z.uuid() });
@@ -158,11 +163,11 @@ export async function ingestChromeCapture(
 export function registerExtensionCaptureRoutes(
   app: FastifyInstance,
   dependencies: CloudApiDependencies,
+  slots: CaptureSlots,
 ) {
   const { catalog, authenticate } = dependencies;
   const loadAudio = extensionAudioLoader(dependencies);
-  registerSavedPageRoutes(app, dependencies);
-  const enterSlot = mediaSlots();
+  registerSavedPageRoutes(app, dependencies, slots.savedPage);
   app.post(
     "/api/projects/:projectId/extension-captures",
     {
@@ -171,7 +176,7 @@ export function registerExtensionCaptureRoutes(
         const { projectId } = ProjectCaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
-        if (!enterSlot(request, actor.userId, projectId))
+        if (!slots.picture(request, actor.userId, projectId))
           throw Object.assign(
             new Error("Other captures are saving. Try again shortly."),
             { statusCode: 429, code: "captures_busy" },

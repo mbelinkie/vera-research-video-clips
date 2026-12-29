@@ -15,6 +15,7 @@
     "@research-video/db-cloud": "*",
     "@research-video/export-settings": "*",
     "@research-video/providers": "*",
-    "@research-video/storage": "*"
+    "@research-video/storage": "*",
+    "@research-video/transcript": "*"
   }
 }

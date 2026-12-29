@@ -116,6 +116,7 @@ export type ResearchFrameHeaderProps = Readonly<{
    * server lets all project members read a scoped roster.
    */
   settings?: ProjectSettingsSource | undefined;
+  keywordSettingsIntent?: object | undefined;
   viewSettings?: { size: number; onSize(size: number): void } | undefined;
 }>;
 
@@ -165,6 +166,42 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     naTip: false,
     gearTip: false,
   });
+  const [keywordsEntry, setKeywordsEntry] = useState<object>();
+  const usedKeywordIntent = useRef<object | undefined>(undefined);
+  const keywordReturnFocus = useRef<HTMLElement | undefined>(undefined);
+  const settingsScope = JSON.stringify([
+    props.settings?.projectId,
+    props.settings?.selfUserId,
+    props.role,
+    props.settings?.auth.authorization,
+    props.settings?.auth.csrfToken,
+    props.settings?.archived,
+  ]);
+  const previousSettingsScope = useRef(settingsScope);
+  useLayoutEffect(() => {
+    if (previousSettingsScope.current !== settingsScope) {
+      previousSettingsScope.current = settingsScope;
+      // Only the way in goes stale. An open panel stays, as it does when a
+      // Producer hands the project on or loses the role.
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
+    const intent = props.keywordSettingsIntent;
+    if (!intent || usedKeywordIntent.current === intent) return;
+    usedKeywordIntent.current = intent;
+    if (
+      !props.settings ||
+      props.settings.archived ||
+      !["owner", "administrator"].includes(props.role) ||
+      !(props.settings.isCurrent?.() ?? true)
+    )
+      return;
+    if (document.activeElement && "focus" in document.activeElement)
+      keywordReturnFocus.current = document.activeElement as HTMLElement;
+    setKeywordsEntry(intent);
+    setUiState((current) => ({ ...current, open: "settings" }));
+  }, [props.keywordSettingsIntent, settingsScope, props.role, props.settings]);
+
   const [projectAction, setProjectAction] = useState<{
     scopeKey: string;
     kind: "new" | "access";
@@ -221,8 +258,13 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     after: ".section-heading > h2",
     containPanel: true,
   });
-  const setUi = (next: Partial<VeraHeaderUi>) =>
+  const setUi = (next: Partial<VeraHeaderUi>) => {
+    if (next.open !== undefined) {
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
     setUiState((current) => ({ ...current, ...next }));
+  };
 
   // An open popover closes on Escape (focus returns to its button) and on a
   // press outside it.
@@ -235,8 +277,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       // press outside.
       if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
         return;
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -259,7 +304,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
 
   const closeSettings = () => {
     setUiState((current) => ({ ...current, open: null }));
-    root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
+    setKeywordsEntry(undefined);
+    const trigger = keywordReturnFocus.current;
+    keywordReturnFocus.current = undefined;
+    if (trigger?.isConnected) trigger.focus();
+    else root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
   };
 
   // The account menu also closes when Tab leaves it, as the Library's does.
@@ -268,8 +317,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open !== "acct") return;
     const left = (event: FocusEvent) => {
       const wrap = root.current?.querySelector('[data-popwrap="acct"]');
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     document.addEventListener("focusin", left);
     return () => document.removeEventListener("focusin", left);
@@ -423,6 +475,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
+              initialKeywords={!!keywordsEntry}
               onOpenKeywordSources={
                 props.settings.onOpenKeywordSources
                   ? (keyword) => {

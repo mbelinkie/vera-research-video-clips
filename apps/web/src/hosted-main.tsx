@@ -406,6 +406,11 @@ function App() {
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{
+    projectId: string;
+    generation: number;
+    admissionEpoch?: number | undefined;
+  }>();
   const [keywordSources, setKeywordSources] = useState<{
     projectId: string;
     generation: number;
@@ -1118,7 +1123,8 @@ function App() {
   // it the page works as before, and the server decides about a name anyway.
   const [homeState, setHomeState] = useState<{
     generation: number;
-    own: OwnHomeState;
+    own: OwnHomeState | null;
+    settledFor: typeof projects | undefined;
   }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1206,7 +1212,9 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
-  const own = homeState?.generation === generation ? homeState.own : undefined;
+  const currentHome =
+    homeState?.generation === generation ? homeState : undefined;
+  const own = currentHome?.own ?? undefined;
   const ownProjectNames =
     own?.ownProjectNames ??
     projects
@@ -1228,13 +1236,27 @@ function App() {
     )
       return;
     const controller = new AbortController();
+    setHomeState((current) =>
+      current ? { ...current, settledFor: undefined } : current,
+    );
     // `true`: losing only this request must not take the page away.
     void accountRequest("/api/home", { signal: controller.signal }, true)
       .then((payload) => {
         if (!controller.signal.aborted)
-          setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
+          setHomeState({
+            generation,
+            own: OwnHomeStateSchema.parse(payload),
+            settledFor: projects,
+          });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setHomeState((current) => ({
+            generation,
+            own: current?.generation === generation ? current.own : null,
+            settledFor: projects,
+          }));
+      });
     return () => controller.abort();
   }, [
     accountRequest,
@@ -3305,6 +3327,13 @@ function App() {
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        keywordSettingsIntent={
+          keywordSettings?.projectId === activeProject.id &&
+          keywordSettings.generation === generation &&
+          keywordSettings.admissionEpoch === activeAdmission?.admissionEpoch
+            ? keywordSettings
+            : undefined
+        }
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         projectName={activeProject.name}
         authoringHref={ownerAuthoringAddress(
@@ -3766,6 +3795,7 @@ function App() {
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
         status={homeStatus}
+        activityPending={currentHome?.settledFor !== projects}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}
@@ -4031,6 +4061,25 @@ function App() {
                 : undefined
             }
             onClearKeywordSources={() => setKeywordSources(undefined)}
+            onEditKeywords={
+              activeProject.state === "archived"
+                ? undefined
+                : () => {
+                    if (
+                      !accountScope.current(generation) ||
+                      currentSettingsProject.current !== activeProject.id ||
+                      activeProject.state === "archived" ||
+                      !["owner", "administrator"].includes(frameRole) ||
+                      (hosted && admission?.role !== frameRole)
+                    )
+                      return;
+                    setKeywordSettings({
+                      projectId: activeProject.id,
+                      generation,
+                      admissionEpoch: activeAdmission?.admissionEpoch,
+                    });
+                  }
+            }
             viewer={frameRole === "viewer"}
             auth={{
               authorization,
