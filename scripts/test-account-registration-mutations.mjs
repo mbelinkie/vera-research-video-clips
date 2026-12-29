@@ -35,6 +35,7 @@ const routeTest = [
   "apps/cloud-api/src/account-registration-routes.test.ts",
   "keeps public responses indistinguishable",
 ];
+const networkTest = [routeTest[0], "counts repeated requests by network"];
 const offTest = [routeTest[0], "keeps every registration mutation"];
 const provisionTest = [
   "apps/cloud-api/src/registration-admission.test.ts",
@@ -67,6 +68,14 @@ const cases = [
     /enabled/,
   ],
   [
+    "request network",
+    routes,
+    "deps.publicClientKey?.(request) ??",
+    "",
+    networkTest,
+    /deeply equal/,
+  ],
+  [
     "request origin",
     routes,
     'if (request.headers.origin !== origin)\n      throw new AuthorizationError("Request origin is not allowed.");\n    await requests.submit',
@@ -85,8 +94,8 @@ const cases = [
   [
     "public response privacy",
     routes,
-    "await requests.submit(request.body, accessIdentity(request) ?? request.ip);\n    return reply.code(202).send(registrationThanks);",
-    "const disposition = await requests.submit(request.body, accessIdentity(request) ?? request.ip);\n    return reply.code(202).send(disposition);",
+    "await requests.submit(request.body, source);\n    return reply.code(202).send(registrationThanks);",
+    "const disposition = await requests.submit(request.body, source);\n    return reply.code(202).send(disposition);",
     routeTest,
     /message|kind/,
   ],

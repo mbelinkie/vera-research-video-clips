@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
@@ -357,11 +358,16 @@ async function startCloudApiRuntime(
     }
     await bootstrapManagedResearch(catalog, authorization);
   }
+  const publicNetwork =
+    config.pilotPublicAuthMode === "vera"
+      ? publicClientKey(config.trustedProxyPeers)
+      : undefined;
   const browserAuth =
     config.cloudAuthMode === "browser"
       ? createBrowserAuth({
           publicOrigin: config.browserPublicOrigin!,
           trustedProxyPeers: config.trustedProxyPeers,
+          publicClientKey: publicNetwork,
           provider: createCognitoProvider({
             issuer: config.cognitoIssuer!,
             domain: config.cognitoDomain!,
@@ -405,7 +411,9 @@ async function startCloudApiRuntime(
   // One person or project has one allowance across the public and owner sites.
   const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
-    config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera" &&
+    config.cloudflareAccessTeamDomain &&
+    config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
           cloudflareAccessVerifier({
             teamDomain: config.cloudflareAccessTeamDomain,
@@ -440,6 +448,7 @@ async function startCloudApiRuntime(
       : {}),
     ...(shared ? { sharedAdmission: shared.lifetime } : {}),
     ...(browserAuth ? { browserAuth } : {}),
+    ...(publicNetwork ? { publicClientKey: publicNetwork } : {}),
     ...(pilot && browserAuth && process.env.PILOT_HOME
       ? {
           plannedDowntime: new PlannedDowntime(
@@ -798,12 +807,12 @@ async function startCloudApiRuntime(
     browserAuth &&
     config.cognitoIssuer &&
     config.browserPublicOrigin &&
-    config.cloudflareAccessAud
+    config.pilotPublicAuthMode === "vera"
       ? {
           token: await readPilotPeopleToken(peopleTokenFile),
           issuer: config.cognitoIssuer,
           publicOrigin: config.browserPublicOrigin,
-          audience: config.cloudflareAccessAud,
+          protocol: 2 as const,
           producerSubject: peopleProducerSubject,
           catalog,
           ...(pilotAdmission ? { queue: catalog } : {}),
@@ -823,7 +832,7 @@ async function startCloudApiRuntime(
       !pilotHome ||
       !peopleProducerSubject ||
       !config.cognitoIssuer ||
-      !config.cloudflareAccessAud ||
+      config.pilotPublicAuthMode !== "vera" ||
       !apiDependencies.localArtifacts
     )
       throw new Error(
@@ -862,6 +871,7 @@ async function startCloudApiRuntime(
     const listener = createCloudApi({
       ...apiDependencies,
       ...entry.auth,
+      publicClientKey: undefined,
       ...(authoring
         ? { authoring: { ...authoring, sessions: entry.frontDoor } }
         : {}),
@@ -913,6 +923,7 @@ async function startCloudApiRuntime(
         ...(people ? { people } : {}),
         counters,
         publicPort: config.cloudApiPort,
+        pilotPublicAuthMode: config.pilotPublicAuthMode,
         checkDatabase: () => database.query("SELECT 1"),
         ...(authoring
           ? {

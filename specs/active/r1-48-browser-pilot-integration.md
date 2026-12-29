@@ -102,10 +102,10 @@ Run this walkthrough from **VERA Producer Controls** (#107). The step-by-step
 panel instructions are in
 [Research #107 → Revised #48 Producer live acceptance](../completed/research-107-producer-controls.md#revised-48-producer-live-acceptance-using-producer-controls).
 The panel records each check and observation and produces the approval comment.
-The gates below are unchanged.
+The current public-boundary gates below supersede the former Access-specific checks (#979).
 
 1. Approve and follow the pilot runbook for FileVault, loopback PostgreSQL, the
-   exact HTTPS origin, Cloudflare Access and Tunnel, and the Cognito callback
+   exact HTTPS origin, VERA public authentication and outbound Cloudflare Tunnel, and the Cognito callback
    and logout URLs. Confirm that protected API responses bypass shared caches.
 2. Confirm an encrypted backup reaches the approved off-device destination.
    Recover the key from its separate location and restore into a fresh database
@@ -114,7 +114,7 @@ The gates below are unchanged.
 3. Have an administrator provision test accounts. Observe two invited users
    sign in on separate outside-network browsers. Register a profile and create
    a project. Confirm that an Owner can share only with a registered account
-   and an uninvited identity is denied at the edge.
+   and an anonymous visitor can reach sign-in but cannot read project data; an unapproved account cannot sign in. Require an observed fresh anonymous HTTPS response, not just a connected tunnel.
 4. Share as Editor, log from a published transcript and see the clip after the
    Owner reloads. Change the member to Viewer, verify read access and write
    denial, then revoke and verify that the existing tab loses access on its next

@@ -6,7 +6,11 @@ import type {
 import { createPublicAudioReader } from "./audio-import.ts";
 import { createPublicPdfReader } from "./pdf-import.ts";
 import { createPublicStillReader } from "./still-import.ts";
-import { describeWait, RollingLimit } from "./usage-limits.ts";
+import {
+  describeWait,
+  PublicWindowLimit,
+  RollingLimit,
+} from "./usage-limits.ts";
 
 describe("rolling limits", () => {
   it("refuses past the limit, recovers as the window rolls, and separates keys", () => {
@@ -93,4 +97,18 @@ describe("public downloads", () => {
       expect(await status("alice")).toBe(200);
     },
   );
+});
+
+it("admits both public ceilings atomically, without recording refused keys", () => {
+  let now = 0;
+  const limit = new PublicWindowLimit(2, 3, 300_000, () => now);
+  expect(limit.take("a")).toBe(0);
+  expect(limit.take("a")).toBe(0);
+  for (let i = 0; i < 20; i++) expect(limit.take("a")).toBe(300_000);
+  expect(limit.take("b")).toBe(0);
+  for (let i = 0; i < 1000; i++) expect(limit.take(String(i))).toBe(300_000);
+  now += 300_000;
+  expect(limit.take("a")).toBe(0);
+  expect(limit.take("b")).toBe(0);
+  expect(limit.take("c")).toBe(0);
 });

@@ -53,7 +53,11 @@ export function registerAccountRegistrationRoutes(
   app.post("/auth/account-request", async (request, reply) => {
     if (request.headers.origin !== origin)
       throw new AuthorizationError("Request origin is not allowed.");
-    await requests.submit(request.body, accessIdentity(request) ?? request.ip);
+    // The public site has no Access identity and every visitor arrives through
+    // the tunnel, so repeats are counted by the visitor's own network there.
+    const source =
+      deps.publicClientKey?.(request) ?? accessIdentity(request) ?? request.ip;
+    await requests.submit(request.body, source);
     return reply.code(202).send(registrationThanks);
   });
   app.post("/auth/choose-registration-password", async (request, reply) => {

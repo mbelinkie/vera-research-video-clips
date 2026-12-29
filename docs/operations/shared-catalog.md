@@ -42,7 +42,7 @@ If a step cannot be proved, both services stay closed. That is deliberate.
   since, the restored copy has never heard of them. First check that none of them was
   invited back, because the journal does not record invitations, or is still in another
   project, because leaving one project is enough to be counted. Then block the others in
-  Cloudflare Access or Cognito.
+  Cognito and reconcile VERA account admission.
 - A project deleted after the backup is closed in the restored copy too, whoever
   was in it. It needs no owner named (#286).
 - A project archived, restored or renamed after the backup has its earlier state

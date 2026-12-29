@@ -17,7 +17,6 @@ import {
 } from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
-import { accessIdentity } from "./cloudflare-access.ts";
 import {
   describeWait,
   InFlightLimit,
@@ -484,6 +483,8 @@ export function installUsageLimits(
     usage: UsageControl;
     catalog: Pick<SharedProjectCatalog, "authorizeSourceWrite">;
     authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
+    verifiedSubject?:
+      ((request: FastifyRequest) => Promise<string | undefined>) | undefined;
   },
 ) {
   const { usage, catalog, authenticate } = options;
@@ -502,10 +503,10 @@ export function installUsageLimits(
     } catch (error) {
       if (!(error instanceof AuthenticationError)) throw error;
       // Signed in without a profile yet. The route decides what is allowed.
-      const identity = accessIdentity(request);
+      const identity = await options.verifiedSubject?.(request);
       if (identity)
         usage.admit(request, {
-          person: `access:${identity}`,
+          person: identity,
           bytes: declaredBytes(request) ?? 0,
         });
       return;

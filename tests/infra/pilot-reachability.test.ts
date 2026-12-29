@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  awaitPublicSession,
   databaseHealthy,
   HEARTBEAT_GRACE_MS,
   HEARTBEAT_PERIOD_MS,
@@ -12,7 +13,7 @@ import {
   latestBackupOutcome,
   pilotApiIsOrigin,
   positiveReachability,
-  protectedResponse,
+  publicSessionResponse,
   tunnelReady,
 } from "../../scripts/pilot-host/reachability.ts";
 import { KeepAwake } from "../../scripts/pilot-host/keep-awake.ts";
@@ -28,8 +29,6 @@ const backup = "22222222-2222-4222-8222-222222222222";
 const settings = monitorConfig({
   PILOT_MONITOR_REACHABILITY_ID: reach,
   PILOT_MONITOR_BACKUP_ID: backup,
-  PILOT_MONITOR_ACCESS_CLIENT_ID: "synthetic-client",
-  PILOT_MONITOR_ACCESS_CLIENT_SECRET: "synthetic-secret",
   PILOT_MONITOR_MANAGEMENT_KEY: "synthetic-key",
 });
 const healthy = {
@@ -38,7 +37,7 @@ const healthy = {
   operatorDatabaseHealthy: true,
   tunnelRunning: true,
   tunnelReady: true,
-  publicProtectedResponse: true,
+  publicSessionResponse: true,
 };
 const roots: string[] = [];
 async function home() {
@@ -52,6 +51,19 @@ afterEach(async () => {
 });
 
 describe("reachability gates", () => {
+  it("waits only a bounded number of attempts for a public response", async () => {
+    const observe = vi.fn().mockResolvedValue(false);
+    const delay = vi.fn().mockResolvedValue(undefined);
+    expect(await awaitPublicSession(observe, delay, 3)).toBe(false);
+    expect(observe).toHaveBeenCalledTimes(3);
+    expect(delay).toHaveBeenCalledTimes(2);
+    observe
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    expect(await awaitPublicSession(observe, delay, 3)).toBe(true);
+    expect(observe).toHaveBeenCalledTimes(2);
+  });
   it("requires every independent observation", () => {
     expect(positiveReachability(healthy)).toBe(true);
     for (const key of Object.keys(healthy) as (keyof typeof healthy)[])
@@ -66,7 +78,7 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin, publicPort }),
+        reply({ publicOrigin, publicPort, pilotPublicAuthMode: "vera" }),
       ),
     ).toBe(true);
     expect(
@@ -74,7 +86,11 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin: "https://other.example.test", publicPort }),
+        reply({
+          publicOrigin: "https://other.example.test",
+          publicPort,
+          pilotPublicAuthMode: "vera",
+        }),
       ),
     ).toBe(false);
     expect(
@@ -82,9 +98,19 @@ describe("reachability gates", () => {
         43114,
         publicOrigin,
         publicPort,
-        reply({ publicOrigin, publicPort: 43111 }),
+        reply({ publicOrigin, publicPort: 43111, pilotPublicAuthMode: "vera" }),
       ),
     ).toBe(false);
+    for (const mode of [undefined, null, "access", "VERA"]) {
+      expect(
+        await pilotApiIsOrigin(
+          43114,
+          publicOrigin,
+          publicPort,
+          reply({ publicOrigin, publicPort, pilotPublicAuthMode: mode }),
+        ),
+      ).toBe(false);
+    }
     expect(
       await pilotApiIsOrigin(
         43114,
@@ -94,8 +120,7 @@ describe("reachability gates", () => {
       ),
     ).toBe(false);
   });
-  it("rejects redirects, HTML, cached JSON and a signed-in response; never follows a credential-bearing redirect", async () => {
-    const auth = settings.access;
+  it("rejects redirects, HTML, cached JSON and a signed-in response; never sends credentials", async () => {
     const origin = "https://research.example.test";
     const valid = () =>
       Response.json(
@@ -103,22 +128,26 @@ describe("reachability gates", () => {
         { headers: { "cache-control": "no-store" } },
       );
     const fake = vi.fn<typeof fetch>().mockImplementation(async () => valid());
-    expect(await protectedResponse(origin, auth, fake)).toBe(true);
+    expect(await publicSessionResponse(origin, fake)).toBe(true);
     expect(fake).toHaveBeenCalledWith(
       origin + "/cloud-api/api/session",
       expect.objectContaining({
         redirect: "error",
         cache: "no-store",
-        headers: expect.objectContaining({
-          "CF-Access-Client-Secret": "synthetic-secret",
-        }),
+        credentials: "omit",
+        headers: { "Cache-Control": "no-cache", Accept: "application/json" },
       }),
     );
     expect(
-      await protectedResponse("http://research.example.test", auth, fake),
+      await publicSessionResponse("http://research.example.test", fake),
     ).toBe(false);
-    expect(await protectedResponse(origin, undefined, fake)).toBe(false);
+    expect(await publicSessionResponse(undefined, fake)).toBe(false);
+    // A fetch implementation that follows a redirect could otherwise hand
+    // back valid-looking anonymous JSON from a different endpoint.
+    const redirected = valid();
+    Object.defineProperty(redirected, "redirected", { value: true });
     for (const response of [
+      redirected,
       new Response("login", { status: 302 }),
       new Response("<html>login</html>", {
         headers: { "content-type": "text/html" },
@@ -129,15 +158,25 @@ describe("reachability gates", () => {
         { headers: { "cache-control": "no-store", "cf-cache-status": "HIT" } },
       ),
       Response.json(
+        { authenticated: false, registered: false },
+        { headers: { "cache-control": "no-store", age: "2" } },
+      ),
+      Response.json(
+        { authenticated: false, registered: false },
+        {
+          headers: { "cache-control": "no-store", "cf-cache-status": "STALE" },
+        },
+      ),
+      Response.json(
         { authenticated: true, registered: true },
         { headers: { "cache-control": "no-store" } },
       ),
     ]) {
       fake.mockResolvedValueOnce(response);
-      expect(await protectedResponse(origin, auth, fake)).toBe(false);
+      expect(await publicSessionResponse(origin, fake)).toBe(false);
     }
     fake.mockRejectedValueOnce(new Error("secret must not escape"));
-    expect(await protectedResponse(origin, auth, fake)).toBe(false);
+    expect(await publicSessionResponse(origin, fake)).toBe(false);
     expect(
       await databaseHealthy(1234, async () =>
         Response.json({ service: "cloud-api-operator", status: "ok" }),
@@ -244,12 +283,14 @@ describe("independent monitor protocol", () => {
       });
     await expectProof(false);
     await recordReachability(root, {
+      mode: "vera",
       at: now.toISOString(),
       positive: false,
       assertion: true,
     });
     await expectProof(false);
     await recordReachability(root, {
+      mode: "vera",
       at: now.toISOString(),
       positive: true,
       assertion: true,
@@ -258,6 +299,44 @@ describe("independent monitor protocol", () => {
     await expectProof(false, new Date(now.getTime() + 121_000));
   });
 
+  it("rejects old Access samples and proof from another origin", async () => {
+    const root = await home();
+    const now = new Date("2026-12-09T12:00:00Z");
+    const origin = "https://research.example.test";
+    await mkdir(join(root, "state"));
+    await writeFile(
+      join(root, "state", "reachability.json"),
+      JSON.stringify({
+        at: now.toISOString(),
+        positive: true,
+        assertion: true,
+      }),
+      { mode: 0o600 },
+    );
+    expect(
+      (await readMonitorStatus(root, settings, now, origin)).publicProof,
+    ).toBe(false);
+    await recordReachability(root, {
+      mode: "vera",
+      origin,
+      at: now.toISOString(),
+      positive: true,
+      assertion: true,
+    });
+    expect(
+      (await readMonitorStatus(root, undefined, now, origin)).publicProof,
+    ).toBe(true);
+    expect(
+      (
+        await readMonitorStatus(
+          root,
+          settings,
+          now,
+          "https://other.example.test",
+        )
+      ).publicProof,
+    ).toBe(false);
+  });
   it("validates config and does not conflate the two checks", () => {
     expect(settings.invalid).toBe(false);
     expect(
@@ -369,6 +448,7 @@ describe("independent monitor protocol", () => {
     expect(file).not.toContain(reach);
     const now = new Date("2026-12-09T12:00:00Z");
     await recordReachability(root, {
+      mode: "vera",
       at: now.toISOString(),
       positive: true,
       assertion: true,

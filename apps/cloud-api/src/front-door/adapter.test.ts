@@ -31,6 +31,7 @@ import {
   MemorySessionStore,
   SESSION_COOKIE,
 } from "../browser-auth/sessions.ts";
+import { publicClientKey } from "../public-client-limit.ts";
 import { createCloudflareAccessGuard } from "../cloudflare-access.ts";
 import { UsageControl } from "../usage-control.ts";
 import { usageLimits } from "../usage-limits.ts";
@@ -1535,6 +1536,48 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     expect((await batch).map((reply) => reply.statusCode)).toEqual([
       401, 403, 401,
     ]);
+  });
+
+  it("shares the same small allowance across signed-out requests from one network", async () => {
+    const { lifetime, lockPath } = await sharedLock();
+    const enter = vi.spyOn(lifetime, "enter");
+    const f = await frontDoor({
+      extra: {
+        sharedAdmission: lifetime,
+        publicClientKey: publicClientKey(["127.0.0.1"]),
+        usage: new UsageControl({
+          ...usageLimits.writes,
+          waiting: { perPerson: 1 },
+        }),
+      },
+    });
+    // async, so each request starts when it is made.
+    const from = async (ip: string, url: string = reads) =>
+      f.app.inject({
+        method: url === reads ? "GET" : "POST",
+        url,
+        headers: { host: f.host, "cf-connecting-ip": ip },
+      });
+    const { access } = usageLimits.ingress;
+    await mkdir(lockPath, { mode: 0o700 });
+    const batch = [
+      from("203.0.113.1"),
+      from("203.0.113.1"),
+      from("203.0.113.1"),
+    ];
+    const others: ReturnType<typeof from>[] = [];
+    try {
+      await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(access));
+      expect((await from("203.0.113.1")).statusCode).toBe(429);
+      // Neither another network nor a paired Chrome waits behind them.
+      others.push(from("203.0.113.2"));
+      others.push(from("203.0.113.1", "/extension/v1/projects"));
+      await vi.waitFor(() => expect(enter).toHaveBeenCalledTimes(access + 2));
+    } finally {
+      await rmdir(lockPath);
+    }
+    for (const reply of await Promise.all([...batch, ...others]))
+      expect(reply.statusCode).not.toBe(429);
   });
 
   it("paces what the browser has and presence across tabs without renewing activity", async () => {
