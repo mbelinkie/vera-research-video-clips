@@ -13,6 +13,7 @@ import { moveMenuFocus } from "./dialog-focus.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import type { HomeProject } from "./lifted/vera-home-values.ts";
 import {
+  administratorOwnerNote,
   releaseMenuActions,
   type ReleaseMenuAction,
 } from "./project-release.ts";
@@ -77,6 +78,7 @@ export function ProjectReleaseMenu({
   const archived = project.state === "archived";
   const video = project.release?.video;
   const actions = releaseMenuActions(role, project.release, archived);
+  const ownerNote = administratorOwnerNote(project);
   // The parent makes a new function for every render.
   const toggle = useRef(onToggle);
   toggle.current = onToggle;
@@ -274,7 +276,9 @@ export function ProjectReleaseMenu({
                 )}
               </Fragment>
             ))}
-            {role === "administrator" &&
+            {ownerNote && note(ownerNote)}
+            {!ownerNote &&
+              role === "administrator" &&
               !archived &&
               note(
                 project.ownerDisplayName

@@ -97,6 +97,8 @@ export type ProjectSettingsInput = {
   projectName: string;
   projectKind?: ProjectKind | undefined;
   selfUserId: string;
+  veraAdministrator?: boolean;
+  readOnly?: boolean;
   members: readonly SettingsMember[];
   openToJoin: boolean;
   ui: ProjectSettingsUi;
@@ -141,11 +143,14 @@ export function projectSettingsValues(
   const owner = members.find((m) => m.role === "owner");
   const me = members.find((m) => m.userId === input.selfUserId);
   const myRole = me ? KEY[me.role] : undefined;
-  const canManage = myRole === "P";
+  const canManage =
+    !input.readOnly && (myRole === "P" || Boolean(input.veraAdministrator));
   const isOwner = Boolean(me && owner && me.userId === owner.userId);
+  const canOwn =
+    !input.readOnly && (isOwner || Boolean(input.veraAdministrator));
   const personal = input.projectKind === "personal";
   const canChangeVisibility =
-    !personal && (isOwner || (canManage && input.openToJoin));
+    !personal && (canOwn || (canManage && input.openToJoin));
 
   const by: Record<Key, SettingsMember[]> = { P: [], E: [], R: [], V: [] };
   for (const m of members) by[KEY[m.role]].push(m);
@@ -190,11 +195,15 @@ export function projectSettingsValues(
       items.push({
         k: "leave",
         label: "Leave project…",
-        sub: "You lose access at once.",
+        sub: input.veraAdministrator
+          ? "Your project membership ends; Administrator access remains."
+          : "You lose access at once.",
         go: () =>
           confirm(
             { kind: "remove", userId: x.userId, version: x.version },
-            "Leave this project? You lose access at once. A Producer would have to add you again.",
+            input.veraAdministrator
+              ? "Leave this project as a member? Your Administrator access remains."
+              : "Leave this project? You lose access at once. A Producer would have to add you again.",
             "Leave project",
           ),
       });
@@ -236,7 +245,9 @@ export function projectSettingsValues(
           confirm(
             command,
             self
-              ? `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
+              ? input.veraAdministrator
+                ? `Change your project membership to ${ROLE[KEY[role]]}? Your Administrator access remains.`
+                : `Change your own role to ${ROLE[KEY[role]]}? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.`
               : `Make ${n} a Producer? Producers have full control, including settings and members. Only the owner can delete the project.`,
             self ? "Change my role" : "Make Producer",
           );
@@ -337,7 +348,9 @@ export function projectSettingsValues(
 
   return {
     projName: input.projectName,
-    youRole: (myRole ? ROLE[myRole] : "") + (isOwner ? " · Owner" : ""),
+    youRole:
+      (input.veraAdministrator ? "Administrator" : myRole ? ROLE[myRole] : "") +
+      (isOwner ? " · Owner" : ""),
     closeSettings: () => input.onClose(),
     setNav: NAV.map(([id, label, access]) => ({
       id,
@@ -357,7 +370,7 @@ export function projectSettingsValues(
     memSummary:
       memTotal === 0
         ? "Membership unavailable."
-        : memTotal === 1
+        : memTotal === 1 && me
           ? "Only you so far." + (canManage ? " Invite someone by email." : "")
           : memTotal +
             " member" +
@@ -372,7 +385,7 @@ export function projectSettingsValues(
                 (pendingN === 1 ? "" : "s") +
                 " pending"
               : "") +
-            (myRole === "P" ? "" : ". Only Producers manage members."),
+            (canManage ? "" : ". Only Producers manage members."),
     canManage,
     invEmail: ui.invEmail,
     setInvEmail: (event) =>
@@ -400,12 +413,16 @@ export function projectSettingsValues(
       input.onUi({ memQ: (event.target as HTMLInputElement).value }),
     memGroups,
     memNoMatch: Boolean(mq) && !memGroups.length,
-    ownText: isOwner
-      ? "You own this project. Only you can delete it or hand ownership on, and only to another Producer." +
-        (prods.length ? "" : " Make someone a Producer first.")
-      : (owner ? nm(owner) : "The owner") +
-        " owns this project. The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on.",
-    ownCan: isOwner,
+    ownText:
+      input.veraAdministrator && !isOwner
+        ? (owner ? nm(owner) : "The owner") +
+          " owns this project. As VERA’s Administrator, you can hand ownership on to another Producer."
+        : isOwner
+          ? "You own this project. Only you can delete it or hand ownership on, and only to another Producer." +
+            (prods.length ? "" : " Make someone a Producer first.")
+          : (owner ? nm(owner) : "The owner") +
+            " owns this project. The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on.",
+    ownCan: canOwn,
     ownOpts: prods.length
       ? prods.map((m) => ({ v: m.userId, l: nm(m) }))
       : [{ v: "", l: "No other Producers" }],
@@ -414,7 +431,7 @@ export function projectSettingsValues(
     ownNoProd: !prods.length || Boolean(input.busy),
     ownGo: () => {
       const target = prods.find((m) => m.userId === ownPick);
-      if (isOwner && owner && target)
+      if (canOwn && owner && target)
         confirm(
           {
             kind: "transfer",
@@ -422,11 +439,11 @@ export function projectSettingsValues(
             version: target.version,
             ownerVersion: owner.version,
           },
-          `Make ${nm(target)} the owner of ${input.projectName}? You stay a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join.`,
+          `Make ${nm(target)} the owner of ${input.projectName}? ${isOwner ? "You stay" : nm(owner) + " stays"} a Producer. Only the owner can delete the project, hand ownership on, or turn on Open to join.`,
           "Hand ownership on",
         );
     },
-    ownConfirmOn: isOwner && ui.confirm?.command.kind === "transfer",
+    ownConfirmOn: canOwn && ui.confirm?.command.kind === "transfer",
     ownConfirmText: ui.confirm?.text,
     ownOk: accept,
     ownCancel: cancel,
@@ -448,7 +465,7 @@ export function projectSettingsValues(
     },
     otjText: personal
       ? "Only shared projects can be open to join."
-      : isOwner
+      : canOwn
         ? input.openToJoin
           ? "On. Anyone with a VERA account can join as a Researcher."
           : "Off. When it’s on, anyone with a VERA account can join as a Researcher."

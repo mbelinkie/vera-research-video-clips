@@ -20,8 +20,12 @@ export type HomeProject = Pick<
   | "release"
   | "releaseRevision"
   | "ownerDisplayName"
+  | "administratorAccess"
   | "state"
 >;
+export const isOtherProject = (project: HomeProject) =>
+  project.administratorAccess?.membershipRole === null;
+
 export type HomeMember = {
   userId: string;
   displayName: string;
@@ -129,6 +133,7 @@ export function veraHomeValues(
         )
         .sort(
           (a, b) =>
+            Number(isOtherProject(a)) - Number(isOtherProject(b)) ||
             (input.sort === "updated"
               ? Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
               : 0) ||
@@ -171,8 +176,15 @@ export function veraHomeValues(
               ? "Loading roster…"
               : "Roster unavailable";
           const tipOn = input.tooltip === p.id;
-          const own = input.own?.projects.find((o) => o.projectId === p.id);
-          const pending = !own && input.activityPending === true;
+          const otherProject = isOtherProject(p);
+          const own = otherProject
+            ? undefined
+            : input.own?.projects.find((o) => o.projectId === p.id);
+          const membershipRole = p.administratorAccess
+            ? p.administratorAccess.membershipRole
+            : p.currentUserRole;
+          const pending =
+            !otherProject && !own && input.activityPending === true;
           const gated = input.own?.authoringGated === true;
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
@@ -198,8 +210,9 @@ export function veraHomeValues(
             href: `/p/${p.id}/${opensIn.toLowerCase()}`,
             name: p.name,
             desc: p.description || "No description",
-            role: ROLE[p.currentUserRole],
-            owner: p.currentUserRole === "owner",
+            role:
+              membershipRole === null ? "Not a member" : ROLE[membershipRole],
+            owner: membershipRole === "owner",
             opensLabel: "Opens in " + opensIn,
             aria:
               "Open " +

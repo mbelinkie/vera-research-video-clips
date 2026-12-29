@@ -8,6 +8,9 @@ const userId = "019fbb95-cd76-7920-93fa-e23ba755ee42";
 const at = "2026-12-24T00:00:00.000Z";
 const name = "Exact  Name";
 const access = (projectName = name, version = 3) => ({
+  kind: "member",
+  userId,
+  effectiveRole: "owner",
   membership: {
     projectId: id,
     userId,
@@ -112,6 +115,45 @@ test("a changed name clears the confirmation and a video-free deletion omits vid
     expect(field.value).toBe("");
     expect(confirm.disabled).toBe(true);
     expect(document.body.textContent).toContain("Renamed");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("the Administrator sees whose project it is above the name box before deleting", async () => {
+  const mine = access();
+  const { state: _, ...summary } = receipt;
+  const ask = vi.fn(async (path: string) =>
+    path === "/release"
+      ? {
+          ...summary,
+          version: 3,
+          state: "archived",
+          administratorAccess: { membershipRole: null },
+          ownerDisplayName: "Dana Reyes",
+        }
+      : { ...mine, kind: "vera-administrator", membership: null },
+  );
+  const panel = await renderPanel(
+    <ProjectClosureDialog
+      kind="delete"
+      projectId={id}
+      projectName={name}
+      hasVideo={false}
+      ask={ask}
+      onCancel={vi.fn()}
+      onDone={vi.fn()}
+    />,
+  );
+  try {
+    const text = document.body.textContent!;
+    const owner = text.indexOf(
+      "This project belongs to Dana Reyes. You are deleting it as Administrator.",
+    );
+    expect(owner).toBeGreaterThan(-1);
+    expect(owner).toBeLessThan(
+      text.indexOf("Type the project name to confirm"),
+    );
   } finally {
     await panel.unmount();
   }

@@ -50,15 +50,20 @@ export function projectHomeRoster(
   projectId: string,
   userId: string,
   role?: ProjectRole,
+  administratorAccess?: HomeProject["administratorAccess"],
 ): HomeRoster {
   const parsed = ProjectMemberRosterEntrySchema.array().safeParse(payload);
+  const self = parsed.success
+    ? parsed.data.find((member) => member.userId === userId)
+    : undefined;
+  const expectedRole = administratorAccess
+    ? administratorAccess.membershipRole
+    : role;
   if (
     !parsed.success ||
-    !parsed.data.some(
-      (member) =>
-        member.userId === userId &&
-        (role === undefined || member.role === role),
-    ) ||
+    (expectedRole === null
+      ? self !== undefined
+      : !self || (expectedRole !== undefined && self.role !== expectedRole)) ||
     parsed.data.some(
       (member) =>
         member.projectId !== projectId || member.user.id !== member.userId,
@@ -128,6 +133,7 @@ export function useHomeRosters(
             project.id,
             currentScope.userId,
             project.currentUserRole,
+            project.administratorAccess,
           );
         } catch {
           roster = { status: "unavailable" };
