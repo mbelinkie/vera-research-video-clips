@@ -2287,21 +2287,22 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
-    // The historical 0079 upgrade is proven above. Today's catalog also
-    // requires the independent People profile column for actor resolution and
-    // the scan selection function for keyword counts.
-    for (const laterMigration of [
-      "0092_people_profile_pending.sql",
-      "0098_current_keyword_scan_projection.sql",
-    ])
-      copyFileSync(
-        join(cloudMigrationDirectory, laterMigration),
-        join(migrations, laterMigration),
-      );
-    expect(await runCloudMigrations(database, migrations)).toEqual([
-      "0092_people_profile_pending",
-      "0098_current_keyword_scan_projection",
-    ]);
+    // The historical 0079 upgrade is proven above. Today's catalog reads the
+    // current schema (whether a project is closed, for one), so finish the
+    // upgrade with every later migration, as a real server does.
+    for (const later of readdirSync(cloudMigrationDirectory))
+      if (later > filename)
+        copyFileSync(
+          join(cloudMigrationDirectory, later),
+          join(migrations, later),
+        );
+    expect(await runCloudMigrations(database, migrations)).toEqual(
+      expect.arrayContaining([
+        "0092_people_profile_pending",
+        "0098_current_keyword_scan_projection",
+        "0108_project_state",
+      ]),
+    );
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =
       await import("../../storage/src/index.ts");
