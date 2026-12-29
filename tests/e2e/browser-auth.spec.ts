@@ -441,6 +441,22 @@ test("1170 Reading settings save the real account language and select or clear a
       ),
     ).toBeVisible();
     await capture("unavailable");
+    // A narrow window keeps both settings reachable without sideways scroll.
+    await page.setViewportSize({ width: 480, height: 800 });
+    for (const field of [language(), provider()]) {
+      await field.scrollIntoViewIfNeeded();
+      await expect(field).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const narrow = testInfo.outputPath("1170-narrow-480x800.png");
+    await page.screenshot({ path: narrow, animations: "disabled" });
+    await testInfo.attach("1170-narrow-480x800", {
+      path: narrow,
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
     const nextLanguage = original === "es" ? "fr" : "es";
     await language().selectOption(nextLanguage);
     await expect(language()).toHaveValue(nextLanguage);
