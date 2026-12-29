@@ -182,7 +182,8 @@ export function veraHomeValues(
           const membershipRole = p.administratorAccess
             ? p.administratorAccess.membershipRole
             : p.currentUserRole;
-          const pending = !otherProject && !own && input.activityPending === true;
+          const pending =
+            !otherProject && !own && input.activityPending === true;
           const gated = input.own?.authoringGated === true;
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";

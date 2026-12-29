@@ -37,6 +37,22 @@ export async function isVeraAdministrator(
   return result.rows.length === 1;
 }
 
+/** The live Administrator account, for telling a project's members about it.
+ * Undefined whenever nobody has that access. Never a permission check. */
+export async function readVeraAdministrator(
+  db: Query,
+  policy: HostedProjectAuthority | undefined,
+): Promise<{ userId: string; displayName: string } | undefined> {
+  if (!policy?.ownerSubject) return undefined;
+  const { rows } = await db.query<{ id: string; display_name: string }>(
+    `SELECT id, COALESCE(NULLIF(BTRIM(display_name), ''), 'Registered member') AS display_name
+     FROM users WHERE external_subject=$1
+     AND NOT admission_disabled AND NOT profile_pending`,
+    [policy.ownerSubject],
+  );
+  return rows[0] && { userId: rows[0].id, displayName: rows[0].display_name };
+}
+
 /** Owner-equivalent permissions, without changing the real membership. */
 export function effectiveProjectRole(
   memberRole: ProjectRole | undefined,

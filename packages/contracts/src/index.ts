@@ -1262,6 +1262,13 @@ export const OwnProjectAccessSchema = z.object({
   }),
 });
 
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 /** Research project access is not the same thing as project membership.
  * In particular, the configured VERA Administrator has no admission epoch
  * or member version when visiting a project they have never joined. Keep the
@@ -1272,12 +1279,14 @@ export const ResearchProjectAccessSchema = z
       kind: z.literal("member"),
       userId: IdSchema,
       effectiveRole: ProjectRoleSchema,
+      veraAdministrator: VeraAdministratorSchema.optional(),
     }).strict(),
     OwnProjectAccessSchema.extend({
       kind: z.literal("vera-administrator"),
       userId: IdSchema,
       membership: OwnProjectMembershipSchema.nullable(),
       effectiveRole: z.literal("owner"),
+      veraAdministrator: VeraAdministratorSchema.optional(),
     }).strict(),
   ])
   .superRefine((access, ctx) => {

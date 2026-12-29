@@ -176,6 +176,15 @@ test("Research access distinguishes configured Administrator from actual members
       effectiveRole: "owner",
       membership: { role: "owner" },
     });
+    // Everyone who can open the project is told who VERA's Administrator is.
+    for (const actor of [owner, administrator])
+      expect((await get(actor)).json().veraAdministrator).toEqual({
+        userId: administrator.userId,
+        displayName: "Administrator",
+      });
+    expect(
+      (await get(owner, "research-access", localApp)).json(),
+    ).not.toHaveProperty("veraAdministrator");
     const captions = {
       preferred: false,
       expectedVersion: 1,
@@ -464,6 +473,7 @@ test("Research access distinguishes configured Administrator from actual members
       [administrator.userId],
     );
     expect((await get(administrator)).statusCode).toBe(403);
+    expect((await get(owner)).json()).not.toHaveProperty("veraAdministrator");
     await expect(
       hosted.updateProjectSourceCaptions(administrator, project.id, {
         ...restoreCaptions,

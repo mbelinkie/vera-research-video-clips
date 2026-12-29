@@ -621,6 +621,7 @@ import {
   isVeraAdministrator,
   readResearchProjectAccess,
   readEffectiveProjectRole,
+  readVeraAdministrator,
 } from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
@@ -10652,7 +10653,11 @@ export class SharedProjectCatalog {
     );
     if (!access)
       throw new AuthorizationError("You do not have access to this project.");
-    return access;
+    const veraAdministrator = await readVeraAdministrator(
+      this.sql,
+      this.hostedProjectCreation,
+    );
+    return { ...access, ...(veraAdministrator && { veraAdministrator }) };
   }
 
   /** The person's own membership and the project's state, read as one. */

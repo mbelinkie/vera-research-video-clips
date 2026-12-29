@@ -3,6 +3,7 @@
  * The existing Members region and command adapter preserve their role rules.
  */
 import {
+  type ReactNode,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -20,6 +21,7 @@ import {
   type ProjectInvitation,
   type ProjectKind,
   type ProjectSummary,
+  type ResearchProjectAccess,
 } from "@research-video/contracts";
 
 import {
@@ -69,6 +71,35 @@ export type ProjectSettingsSource = Readonly<{
   };
 }>;
 
+/** The approved box under the member list (released r7, #973). Nothing is
+ * added when VERA has no Administrator, because then nobody has this access. */
+function MembersWithAdministrator({
+  administrator,
+  selfUserId,
+  children,
+}: {
+  administrator: ResearchProjectAccess["veraAdministrator"];
+  selfUserId: string;
+  children: ReactNode;
+}) {
+  if (!administrator) return children;
+  return (
+    <div className="ps-members">
+      {children}
+      <div className="ps-card" data-vera-administrator="1">
+        <span className="ps-title">VERA’s administrator</span>
+        <span className="ps-note">
+          {administrator.userId === selfUserId
+            ? "You"
+            : administrator.displayName}{" "}
+          can open every project, including this one, and do anything its owner
+          can.
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
 ) {
@@ -90,6 +121,8 @@ export function ResearchProjectSettings(
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
   const [verifiedAdministrator, setVerifiedAdministrator] = useState(false);
+  const [veraAdministrator, setVeraAdministrator] =
+    useState<ResearchProjectAccess["veraAdministrator"]>();
   const [failure, setFailure] = useState<{
     message: string;
     roleUserId?: string;
@@ -148,11 +181,13 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
-    const access = props.veraAdministrator
-      ? ResearchProjectAccessSchema.parse(
-          await request(controller, "/research-access"),
-        )
-      : undefined;
+    const reading = request(controller, "/research-access").then((payload) =>
+      ResearchProjectAccessSchema.parse(payload),
+    );
+    // Only the Administrator's own controls depend on this read. For everyone
+    // else it names the Administrator, and Members works without it.
+    const naming = reading.catch(() => undefined);
+    const access = props.veraAdministrator ? await reading : undefined;
     const administrator =
       access?.kind === "vera-administrator" &&
       access.userId === props.selfUserId &&
@@ -187,10 +222,12 @@ export function ResearchProjectSettings(
             ),
           )
         : [];
+    const named = (await naming)?.veraAdministrator;
     if (!active(controller)) return;
     if (!me && !administrator)
       throw new Error("You no longer have access to this project.");
     setVerifiedAdministrator(administrator);
+    setVeraAdministrator(named);
     setMembers(roster);
     setInvitations(pending);
   }
@@ -391,20 +428,16 @@ export function ResearchProjectSettings(
       }
       members={
         members ? (
-          <LiftedVeraProjectMembers
-            {...values}
-            memSummary={
-              <>
-                {values.memSummary}
-                <span style={{ display: "block", marginTop: 6 }}>
-                  VERA’s Administrator can open this project without being a
-                  member.
-                </span>
-              </>
-            }
-            secMembers={true}
-            secOther={false}
-          />
+          <MembersWithAdministrator
+            administrator={veraAdministrator}
+            selfUserId={props.selfUserId}
+          >
+            <LiftedVeraProjectMembers
+              {...values}
+              secMembers={true}
+              secOther={false}
+            />
+          </MembersWithAdministrator>
         ) : (
           <div className="ps-body">
             <p role="status" className="ps-about">
