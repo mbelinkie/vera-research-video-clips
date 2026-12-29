@@ -964,7 +964,19 @@ const toolbarSaves = new ToolbarSaves({
     );
     return () => clearInterval(timer);
   },
+  async success() {
+    rememberStatus({ scope: "global", ok: true, message: "Saved to VERA." });
+    await rememberFailedAction(undefined);
+  },
+  async clearBadge(tab) {
+    await chromeApi().action?.setBadgeText?.({ tabId: tab.id, text: "" });
+  },
   async badge(job) {
+    const current = await chromeApi()
+      .tabs.get(job.tabId)
+      .catch(() => null);
+    if (!current || (await exactUrlDigest(current.url ?? "")) !== job.urlDigest)
+      return;
     const text =
       job.state === "saved"
         ? "✓"
@@ -1018,12 +1030,26 @@ const toolbarSaves = new ToolbarSaves({
     const context = await captureContext(tab.id, true, tab.windowId);
     context.requestId = job.id;
     const original = job.payload;
+    // The first document in this explicit attempt becomes the new identity.
+    // Never carry pixels from a different document into a fresh screenshot.
+    const previousNavigation = job.navigationKey;
+    let attemptNavigation;
     const validate = async (payload, captured) => {
       const navigationKey = await exactUrlDigest(captured.navigationKey);
       if (
-        (job.navigationKey && job.navigationKey !== navigationKey) ||
+        (attemptNavigation && attemptNavigation !== navigationKey) ||
+        (!job.allowReload &&
+          previousNavigation &&
+          previousNavigation !== navigationKey) ||
         (original && payload.url !== original.url) ||
         (original?.quote && payload.quote?.text !== original.quote.text) ||
+        (previousNavigation &&
+          previousNavigation !== navigationKey &&
+          ((original?.articleText &&
+            payload.articleText !== original.articleText) ||
+            (original?.quote?.surroundingWords &&
+              JSON.stringify(payload.quote?.surroundingWords) !==
+                JSON.stringify(original.quote.surroundingWords)))) ||
         (job.selection &&
           payload.quote?.text.trim().slice(0, 500) !== job.selection)
       )
@@ -1032,28 +1058,32 @@ const toolbarSaves = new ToolbarSaves({
         );
       // Only publish a new durable snapshot after the exact original source is
       // verified. A failed retry must not discard already validated images.
-      const merged = original
-        ? {
-            ...payload,
-            ...(payload.top ? {} : original.top ? { top: original.top } : {}),
-            ...(payload.passage
-              ? {}
-              : original.passage
-                ? {
-                    passage: original.passage,
-                    ...(original.quote?.highlight
-                      ? {
-                          quote: {
-                            ...payload.quote,
-                            highlight: original.quote.highlight,
-                          },
-                        }
-                      : {}),
-                  }
-                : {}),
-          }
-        : payload;
-      await keep({ payload: merged, navigationKey });
+      attemptNavigation = navigationKey;
+      const merged =
+        original &&
+        (!previousNavigation || previousNavigation === navigationKey)
+          ? {
+              ...payload,
+              ...(payload.top ? {} : original.top ? { top: original.top } : {}),
+              ...(payload.passage
+                ? {}
+                : original.passage
+                  ? {
+                      passage: original.passage,
+                      ...(original.quote?.highlight
+                        ? {
+                            quote: {
+                              ...payload.quote,
+                              highlight: original.quote.highlight,
+                            },
+                          }
+                        : {}),
+                    }
+                  : {}),
+            }
+          : payload;
+      if (!previousNavigation || previousNavigation === navigationKey)
+        await keep({ payload: merged, navigationKey });
       return merged;
     };
     const payload = await (job.kind === "quote" ? captureQuote : capturePage)(
@@ -1106,10 +1136,27 @@ const toolbarSaves = new ToolbarSaves({
     const active = await activeTab(tab.id, false, tab.windowId);
     if ((await exactUrlDigest(active.url)) !== job.urlDigest)
       throw new LongPageStopped("changed");
-    const identity = await sendContent(tab.id, {
-      type: "vera.capture.identity",
-    });
-    const navigationKey = identity?.value?.navigationKey;
+    await injectContent(tab.id);
+    let identity = await sendContent(tab.id, { type: "vera.capture.identity" });
+    let navigationKey = identity?.value?.navigationKey;
+    if (
+      job.allowReload &&
+      navigationKey &&
+      (await exactUrlDigest(navigationKey)) !== job.navigationKey
+    ) {
+      // Revalidate the original article/quote on the explicitly reopened page.
+      // This does not upload or replace the already accepted quick capture.
+      const checked = await this.capture(job, tab, async () => {});
+      identity = await sendContent(tab.id, { type: "vera.capture.identity" });
+      navigationKey = identity?.value?.navigationKey;
+      if (
+        !navigationKey ||
+        (await exactUrlDigest(navigationKey)) !== checked.navigationKey
+      )
+        throw new LongPageStopped("changed");
+      job.navigationKey = checked.navigationKey;
+      delete job.allowReload;
+    }
     if (
       !identity?.ok ||
       !navigationKey ||
@@ -1189,7 +1236,11 @@ const toolbarSaves = new ToolbarSaves({
 });
 
 async function toolbarTab(tab) {
-  return { ...tab, urlDigest: await exactUrlDigest(tab.url) };
+  return {
+    ...tab,
+    urlDigest: await exactUrlDigest(tab.url),
+    safeUrl: safePageUrl(tab.url),
+  };
 }
 
 async function beginToolbarSave(kind, tab, message, annotate) {
@@ -1597,17 +1648,60 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
-  if (message.type === "vera.capture.retry") {
+  if (message.type === "vera.capture.recoverable") {
+    if (
+      !["popup.html", "options.html"].some(
+        (file) =>
+          sender.url?.split("?")[0] === chromeApi().runtime.getURL(file),
+      )
+    ) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      const binding = await captureBinding(await connection());
+      await toolbarSaves.refreshQueued();
+      return { ok: true, saves: await toolbarSaves.list(binding) };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.dismiss") {
     if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
       sendResponse({ ok: false });
       return false;
     }
     void (async () => {
+      const tab = await activeTab(undefined, true, message.windowId);
+      await toolbarSaves.dismiss(
+        message.saveId,
+        await toolbarTab(tab),
+        await captureBinding(await connection()),
+      );
+      return { ok: true };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.retry") {
+    const popup = sender.url === chromeApi().runtime.getURL("popup.html");
+    const settings =
+      sender.url?.split("?")[0] === chromeApi().runtime.getURL("options.html");
+    if (!popup && !(settings && message.saveId && message.detached === true)) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
       if (message.saveId) {
-        const tab = await activeTab(undefined, true, message.windowId);
+        const tab =
+          message.detached === true
+            ? null
+            : await activeTab(undefined, true, message.windowId);
         return toolbarSaves.retry(
           message.saveId,
-          await toolbarTab(tab),
+          tab ? await toolbarTab(tab) : null,
           await captureBinding(await connection()),
           message.keepPart === true,
         );

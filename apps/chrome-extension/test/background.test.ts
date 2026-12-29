@@ -1196,8 +1196,24 @@ describe("capture worker", () => {
   });
 });
 
-it("repairs only the original web capture from its bound toolbar", async () => {
-  const fixture = createFixture();
+it("repairs only the original web capture, including after reopening it in a new tab", async () => {
+  let reloaded = false;
+  const fixture = createFixture({
+    onContent: (tab, message) => {
+      if (!reloaded) return;
+      const value = { ...identity(tab), navigationKey: "fixture-reloaded" };
+      if (message.type === "vera.capture.identity") return { ok: true, value };
+      if (message.type === "vera.capture.page")
+        return {
+          ok: true,
+          value: {
+            ...value,
+            metadata: { title: tab.title ?? "Fixture" },
+            articleText: "Article text only",
+          },
+        };
+    },
+  });
   fixture.chrome.tabs.captureVisibleTab.mockRejectedValueOnce(
     new Error("missing picture"),
   );
@@ -1210,13 +1226,34 @@ it("repairs only the original web capture from its bound toolbar", async () => {
     await runtimeMessage(fixture, message, { url: source.url }),
   ).toMatchObject({ ok: false });
   const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
-  fixture.setActiveTab({ ...source, id: 8 });
+  fixture.setActiveTab({
+    ...source,
+    id: 8,
+    url: "https://example.test/different",
+  });
   fixture.chrome.tabs.captureVisibleTab.mockClear();
   expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
     ok: false,
   });
   expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
-  fixture.setActiveTab(source);
+  const reopened = { ...source, id: 8 };
+  fixture.tabsById.set(reopened.id, reopened);
+  fixture.setActiveTab(reopened);
+  reloaded = true;
+  const options = { url: fixture.chrome.runtime.getURL("options.html") };
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.recoverable" },
+      options,
+    ),
+  ).toMatchObject({
+    ok: true,
+    saves: [{ id: start.requestId, state: "failed", needsSource: true }],
+  });
+  expect(
+    await runtimeMessage(fixture, { ...message, detached: true }, options),
+  ).toMatchObject({ ok: false });
   expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
     ok: true,
   });
@@ -1360,4 +1397,27 @@ it("starts a quote from its shortcut on a page that is already saved or not", as
   expect(fixture.chrome.tabs.sendMessage).toHaveBeenCalledWith(source.id, {
     type: "vera.capture.prepare-quote",
   });
+});
+
+it("clears the previous global shortcut error when a later toolbar save succeeds", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  fixture.chrome.commands.onCommand.dispatch("save-page");
+  await vi.waitFor(() =>
+    expect(fixture.chrome.storage.local.set).toHaveBeenCalledWith({
+      veraCaptureStatus: expect.objectContaining({ ok: false }),
+    }),
+  );
+  connectWeb(fixture);
+  const start = await startWeb(fixture, "page");
+  await webUpload(fixture, start);
+  await vi.waitFor(() =>
+    expect(fixture.chrome.storage.local.set).toHaveBeenLastCalledWith({
+      veraCaptureStatus: expect.objectContaining({ ok: true }),
+    }),
+  );
+  expect(
+    await runtimeMessage(fixture, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ ok: true, status: { ok: true } });
 });

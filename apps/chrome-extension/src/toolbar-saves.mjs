@@ -100,19 +100,45 @@ export class ToolbarSaves {
     this.retrying = new Set();
     this.edits = new Map();
     this.mutations = new Map();
+    this.badgeOwners = new Map();
+    this.runningTabs = new Map();
   }
 
   async badge(job) {
     try {
-      await this.tools.badge(job);
+      // An older queued job may finish after a newer save on the same tab.
+      if (job.tabId == null) return;
+      if (!this.badgeOwners.has(job.tabId)) {
+        const latest = (await this.store.all())
+          .filter((entry) => entry.tabId === job.tabId)
+          .sort(
+            (a, b) =>
+              (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt),
+          )[0];
+        if (latest) this.badgeOwners.set(job.tabId, latest.id);
+      }
+      if (this.badgeOwners.get(job.tabId) === job.id && !job.dismissed)
+        await this.tools.badge(job);
     } catch {
       // Status is also available in the toolbar if the source tab is gone.
     }
   }
 
-  async put(job) {
+  async put(job, claimBadge = false) {
     await this.store.put(job);
+    if (claimBadge && job.tabId != null)
+      this.badgeOwners.set(job.tabId, job.id);
     await this.badge(job);
+  }
+
+  async nextActivity(tabId) {
+    return (await this.store.all()).reduce(
+      (latest, entry) =>
+        entry.tabId === tabId
+          ? Math.max(latest, (entry.activityAt ?? entry.createdAt) + 1)
+          : latest,
+      Date.now(),
+    );
   }
 
   async status(tab, binding) {
@@ -122,16 +148,24 @@ export class ToolbarSaves {
         job.urlDigest === tab.urlDigest &&
         job.tabId === tab.id,
     );
-    let job = jobs.sort((a, b) => b.createdAt - a.createdAt)[0];
+    let job = jobs.sort(
+      (a, b) => (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt),
+    )[0];
     if (!job) return null;
+    this.badgeOwners.set(tab.id, job.id);
+    if (job.dismissed) return null;
+    if (job.quickQueued || job.longQueued) {
+      await this.refreshJob(job.id);
+      job = await this.store.get(job.id);
+    }
+    return this.describe(job);
+  }
+
+  describe(job) {
     const running =
       this.running.has(job.id) ||
       this.edits.has(job.id) ||
       this.retrying.has(job.id);
-    if (!running && (job.quickQueued || job.longQueued)) {
-      await this.refreshJob(job.id);
-      job = await this.store.get(job.id);
-    }
     // A suspended worker cannot claim that a previous operation is ongoing.
     const interrupted =
       (job.state === "saving" || job.annotationPending) && !running;
@@ -158,7 +192,42 @@ export class ToolbarSaves {
       sourceId: job.receipt?.sourceId,
       annotate: job.annotate === true,
       annotationPending: Boolean(job.annotationPending),
+      sourceUrl: job.payload?.url || job.sourceUrl,
+      needsSource: this.needsSource(job),
+      createdAt: job.createdAt,
     };
+  }
+
+  needsSource(job) {
+    return (
+      !job.annotationPending &&
+      ((!job.receipt && !job.quickQueued && !job.quickReady) ||
+        Boolean(job.receipt?.missingPictures?.length) ||
+        Boolean(
+          job.longTarget && !job.longSaved && !job.longQueued && !job.longReady,
+        ))
+    );
+  }
+
+  async list(binding) {
+    return (await this.store.all())
+      .filter((job) => sameBinding(job.binding, binding))
+      .map((job) => this.describe(job))
+      .filter((job) => job.state !== "saved")
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async dismiss(id, tab, binding) {
+    await this.mutate(id, async () => {
+      const job = await this.owned(id, tab, binding);
+      if (this.describe(job).state !== "failed")
+        throw new Error("Only a failed save can be dismissed.");
+      // Keep the note, receipt and captured material in the recoverable list.
+      job.dismissed = true;
+      await this.store.put(job);
+      if (this.badgeOwners.get(tab.id) === id)
+        await this.tools.clearBadge?.(tab).catch(() => {});
+    });
   }
 
   async start({
@@ -178,13 +247,14 @@ export class ToolbarSaves {
     this.starting.add(tab.id);
     try {
       const previous = await this.status(tab, binding);
-      if (previous && previous.state !== "saved")
+      if (previous?.state === "saving" || this.runningTabs.has(tab.id))
         throw new Error("Finish or retry the previous save first.");
       const job = {
         id: this.tools.id(),
         tabId: tab.id,
         windowId: tab.windowId,
         urlDigest: tab.urlDigest,
+        sourceUrl: tab.safeUrl,
         binding,
         kind,
         projectId,
@@ -192,12 +262,12 @@ export class ToolbarSaves {
         ...saveFields(fields),
         selection,
         annotate,
-        createdAt: Date.now(),
+        createdAt: await this.nextActivity(tab.id),
         state: "saving",
         message: "Saving…",
         progress: 0,
       };
-      await this.put(job);
+      await this.put(job, true);
       this.launch(job, tab);
       return job.id;
     } finally {
@@ -205,13 +275,13 @@ export class ToolbarSaves {
     }
   }
 
-  async owned(id, tab, binding) {
+  async owned(id, tab, binding, recovery = false) {
     const job = await this.store.get(id);
     if (
       !job ||
       !sameBinding(job.binding, binding) ||
-      job.urlDigest !== tab.urlDigest ||
-      job.tabId !== tab.id
+      (tab && job.urlDigest !== tab.urlDigest) ||
+      (!recovery && (!tab || job.tabId !== tab.id))
     )
       throw new Error("Return to the original page and connection.");
     return job;
@@ -222,10 +292,25 @@ export class ToolbarSaves {
     // must not start competing captures for the same retained pixels.
     if (this.retrying.has(id) || this.running.has(id) || this.edits.has(id))
       throw new Error("This save is still running.");
+    if (tab && this.starting.has(tab.id))
+      throw new Error("A save is already starting.");
+    if (tab) this.starting.add(tab.id);
     this.retrying.add(id);
     try {
       await this.mutations.get(id)?.catch(() => {});
-      const job = await this.owned(id, tab, binding);
+      const job = await this.owned(id, tab, binding, true);
+      if (
+        !tab &&
+        this.needsSource(job) &&
+        (!keepPart ||
+          job.receipt?.missingPictures?.length ||
+          (!job.receipt && !job.quickQueued && !job.quickReady))
+      )
+        throw new Error(
+          "Return to the original page and reopen the VERA menu to try again.",
+        );
+      if (tab && this.runningTabs.has(tab.id))
+        throw new Error("Finish or retry the previous save first.");
       if (
         keepPart &&
         ((!job.receipt && !job.quickQueued) ||
@@ -235,7 +320,19 @@ export class ToolbarSaves {
           job.state === "saved")
       )
         throw new Error("There is no checked part to keep.");
+      if (job.state === "queued")
+        throw new Error("This save is already waiting to be sent.");
+      if (tab) job.activityAt = await this.nextActivity(tab.id);
       if (job.annotationPending) {
+        if (tab) {
+          job.tabId = tab.id;
+          job.windowId = tab.windowId;
+        } else {
+          delete job.tabId;
+          delete job.windowId;
+        }
+        delete job.dismissed;
+        await this.put(job, true);
         this.edit(job);
       } else {
         if (job.state === "saved") throw new Error("Already saved.");
@@ -243,21 +340,38 @@ export class ToolbarSaves {
         job.state = "saving";
         job.progress = 0;
         job.message = "Trying again…";
-        job.tabId = tab.id;
-        job.windowId = tab.windowId;
-        await this.put(job);
+        // A new explicit retry may rebind to the same exact source in a
+        // different document. Do not weaken within-attempt navigation checks.
+        if (tab) {
+          job.tabId = tab.id;
+          job.windowId = tab.windowId;
+          job.allowReload = true;
+        } else {
+          delete job.tabId;
+          delete job.windowId;
+        }
+        delete job.dismissed;
+        await this.put(job, true);
         this.launch(job, tab);
       }
       return id;
     } finally {
       this.retrying.delete(id);
+      if (tab) this.starting.delete(tab.id);
     }
   }
 
   launch(job, tab) {
+    if (tab) this.runningTabs.set(tab.id, job.id);
     const operation = this.run(job, tab);
     this.running.set(job.id, operation);
-    void operation.finally(() => this.running.delete(job.id)).catch(() => {});
+    void operation
+      .finally(() => {
+        this.running.delete(job.id);
+        if (tab && this.runningTabs.get(tab.id) === job.id)
+          this.runningTabs.delete(tab.id);
+      })
+      .catch(() => {});
   }
 
   async run(job, tab) {
@@ -275,6 +389,7 @@ export class ToolbarSaves {
           if (job.kind === "quote")
             job.selection = result.payload.quote.text.trim().slice(0, 500);
           job.navigationKey = result.navigationKey;
+          delete job.allowReload;
           job.longTarget = result.longTarget;
           job.quickReady = true;
           await this.store.put(job);
@@ -320,6 +435,8 @@ export class ToolbarSaves {
             "VERA did not confirm the picture repair. Try again.",
           );
         job.receipt = receipt;
+        job.navigationKey = result.navigationKey;
+        delete job.allowReload;
         await this.store.put(job);
       }
       if (job.longTarget && !job.longSaved && !job.longQueued) {
@@ -398,7 +515,9 @@ export class ToolbarSaves {
     delete job.navigationKey;
     delete job.parentIntent;
     delete job.queueProblem;
+    delete job.allowReload;
     await this.put(job);
+    await this.tools.success?.(job).catch(() => {});
     await this.tools.forgetQueue?.(job).catch(() => {});
   }
 
@@ -541,6 +660,7 @@ export class ToolbarSaves {
             latest.state = "saved";
             latest.message = "Saved to " + latest.projectName + ".";
             await this.put(latest);
+            await this.tools.success?.(latest).catch(() => {});
             return false;
           });
           if (!more) return;

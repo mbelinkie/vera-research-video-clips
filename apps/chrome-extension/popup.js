@@ -153,7 +153,10 @@ function resetFields() {
   if (activeDraftProject) drafts.set(activeDraftProject, currentFields());
   activeDraftProject = project.value;
   const saved = saveState();
-  const draft = saved?.annotate ? saved : drafts.get(project.value);
+  const draft =
+    saved?.state === "saved" && saved.annotate
+      ? saved
+      : drafts.get(project.value);
   selected = [...(draft?.topics ?? [])];
   by("toolbar-note").value = draft?.notes ?? "";
   topics = [];
@@ -296,11 +299,12 @@ async function refreshSource() {
 }
 function renderActions() {
   const save = saveState();
+  const blocksNewSave = save && save.state !== "queued";
   for (const button of buttons) {
     button.hidden =
       !project.value ||
       !applicable.includes(button.dataset.kind) ||
-      Boolean(save && isWeb()) ||
+      Boolean(blocksNewSave && isWeb()) ||
       Boolean(
         (sourceLookupPending || savedSource) &&
         ["page", "pdf"].includes(button.dataset.kind),
@@ -329,11 +333,11 @@ function renderActions() {
     const statusBox = by("web-save-status");
     fields.hidden =
       !project.value ||
-      Boolean(save && !canAnnotate()) ||
+      Boolean(blocksNewSave && !canAnnotate()) ||
       (tabState.kind === "page" && Boolean(savedSource) && !canAnnotate());
     statusBox.hidden = !save;
     by("quote-page-hint").hidden =
-      tabState.kind !== "quote" || Boolean(save) || !project.value;
+      tabState.kind !== "quote" || Boolean(blocksNewSave) || !project.value;
     by("annotation-hint").hidden = !canAnnotate();
     if (save) {
       saved.hidden = true;
@@ -357,8 +361,13 @@ function renderActions() {
         save.state === "failed" ? save.message : "";
       by("retry-capture").hidden = save.state !== "failed";
       by("keep-part").hidden = !save.canKeepPart;
-      project.disabled = save.state !== "saved";
-    } else project.disabled = false;
+      by("dismiss-save").hidden = save.state !== "failed";
+      project.disabled = save.state === "saving";
+    } else {
+      project.disabled = false;
+      by("dismiss-save").hidden = true;
+      if (tabState.save) by("last-failure").hidden = true;
+    }
   }
 }
 // The page the menu belongs to, even if another window was last in front.
@@ -484,11 +493,13 @@ void (async () => {
   } catch {
     // Do not invent shortcuts when Chrome cannot provide them.
   }
+  void refreshRecoverable().catch(() => {});
 })();
 
 project.onchange = async () => {
   resetFields();
   void refreshSource();
+  void refreshRecoverable().catch(() => {});
   if (paired && writable.some((entry) => entry.id === project.value))
     await rememberProject(paired, project.value);
   show(
@@ -561,3 +572,82 @@ async function retryCapture(keepPart = false) {
 }
 by("retry-capture").onclick = () => retryCapture();
 by("keep-part").onclick = () => retryCapture(true);
+by("dismiss-save").onclick = async () => {
+  const save = saveState();
+  if (!save) return;
+  const response = await chrome.runtime.sendMessage({
+    type: "vera.capture.dismiss",
+    saveId: save.id,
+    windowId: await windowId,
+  });
+  if (!response?.ok) {
+    show(response?.error || "Could not start over.");
+    return;
+  }
+  tabState.save = null;
+  by("last-failure").hidden = true;
+  renderActions();
+  void refreshRecoverable().catch(() => {});
+};
+
+// Failed jobs are discoverable independently of tab ids. A retry requiring
+// fresh pixels still must be started on the original page, never another site.
+async function refreshRecoverable() {
+  const response = await chrome.runtime.sendMessage({
+    type: "vera.capture.recoverable",
+  });
+  if (!response?.ok || !Array.isArray(response.saves)) return;
+  const root = by("recoverable-list");
+  root.replaceChildren();
+  const entries = response.saves.filter(
+    (job) => job.id !== saveState()?.id && job.state !== "queued",
+  );
+  for (const job of entries) {
+    const li = document.createElement("li");
+    li.textContent = [
+      job.kind === "quote" ? "Quote" : "Page",
+      job.projectName,
+      job.sourceUrl,
+      job.selection,
+      job.notes,
+      job.message,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (job.state === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Try again";
+      retry.onclick = async () => {
+        const result = await chrome.runtime.sendMessage({
+          type: "vera.capture.retry",
+          saveId: job.id,
+          windowId: await windowId,
+          detached: !job.needsSource,
+        });
+        if (result?.ok) window.close();
+        else
+          show(result?.error || "Return to the original page and try again.");
+      };
+      li.append(retry);
+      if (job.canKeepPart) {
+        const keep = document.createElement("button");
+        keep.type = "button";
+        keep.textContent = "Keep this part";
+        keep.onclick = async () => {
+          const result = await chrome.runtime.sendMessage({
+            type: "vera.capture.retry",
+            saveId: job.id,
+            detached: true,
+            keepPart: true,
+          });
+          if (result?.ok) window.close();
+          else show(result?.error || "Could not keep this part.");
+        };
+        li.append(keep);
+      }
+    }
+    root.append(li);
+  }
+  by("recoverable-saves").hidden = !entries.length;
+}

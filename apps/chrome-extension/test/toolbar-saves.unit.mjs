@@ -97,14 +97,15 @@ test("lost upload response is retried with same request and pixels after worker 
   await assert.rejects(
     resumed.retry(id, { ...tab, urlDigest: "different" }, binding),
   );
-  await assert.rejects(resumed.retry(id, { ...tab, id: 8 }, binding));
   await assert.rejects(
     resumed.retry(id, tab, { ...binding, keyScope: "other" }),
   );
   await assert.rejects(
     resumed.retry(id, tab, { ...binding, origin: "https://other.example" }),
   );
-  await resumed.retry(id, tab, binding);
+  // The durable payload may be sent after restart without a source tab.
+  assert.equal((await resumed.list(binding))[0].notes, "my note");
+  await resumed.retry(id, null, binding);
   await finish(resumed, id);
   assert.deepEqual(bodies[0], bodies[1]);
   assert.equal(f.captures(), 1);
@@ -345,6 +346,7 @@ function queuedFixture({ whole = false } = {}) {
       }
       return {
         ...receipt,
+        captureId: body.requestId,
         sourceId: path.includes("moved") ? "moved-source" : "source",
       };
     },
@@ -508,4 +510,121 @@ test("a committed queue receipt is reused if the toolbar worker stops before rec
   );
   assert.deepEqual(second, first);
   assert.equal(f.calls.length, 1);
+});
+
+test("failed capture can be dismissed without losing its note; another save starts on that tab", async () => {
+  let next = 0;
+  const f = fixture({
+    id: () => "request-" + ++next,
+    capture: async (job) => {
+      if (job.kind === "quote") throw new Error("Select words");
+      return {
+        payload: { kind: "page", url: payload.url },
+        navigationKey: "new",
+      };
+    },
+    upload: async (_paired, _project, body) => ({
+      ...receipt,
+      captureId: body.requestId,
+    }),
+  });
+  const first = await f.start();
+  await finish(f.worker, first);
+  assert.equal((await f.worker.status(tab, binding)).state, "failed");
+  await f.worker.dismiss(first, tab, binding);
+  assert.equal(await f.worker.status(tab, binding), null);
+  assert.equal((await f.worker.list(binding))[0].notes, "my note");
+  const second = await f.worker.start({
+    tab,
+    binding,
+    kind: "page",
+    projectId: "project",
+    projectName: "Editorial",
+    fields: { notes: "new note" },
+  });
+  await finish(f.worker, second);
+  assert.equal(f.jobs.get(second).state, "saved");
+  assert.equal(f.jobs.get(first).notes, "my note");
+  assert.equal(f.jobs.get(first).dismissed, true);
+  assert.equal((await f.worker.list(binding)).length, 1);
+});
+
+test("a queued save does not prevent another independent save in the same tab", async () => {
+  let next = 0;
+  const f = queuedFixture();
+  const badges = [];
+  f.tools.id = () => "request-" + ++next;
+  f.tools.badge = async (job) => badges.push({ id: job.id, state: job.state });
+  const first = await f.start();
+  await finish(f.worker, first);
+  const second = await f.worker.start({
+    tab,
+    binding: f.account,
+    kind: "quote",
+    projectId: "project",
+    projectName: "Editorial",
+    fields: { notes: "second note" },
+  });
+  await finish(f.worker, second);
+  assert.notEqual(first, second);
+  assert.equal(f.jobs.get(first).state, "queued");
+  assert.equal(f.jobs.get(first).notes, "my note");
+  assert.equal(f.jobs.get(second).state, "queued");
+  assert.equal(f.jobs.get(second).notes, "second note");
+  assert.equal((await f.worker.status(tab, f.account)).id, second);
+  assert.equal(f.entries.size, 2);
+  assert.equal((await f.worker.list(f.account)).length, 2);
+  f.pair(f.account);
+  await f.queue.replay();
+  await f.worker.refreshQueued();
+  assert.equal(f.jobs.get(first).state, "saved");
+  assert.equal(f.jobs.get(second).state, "saved");
+  assert.equal(f.entries.size, 0);
+  assert.deepEqual(
+    f.calls.map(({ body }) => [body.requestId, body.notes]),
+    [
+      [first, "my note"],
+      [second, "second note"],
+    ],
+  );
+  assert.equal(badges.at(-1).id, second);
+  assert.equal(badges.at(-1).state, "saved");
+});
+
+test("a tab closed during capture leaves a recoverable intent and note across restart", async () => {
+  const f = fixture({
+    capture: async () => {
+      throw new Error("Tab closed");
+    },
+  });
+  const id = await f.start();
+  await finish(f.worker, id);
+  const original = f.jobs.get(id);
+  // Also exercise abrupt suspension, before the failure was recorded.
+  f.jobs.set(id, { ...original, state: "saving" });
+  const restarted = new ToolbarSaves({
+    ...f.tools,
+    capture: async (job, target) => {
+      assert.equal(job.allowReload, true);
+      assert.equal(target.id, 12);
+      return { payload, navigationKey: "reloaded" };
+    },
+  });
+  assert.equal(await restarted.status({ ...tab, id: 12 }, binding), null);
+  const [pending] = await restarted.list(binding);
+  assert.equal(pending.state, "failed");
+  assert.equal(pending.needsSource, true);
+  assert.equal(pending.notes, "my note");
+  assert.deepEqual(await restarted.list({ ...binding, keyScope: "other" }), []);
+  await assert.rejects(restarted.retry(id, null, binding), /original page/);
+  await assert.rejects(
+    restarted.retry(id, { ...tab, id: 12, urlDigest: "other" }, binding),
+  );
+  await restarted.retry(id, { ...tab, id: 12 }, binding);
+  await finish(restarted, id);
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(f.jobs.get(id).tabId, 12);
+  assert.equal(f.uploads[0].body.notes, "my note");
+  assert.equal(f.uploads[0].body.requestId, id);
+  assert.deepEqual(await restarted.list(binding), []);
 });
