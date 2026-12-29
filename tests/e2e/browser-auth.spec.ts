@@ -9380,14 +9380,21 @@ for (const { width, height } of [
           );
           const reading = deferred();
           const releasePaid = deferred();
+          const paidReadSettled = deferred();
+          let paidReadIntercepted = false;
           await owner.route(`**${paidPath}`, async (route) => {
             if (route.request().method() !== "GET") {
               await route.fallback();
               return;
             }
+            paidReadIntercepted = true;
             reading.release();
-            await releasePaid.promise;
-            await route.continue();
+            try {
+              await releasePaid.promise;
+              await route.continue();
+            } finally {
+              paidReadSettled.release();
+            }
           });
           try {
             await panel.locator('[data-set-nav="paid"]').click();
@@ -9400,6 +9407,10 @@ for (const { width, height } of [
             }
           } finally {
             releasePaid.release();
+            // Do not unregister a route while its handler is still paused:
+            // Playwright may auto-handle the pending request during unroute.
+            // Wait for the explicit continue (or its error) to settle first.
+            if (paidReadIntercepted) await paidReadSettled.promise;
             await owner.unroute(`**${paidPath}`);
           }
           for (const [id, service] of Object.entries(settings735Paid)) {
