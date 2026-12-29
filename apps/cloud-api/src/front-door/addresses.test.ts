@@ -82,11 +82,14 @@ const patternCases: Record<
     [[`/front-door/last-changes?person=${id}`, []]],
   [String.raw`^/front-door/library-item-use\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
     [[`/front-door/library-item-use?item=${id}`, []]],
-  "^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:.[a-zA-Z0-9_-]+)*.(js|css))$": [
-    ["/next/regions-index.js", ["GET"]],
-    ["/next/editor.theme.css", ["GET"]],
+  [String.raw`^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$`]:
+    [
+      ["/next/regions-index.js", ["GET"]],
+      ["/next/editor.theme.css", ["GET"]],
+    ],
+  [String.raw`^/next/fonts/([A-Za-z-]+)\.ttf$`]: [
+    ["/next/fonts/Inter-Bold.ttf", ["GET"]],
   ],
-  "^/next/fonts/([A-Za-z-]+).ttf$": [["/next/fonts/Inter-Bold.ttf", ["GET"]]],
   "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$":
     [
       [`/projects/${id}/preview-narration/generated/${id}`, []],
@@ -234,7 +237,7 @@ it.skipIf(!checkout)(
 );
 
 it.skipIf(!checkout)(
-  "names a new file served by Authoring even without a route declaration",
+  "names additions and removals in Authoring's served files",
   () => {
     const scratch = mkdtempSync(join(tmpdir(), "vera-authoring-inventory-"));
     try {
@@ -266,11 +269,11 @@ it.skipIf(!checkout)(
       writeFileSync(join(next, "review-probe.js"), "export {};\n");
       writeFileSync(join(next, "private.txt"), "not served\n");
       symlinkSync("review-probe.js", join(next, "linked.js"));
+      const changes = drift(scratch);
       expect(
-        drift(scratch).filter((message) =>
-          message.startsWith("New in Authoring:"),
-        ),
+        changes.filter((message) => message.startsWith("New in Authoring:")),
       ).toEqual(["New in Authoring: /next/review-probe.js"]);
+      expect(changes).toContain("Missing from Authoring: /next/app.js");
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

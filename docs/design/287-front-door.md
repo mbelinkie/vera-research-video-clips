@@ -317,12 +317,12 @@ API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
 examples in `addresses.test.ts`. The snapshot was generated from Authoring main
-at `755bc473489bb612de0ebee3947c6433b3cb0f72`. Review additions against the
-address table before updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set,
-the tests name every addition and removal against that checkout.
-`shared-host.postgres.test.ts` confirms a retry reports success after fake
-GitHub files the issue and loses the reply. It also checks report readiness
-before and after restarting Authoring.
+at `7fdf6ed3a`. Review additions against the address table before updating
+the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
+and removal against that checkout.
+`shared-host.postgres.test.ts` exercises a lost GitHub reply and checks report
+readiness before and after restarting Authoring. Run it with the companion
+Authoring changes for submission IDs and the signed readiness probe.
 
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both

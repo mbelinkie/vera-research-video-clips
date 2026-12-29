@@ -23,6 +23,7 @@ const uuid =
 function examples(pattern) {
   const parts = pattern
     .slice(1, -1)
+    .replaceAll("\\.", ".")
     .replace(uuid, ":id")
     .replaceAll("[^/]+", ":id")
     .replace(/\[1-9\](?:\[0-9\]|\\d)\*|\[0-9\]\+/gu, ":n");
@@ -161,7 +162,7 @@ function declarations(file) {
     )
       pattern = literal(node.arguments?.[0]);
     if (pattern?.startsWith("^")) {
-      pattern = pattern.replaceAll("\\/", "/").replaceAll("\\.", ".");
+      pattern = pattern.replaceAll("\\/", "/");
       if (pattern.startsWith("^/") && !pattern.startsWith("^/activeDraft/")) {
         const paths = pattern.endsWith("$") ? examples(pattern) : [];
         for (const path of paths.length ? paths : [pattern]) found.add(path);
