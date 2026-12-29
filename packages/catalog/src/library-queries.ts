@@ -213,6 +213,7 @@ function sourcePageSql(fields: string) {
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE ${sourceListPredicates("$8", "$11")}
+       AND ($12::uuid[] IS NULL OR s.id = ANY($12))
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
          FROM project_keyword_selected_scans($1, $10) latest
@@ -261,6 +262,7 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.keywordId ?? null,
     ProjectKeywordScannerSchemaVersion,
     query.subtype ?? null,
+    query.ids ?? null,
   ];
 }
 
@@ -285,7 +287,7 @@ export async function readLibrarySourceChanges(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($12::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($13::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import {
   getResearchSource,
+  listSources,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -24,8 +26,8 @@ export function librarySourceIds(
 }
 
 /**
- * A single view owns the distinct source readers. Each settles independently:
- * a slow sibling must not delay clearing an authoritative source refusal.
+ * One view owns the distinct sources of its page plus the selected detail.
+ * A missing source clears its own data without discarding its siblings.
  * startResearchRead owns polling, cancellation and non-overlapping refresh.
  */
 export function startLibrarySourceReads(
@@ -35,43 +37,71 @@ export function startLibrarySourceReads(
   publish: (id: string, state: SourceRead) => void,
   env: Parameters<typeof startResearchRead>[4],
 ) {
-  const readers = new Map<
-    string,
-    ReturnType<typeof startResearchRead<LibrarySource>>
-  >();
-  function start(id: string) {
-    let state: SourceRead = {};
+  const readers = new Map<string, ReturnType<typeof startResearchRead>>();
+  const states = new Map<string, SourceRead>();
+  function update(id: string, state: SourceRead) {
+    states.set(id, state);
+    publish(id, state);
+  }
+  function failed(id: string, error: unknown) {
+    update(id, researchReadFailure(states.get(id) ?? {}, error));
+  }
+  function start(key: string, group: string[]) {
     readers.set(
-      id,
+      key,
       startResearchRead(
         async (signal) => {
           // Let StrictMode dispose its throwaway mount before dispatch.
           await Promise.resolve();
           signal.throwIfAborted();
-          return getResearchSource(request, projectId, id, signal);
+          if (group.length === 1)
+            return [
+              await getResearchSource(request, projectId, group[0]!, signal),
+            ];
+          const rows = await listSources(
+            request,
+            projectId,
+            new URLSearchParams({ ids: group.join(",") }),
+            signal,
+          );
+          if (
+            new Set(rows.map((row) => row.id)).size !== rows.length ||
+            rows.some((row) => !group.includes(row.id))
+          )
+            throw new ResearchScopeError("Invalid Library source page.");
+          return rows;
         },
         true,
-        (data) => {
-          state = { data, loaded: true };
-          publish(id, state);
+        (rows) => {
+          const current = new Map(rows.map((row) => [row.id, row]));
+          for (const id of group) {
+            const data = current.get(id);
+            if (data) update(id, { data, loaded: true });
+            else
+              failed(id, new ResearchScopeError("Library source not found."));
+          }
         },
-        (error) => {
-          state = researchReadFailure(state, error);
-          publish(id, state);
-        },
+        (error) => group.forEach((id) => failed(id, error)),
         env,
       ),
     );
   }
   function setIds(next: readonly string[]) {
     const wanted = new Set(next);
-    for (const [id, reader] of readers) {
-      if (!wanted.has(id)) {
+    for (const id of states.keys()) if (!wanted.has(id)) states.delete(id);
+    // Small lists keep independent refresh and refusal handling. A full
+    // Library page must not occupy the whole connection pool once per tick.
+    const distinct = [...wanted].sort();
+    const groups =
+      distinct.length > 4 ? [distinct] : distinct.map((id) => [id]);
+    const keys = new Map(groups.map((group) => [group.join(","), group]));
+    for (const [key, reader] of readers) {
+      if (!keys.has(key)) {
         reader.stop();
-        readers.delete(id);
+        readers.delete(key);
       }
     }
-    for (const id of wanted) if (!readers.has(id)) start(id);
+    for (const [key, group] of keys) if (!readers.has(key)) start(key, group);
   }
   setIds(ids);
   return {
@@ -80,6 +110,7 @@ export function startLibrarySourceReads(
     stop() {
       readers.forEach((reader) => reader.stop());
       readers.clear();
+      states.clear();
     },
   };
 }
