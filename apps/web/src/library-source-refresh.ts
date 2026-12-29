@@ -12,7 +12,7 @@ import {
   type ResearchReadState,
 } from "./research-refresh.ts";
 
-type SourceRef = { sourceId: string };
+type SourceRef = { sourceId: string; kind?: string };
 type SourceRead = ResearchReadState<LibrarySource>;
 type SourceReads = ReadonlyMap<string, SourceRead>;
 
@@ -86,14 +86,25 @@ export function startLibrarySourceReads(
       ),
     );
   }
-  function setIds(next: readonly string[]) {
+  function setIds(
+    next: readonly string[],
+    independent: readonly string[] = [],
+  ) {
     const wanted = new Set(next);
     for (const id of states.keys()) if (!wanted.has(id)) states.delete(id);
-    // Small lists keep independent refresh and refusal handling. A full
-    // Library page must not occupy the whole connection pool once per tick.
+    // The exact source read gates each thumbnail. Allow those to settle
+    // independently (#1052), even when the same source also has text rows.
     const distinct = [...wanted].sort();
+    const batch = distinct.filter((id) => !independent.includes(id));
     const groups =
-      distinct.length > 4 ? [distinct] : distinct.map((id) => [id]);
+      batch.length > 2
+        ? [
+            batch,
+            ...distinct
+              .filter((id) => independent.includes(id))
+              .map((id) => [id]),
+          ]
+        : distinct.map((id) => [id]);
     const keys = new Map(groups.map((group) => [group.join(","), group]));
     for (const [key, reader] of readers) {
       if (!keys.has(key)) {
@@ -127,6 +138,14 @@ export function useLibrarySourceReads(
 ): SourceReads | undefined {
   const idsKey = JSON.stringify(enabled ? librarySourceIds(rows, detail) : []);
   const ids = useMemo(() => JSON.parse(idsKey) as string[], [idsKey]);
+  const thumbnail = (row: SourceRef) =>
+    row.kind === "still" || row.kind === "clip";
+  const independentKey = JSON.stringify(
+    librarySourceIds(
+      rows?.filter(thumbnail),
+      detail && thumbnail(detail) ? detail : undefined,
+    ),
+  );
   const scope = useMemo(
     () => ({ request, projectId }),
     [request, projectId, visitScope, enabled],
@@ -167,7 +186,7 @@ export function useLibrarySourceReads(
   }, [enabled, scope]);
   useEffect(() => {
     if (!enabled) return;
-    reader.current?.setIds(ids);
+    reader.current?.setIds(ids, JSON.parse(independentKey) as string[]);
     // Drop removed sources but keep still-visible ones, particularly a detail
     // that remains open while the surrounding page changes.
     setResult((previous) => {
@@ -180,7 +199,7 @@ export function useLibrarySourceReads(
         reads: new Map([...previous.reads].filter(([id]) => wanted.has(id))),
       };
     });
-  }, [enabled, scope, ids]);
+  }, [enabled, scope, ids, independentKey]);
   useEffect(() => {
     if (lastRefresh.current === refresh) return;
     lastRefresh.current = refresh;

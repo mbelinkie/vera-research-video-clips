@@ -353,3 +353,47 @@ it("refreshes a page of distinct Library sources in one scoped read and clears m
     reader.stop();
   }
 });
+
+it("loads thumbnail sources independently of batched text sources on a mixed page", async () => {
+  const textIds = [second, first.slice(0, -1) + "5", first.slice(0, -1) + "6"];
+  const pending = deferredResponse();
+  const request = vi.fn<ResearchRequest>(async (path) =>
+    path.endsWith(first)
+      ? Response.json(source(first, "Image"))
+      : pending.promise,
+  );
+  const scope = {};
+  function Fixture() {
+    const reads = useLibrarySourceReads(
+      request,
+      project,
+      scope,
+      true,
+      [
+        ...[first, ...textIds].map((sourceId) => ({ sourceId, kind: "quote" })),
+        { sourceId: first, kind: "still" },
+      ],
+      undefined,
+      0,
+    );
+    return createElement(
+      "div",
+      null,
+      reads?.get(first)?.data?.bibliography.title?.value,
+    );
+  }
+  const panel = await renderPanel(createElement(Fixture));
+  try {
+    expect(panel.host.textContent).toBe("Image");
+    expect(request).toHaveBeenCalledTimes(2);
+    const batch = request.mock.calls.find(([path]) => path.includes("?ids="));
+    expect(
+      new URL(batch![0], "https://fixture.invalid").searchParams.get("ids"),
+    ).toBe(textIds.join(","));
+    await act(async () =>
+      pending.resolve(Response.json(textIds.map((id) => source(id, "Text")))),
+    );
+  } finally {
+    await panel.unmount();
+  }
+});
