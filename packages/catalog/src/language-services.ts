@@ -216,6 +216,19 @@ export function batchProviderConsents(
   return consents;
 }
 
+// The Amazon descriptors ship with a zero placeholder. Other providers may
+// actually be free. Require a rate the spending ledger can use.
+function requireProviderPrice(providerId: string, pricing: unknown) {
+  if (providerId !== "amazon-transcribe" && providerId !== "amazon-translate")
+    return;
+  const service =
+    providerId === "amazon-transcribe" ? "transcription" : "translation";
+  if (!estimateMicros(pricing, 1, service))
+    throw new LanguageServiceInvalidRequestError(
+      "Set a positive USD price in the correct units before enabling this service.",
+    );
+}
+
 /** Call only inside the project admission transaction, with policy or the
  * one-job request already checked. Lock the actual provider until commit. */
 async function readProjectProviderConsentEvidence(
@@ -236,6 +249,7 @@ async function readProjectProviderConsentEvidence(
       "The selected provider is not enabled for new work.",
     );
   const provider = mapProviderDescriptor(result.rows[0]);
+  requireProviderPrice(provider.id, provider.pricing);
   if (provider.disclosure.version !== consent.disclosureVersion)
     throw new LanguageServiceConflictError(
       "The provider disclosure has changed.",
@@ -515,7 +529,7 @@ export class LanguageServiceControlPlane {
         );
         if (!updated.rows[0])
           await this.#throwMissingOrStaleProvider(providerId);
-        return this.#getAdminProvider(providerId);
+        return this.#validateUpdatedProvider(providerId);
       },
     );
   }
@@ -622,7 +636,7 @@ export class LanguageServiceControlPlane {
             now,
           ],
         );
-        return this.#getAdminProvider(providerId);
+        return this.#validateUpdatedProvider(providerId);
       },
     );
   }
@@ -1363,6 +1377,7 @@ export class LanguageServiceControlPlane {
         // which may then wait in the queue. Revoking it still stops the job.
         if (!row.active || !(row.unexpired || approval))
           throw new PaidTermsChangedError();
+        requireProviderPrice(input.providerId, json(row.pricing));
         // A completed provider operation cannot be restarted with the same
         // durable ID; only a verified publication receipt may replay its result.
         if (approval && existing && existing.state !== "succeeded")
@@ -2014,6 +2029,13 @@ export class LanguageServiceControlPlane {
       artifactSha256: String(row.artifact_sha256),
       artifactByteSize: Number(row.artifact_byte_size),
     };
+  }
+
+  async #validateUpdatedProvider(providerId: string) {
+    const provider = await this.#getAdminProvider(providerId);
+    if (provider.descriptor.state === "enabled")
+      requireProviderPrice(providerId, provider.descriptor.pricing);
+    return provider;
   }
 
   async #getAdminProvider(providerId: string): Promise<AdminCloudProvider> {
