@@ -3077,12 +3077,16 @@ test("signed-in project actions live in the title switcher", async ({
 test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  // This is the single-item menu regression. Alice is the fixture's host
+  // administrator and can also manage planned downtime (#1171); Bob owns
+  // his project without that host permission.
+  const page = await signIn(context, "bob");
   await createProjectInUi(page, "Account menu " + randomUUID());
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
   await button.press("Enter");
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await expect(signOut).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
   for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
