@@ -72,9 +72,25 @@ describe.skipIf(!canRunStack)(
               const errors: string[] = [];
               const assetFailures: string[] = [];
               let markedAssets = 0;
+              const modeEvents: string[] = [];
+              let researchOpenedStatus: number | undefined;
+              page.on("request", (request) => {
+                const path = new URL(request.url()).pathname;
+                if (
+                  path.endsWith("/opened") ||
+                  path === new URL(authoring).pathname
+                )
+                  modeEvents.push("request " + path);
+              });
               page.on("pageerror", (error) => errors.push(error.message));
               page.on("response", (response) => {
                 const path = new URL(response.url()).pathname;
+                if (path.endsWith("/opened")) {
+                  researchOpenedStatus = response.status();
+                  modeEvents.push("response " + path + " " + response.status());
+                } else if (path === new URL(authoring).pathname) {
+                  modeEvents.push("response " + path + " " + response.status());
+                }
                 if (/^\/next\/|\.(?:css|js|ttf)$/u.test(path)) {
                   if (response.status() >= 400)
                     assetFailures.push(path + " " + response.status());
@@ -137,6 +153,11 @@ describe.skipIf(!canRunStack)(
                     timeout: 20_000,
                   })
                   .not.toBe("true");
+                // The home check is for a completed Research open followed by a
+                // completed Authoring open, not competing background mode writes.
+                await expect
+                  .poll(() => researchOpenedStatus, { timeout: 20_000 })
+                  .toBe(204);
                 await control.click();
                 await page.waitForURL(authoring, { timeout: 20_000 });
                 await page
@@ -144,6 +165,27 @@ describe.skipIf(!canRunStack)(
                   .waitFor({ timeout: 20_000 });
                 expect(markedAssets).toBeGreaterThan(0);
                 expect(assetFailures).toEqual([]);
+                const remembered = await page.evaluate(async (projectId) => {
+                  const response = await fetch("/api/home");
+                  const home = await response.json();
+                  return {
+                    status: response.status,
+                    gated: home.authoringGated,
+                    project: home.projects?.find(
+                      (row: { projectId: string }) =>
+                        row.projectId === projectId,
+                    ),
+                  };
+                }, stack.projectId);
+                console.log(
+                  JSON.stringify({ viewport, who, modeEvents, remembered }),
+                );
+                expect(remembered.status).toBe(200);
+                expect(remembered.gated).toBe(false);
+                expect(remembered.project).toMatchObject({
+                  lastMode: "authoring",
+                  opensIn: "authoring",
+                });
                 await page.goto(stack.origin + "/");
                 await page
                   .getByRole("link", { name: /^Open Front door in Authoring/u })
@@ -183,6 +225,9 @@ describe.skipIf(!canRunStack)(
                   url: new URL(page.url()).pathname,
                 }),
               );
+            } catch (error) {
+              console.log(JSON.stringify({ viewport, who, modeEvents }));
+              throw error;
             } finally {
               await context.close();
             }
