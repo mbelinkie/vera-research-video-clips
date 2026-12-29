@@ -21,6 +21,7 @@ import { registerChromeConnection } from "./chrome-connection.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { createPdfImporter } from "./pdf-import.ts";
 import { digestSecret, secret } from "./browser-auth/flow.ts";
+import { MemoryExtensionEnrollmentStore } from "./browser-auth/extension-enrollment.ts";
 import type {
   IdentityProvider,
   DiscordVerifiedTokens,
@@ -42,6 +43,7 @@ const projectId = randomUUID(),
   otherProject = randomUUID();
 const db = asCloudDatabase(new PGlite());
 let time = Date.parse("2026-12-29T00:00:00Z");
+const emailInstallation = new MemoryExtensionEnrollmentStore(() => time);
 const catalog = new SharedProjectCatalog(
   db,
   new MemoryTranscriptObjectStore(),
@@ -92,7 +94,7 @@ const key = new Uint8Array(32).fill(9);
 const deps = {
   catalog,
   authenticate: async () => actor,
-  browserAuth: {},
+  browserAuth: { extensionEnrollment: emailInstallation },
   accountCreatorSubject: owner.externalSubject,
   publicApiOrigin: site,
   accountRegistrationEnabled: true,
@@ -183,10 +185,15 @@ const current = async (id: string) =>
   (await app.inject(path))
     .json()
     .invitations.find((item: { id: string }) => item.id === id);
-const setup = (token: string, client = "fixture") =>
+const setup = (token: string, client = "fixture", handoff?: string) =>
   post(
     "/auth/enrollment/email-setup",
-    { token, displayName: "New Person", password: "syntheticPassword" },
+    {
+      token,
+      displayName: "New Person",
+      password: "syntheticPassword",
+      ...(handoff ? { handoff } : {}),
+    },
     client,
   );
 const roleFor = async (userId: string) =>
@@ -305,7 +312,21 @@ it("freezes owner approval and exact role, sends mail once, keeps pending unadmi
     state: "setup",
     target: { kind: "email", email },
   });
-  expect((await setup(token)).json()).toEqual({ state: "waiting" });
+  const extensionOrigin = "chrome-extension://" + "a".repeat(32);
+  const installationDigest = digestSecret(secret());
+  const handoff = emailInstallation.start(extensionOrigin, installationDigest)!;
+  expect((await setup(token, "fixture", handoff)).json()).toEqual({
+    state: "waiting",
+  });
+  const source = emailInstallation.lookup(extensionOrigin, installationDigest);
+  expect(source).toEqual({
+    kind: "email_invitation",
+    id: invitation.id,
+    email,
+  });
+  if (!source || source === "pending")
+    throw new Error("Missing bound email receipt");
+  expect(await catalog.enrollmentReceipt(source)).toEqual({ state: "waiting" });
   expect(pool.has(email)).toBe(false);
   const review = "/api/enrollment/review/" + invitation.id + "/approve";
   const version = (await current(invitation.id)).version;
@@ -356,6 +377,10 @@ it("freezes owner approval and exact role, sends mail once, keeps pending unadmi
     )
   ).rows;
   expect(accounts).toHaveLength(1);
+  expect(await catalog.enrollmentReceipt(source)).toEqual({
+    state: "ready",
+    accountId: accounts[0]!.user_id,
+  });
   expect(await roleFor(String(accounts[0]!.user_id))).toBe("viewer");
   expect(
     (

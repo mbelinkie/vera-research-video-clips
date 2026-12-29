@@ -15,6 +15,39 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("retains the ordinary welcome when no verified installation continuation exists", async () => {
+  vi.resetModules();
+  const welcome = { hidden: false };
+  const enrollment = { hidden: true };
+  const ask = { hidden: true, removeAttribute: vi.fn() };
+  const ready = { hidden: true };
+  const elements: Record<string, unknown> = {
+    "#welcome": welcome,
+    "#enrollment": enrollment,
+    "#ask-account": ask,
+    "#ready": ready,
+  };
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("document", {
+    querySelector: (selector: string) => elements[selector],
+  });
+  vi.stubGlobal("chrome", {
+    storage: {
+      local: { setAccessLevel: async () => {}, get: async () => ({}) },
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ enabled: false })),
+  );
+  // @ts-expect-error Extension entry points are plain JavaScript.
+  await import("../welcome.js");
+  expect(welcome.hidden).toBe(false);
+  expect(enrollment.hidden).toBe(true);
+  expect(ready.hidden).toBe(true);
+  expect(ask.hidden).toBe(true);
+});
+
 it("starts only an explicit invitation tab and never hands its status key to the page", async () => {
   const tab = { id: 17, active: true, url: "https://vera.example/?enrollment" };
   const handoff = "H".repeat(43);

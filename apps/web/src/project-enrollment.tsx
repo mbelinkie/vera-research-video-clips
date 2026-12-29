@@ -445,7 +445,10 @@ export function DiscordEnrollmentPage({
       return post("discord/extension-enrollment", {
         selector,
         handoff: value,
-      }).then((response) => response.ok);
+      }).then(
+        async (response) =>
+          response.ok && (await response.json()).bound === true,
+      );
     },
   );
   useEffect(() => {
