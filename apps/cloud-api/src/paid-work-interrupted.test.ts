@@ -470,6 +470,41 @@ const clearTranslationEstimate = (item: Item) =>
     [item.batchId],
   );
 
+it("settles at the reserved price even if the provider price changes mid-call", async () => {
+  const item = await start(await newSource(), ["translation"]);
+  const setRate = (amount: number) =>
+    db.query(
+      `UPDATE language_service_providers
+       SET pricing = jsonb_set(pricing, '{amountMicros}', to_jsonb($1::int))
+       WHERE id = 'fixture-translation'`,
+      [amount],
+    );
+  duringTranslation = async () => {
+    expect(await held()).toBe(translationMicros);
+    await setRate(20);
+  };
+  try {
+    await expect(work(plain)).resolves.toBe("processed");
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(
+      (
+        await db.query(
+          "SELECT pricing_snapshot FROM cloud_provider_usage WHERE operation_id=$1",
+          [operationOf(item, "translation")],
+        )
+      ).rows,
+    ).toMatchObject([{ pricing_snapshot: { amountMicros: 10 } }]);
+    duringTranslation = undefined;
+    const later = await start(await newSource(), ["translation"]);
+    await expect(work(plain)).resolves.toBe("processed");
+    expect(await charged(later, "translation")).toEqual([
+      2 * translationMicros,
+    ]);
+  } finally {
+    await setRate(10);
+  }
+});
+
 describe("accepting a direct translation estimate", () => {
   it("cannot pay for translation alone when no estimate was available", async () => {
     reportedLanguage = "en";

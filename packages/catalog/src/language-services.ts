@@ -1459,8 +1459,8 @@ export class LanguageServiceControlPlane {
            (id, provider_id, service, account_id, grant_id, policy_snapshot,
             configuration_revision, capability_revision, input_mode, state,
             cleanup_state, created_at, updated_at, project_id, hold_micros,
-            call_expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13)
+            call_expires_at, pricing_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13, $14)
          ON CONFLICT (id) DO NOTHING`,
         [
           input.operationId,
@@ -1476,6 +1476,7 @@ export class LanguageServiceControlPlane {
           input.projectId,
           holdMicros,
           input.service === "translation" ? this.#callExpiry() : null,
+          JSON.stringify(json(row.pricing)),
         ],
       );
       const operation = await readOperation();
@@ -1567,7 +1568,7 @@ export class LanguageServiceControlPlane {
   ): Promise<void> {
     const now = this.now().toISOString();
     const operation = await this.#database.query<Row>(
-      `SELECT o.*, provider.pricing,
+      `SELECT o.*, COALESCE(o.pricing_snapshot, provider.pricing) AS pricing,
               ${abandoned("$2::timestamptz")} AS abandoned
        FROM cloud_provider_operations o
        JOIN language_service_providers provider
