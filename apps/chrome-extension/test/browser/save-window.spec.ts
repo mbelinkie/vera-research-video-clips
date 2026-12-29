@@ -727,19 +727,21 @@ test("a quote pushed below the saved part can be tried again", async ({
   const page = await openPage(real.context, real.server.url("long"));
   await page.evaluate(() => {
     const quote = document.querySelectorAll("p")[20]!;
+    quote.scrollIntoView({ block: "center" });
     const range = document.createRange();
     range.selectNodeContents(quote);
     getSelection()!.removeAllRanges();
     getSelection()!.addRange(range);
-    // As late pictures would: the first scroll puts much more above the quote.
-    addEventListener(
-      "scroll",
-      () => {
-        while (quote.nextElementSibling?.tagName === "P")
-          quote.before(quote.nextElementSibling);
-      },
-      { once: true },
-    );
+    // As late pictures would: much more arrives above the quote, once the
+    // whole-page read has measured it. The quick picture scrolls the page too,
+    // so wait for the style only the whole-page read sets.
+    const root = document.documentElement;
+    new MutationObserver((_changes, observer) => {
+      if (!root.style.getPropertyValue("scrollbar-color")) return;
+      observer.disconnect();
+      while (quote.nextElementSibling?.tagName === "P")
+        quote.before(quote.nextElementSibling);
+    }).observe(root, { attributeFilter: ["style"] });
   });
   const window = await press(real, page, "quote");
   await expect(window.locator("#whole-page-title")).toHaveText(
