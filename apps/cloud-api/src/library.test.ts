@@ -572,7 +572,7 @@ describe("project Library API", () => {
       ).rows,
       captures: (
         await database.query(
-          "SELECT (to_jsonb(c)-'source_disposition')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
+          "SELECT (to_jsonb(c)-'source_disposition'-'page_note')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
         )
       ).rows,
       submissions: (
@@ -600,6 +600,12 @@ describe("project Library API", () => {
     ]);
     expect(itemsAfter.every(({ hidden }) => hidden === false)).toBe(true);
     expect(await snapshot()).toEqual(before);
+    // 0129 must not invent a note for a page saved before notes existed.
+    const { rows: pageNotes } = await database.query<{
+      page_note: string | null;
+    }>("SELECT page_note FROM extension_captures");
+    expect(pageNotes.length).toBeGreaterThan(0);
+    expect(pageNotes.every(({ page_note }) => page_note === null)).toBe(true);
     // 0070 must not invent editors for historical rows or lose Why history.
     const assertHistoricalAttribution = async () => {
       for (const table of [
