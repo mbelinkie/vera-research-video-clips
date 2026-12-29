@@ -3909,11 +3909,14 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
-      if (canManage)
-        await expect(
-          bar.getByRole("button", { name: "Account options" }),
-        ).toBeVisible();
-      else await expect(bar).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      await page.locator("[data-acct-btn]").click();
+      const account = page.getByRole("menu", { name: "Account" });
+      await expect(account.locator("[data-acct-downtime]")).toHaveCount(
+        canManage ? 1 : 0,
+      );
+      await page.keyboard.press("Escape");
+      await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
     for (const name of ["A fixture video", "A fixture article"]) {
@@ -20283,6 +20286,119 @@ test("the header fits its longest role, name and Sync failed at every size (#791
     }
     await retry.click();
     await expect(page.locator("main[data-retried]")).toBeVisible();
+  }
+});
+
+// #1171: exercise the real header in both branches without a host-wide write.
+test("1171 fixture account menu uses only host authority and keeps the editor mounted", async ({
+  page,
+}) => {
+  const endsAt = new Date(Date.now() + 86_400_000).toISOString();
+  for (const discord of [false, true]) {
+    for (const canManage of [false, true]) {
+      await page.goto("/");
+      await page.evaluate(
+        async ({ discord, canManage }) => {
+          const path = "/src/test-support/frame-header-harness.tsx";
+          const { mountFrameHeader } = await import(path);
+          const main = document.createElement("main");
+          main.className = "shell";
+          document.body.replaceChildren(main);
+          const props = {
+            projectName: "Synthetic project",
+            role: canManage ? "viewer" : "owner",
+            sync: "synced",
+            discord,
+            downtime: {
+              scopeKey: "fixture-account",
+              projection: { canManage, notice: null },
+            },
+          } as const;
+          const fixture = mountFrameHeader(main, props);
+          // Change the account projection without replacing the header instance.
+          main.addEventListener("fixture-revoke", () =>
+            fixture.render({
+              ...props,
+              downtime: {
+                ...props.downtime,
+                projection: { canManage: false, notice: null },
+              },
+            }),
+          );
+          main.addEventListener("fixture-restore", () => fixture.render(props));
+          main.addEventListener("fixture-switch-account", () =>
+            fixture.render({
+              ...props,
+              downtime: { ...props.downtime, scopeKey: "different-account" },
+            }),
+          );
+        },
+        { discord, canManage },
+      );
+      const main = page.locator("main.shell");
+      const trigger = page.locator("[data-acct-btn]");
+      const menu = page.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = page.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await trigger.click();
+      await expect(
+        menu.getByRole("menuitem", { name: /Sign out/ }),
+      ).toBeVisible();
+      if (discord)
+        await expect(
+          menu.getByRole("menuitem", { name: "Your settings" }),
+        ).toBeVisible();
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        continue;
+      }
+      await expect(item).toContainText("Only you see this item.");
+      await item.click();
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await message.fill("Synthetic offline notice");
+      await dialog.getByLabel("Show until").fill(endsAt);
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "true";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Unable to update");
+      await expect(message).toHaveValue("Synthetic offline notice");
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "false";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(main).toHaveAttribute(
+        "data-downtime-saved",
+        JSON.stringify({ message: "Synthetic offline notice", endsAt }),
+      );
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await main.dispatchEvent("fixture-revoke");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await expect(item).toBeVisible();
+      await item.click();
+      await message.fill("Previous account draft");
+      await main.dispatchEvent("fixture-switch-account");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await item.click();
+      await expect(message).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    }
   }
 });
 

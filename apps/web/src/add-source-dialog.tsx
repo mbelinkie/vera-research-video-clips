@@ -9,6 +9,7 @@ import { wrapDialogTab } from "./dialog-focus.ts";
 import { helpText, useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import {
   ProjectDraftContext,
+  SOURCE_BULK_DRAFT,
   useExpiryField,
   type ProjectDraftRegistry,
 } from "./project-expiry-drafts.tsx";
@@ -572,7 +573,7 @@ export function AddSourceDialog({
     picks: readonly SourceSearchCandidate[];
   }>();
   const [bulk, setBulk] = useExpiryField<string | undefined>(
-    "add:bulk",
+    SOURCE_BULK_DRAFT,
     undefined,
     canWrite && !searchReview,
     "Bulk source inputs",
