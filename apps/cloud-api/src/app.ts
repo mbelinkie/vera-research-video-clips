@@ -280,7 +280,11 @@ import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
-import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import {
+  isAuthoringGated,
+  needsNamedAuthoringSession,
+  researchInstead,
+} from "./front-door/gate.ts";
 import { askLastChanges } from "./front-door/last-changes.ts";
 import {
   authoringPlaces,
@@ -332,7 +336,12 @@ export interface CloudApiDependencies {
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage" | "opened" | "sharedSignOut"
+    | "catalog"
+    | "writesPaused"
+    | "usage"
+    | "opened"
+    | "sharedSignOut"
+    | "sharedAdmission"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -557,7 +566,7 @@ export function createCloudApi(
     dependencies?.browserAuth &&
     (dependencies.authoring || dependencies.sharedAdmission)
       ? authoringPlaces(usage, frontDoor, {
-          authoring: Boolean(dependencies.authoring),
+          authoring: dependencies.authoring,
           shared: Boolean(dependencies.sharedAdmission),
           publicClientKey: dependencies.publicClientKey,
         })
@@ -577,7 +586,9 @@ export function createCloudApi(
       (request) =>
         isResearchPageFile(request) ||
         isSharedSignOut(request) ||
-        (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
+        (Boolean(dependencies.authoring) &&
+          isAuthoringPageFile(request) &&
+          !needsNamedAuthoringSession(dependencies.authoring, request)),
     );
   app.setErrorHandler((error, _request, reply) => {
     const candidate = error as Error & {
@@ -666,8 +677,8 @@ export function createCloudApi(
       return payload;
     });
   }
-  const authoringGated = (request: FastifyRequest) =>
-    isAuthoringGated(dependencies?.authoring, request);
+  const authoringGated = (request: FastifyRequest, verifiedUserId?: string) =>
+    isAuthoringGated(dependencies?.authoring, request, verifiedUserId);
   browserAuth?.routes(
     app,
     dependencies.plannedDowntime,
@@ -849,6 +860,13 @@ export function createCloudApi(
         request.method === "GET" && authoringGated(request)
           ? researchInstead(request.url)
           : undefined;
+      if (
+        instead &&
+        needsNamedAuthoringSession(dependencies.authoring, request)
+      ) {
+        const session = await dependencies.authoring?.sessions.find(request);
+        if (!authoringGated(request, session?.actor.userId)) return;
+      }
       if (instead)
         return reply
           .header("cache-control", "no-store")
@@ -859,6 +877,9 @@ export function createCloudApi(
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
       ...(signOut && { sharedSignOut: signOut }),
+      ...(dependencies.sharedAdmission && {
+        sharedAdmission: dependencies.sharedAdmission,
+      }),
       catalog,
       opened: (actor, { projectId, admissionEpoch }) =>
         catalog.recordOwnObservedShellMode(actor, projectId, {
@@ -1662,7 +1683,7 @@ export function createCloudApi(
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const actor = await authenticate(request);
-    const gated = authoringGated(request);
+    const gated = authoringGated(request, actor.userId);
     const { authoring } = dependencies;
     return catalog.getOwnHomeState(
       actor,

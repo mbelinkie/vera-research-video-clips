@@ -85,7 +85,10 @@ export interface BrowserAuth {
     app: FastifyInstance,
     downtime?: PlannedDowntime,
     /** Whether Authoring is closed to whoever asks (#306). */
-    authoringGated?: (request: FastifyRequest) => boolean,
+    authoringGated?: (
+      request: FastifyRequest,
+      verifiedUserId?: string,
+    ) => boolean,
     sharedSignOut?: SignOutHandler,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
@@ -951,7 +954,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               }
             : {}),
           ...(user && authoringGated
-            ? { authoringGated: authoringGated(request) }
+            ? { authoringGated: authoringGated(request, user.id) }
             : {}),
           ...(user && downtime
             ? {

@@ -259,7 +259,7 @@ export function createOwnerEntry(options: {
                 externalSubject: subject,
               }),
               ...(authoringGated
-                ? { authoringGated: authoringGated(request) }
+                ? { authoringGated: authoringGated(request, user.id) }
                 : {}),
             };
           } catch (error) {

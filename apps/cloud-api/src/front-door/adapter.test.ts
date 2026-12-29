@@ -321,6 +321,8 @@ async function frontDoor(
   options: {
     origin?: string;
     throughTunnel?: boolean;
+    people?: readonly string[];
+    retainedSessions?: MemorySessionStore;
     idleMs?: number;
     now?: () => number;
     recheckMs?: number;
@@ -336,15 +338,17 @@ async function frontDoor(
     revoke: async (token: string) => void revoked.push(token),
     logoutUrl: () => "https://idp.example/logout",
   } as never;
-  const sessions = new MemorySessionStore(
-    provider,
-    options.now,
-    options.idleMs,
-    undefined,
-    undefined,
-    undefined,
-    options.browsersPerAccount,
-  );
+  const sessions =
+    options.retainedSessions ??
+    new MemorySessionStore(
+      provider,
+      options.now,
+      options.idleMs,
+      undefined,
+      undefined,
+      undefined,
+      options.browsersPerAccount,
+    );
   const now = options.now ?? Date.now;
   const signIn = (account = "one") => {
     const { id, session } = sessions.create(
@@ -379,6 +383,7 @@ async function frontDoor(
       port: authoring.port,
       secret,
       throughTunnel: options.throughTunnel ?? false,
+      ...(options.people && { people: options.people }),
       sessions: auth.frontDoor,
       ...(options.recheckMs ? { recheckMs: options.recheckMs } : {}),
     },
@@ -939,6 +944,245 @@ describe("the tunnel switch", () => {
     expect(
       (await send(port, "GET", "/authoring/account", headers)).status,
     ).toBe(401);
+  });
+});
+
+describe("named Authoring admission (#1191)", () => {
+  it("admits the verified named actor on every address, not a stranger or forged identity", async () => {
+    const f = await frontDoor({ origin: PUBLIC, people: [user.id] });
+    await f.start();
+    const named = f.signIn();
+    const unnamed = f.signIn("two");
+    const stale = f.signIn();
+    // Durable revocation leaves a memory entry: known() is not authority.
+    f.state.revokedSessions.add(digestSecret(stale.cookie.split("=")[1]!));
+    for (const [method, path, forwarded] of requests) {
+      const before = f.authoring.seen.length;
+      const denied = [];
+      for (const who of [{ cookie: "", csrf: "x" }, unnamed, stale]) {
+        const answer = await send(
+          f.port,
+          method,
+          path,
+          {
+            ...f.headers(who, method !== "GET"),
+            "x-user-id": user.id,
+            "x-vera-person-id": user.id,
+            "x-forwarded-for": "127.0.0.1",
+          },
+          body(method),
+        );
+        if (path.startsWith("/p/")) {
+          expect(answer.status).toBe(303);
+          expect(answer.headers.location).toBe(`/p/${project}/research`);
+        } else {
+          expect(answer.status, path).toBe(403);
+          expect(JSON.parse(answer.body).error.code).toBe(
+            "authoring_not_available",
+          );
+          denied.push(answer.body);
+        }
+      }
+      expect(new Set(denied).size).toBeLessThanOrEqual(1);
+      expect(f.authoring.seen).toHaveLength(before);
+      if (!forwarded) continue;
+      const allowed = await send(
+        f.port,
+        method,
+        path,
+        f.headers(named, method !== "GET"),
+        body(method),
+      );
+      expect(allowed.status, path).toBe(200);
+      const claims = f.authoring.seen.at(-1)!.claims;
+      if (/\.(?:js|css|ttf)$/u.test(path)) {
+        expect(claims.kind).toBe("asset");
+        expect(claims).not.toHaveProperty("personId");
+        expect(claims).not.toHaveProperty("csrfToken");
+      } else {
+        expect(claims).toMatchObject({
+          kind: "http",
+          personId: user.id,
+          csrfToken: named.csrf,
+        });
+      }
+    }
+    const before = f.authoring.seen.length;
+    for (const who of [unnamed, stale, { cookie: "", csrf: "x" }]) {
+      expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+        403,
+      );
+      expect(
+        (
+          await upgrade(
+            f.port,
+            live.replace(project, other),
+            f.headers(who, true),
+          )
+        ).status,
+      ).toBe(403);
+      for (const id of [project, other]) {
+        const response = await send(
+          f.port,
+          "GET",
+          `/p/${id}/authoring`,
+          f.headers(who),
+        );
+        expect(response.status).toBe(303);
+        expect(response.headers.location).toBe(`/p/${id}/research`);
+      }
+    }
+    expect(
+      (await send(f.port, "GET", `/p/${other}/authoring`, f.headers(named)))
+        .headers.location,
+    ).toBe(`/p/${other}/research`);
+    expect(
+      (
+        await send(
+          f.port,
+          "POST",
+          "/authoring/command",
+          { ...f.headers(named, true), "x-vera-csrf": "wrong" },
+          "{}",
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await upgrade(f.port, live, {
+          ...f.headers(named, true),
+          origin: "https://other.example",
+        })
+      ).status,
+    ).toBe(403);
+    expect(f.authoring.seen).toHaveLength(before);
+    const tab = await upgrade(f.port, live, f.headers(named, true));
+    expect(tab.status).toBe(101);
+    expect(f.authoring.seen.at(-1)!.claims).toMatchObject({
+      kind: "upgrade",
+      personId: user.id,
+    });
+    const { "content-type": _json, ...signOut } = f.headers(
+      named,
+      true,
+    ) as Record<string, string>;
+    expect(
+      (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
+        .status,
+    ).toBe(200);
+    expect(await tab.closed).toBe(4401);
+    expect((await upgrade(f.port, live, f.headers(named, true))).status).toBe(
+      403,
+    );
+  });
+
+  it("holds a shared lease during named asset lookup and releases the sign-out lookup before revoking", async () => {
+    const { lifetime } = await sharedLock();
+    let active = 0;
+    const enter = lifetime.enter.bind(lifetime);
+    vi.spyOn(lifetime, "enter").mockImplementation(async (...args) => {
+      const lease = await enter(...args);
+      active++;
+      return {
+        ...lease,
+        complete: async () => {
+          await lease.complete();
+          active--;
+        },
+      };
+    });
+    const f = await frontDoor({
+      origin: PUBLIC,
+      people: [user.id],
+      extra: { sharedAdmission: lifetime },
+    });
+    const find = f.catalog.findUserByVerifiedSubject.bind(f.catalog);
+    const lookup = vi
+      .spyOn(f.catalog, "findUserByVerifiedSubject")
+      .mockImplementation(async (...args) => {
+        expect(active).toBe(1);
+        return find(...args);
+      });
+    const revoke = f.catalog.revokeBrowserSession.bind(f.catalog);
+    const revoked = vi
+      .spyOn(f.catalog, "revokeBrowserSession")
+      .mockImplementation(async (...args) => {
+        expect(active).toBe(1);
+        return revoke(...args);
+      });
+    await f.start();
+    const who = f.signIn();
+    expect(
+      (await send(f.port, "GET", "/next/app.js", f.headers(who))).status,
+    ).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const { "content-type": _json, ...signOut } = f.headers(
+      who,
+      true,
+    ) as Record<string, string>;
+    expect(
+      (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
+        .status,
+    ).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(revoked).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(active).toBe(0));
+  });
+
+  it("ends the connection on restart and denies the still-valid cookie after removal", async () => {
+    const f = await frontDoor({ origin: PUBLIC, people: [user.id] });
+    await f.start();
+    const who = f.signIn();
+    const tab = await upgrade(f.port, live, f.headers(who, true));
+    expect(tab.status).toBe(101);
+    await f.app.close();
+    await tab.closed;
+    const restarted = await frontDoor({
+      origin: PUBLIC,
+      people: [someoneElse.id],
+      retainedSessions: f.sessions,
+    });
+    await restarted.start();
+    expect(
+      (
+        await send(
+          restarted.port,
+          "GET",
+          "/api/session",
+          restarted.headers(who),
+        )
+      ).status,
+    ).toBe(200);
+    const state = JSON.parse(
+      (
+        await send(
+          restarted.port,
+          "GET",
+          "/api/session",
+          restarted.headers(who),
+        )
+      ).body,
+    );
+    expect(state).toMatchObject({
+      authenticated: true,
+      registered: true,
+      authoringGated: true,
+    });
+    expect(
+      (
+        await send(
+          restarted.port,
+          "GET",
+          "/next/app.js",
+          restarted.headers(who),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await upgrade(restarted.port, live, restarted.headers(who, true)))
+        .status,
+    ).toBe(403);
+    expect(restarted.authoring.seen).toEqual([]);
   });
 });
 
@@ -2115,54 +2359,58 @@ describe("Authoring's own side of the handover", () => {
 });
 
 describe("living with the rest of the service", () => {
-  it("signs out, but does not edit live, while saving is paused", async () => {
-    const root = await mkdtemp(join(await realpath(tmpdir()), "vera-pause-"));
-    cleanup.push(() => rm(root, { recursive: true, force: true }));
-    let full = false;
-    const gate = new PilotWriteGate(root, {
-      paused: async () => full,
-    } as never);
-    const f = await frontDoor({
-      recheckMs: 20,
-      extra: {
-        localArtifacts: {
-          store: {},
-          issuer: {},
-          objectRoot: root,
-          gate,
-        } as never,
-      },
-    });
-    await f.start();
-    const who = f.signIn();
-    const tab = await upgrade(f.port, live, f.headers(who, true));
-    expect(tab.status).toBe(101);
-    vi.spyOn(gate, "diskPaused").mockImplementation(async () => full);
-    full = true;
-    expect(await tab.closed).toBe(1006);
-    expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
-      503,
-    );
-    expect(
-      (
-        await send(
-          f.port,
-          "POST",
-          "/authoring/command",
-          f.headers(who, true),
-          "{}",
-        )
-      ).status,
-    ).toBe(507);
-    const { "content-type": _json, ...signOut } = f.headers(
-      who,
-      true,
-    ) as Record<string, string>;
-    expect(
-      (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
-        .status,
-    ).toBe(200);
-  });
+  it.each([false, true])(
+    "signs out, but does not edit live, while saving is paused (named: %s)",
+    async (named) => {
+      const root = await mkdtemp(join(await realpath(tmpdir()), "vera-pause-"));
+      cleanup.push(() => rm(root, { recursive: true, force: true }));
+      let full = false;
+      const gate = new PilotWriteGate(root, {
+        paused: async () => full,
+      } as never);
+      const f = await frontDoor({
+        ...(named && { origin: PUBLIC, people: [user.id] }),
+        recheckMs: 20,
+        extra: {
+          localArtifacts: {
+            store: {},
+            issuer: {},
+            objectRoot: root,
+            gate,
+          } as never,
+        },
+      });
+      await f.start();
+      const who = f.signIn();
+      const tab = await upgrade(f.port, live, f.headers(who, true));
+      expect(tab.status).toBe(101);
+      vi.spyOn(gate, "diskPaused").mockImplementation(async () => full);
+      full = true;
+      expect(await tab.closed).toBe(1006);
+      expect((await upgrade(f.port, live, f.headers(who, true))).status).toBe(
+        503,
+      );
+      expect(
+        (
+          await send(
+            f.port,
+            "POST",
+            "/authoring/command",
+            f.headers(who, true),
+            "{}",
+          )
+        ).status,
+      ).toBe(507);
+      const { "content-type": _json, ...signOut } = f.headers(
+        who,
+        true,
+      ) as Record<string, string>;
+      expect(
+        (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
+          .status,
+      ).toBe(200);
+    },
+  );
 
   it("shares the write allowance with Authoring but leaves reads and sign-out available", async () => {
     const f = await frontDoor({
