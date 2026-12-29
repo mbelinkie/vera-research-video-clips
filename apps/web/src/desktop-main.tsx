@@ -1,3 +1,4 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
@@ -764,6 +765,22 @@ function App() {
       onSignOut={completeDesktopSignOut}
     />
   );
+  const youtubeComments = useYouTubeComments(
+    authorization ? user?.id : undefined,
+    async (path, init) => {
+      const response = await apiFetch(
+        "cloud",
+        path,
+        {
+          method: init?.method ?? "GET",
+          ...(init?.body ? { body: init.body } : {}),
+        },
+        authorization,
+      );
+      if (!response.ok) throw new Error("Comment request unavailable");
+      return response.json();
+    },
+  );
   const accountSettings = (
     <>
       <AccountLanguageServicesPanel
@@ -781,6 +798,7 @@ function App() {
         signedIn={Boolean(authorization)}
       />
       <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+      {youtubeComments.settings}
     </>
   );
   const frameHeader =
@@ -883,6 +901,7 @@ function App() {
 
   return (
     <WorkspaceShell
+      overlay={youtubeComments.overlay}
       projects={projects}
       frameHeader={frameHeader}
       projectId={projectId}

@@ -1,3 +1,4 @@
+import { YouTubeComments, youtubeCommentReader } from "./youtube-comments.ts";
 import { publicClientKey } from "./public-client-limit.ts";
 import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
@@ -441,7 +442,14 @@ async function startCloudApiRuntime(
   const releaseVideoProvider = config.youtubeApiKey
     ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
     : undefined;
+  const youtubeComments = new YouTubeComments(
+    database,
+    config.youtubeApiKey
+      ? youtubeCommentReader(config.youtubeApiKey)
+      : undefined,
+  );
   const apiDependencies: CloudApiDependencies = {
+    youtubeComments,
     ...(releaseVideoProvider ? { releaseVideoProvider } : {}),
     ...(administratorSubject
       ? { accountCreatorSubject: administratorSubject }
@@ -758,7 +766,11 @@ async function startCloudApiRuntime(
     if (releaseMaintenanceRunning) return;
     const work = async () => {
       if (await awaitingPilotUpdate()) return;
-      await releaseMaintenance.sweep();
+      try {
+        await releaseMaintenance.sweep();
+      } finally {
+        await youtubeComments.sweep();
+      }
     };
     releaseMaintenanceRunning = (
       shared ? shared.lifetime.run("materializer", work) : work()
