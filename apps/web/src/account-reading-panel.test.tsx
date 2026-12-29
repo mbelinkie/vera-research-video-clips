@@ -161,17 +161,20 @@ it("does not treat a failed preference read as None; language is independently u
 it("blocks duplicate saves and requires authoritative reload after an ambiguous mutation", async () => {
   const client = fixture();
   let reject!: (error: Error) => void;
-  client.saveProvider.mockImplementationOnce(
-    () =>
-      new Promise((_, fail) => {
-        reject = fail;
-      }),
-  );
+  let providerControl!: HTMLSelectElement;
+  client.saveProvider.mockImplementationOnce(() => {
+    // Re-enter before the first event can commit its disabled state.
+    choose(providerControl, "enabled");
+    return new Promise((_, fail) => {
+      reject = fail;
+    });
+  });
   const panel = await renderPanel(
     <AccountReadingPanel source={{ scopeKey: "alice", client }} />,
   );
   try {
     const [, provider] = selectPair(panel);
+    providerControl = provider;
     await act(async () => {
       choose(provider, "enabled");
       choose(provider, "enabled");
