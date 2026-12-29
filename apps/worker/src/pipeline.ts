@@ -71,6 +71,7 @@ import { transcriptToSrt } from "@research-video/transcript";
 
 import {
   ActionableLanguageGateError,
+  SpeechLaneRequiredError,
   type TranscriptionExecutionContext,
   type TranscriptionJobExecutor,
 } from "./worker.ts";
@@ -694,7 +695,11 @@ async function askYouTube<T>(
     return await timeTranscriptStage(context.timing, stage, request);
   } catch (error) {
     if (context.signal.aborted) throw context.signal.reason;
-    if (error instanceof SourceUnavailableError) throw error;
+    if (
+      error instanceof SourceUnavailableError ||
+      error instanceof SpeechLaneRequiredError
+    )
+      throw error;
     return timeTranscriptStage(context.timing, stage, request);
   }
 }
@@ -816,7 +821,11 @@ async function resolveSourceTranscript(
     ) {
       const spokenLanguage = await hearLanguage().catch((error: unknown) => {
         // These captions need no audio, so a failed download only means asking.
-        if (error instanceof SourceUnavailableError) throw error;
+        if (
+          error instanceof SourceUnavailableError ||
+          error instanceof SpeechLaneRequiredError
+        )
+          throw error;
         context.signal.throwIfAborted();
         return undefined;
       });

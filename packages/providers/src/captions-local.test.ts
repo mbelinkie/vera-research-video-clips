@@ -271,6 +271,106 @@ describe("local caption adapter", () => {
       },
     );
 
+    describe("when the lookup says where the file is", () => {
+      const address = "https://www.youtube.com/api/timedtext?v=fixture&fmt=vtt";
+      async function acquireFrom(
+        url: string,
+        respond: () => Promise<Response>,
+        signal?: AbortSignal,
+      ) {
+        const { run, downloads } = lookupRunner("works");
+        const fetcher = vi.fn<typeof fetch>(respond);
+        const failed = vi.fn();
+        const provider = new YtDlpCaptionProvider({
+          runner: { run },
+          fetcher,
+          onDirectDownloadFailed: failed,
+        });
+        await provider.discover(videoId, undefined, scratch);
+        const [lookup] = await readdir(scratch);
+        await writeFile(
+          join(scratch, lookup!),
+          JSON.stringify({
+            id: videoId,
+            subtitles: {
+              en: [
+                { ext: "json3", url: address.replace("vtt", "json3") },
+                { ext: "vtt", url },
+              ],
+            },
+          }),
+        );
+        return {
+          downloads,
+          fetcher,
+          failed,
+          pending: provider.acquire(videoId, track, scratch, signal),
+        };
+      }
+
+      it("downloads it without starting yt-dlp again", async () => {
+        const { downloads, fetcher, failed, pending } = await acquireFrom(
+          address,
+          async () => new Response(vtt),
+        );
+        const caption = await pending;
+        expect(await readFile(caption.path, "utf8")).toBe(vtt);
+        expect(caption.byteSize).toBe(vtt.length);
+        expect(String(fetcher.mock.calls[0]![0])).toBe(address);
+        expect(downloads).toEqual([]);
+        expect(failed).not.toHaveBeenCalled();
+        // The saved lookup holds signed media addresses.
+        expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+      });
+
+      it.each([
+        ["is refused", async () => new Response("no", { status: 429 })],
+        ["is empty", async () => new Response("")],
+        ["is a web page", async () => new Response("<html></html>")],
+        ["drops", async () => Promise.reject(new TypeError("fetch failed"))],
+      ])("uses yt-dlp when the download %s", async (_reason, respond) => {
+        const { downloads, failed, pending } = await acquireFrom(
+          address,
+          respond,
+        );
+        // Its lookup is not the one yt-dlp's stand-in checks, so it asks anew.
+        const caption = await pending;
+        expect(await readFile(caption.path, "utf8")).toBe(vtt);
+        expect(downloads.at(-1)).toBe("fresh");
+        expect(failed).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+        expect(await readdir(scratch)).toEqual([basename(caption.path)]);
+      });
+
+      it.each([
+        "http://www.youtube.com/api/timedtext?v=fixture",
+        "https://www.youtube.com.example.test/api/timedtext",
+        "https://www.youtube.com/redirect?q=elsewhere",
+        "file:///etc/hosts",
+      ])("never fetches %s", async (url) => {
+        const { fetcher, pending } = await acquireFrom(
+          url,
+          async () => new Response(vtt),
+        );
+        await pending;
+        expect(fetcher).not.toHaveBeenCalled();
+      });
+
+      it("stops when the job is canceled during the download", async () => {
+        const cancel = new AbortController();
+        const { downloads, pending } = await acquireFrom(
+          address,
+          async () => {
+            cancel.abort();
+            throw new TypeError("aborted");
+          },
+          cancel.signal,
+        );
+        await expect(pending).rejects.toThrow();
+        expect(downloads).toEqual([]);
+        expect(await readdir(scratch)).toEqual([]);
+      });
+    });
+
     it("does not ask again once the job is canceled", async () => {
       const { downloads, provider } = lookupRunner("fails");
       await provider.discover(videoId, undefined, scratch);
