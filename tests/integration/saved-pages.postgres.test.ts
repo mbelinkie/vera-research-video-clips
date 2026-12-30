@@ -166,6 +166,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0128_youtube_comments",
         "0129_provider_reservation_pricing",
         "0130_registration_mail_attempts",
+        "0131_clip_footage_confirmations",
       ]);
       expect(await rows()).toEqual(before);
       const receipt = await catalog.library.getExtensionCapture(

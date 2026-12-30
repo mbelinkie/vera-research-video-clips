@@ -85,11 +85,14 @@ export async function cutClipFootage(
   request: Parameters<typeof cutLoggedClips>[0],
   media: ClipFootageMedia,
   signal: AbortSignal,
-  /** Told about each clip once its footage is verified and in place. */
-  onMade?: (clip: ClipCandidate) => Promise<void>,
+  /** Told about each clip once its footage is verified and in place, with the
+   * rights basis version in force before the cut started. */
+  onMade?: (clip: ClipCandidate, rightsBasisVersion: number) => Promise<void>,
 ) {
   const { projectId } = request;
   const cut: ClipCandidate[] = [];
+  const confirmed =
+    onMade && (await catalog.getProjectRightsBasis(actor, projectId));
   const clips = await cutLoggedClips(
     request,
     {
@@ -141,7 +144,8 @@ export async function cutClipFootage(
     },
     signal,
   );
-  for (const clip of cut) await onMade?.(clip);
+  if (confirmed)
+    for (const clip of cut) await onMade?.(clip, confirmed.version);
   return clips;
 }
 
@@ -149,10 +153,11 @@ export async function cutClipFootage(
  * under a new name, so nothing already made is replaced. */
 export async function remakeClipFootage(
   catalog: SharedProjectCatalog,
-  { projectId, clipId, clipVersion, confirmedBy }: ClipFootageRemake,
+  remake: ClipFootageRemake,
   media: ClipFootageMedia,
   signal: AbortSignal,
 ): Promise<void> {
+  const { projectId, clipId, clipVersion, confirmedBy } = remake;
   const clip = await catalog.getClipCandidate(confirmedBy, projectId, clipId);
   // A stop between publishing the footage and recording it leaves it in place.
   const { state } = await locateVerifiedClipCut({
@@ -177,7 +182,15 @@ export async function remakeClipFootage(
       // The catalog is read in this process; no bearer is sent anywhere.
       authorization: "Bearer in-process",
     },
-    media,
+    {
+      ...media,
+      acquirer: {
+        async acquireAuthorizedVideo(input) {
+          await catalog.assertClipFootageRemakeAllowed(remake);
+          return media.acquirer.acquireAuthorizedVideo(input);
+        },
+      },
+    },
     signal,
   );
 }

@@ -84,7 +84,7 @@ import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-mu
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
-import { remakeClipFootage } from "./clip-footage.ts";
+import { cutClipFootage, remakeClipFootage } from "./clip-footage.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -1300,7 +1300,13 @@ exec sleep 100
       // Footage made again after timing goes where Authoring looks for it, and
       // what is already there is left alone.
       const downloaded = acquireAuthorizedVideo.mock.calls.length;
-      const remakeAt = (clipVersion: number) =>
+      const basisVersion = async () =>
+        (await catalog.getProjectRightsBasis(owner, project.id)).version;
+      const confirmedBasis = await basisVersion();
+      const remakeAt = (
+        clipVersion: number,
+        rightsBasisVersion = confirmedBasis,
+      ) =>
         remakeClipFootage(
           catalog,
           {
@@ -1309,6 +1315,7 @@ exec sleep 100
             clipVersion,
             rangeRevision: 1,
             confirmedBy: owner,
+            rightsBasisVersion,
           },
           {
             ...media,
@@ -1323,11 +1330,51 @@ exec sleep 100
       await expect(remakeAt(thirdClip.version + 1)).rejects.toThrow(
         "no longer matches",
       );
+      // Checked again at the download, not only when the remake was claimed.
+      await expect(
+        remakeAt(thirdClip.version, confirmedBasis + 1),
+      ).rejects.toThrow("rights basis changed");
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(downloaded);
       await remakeAt(thirdClip.version);
       await remakeAt(thirdClip.version);
       expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(downloaded + 1);
       expect((await stat(inPlace(thirdClip))).size).toBeGreaterThan(0);
       expect(await hashMediaFile(inPlace(leftClip))).toBe(kept);
+
+      // A rights basis changed during a cut is not what that cut was confirmed on.
+      const onMade = vi.fn(async () => undefined);
+      await cutClipFootage(
+        catalog,
+        owner,
+        {
+          projectId: project.id,
+          clipIds: [secondClip.id],
+          expectedClipVersion: secondClip.version,
+          authorizationConfirmed: true,
+          authorization: "Bearer in-process",
+        },
+        {
+          ...media,
+          exportDirectory: privateExports,
+          acquirer: {
+            async acquireAuthorizedVideo(input) {
+              await catalog.updateProjectRightsBasis(owner, project.id, {
+                basis: "permission_on_file",
+                expectedVersion: confirmedBasis,
+                idempotencyKey: randomUUID(),
+              });
+              return acquireAuthorizedVideo(input);
+            },
+          },
+        },
+        new AbortController().signal,
+        onMade,
+      );
+      expect(await basisVersion()).toBe(confirmedBasis + 1);
+      expect(onMade).toHaveBeenCalledWith(
+        expect.objectContaining({ id: secondClip.id }),
+        confirmedBasis,
+      );
     } finally {
       await privateResearch?.close();
       await local?.close();

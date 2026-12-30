@@ -354,9 +354,15 @@ export function createAuthoringResearchApi({
           cutMedia,
           stop.signal,
           // Without this record the clip only asks once more after timing.
-          (clip) =>
+          (clip, rightsBasisVersion) =>
             catalog
-              .recordAuthoringFootage(actor, projectId, clip, confirmedAt)
+              .recordAuthoringFootage(
+                actor,
+                projectId,
+                clip,
+                confirmedAt,
+                rightsBasisVersion,
+              )
               .catch((error: unknown) =>
                 request.log.error(error, "Clip footage record failed."),
               ),

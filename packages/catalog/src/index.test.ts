@@ -18220,6 +18220,72 @@ describe("logged export batches", () => {
   });
 });
 
+describe("who confirmed a retried export's source (#1189)", () => {
+  it("is whoever made the first request, not who retried it", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const f = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = f.accepted.request.projectId!;
+    const editor = fixtureActor("retry-editor");
+    await f.catalog.registerUser(editor, "Retry editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      projectId,
+      editor.userId,
+      "editor",
+    );
+    let accepted = f.accepted;
+    const command = () => ({
+      workerId: accepted.workerId,
+      workerEpoch: accepted.workerEpoch,
+      deliveryId: accepted.deliveryId,
+      generation: accepted.generation,
+      reservationToken: accepted.reservationToken,
+    });
+    // Two retries, so the whole chain is followed and not only one parent.
+    for (const idempotencyKey of ["first-retry", "second-retry"]) {
+      await f.catalog.reconcileLoggedExportFailure(f.owner, {
+        ...command(),
+        result: loggedExportFailureFixture(accepted.request),
+      });
+      clock.now = new Date(clock.now.getTime() + 1_000);
+      await f.catalog.retryLoggedExport(
+        editor,
+        projectId,
+        accepted.request.id,
+        { idempotencyKey },
+      );
+      const reserved = (
+        await f.catalog.claimLoggedExportDelivery(f.owner, {
+          workerId: f.worker.workerId,
+          workerEpoch: f.worker.epoch,
+        })
+      ).delivery!;
+      accepted = await f.catalog.acceptLoggedExportDelivery(f.owner, {
+        workerId: f.worker.workerId,
+        workerEpoch: f.worker.epoch,
+        deliveryId: reserved.deliveryId,
+        generation: reserved.generation,
+        reservationToken: reserved.reservationToken,
+      });
+    }
+    await f.catalog.reconcileLoggedExportSuccess(f.owner, {
+      ...command(),
+      result: loggedExportSuccessFixture(
+        accepted.request,
+        clock.now.toISOString(),
+      ),
+    });
+    const { rows } = await f.database.query(
+      `SELECT made.confirmed_by, made.confirmed_at = er.created_at AS then
+       FROM clip_footage_confirmations made
+       JOIN export_requests er
+         ON er.clip_id = made.clip_id AND er.retry_of_request_id IS NULL`,
+    );
+    expect(rows).toEqual([{ confirmed_by: f.owner.userId, then: true }]);
+  });
+});
+
 function fixtureActor(name: string): AuthenticatedActor {
   return { userId: randomUUID(), externalSubject: `fixture:${name}` };
 }

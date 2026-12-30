@@ -1264,6 +1264,8 @@ export type ClipFootageRemake = {
   clipVersion: number;
   rangeRevision: number;
   confirmedBy: AuthenticatedActor;
+  /** The project's rights basis that was confirmed. */
+  rightsBasisVersion: number;
 };
 const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
@@ -3993,16 +3995,27 @@ export class SharedProjectCatalog {
           "The exact logged clip is no longer queued for completion.",
         );
       }
-      // Whoever asked for the export confirmed the source then (#1189). A range
-      // can't be saved while its export runs, so this is the exported range.
+      // Whoever asked for the export confirmed the source then (#1189). A retry
+      // asks nothing new, so the first request of its chain is the confirmation.
+      // A range can't be saved while its export runs, so this is that range.
       await this.database.query(
         `INSERT INTO clip_footage_confirmations
            (id, project_id, clip_id, range_revision, source_media_id, made_by,
             confirmed_by, confirmed_at, rights_basis_version)
+         WITH RECURSIVE chain AS (
+           SELECT retry_of_request_id, requested_by, created_at
+           FROM export_requests WHERE id = $2
+           UNION ALL
+           SELECT parent.retry_of_request_id, parent.requested_by,
+                  parent.created_at
+           FROM export_requests parent
+           JOIN chain ON parent.id = chain.retry_of_request_id
+         )
          SELECT $1, c.project_id, c.id, c.range_revision, c.youtube_video_id,
-                'library_export', er.requested_by, er.created_at,
+                'library_export', origin.requested_by, origin.created_at,
                 er.rights_basis_version
          FROM export_requests er JOIN clip_candidates c ON c.id = er.clip_id
+         JOIN chain origin ON origin.retry_of_request_id IS NULL
          WHERE er.id = $2 AND c.source_provider = 'youtube'
            AND er.rights_basis_version IS NOT NULL`,
         [randomUUID(), delivery.id],
@@ -21039,23 +21052,25 @@ export class SharedProjectCatalog {
   }
 
   /** Records that a person confirmed the source when Authoring made this saved
-   * range's footage (#1189). */
+   * range's footage (#1189). The rights basis version is the one in force when
+   * the cut started, not when it finished. */
   async recordAuthoringFootage(
     actor: AuthenticatedActor,
     projectId: string,
     clip: Pick<ClipCandidate, "id" | "rangeRevision">,
     confirmedAt: Date,
+    rightsBasisVersion: number,
   ): Promise<void> {
     await this.authorize(actor, projectId, "write");
+    if (rightsBasisVersion < 1) return;
     await this.database.query(
       `INSERT INTO clip_footage_confirmations
          (id, project_id, clip_id, range_revision, source_media_id, made_by,
           confirmed_by, confirmed_at, rights_basis_version)
        SELECT $1, c.project_id, c.id, $4, c.youtube_video_id, 'authoring_cut',
-              $5, $6, p.rights_basis_version
-       FROM clip_candidates c JOIN projects p ON p.id = c.project_id
-       WHERE c.project_id = $2 AND c.id = $3 AND c.source_provider = 'youtube'
-         AND p.rights_basis_version > 0`,
+              $5, $6, $7
+       FROM clip_candidates c
+       WHERE c.project_id = $2 AND c.id = $3 AND c.source_provider = 'youtube'`,
       [
         randomUUID(),
         projectId,
@@ -21063,6 +21078,7 @@ export class SharedProjectCatalog {
         clip.rangeRevision ?? 1,
         actor.userId,
         confirmedAt.toISOString(),
+        rightsBasisVersion,
       ],
     );
   }
@@ -21080,7 +21096,8 @@ export class SharedProjectCatalog {
     return this.transaction(async () => {
       const { rows } = await this.database.query<DbRow>(
         `SELECT c.id, c.project_id, c.version, c.range_revision,
-                made.id AS confirmation_id, member.id AS member_id,
+                made.id AS confirmation_id, made.rights_basis_version,
+                member.id AS member_id,
                 member.external_subject, COALESCE(again.attempt, 0) AS attempt
          FROM clip_candidates c
          JOIN projects p ON p.id = c.project_id
@@ -21150,8 +21167,29 @@ export class SharedProjectCatalog {
           userId: String(row.member_id),
           externalSubject: String(row.external_subject),
         },
+        rightsBasisVersion: Number(row.rights_basis_version),
       };
     });
+  }
+
+  /** Asked again right before the source is fetched, since a claimed remake can
+   * outlive the confirmer's access or the rights basis they confirmed. */
+  async assertClipFootageRemakeAllowed({
+    projectId,
+    confirmedBy,
+    rightsBasisVersion,
+  }: ClipFootageRemake): Promise<void> {
+    await this.transaction(
+      async () => {
+        await this.authorize(confirmedBy, projectId, "write");
+        const basis = await this.loadProjectRightsBasis(projectId);
+        if (basis.version !== rightsBasisVersion)
+          throw new CatalogConflictError(
+            "The rights basis changed since the source was confirmed.",
+          );
+      },
+      { repeatableRead: true },
+    );
   }
 
   async completeClipFootageRemake(

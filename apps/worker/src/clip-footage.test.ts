@@ -9,6 +9,7 @@ const remake: ClipFootageRemake = {
   clipVersion: 4,
   rangeRevision: 2,
   confirmedBy: { userId: "person", externalSubject: "fixture:person" },
+  rightsBasisVersion: 1,
 };
 const fourAm = new Date("2026-12-29T09:00:00Z");
 

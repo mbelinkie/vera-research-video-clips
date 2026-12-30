@@ -798,6 +798,7 @@ describe("making a timed clip's footage again (#1189)", () => {
       f.project.id,
       logged,
       f.now(),
+      1,
     );
     return { editor, logged };
   };
@@ -831,6 +832,7 @@ describe("making a timed clip's footage again (#1189)", () => {
       clipVersion: logged.version + 1,
       rangeRevision: 2,
       confirmedBy: editor,
+      rightsBasisVersion: 1,
     });
     f.advance(60_000);
     await f.catalog.completeClipFootageRemake(f.worker, due);
@@ -885,6 +887,7 @@ describe("making a timed clip's footage again (#1189)", () => {
           f.project.id,
           await clip(f, logged.id),
           f.now(),
+          1,
         ),
       "a person is exporting it now": (f, { logged }) =>
         f.database.query(
@@ -913,6 +916,42 @@ describe("making a timed clip's footage again (#1189)", () => {
     await time(f);
     expect((await clip(f, logged.id)).rangeRevision).toBe(3);
     expect(await remake(f)).toBeUndefined();
+  });
+
+  it("keeps the rights basis the cut started under", async () => {
+    const f = await fixture();
+    const { editor, logged } = await madeFootage(f);
+    await confirmBasis(f, "permission_on_file");
+    // A second cut that started before that change and finished after it.
+    await f.catalog.recordAuthoringFootage(
+      editor,
+      f.project.id,
+      logged,
+      f.now(),
+      1,
+    );
+    await time(f);
+    expect(await remake(f)).toBeUndefined();
+  });
+
+  it("checks a claimed remake again before the source is fetched", async () => {
+    const f = await fixture();
+    const { editor } = await madeFootage(f);
+    await time(f);
+    const due = (await remake(f))!;
+    const allowed = () => f.catalog.assertClipFootageRemakeAllowed(due);
+    await expect(allowed()).resolves.toBeUndefined();
+    await f.database.query(
+      "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
+      [editor.userId],
+    );
+    await expect(allowed()).rejects.toMatchObject({ statusCode: 403 });
+    await f.database.query(
+      "UPDATE project_members SET role = 'editor' WHERE user_id = $1",
+      [editor.userId],
+    );
+    await confirmBasis(f, "permission_on_file");
+    await expect(allowed()).rejects.toThrow("rights basis changed");
   });
 
   it("tries failed footage once a night, three nights", async () => {
