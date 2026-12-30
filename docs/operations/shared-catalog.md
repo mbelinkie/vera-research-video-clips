@@ -183,7 +183,7 @@ one on a command line.
 
 - For "Report a problem" also save the intake token Authoring uses today as
   `intake.token` (0600) in the secrets folder. The `Report a problem` line in
-  `status` says whether the running Authoring service loaded the token.
+  `status` says whether the running Authoring service can read the GitHub intake repository.
   Restart both services after changing it. `check` names a file that is unusable.
 - PostgreSQL must check passwords on 127.0.0.1 (`scram-sha-256`). Postgres.app trusts
   local connections until `pg_hba.conf` is changed.
