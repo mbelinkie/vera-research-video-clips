@@ -182,6 +182,19 @@ async function listen(server: Server) {
   });
 }
 
+async function settleRequests(
+  server: Server,
+  ...requests: (Promise<unknown> | undefined)[]
+) {
+  // Drop connections that are still open when cleanup runs out of time.
+  const watchdog = setTimeout(() => server.closeAllConnections(), 8_000);
+  try {
+    return await Promise.allSettled(requests);
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
 type Reply = {
   status: number;
   headers: IncomingMessage["headers"];
@@ -199,6 +212,10 @@ const send = (
       { host: "127.0.0.1", port, method, path, headers, agent: false },
       (response) => {
         let text = "";
+        response.once("aborted", () =>
+          reject(new Error("HTTP response aborted")),
+        );
+        response.on("error", reject);
         response.on("data", (chunk: Buffer) => (text += chunk.toString()));
         response.on("end", () =>
           resolve({
@@ -212,6 +229,19 @@ const send = (
     outgoing.on("error", reject);
     outgoing.end(body);
   });
+
+it("rejects a partial response when the cleanup watchdog closes it", async () => {
+  const server = createServer((_incoming, outgoing) => {
+    outgoing.writeHead(200, { "content-length": 20 });
+    outgoing.write("partial body");
+  });
+  await listen(server);
+  const port = (server.address() as AddressInfo).port;
+  expect(await settleRequests(server, send(port, "GET", "/", {}))).toEqual([
+    { status: "rejected", reason: new Error("HTTP response aborted") },
+  ]);
+});
+
 /** A browser's upgrade by hand, so every header can be forged. */
 const upgrade = (port: number, path: string, headers: OutgoingHttpHeaders) =>
   new Promise<{ status: number; socket?: Duplex; closed: Promise<number> }>(
@@ -1561,14 +1591,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       } finally {
         releaseFlood();
         await unlock();
-        // A handler that never replies must not hold cleanup until Vitest's
-        // own timeout: drop the connections, so its requests fail instead.
-        const giveUp = setTimeout(
-          () => f.app.server.closeAllConnections(),
-          8_000,
-        );
-        await Promise.allSettled([flood, neighbour]);
-        clearTimeout(giveUp);
+        await settleRequests(f.app.server, flood, neighbour);
       }
       const replies = await flood;
       if (reloads) expect(enter).toHaveBeenCalledTimes(3);
