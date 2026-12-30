@@ -307,7 +307,7 @@ export function PdfWorkspace({
   const [retry, setRetry] = useState(0);
   const [formEpoch, setFormEpoch] = useState(0);
   const registry = useContext(ProjectDraftContext);
-  const pdfKey = `pdf:${sourceId}:${source.version}`;
+  const pdfKey = `pdf:${sourceId}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
   const readerWindow = useRef<HTMLDivElement>(null);
   const scrollCarry = useRef<number | undefined>(undefined);
@@ -1818,7 +1818,7 @@ export function PdfWorkspace({
               )}
               {canWrite && sha256 ? (
                 <SelectedQuoteForm
-                  key={`${source.version}:${sha256}:${formEpoch}`}
+                  key={`${sha256}:${formEpoch}`}
                   pdfRail={{
                     hasSelection: Boolean(selection),
                     confirming: Boolean(confirmation),
@@ -1836,7 +1836,7 @@ export function PdfWorkspace({
                   request={request}
                   path={`${base}/quotes`}
                   source={source}
-                  fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}`}
+                  fieldKey={`pdf-quote:${sourceId}:${sha256}`}
                   text={selection?.text ?? ""}
                   place={
                     selection
