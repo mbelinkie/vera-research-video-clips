@@ -71,7 +71,7 @@ it("adds topic associations without changing historical sources, moments or Libr
       "0128_youtube_comments",
       "0129_provider_reservation_pricing",
       "0130_registration_mail_attempts",
-      "0131_clip_footage_confirmations",
+      "0132_clip_footage_confirmations",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(
