@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
 import { helpFolder, loadHelp } from "./help-source.ts";
 import { hostedYouTubeCspPlugin } from "./hosted-csp.ts";
+import { hostedOcrAssetsPlugin } from "./hosted-ocr-assets.ts";
 import {
   managedResearchPlugin,
   managedResearchProxyOptions,
@@ -78,9 +79,23 @@ export function webConfig(
       // Let the build discard the panel import and its styles when Help is off.
       "import.meta.env.VERA_HELP_ENABLED": JSON.stringify(help !== null),
     },
+    resolve: {
+      alias:
+        target === "desktop"
+          ? [
+              {
+                find: /^\.\/pdf-ocr-assets\.ts$/,
+                replacement: fileURLToPath(
+                  new URL("./src/pdf-ocr-assets.desktop.ts", import.meta.url),
+                ),
+              },
+            ]
+          : [],
+    },
     plugins: [
       react(),
       deferredScreenUrls(),
+      ...(target === "hosted" ? [hostedOcrAssetsPlugin()] : []),
       {
         // Changed help text shows without restarting by hand.
         name: "vera-help-text",

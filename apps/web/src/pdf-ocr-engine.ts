@@ -1,17 +1,8 @@
 import { AnnotationMode, type PDFDocumentProxy } from "pdfjs-dist";
 import { pdfPictureSize } from "@research-video/contracts/pdf-picture-sizing";
-import workerUrl from "tesseract.js/dist/worker.min.js?url";
-import coreUrl from "tesseract.js-core/tesseract-core-lstm.wasm.js?url";
+import { loadOcrAssets } from "./pdf-ocr-assets.ts";
 import { recognizedPdfWords } from "./pdf-ocr-model.ts";
 import { runPdfOcrWorker } from "./pdf-ocr-worker.ts";
-
-// Like the bundled PDF.js binary data, the language model is a lazy module
-// rather than a fetch. This also works with the desktop's non-fetchable rvc:
-// scheme and keeps document pixels/recognized text off external services.
-const models = import.meta.glob<string>(
-  "../../../node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz",
-  { query: "?url&inline", import: "default" },
-);
 
 export async function recognizePdfPage(
   pdf: PDFDocumentProxy,
@@ -63,18 +54,12 @@ export async function recognizePdfPage(
     );
     const image = new Uint8Array(await blob.arrayBuffer());
     onProgress(5);
-    const load = Object.values(models)[0];
-    if (!load) throw new Error("Recognition language is unavailable.");
-    const data = await load();
-    const model = Uint8Array.from(
-      atob(data.slice(data.indexOf(",") + 1)),
-      (byte) => byte.charCodeAt(0),
-    );
+    const { workerPath, corePath, model } = await loadOcrAssets(signal);
     signal.throwIfAborted();
-    const worker = new Worker(workerUrl);
+    const worker = new Worker(workerPath);
     const tsv = await runPdfOcrWorker(
       worker,
-      new URL(coreUrl, location.href).href,
+      corePath,
       model,
       image,
       signal,
