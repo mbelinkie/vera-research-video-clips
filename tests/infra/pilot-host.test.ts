@@ -771,6 +771,16 @@ describe("private env file, logs and settings", () => {
       PILOT_BACKUP_KEY_FILE: "/p/home/backup.key",
     };
     expect(hostSettings(base).destination).toBe("/icloud/backups");
+    expect(hostSettings(base).authoringPeopleCount).toBe(0);
+    const invalid = "not-an-account-id";
+    expect(() => hostSettings({ ...base, AUTHORING_PEOPLE: invalid })).toThrow(
+      "AUTHORING_PEOPLE must contain only VERA account UUIDs",
+    );
+    try {
+      hostSettings({ ...base, AUTHORING_PEOPLE: invalid });
+    } catch (error) {
+      expect(String(error)).not.toContain(invalid);
+    }
     expect(() =>
       hostSettings({ ...base, PILOT_BACKUP_KEY_FILE: "/icloud/backups/key" }),
     ).toThrow("must not be inside the backup destination");
@@ -1103,8 +1113,11 @@ describe("status report", () => {
   it("reports unavailability and stale or failed backups honestly", async () => {
     const root = await newRoot();
     await mkdir(join(root, "objects"));
+    const a = "123e4567-e89b-42d3-a456-426614174000";
+    const b = "123e4567-e89b-42d3-a456-426614174001";
     const settings = hostSettings({
       PILOT_HOME: root,
+      AUTHORING_PEOPLE: ` ${a.toUpperCase()},${b},${a} `,
       // Nothing listens on these ports in the test.
       PILOT_PG_URL: "postgresql://a:b@127.0.0.1:1/vera",
       PILOT_OBJECT_ROOT: join(root, "objects"),
@@ -1136,6 +1149,19 @@ describe("status report", () => {
     }));
     expect(status.reachableByFriends).toBe(false);
     expect(status.restartsLast24h).toBe(2);
+    expect(settings.authoringPeopleCount).toBe(2);
+    expect(status.authoringPeopleCount).toBe(2);
+    expect(formatStatus(status)).toContain(
+      "Authoring people configured: 2 (applied on restart)",
+    );
+    for (const output of [
+      JSON.stringify(settings),
+      JSON.stringify(status),
+      formatStatus(status),
+    ]) {
+      expect(output.toLowerCase()).not.toContain(a);
+      expect(output.toLowerCase()).not.toContain(b);
+    }
     expect(formatStatus(status)).toContain("state/update.lock exists");
     expect(status.problems.join("\n")).not.toContain("needs recovery");
     expect(status.transcription).toEqual({

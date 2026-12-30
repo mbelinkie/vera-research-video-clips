@@ -10,7 +10,6 @@ on:
   pull_request:
     paths:
       - "tests/heavy-use/**"
-      - "tests/perf/research-heavy-use-report.test.ts"
       - ".github/workflows/research-heavy-use.yml"
 
 permissions:
