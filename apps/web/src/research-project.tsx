@@ -56,7 +56,11 @@ import { SourceDiscussion } from "./source-discussion.tsx";
 import { CitationEditor } from "./citation-editor.tsx";
 import "./source-screen-styles.ts";
 import { OfflineSourceWorkspace } from "./offline-source-workspace.tsx";
-import type { LibraryItemTarget } from "./library-quote-navigation.ts";
+import type {
+  LibraryItemTarget,
+  LibraryNavigationTarget,
+} from "./library-quote-navigation.ts";
+import type { LibraryAddress } from "./project-address.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
@@ -190,6 +194,9 @@ export function ResearchProject({
   canHide = false,
   tab,
   sourceId,
+  libraryAddressIntent,
+  onLibraryAddressHandled,
+  onOpenLibraryAddress,
   sourceTarget: openTarget,
   notificationTarget,
   onNotificationHandled,
@@ -229,6 +236,10 @@ export function ResearchProject({
   canHide?: boolean;
   tab: ResearchTab;
   sourceId: string | undefined;
+  libraryAddressIntent?: LibraryAddress | undefined;
+  onLibraryAddressHandled?: (() => void) | undefined;
+  /** Legacy desktop cannot open a new web window; use its admitted shell route. */
+  onOpenLibraryAddress?: ((address: LibraryAddress) => void) | undefined;
   sourceTarget?: SourceOpenTarget | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
@@ -339,15 +350,26 @@ export function ResearchProject({
   const [refresh, setRefresh] = useState(0);
   const bulkDraftRef = useRef(bulkDraft ?? "");
   const [libraryTarget, setLibraryTarget] = useState<LibraryItemTarget>();
-  const clearLibraryTarget = useCallback(() => setLibraryTarget(undefined), []);
+  const addressedTarget = useMemo<LibraryNavigationTarget | undefined>(
+    () =>
+      tab === "library" && libraryAddressIntent?.projectId === projectId
+        ? { request, address: libraryAddressIntent }
+        : undefined,
+    [request, tab, projectId, libraryAddressIntent],
+  );
+  const clearLibraryTarget = useCallback(() => {
+    setLibraryTarget(undefined);
+    onLibraryAddressHandled?.();
+  }, [onLibraryAddressHandled]);
   useEffect(() => {
     if (
-      tab !== "library" ||
-      libraryTarget?.request !== request ||
-      libraryTarget.item.projectId !== project.id
+      libraryTarget &&
+      (tab !== "library" ||
+        libraryTarget.request !== request ||
+        libraryTarget.item.projectId !== project.id)
     )
-      clearLibraryTarget();
-  }, [tab, request, project.id, libraryTarget, clearLibraryTarget]);
+      setLibraryTarget(undefined);
+  }, [tab, request, project.id, libraryTarget]);
   const [localTextSize, setLocalTextSize] = useExpiryField<number | string>(
     "project:text-size",
     100,
@@ -1186,12 +1208,14 @@ export function ResearchProject({
               browserSession ? undefined : desktopExportAuthorization
             }
             libraryTarget={
-              libraryTarget?.request === request &&
+              addressedTarget ??
+              (libraryTarget?.request === request &&
               libraryTarget.item.projectId === projectId
                 ? libraryTarget
-                : undefined
+                : undefined)
             }
             onLibraryTargetHandled={clearLibraryTarget}
+            onOpenLibraryAddress={onOpenLibraryAddress}
             notificationTarget={notificationTarget}
             onNotificationHandled={onNotificationHandled}
             renderQuotePersonEditor={(quote, quoteSource, close) => (

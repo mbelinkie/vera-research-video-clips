@@ -65,6 +65,16 @@ export const namedChecks = Object.freeze([
     ]),
   }),
   descriptor({
+    id: "research-293",
+    config: auth,
+    grep: "Research #293 imported provenance and exact origin navigation",
+    workers: 1,
+    expected: expected(authProject, authFile, [
+      "Research #293 imported provenance and exact origin navigation at 1280x800",
+      "Research #293 imported provenance and exact origin navigation at 1024x768",
+    ]),
+  }),
+  descriptor({
     id: "attribution",
     config: "playwright.attribution.config.ts",
     // The config's grep remains the selection authority.

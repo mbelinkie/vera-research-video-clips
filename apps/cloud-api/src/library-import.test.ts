@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   DialogImportReceiptSchema,
+  LibraryImportOriginSchema,
   LibraryImportReceiptSchema,
 } from "@research-video/contracts";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
@@ -188,6 +189,47 @@ it("imports through the ordinary authenticated Library route and replays a durab
       targetPath + "/items/" + receipt.items[0]!.targetItemId,
     );
     expect(read.statusCode, read.body).toBe(200);
+    const resolutionPath =
+      targetPath +
+      "/items/" +
+      receipt.items[0]!.targetItemId +
+      "/import-origin";
+    for (const request of [viewer, targetViewer]) {
+      const resolved = await request("GET", resolutionPath);
+      expect(resolved.statusCode, resolved.body).toBe(200);
+      expect(resolved.headers["cache-control"]).toBe("private, no-store");
+      expect(LibraryImportOriginSchema.parse(resolved.json())).toEqual({
+        projectId: target.id,
+        itemId: receipt.items[0]!.targetItemId,
+        originProjectId: origin.id,
+        originItemId: item.id,
+        originVersion: item.version,
+        access: "member",
+        currentProjectName: "Origin",
+      });
+    }
+    expect(
+      (await app.inject({ method: "GET", url: resolutionPath })).statusCode,
+    ).toBe(401);
+    expect(
+      (await owner("GET", resolutionPath + "?originProjectId=" + origin.id))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await owner(
+          "GET",
+          originPath +
+            "/items/" +
+            receipt.items[0]!.targetItemId +
+            "/import-origin",
+        )
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (await owner("GET", originPath + "/items/" + item.id + "/import-origin"))
+        .statusCode,
+    ).toBe(404);
     expect(read.json()).toMatchObject({
       notes: "A note",
       content: { text: "An excerpt" },
@@ -340,7 +382,40 @@ it("refuses someone outside the origin without saying what exists, and keeps the
       `${targetPath}/items/${targetItemId}`,
     );
     expect(read.statusCode, read.body).toBe(200);
-    expect(read.json()).toMatchObject({ content: { text: "An excerpt" } });
+    expect(read.json()).toMatchObject({
+      content: { text: "An excerpt" },
+      importProvenance: {
+        importerDisplayName: "import-person",
+        originalLoggerDisplayName: "import-owner",
+        originalLoggedAt: expect.any(String),
+        originProjectName: "A",
+      },
+    });
+    await database.query(
+      "UPDATE projects SET name='Private renamed project' WHERE id=$1",
+      [origin.id],
+    );
+    const resolution = await person.request(
+      "GET",
+      `${targetPath}/items/${targetItemId}/import-origin`,
+    );
+    expect(resolution.statusCode, resolution.body).toBe(200);
+    expect(LibraryImportOriginSchema.parse(resolution.json())).toEqual({
+      projectId: target.id,
+      itemId: targetItemId,
+      originProjectId: origin.id,
+      originItemId: item.id,
+      originVersion: item.version,
+      access: "unavailable",
+    });
+    expect(
+      (
+        await owner.request(
+          "GET",
+          `${targetPath}/items/${targetItemId}/import-origin`,
+        )
+      ).statusCode,
+    ).toBe(403);
     // Neither something new nor a repeat of the earlier request gets through.
     for (const refused of [
       await importing(later),

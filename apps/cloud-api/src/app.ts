@@ -3436,6 +3436,19 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/projects/:projectId/items/:itemId/import-origin",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, itemId } = ProjectItemParamsSchema.parse(
+        request.params,
+      );
+      const actor = await authenticate(request);
+      z.strictObject({}).parse(request.query);
+      return catalog.library.resolveImportOrigin(actor, projectId, itemId);
+    },
+  );
+
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);

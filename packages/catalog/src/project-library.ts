@@ -183,6 +183,7 @@ import {
 import {
   readLibrarySource,
   readLibraryItemRow,
+  readLibraryImportOrigin,
   readLibraryEntry,
   readLibraryQuoteLocation,
   listLibrarySources,
@@ -1171,6 +1172,10 @@ export class ProjectLibrary {
   async getItem(actor: Actor, projectId: string, id: string) {
     await this.authorizeRead(actor, projectId);
     return (await readLibraryItemRow(this.db, projectId, id)).item;
+  }
+  async resolveImportOrigin(actor: Actor, projectId: string, id: string) {
+    await this.authorizeRead(actor, projectId);
+    return readLibraryImportOrigin(this.db, actor.userId, projectId, id);
   }
   async locateQuote(
     actor: Actor,

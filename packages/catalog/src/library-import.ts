@@ -493,7 +493,58 @@ async function copyRecord(
   await addTopics(tx, item.legacy, target, targetId, original.topics, now);
 }
 
-/** Caller owns the connection-affine transaction and both membership locks. */
+/** Shared by all import variants, after copying the exact locked original. */
+async function recordImportProvenance(
+  tx: Session,
+  actor: AuthenticatedActor,
+  target: string,
+  origin: string,
+  name: string,
+  item: ItemRow,
+  targetId: string,
+  now: string,
+  operationId: string,
+) {
+  const original = (await readLibraryItemRow(tx, origin, item.id)).item;
+  const {
+    rows: [names],
+  } = await tx.query<{
+    importer: string | null;
+    logger: string | null;
+  }>(
+    `SELECT NULLIF(btrim(importer.display_name), '') AS importer,
+      NULLIF(btrim(logger.display_name), '') AS logger
+      FROM users importer LEFT JOIN users logger ON logger.id=$2
+      WHERE importer.id=$1`,
+    [actor.userId, original.createdBy],
+  );
+  await tx.query(
+    `INSERT INTO library_import_provenance(
+      project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,
+      imported_by,imported_at,operation_id,importer_display_name,original_logger_display_name,original_logged_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
+      origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
+      imported_at=excluded.imported_at,operation_id=excluded.operation_id,
+      importer_display_name=excluded.importer_display_name,
+      original_logger_display_name=excluded.original_logger_display_name,original_logged_at=excluded.original_logged_at`,
+    [
+      target,
+      origin,
+      name,
+      item.id,
+      item.version,
+      targetId,
+      actor.userId,
+      now,
+      operationId,
+      names?.importer ?? null,
+      names?.logger ?? null,
+      names?.logger ? original.createdAt : null,
+    ],
+  );
+}
+
 async function copySelectedRecord(
   tx: Session,
   actor: AuthenticatedActor,
@@ -536,27 +587,21 @@ async function copySelectedRecord(
     readClip,
     captures,
   );
-  await tx.query(
-    `INSERT INTO library_import_provenance(project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,imported_by,imported_at,operation_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-    ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
-    origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
-    imported_at=excluded.imported_at,operation_id=excluded.operation_id`,
-    [
-      target,
-      origin,
-      name,
-      item.id,
-      item.version,
-      targetId,
-      actor.userId,
-      now,
-      operationId,
-    ],
+  await recordImportProvenance(
+    tx,
+    actor,
+    target,
+    origin,
+    name,
+    item,
+    targetId,
+    now,
+    operationId,
   );
   return targetId;
 }
 
+/** Caller owns the connection-affine transaction and both membership locks. */
 export async function importLibraryRecords(
   tx: Session,
   actor: AuthenticatedActor,

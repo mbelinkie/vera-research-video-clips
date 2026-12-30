@@ -30,3 +30,6 @@ looks for the same operation rather than starting a second import.
 After a successful import, **Imported just now** shows the exact new copies in
 this Library, and the notice reports the actual outcomes. Choose **Show all**
 to return to the ordinary Library.
+
+Imported items show **From** followed by the original project name, the importer
+and the date of import. Open the item for more information about its origin.
