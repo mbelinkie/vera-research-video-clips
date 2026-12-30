@@ -47,8 +47,6 @@ describe("project expiry draft registry", () => {
 
   it("keeps named edits with their anchors only when navigating inside the same registry", () => {
     const project = new ProjectDraftRegistry();
-    const otherProject = new ProjectDraftRegistry();
-    const otherPerson = new ProjectDraftRegistry();
     const close = project.bind("editor:1", { page: 3 });
     expect(project.hasUnsaved()).toBe(false);
     const release = project.bind("note:1", "private", "Quote note");
@@ -64,8 +62,6 @@ describe("project expiry draft registry", () => {
     expect(project.peek("editor:1")?.value).toEqual({ page: 3 });
     expect(project.peek("note:1")?.value).toBe("private");
     expect(project.peek("note:2")).toBeUndefined();
-    expect(otherProject.peek("note:1")).toBeUndefined();
-    expect(otherPerson.peek("note:1")).toBeUndefined();
     project.consume("note:1");
     expect(project.hasUnsaved()).toBe(false);
   });

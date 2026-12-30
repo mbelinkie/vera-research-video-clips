@@ -12,7 +12,7 @@ PLACEHOLDER. The approved text for this page comes from #841.
 
 ### Unfinished notes
 
-If you go back to Sources before saving a quote note, reopen the source in the same tab to finish it. If someone else changed the quote, review their saved version before you save.
+If you go back to Sources before saving a quote note, reopen the source in the same tab to finish it. You can switch projects and return to the note while the same account still has permission to edit the project. If someone else changed the quote, review their saved version before you save.
 
 Your browser may ask whether to leave when you reload or close the tab. Choose to stay and select **Save changes** to keep your note. Leaving the page discards unsaved text.
 

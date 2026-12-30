@@ -252,7 +252,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Something typed in one of these windows before the sign-in ended opens it
   // again, once the same person's access to the project is confirmed.
   const drafts = useContext(ProjectDraftContext);
-  const unsaved = useUnsavedDrafts(drafts);
+  const accountUnsaved = useUnsavedDrafts(downtimeSource?.drafts);
+  const unsaved = useUnsavedDrafts(drafts) || accountUnsaved;
   useEffect(() => {
     if (drafts?.peek(SETTINGS_DRAFT))
       setUiState((current) => ({ ...current, open: "settings" }));
@@ -662,17 +663,19 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       />
       {!props.hideHelp && <HelpButton header={root} />}
       {downtimeSource && downtimeScope === downtimeSource.scopeKey && (
-        <PlannedDowntimeDialog
-          key={downtimeScope}
-          projection={downtimeSource.projection}
-          save={downtimeSource.save}
-          onClose={() => {
-            setDowntimeScope(undefined);
-            root.current
-              ?.querySelector<HTMLElement>(POPOVER_BUTTON.acct)
-              ?.focus();
-          }}
-        />
+        <ProjectDraftContext.Provider value={downtimeSource.drafts}>
+          <PlannedDowntimeDialog
+            key={downtimeScope}
+            projection={downtimeSource.projection}
+            save={downtimeSource.save}
+            onClose={() => {
+              setDowntimeScope(undefined);
+              root.current
+                ?.querySelector<HTMLElement>(POPOVER_BUTTON.acct)
+                ?.focus();
+            }}
+          />
+        </ProjectDraftContext.Provider>
       )}
       {accountSettingsKey && accountSettingsScope === accountSettingsKey && (
         <Suspense fallback={null}>

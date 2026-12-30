@@ -226,7 +226,8 @@ async function research(
       ),
     )
     .digest("hex");
-  const sessionUserId = options.sessionUserId ?? userId;
+  let sessionUserId = options.sessionUserId ?? userId;
+  let admissionEpoch = 1;
   const retryAudio = options.localAudio === "retry";
   const audioIdentity = retryAudio ? retryAudioIdentity : localAudioIdentity;
   const audioDurationMs = retryAudio ? 12000 : 32_000;
@@ -543,7 +544,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
-            admissionEpoch: 1,
+            admissionEpoch,
             createdAt: now,
             updatedAt: now,
           },
@@ -1398,6 +1399,12 @@ async function research(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
   return {
+    renewMembership: () => {
+      admissionEpoch++;
+    },
+    switchAccount: (id: string) => {
+      sessionUserId = id;
+    },
     sent,
     articleQuotePatches,
     sources,
@@ -6811,7 +6818,7 @@ for (const viewport of [
 }
 
 async function editOfflineNote(page: Page, hosted: boolean) {
-  const { items } = await research(
+  const { items, switchAccount, renewMembership } = await research(
     page,
     hosted
       ? {
@@ -6841,8 +6848,108 @@ async function editOfflineNote(page: Page, hosted: boolean) {
   await edit.click();
   await expect(note).toHaveValue("Original note");
   await note.fill("Unfinished note");
-  return { open, edit, note, quote, items };
+  return { open, edit, note, quote, items, switchAccount, renewMembership };
 }
+
+test("#1217 project drafts follow verified membership and stay private across accounts", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account and membership fixture.",
+  );
+  const { open, edit, note, switchAccount, renewMembership } =
+    await editOfflineNote(page, true);
+  const picker = page.getByLabel("Target project");
+  const away = async () => {
+    await picker.selectOption(otherProjectId);
+    await expect(
+      page.getByRole("button", { name: "Other project article", exact: true }),
+    ).toBeVisible();
+    await expect(note).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+  };
+  await away();
+  await picker.selectOption(projectId);
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await away();
+  renewMembership();
+  await picker.selectOption(projectId);
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Private to the new membership");
+  await away();
+  switchAccount(secondMemberId);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  expect(
+    await page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ),
+  ).toBe(false);
+});
+
+test("#1217 downtime notice warns for either changed field until cancelled", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account menu.",
+  );
+  await research(page, {
+    attribution: {
+      browserSession: true,
+      roster: async () => [],
+      plannedDowntime: { canManage: true, notice: null },
+    },
+  });
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  const dialog = page.getByRole("dialog", { name: "Planned downtime notice" });
+  const warns = () =>
+    page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel("Message").fill("Maintenance");
+  expect(await warns()).toBe(true);
+  await dialog.getByLabel("Message").fill("");
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  expect(await warns()).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await warns()).toBe(false);
+  await page.route("**/cloud-api/api/planned-downtime", (route) =>
+    route.fulfill({
+      json: {
+        canManage: true,
+        notice: { ...route.request().postDataJSON(), revision: id(1217) },
+      },
+    }),
+  );
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  await expect(dialog.getByLabel(/Show until/)).toHaveValue("");
+  await dialog.getByLabel("Message").fill("Maintenance");
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  await dialog.getByRole("button", { name: "Show notice" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await warns()).toBe(false);
+});
 
 for (const action of ["reload", "tab close"] as const) {
   test(`#1217 warns on ${action} and keeps the note when I stay`, async ({

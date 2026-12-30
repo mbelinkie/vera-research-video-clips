@@ -113,6 +113,10 @@ const contracts = [
     project: "chromium-attribution",
     file: "research-catalog.spec.ts",
     names: [
+      [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+      ],
+      ["#1217 downtime notice warns for either changed field until cancelled"],
       ["#1217 warns on reload and keeps the note when I stay"],
       ["#1217 warns on tab close and keeps the note when I stay"],
       ["#1217 Back to Sources keeps a note until saved, then reload is quiet"],

@@ -381,7 +381,15 @@ function App() {
   >(undefined);
   // New project can also be edited outside any admitted project.
   const accountDrafts = useRef<
-    { userId: string; registry: ProjectDraftRegistry } | undefined
+    | {
+        userId: string;
+        registry: ProjectDraftRegistry;
+        projects: Map<
+          string,
+          { scope: MembershipAdmission; drafts: ProjectDraftSnapshot }
+        >;
+      }
+    | undefined
   >(undefined);
   const legacyInputs = useRef({ url, query });
   legacyInputs.current = { url: loadRequest ? "" : url, query };
@@ -961,6 +969,7 @@ function App() {
             accountDrafts.current = {
               userId: loaded.user.id,
               registry: new ProjectDraftRegistry(),
+              projects: new Map(),
             };
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
@@ -1499,6 +1508,12 @@ function App() {
         () => accountRequest("/api/projects?state=archived"),
       );
       if (!active()) return;
+      const savedProjects = accountDrafts.current?.projects;
+      for (const id of savedProjects?.keys() ?? []) {
+        const listed = loaded.find((project) => project.id === id);
+        if (!listed || listed.currentUserRole === "viewer")
+          savedProjects?.delete(id);
+      }
       const leaving = open?.name;
       latestProjects.current = loaded;
       setProjects(loaded);
@@ -2044,6 +2059,8 @@ function App() {
       }
       const fresh =
         result.status === "admitted" ? result.membership : undefined;
+      if (!fresh || (result.status === "admitted" && result.role === "viewer"))
+        accountDrafts.current?.projects.delete(projectId);
       const previous = admissionRef.current?.membership;
       const saved = expiredDraft.current;
       const nextEntry = researchEntry(result, generation);
@@ -3127,18 +3144,25 @@ function App() {
     listedProjectRole,
     refreshAccountProjects,
   ]);
+  const parked = accountDrafts.current?.projects;
   const projectDraftRegistry = useMemo(() => {
     if (!browserMode)
       return projectId && authorization
         ? new ProjectDraftRegistry()
         : undefined;
     if (!activeAdmission) return;
+    const returning = parked?.get(projectId);
     const recovered = readmittedProjectExpiry.current;
     const registry = new ProjectDraftRegistry(
       recovered?.generation === generation &&
         sameAdmission(recovered.scope, activeAdmission)
         ? recovered.drafts
-        : undefined,
+        : returning &&
+            sameAdmission(returning.scope, activeAdmission) &&
+            requestAdmissionRole !== "viewer" &&
+            requestAdmissionRole === listedProjectRole
+          ? returning.drafts
+          : undefined,
     );
     if (!canEditSourceCaptions(requestAdmissionRole))
       registry.consume(DESCRIPTION_SAVE_DRAFT);
@@ -3150,6 +3174,7 @@ function App() {
     sessionUserId,
     requestAdmissionEpoch,
     requestAdmissionRole,
+    listedProjectRole,
     authorization,
     managedCsrf,
   ]);
@@ -3164,10 +3189,20 @@ function App() {
       );
   }, [projectDraftRegistry, selection, loggedClipId, clipNotes, clipTags]);
   useDraftWarning(
-    projectDraftRegistry ?? accountDrafts.current?.registry,
-    projectDraftLabels(pendingProjectExpiry.current?.drafts).length > 0,
+    projectDraftRegistry,
+    projectDraftLabels(pendingProjectExpiry.current?.drafts).length > 0 ||
+      Array.from(parked?.keys() ?? []).some(
+        (id) =>
+          id !== projectId ||
+          !activeAdmission ||
+          !listedProjectRole ||
+          roleMismatch,
+      ),
   );
+  useDraftWarning(accountDrafts.current?.registry, false);
   useLayoutEffect(() => {
+    if (activeAdmission && !roleMismatch && listedProjectRole)
+      parked?.delete(projectId);
     if (
       projectDraftRegistry &&
       readmittedProjectExpiry.current?.generation === generation &&
@@ -3246,6 +3281,25 @@ function App() {
     if (browserMode && activeProject && frameRole === "viewer")
       captureExpiry.clear();
   }, [activeProject, frameRole, captureExpiry]);
+  function switchProject(nextProjectId: string) {
+    const current = draftRegistryRef.current;
+    if (
+      current &&
+      current.generation === generation &&
+      sameAdmission(current.scope, activeAdmission) &&
+      current.scope.userId === accountDrafts.current?.userId &&
+      requestAdmissionRole &&
+      requestAdmissionRole !== "viewer" &&
+      requestAdmissionRole === listedProjectRole &&
+      current.registry.hasUnsaved()
+    ) {
+      accountDrafts.current.projects.set(current.scope.projectId, {
+        scope: current.scope,
+        drafts: current.registry.snapshot(),
+      });
+    }
+    openFreshProject(nextProjectId);
+  }
   function openFreshProject(nextProjectId: string) {
     draftRegistryRef.current?.registry.discardPending();
     pendingProjectExpiry.current = undefined;
@@ -3566,6 +3620,7 @@ function App() {
             session.user.id,
             session.csrfToken,
           ]),
+          drafts: accountDrafts.current?.registry,
           projection: session.plannedDowntime,
           save: async (command) => {
             if (!accountScope.current(generation))
@@ -3604,7 +3659,7 @@ function App() {
               !admittedProject(latestProjects.current, nextProjectId)
             )
               return;
-            openFreshProject(nextProjectId);
+            switchProject(nextProjectId);
           },
           actions: {
             canStartProjects,
@@ -3701,7 +3756,7 @@ function App() {
                   currentSettingsProject.current === activeProject.id
                 ) {
                   setResearchTab("sources");
-                  openFreshProject("");
+                  switchProject("");
                   void refreshAccountProjects();
                 }
               },
@@ -3831,7 +3886,7 @@ function App() {
       latestProjects.current = next;
       setProjects(next);
       setResearchTab("sources");
-      openFreshProject(project.id);
+      switchProject(project.id);
     } finally {
       if (projectCreate.current.get(sessionUserId) === operation)
         projectCreate.current.delete(sessionUserId);
