@@ -429,7 +429,7 @@ export interface SpeechToTextProvider {
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
     /** The result belongs to a different job that already paid for it. */
-    onReuse?: (ownerWorkId: string) => void;
+    onReuse?: (resultId: string) => void;
     /** Recheck permission after any staging, immediately before dispatch. */
     beforeStart?: () => Promise<void>;
     signal?: AbortSignal;

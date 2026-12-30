@@ -23,8 +23,8 @@ export function createCloudSpeechToTextResolver(options: {
     providerId: string,
     configuration: { region: string; protectedCredentialReference?: string },
   ) => SpeechToTextProvider;
-  /** What the given job paid for and saved. */
-  savedResult: (jobId: string) => Promise<NormalizedTranscript | undefined>;
+  /** Saved transcript by job ID or the provider result ID recorded at settlement. */
+  savedResult: (key: string) => Promise<NormalizedTranscript | undefined>;
 }) {
   return async (
     providerId: string,
@@ -58,12 +58,12 @@ export function createCloudSpeechToTextResolver(options: {
       protected_credential_reference?: string;
       duration_ms?: string | number | null;
       operation_state?: string | null;
-      reused_from_work_id?: string | null;
+      reused_result_id?: string | null;
     }>(
       `SELECT configuration.region,
               configuration.protected_credential_reference,
               item.duration_ms,
-              earlier.state AS operation_state, earlier.reused_from_work_id
+              earlier.state AS operation_state, earlier.reused_result_id
        FROM language_service_providers provider
        LEFT JOIN language_service_provider_server_configurations configuration
          ON configuration.provider_id = provider.id
@@ -90,7 +90,7 @@ export function createCloudSpeechToTextResolver(options: {
     // charged or recorded again.
     const payers =
       row.operation_state === "succeeded"
-        ? [row.reused_from_work_id ?? context.operationId]
+        ? [row.reused_result_id ?? context.operationId]
         : row.operation_state
           ? []
           : await earlierPayers(database, context.operationId, providerId);
@@ -188,7 +188,7 @@ async function earlierPayers(
     AND ${other}.kind = 'transcription' AND ${other}.id <> job.id
     AND ${other}.payload->>'catalogVideoId' = job.payload->>'catalogVideoId'`;
   const { rows } = await database.query<{ id: string }>(
-    `SELECT COALESCE(operation.reused_from_work_id, earlier.id) AS id
+    `SELECT COALESCE(operation.reused_result_id, earlier.id::text) AS id
      FROM jobs job
      JOIN jobs earlier ON ${sameVideo("earlier")}
       AND earlier.created_at <= job.created_at

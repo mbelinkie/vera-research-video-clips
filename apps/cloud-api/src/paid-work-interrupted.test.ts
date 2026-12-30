@@ -785,21 +785,31 @@ it("raises a replacement worker's hold before uploading longer audio", async () 
   expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
 });
 
-it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
-  const fake = fakeTranscribe();
-  const source = await newSource("en");
-  const first = await start(source, services);
-  await expect(work(fake)).resolves.toBe("processed");
-  wait(1);
-  const second = await start(source, ["transcription"]);
-  expect(second.jobId).not.toBe(first.jobId);
-  await expect(work(fake)).resolves.toBe("processed");
-  expect(fake.send).toHaveBeenCalledTimes(1);
-  expect(await charged(first, "transcription")).toEqual([transcriptionMicros]);
-  expect(await charged(second, "transcription")).toEqual([]);
-  expect(await held()).toBe(0);
-  expect(await operationState(second, "transcription")).toBe("succeeded");
-});
+it.each([false, true])(
+  "counts the original purchase once when a new job gets the same Amazon transcript (legacy %s)",
+  async (legacy) => {
+    const fake = fakeTranscribe();
+    const source = await newSource("en");
+    const first = await start(source, services);
+    await expect(work(fake)).resolves.toBe("processed");
+    if (legacy)
+      await db.query(
+        "UPDATE amazon_transcribe_operations SET work_id=NULL WHERE work_id=$1",
+        [first.jobId],
+      );
+    wait(1);
+    const second = await start(source, ["transcription"]);
+    expect(second.jobId).not.toBe(first.jobId);
+    await expect(work(fake)).resolves.toBe("processed");
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(await charged(first, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+    expect(await charged(second, "transcription")).toEqual([]);
+    expect(await held()).toBe(0);
+    expect(await operationState(second, "transcription")).toBe("succeeded");
+  },
+);
 
 it("settles at the reserved price even if the provider price changes mid-call", async () => {
   const item = await start(await newSource(), ["translation"]);

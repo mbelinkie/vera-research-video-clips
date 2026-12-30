@@ -171,14 +171,15 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
     return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
   }
 
-  /** The transcript this exact VERA job already paid for, if it was saved. */
-  async savedResult(workId: string): Promise<NormalizedTranscript | undefined> {
+  /** Job IDs are UUIDs. A reuse receipt instead points directly to the
+   * 48-character provider key, including for rows without a work ID. */
+  async savedResult(key: string): Promise<NormalizedTranscript | undefined> {
     const saved = await this.#database.query(
       `SELECT * FROM amazon_transcribe_operations
-       WHERE work_id = $1 AND state IN ('succeeded', 'completed_pending_cleanup')
+       WHERE (work_id = $1 OR id = $1) AND state IN ('succeeded', 'completed_pending_cleanup')
          AND normalized_result IS NOT NULL
        ORDER BY updated_at DESC LIMIT 1`,
-      [workId],
+      [key],
     );
     return saved.rows[0]
       ? mapDatabaseOperation(saved.rows[0]).result
@@ -458,9 +459,13 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     // Atomic creation assigns the purchase to one work ID. Even a staged
     // row may already have an accepted Start awaiting its reply. Other
     // projects can collect the result but never dispatch or cancel that job.
-    if (workId && operation.workId && operation.workId !== workId) {
+    if (
+      workId &&
+      operation.workId !== workId &&
+      (operation.workId || operation.result || operation.state === "running")
+    ) {
       const result = await this.#sharedResult(operation, input.signal);
-      input.onReuse?.(operation.workId);
+      input.onReuse?.(operation.id);
       return result;
     }
     return this.#execute(

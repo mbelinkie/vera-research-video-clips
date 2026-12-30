@@ -332,7 +332,7 @@ type ProviderOperationOutcome = {
   billed?: boolean;
   /** What a paid translation returned, kept so that no attempt buys it again. */
   result?: PaidTranslationResult;
-  reusedFromWorkId?: string;
+  reusedResultId?: string;
 };
 
 type PaidTranslationResult = {
@@ -1624,7 +1624,7 @@ export class LanguageServiceControlPlane {
              END,
              cleanup_failure_code = CASE WHEN $3 = 'failed' THEN $5 ELSE NULL END,
              terminal_at = $4::timestamptz, updated_at = $4::timestamptz,
-             result = $6, reused_from_work_id = $7
+             result = $6, reused_result_id = $7
          WHERE id = $1`,
         [
           input.operationId,
@@ -1633,7 +1633,7 @@ export class LanguageServiceControlPlane {
           now,
           failureCode ?? "cleanup_failed",
           input.result ? JSON.stringify(input.result) : null,
-          input.reusedFromWorkId ?? null,
+          input.reusedResultId ?? null,
         ],
       );
     // An outcome nobody saw settles every attempt that was still open.
