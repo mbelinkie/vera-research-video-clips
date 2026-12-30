@@ -106,7 +106,10 @@ it.each([401, 403, 404])(
 
 it.each([
   ["drops", dropped],
-  ["stalls", stalled],
+  [
+    "hits a gateway outage",
+    async () => new Response("Bad gateway", { status: 502 }),
+  ],
 ] as const)("reports an outage once if the retry also %s", async (_, fail) => {
   const { fetch, onUnavailable } = await open(fail, fail);
   await act(async () =>
@@ -114,6 +117,29 @@ it.each([
   );
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
+});
+
+it("opens a slow source on the last attempt without retiring the workspace", async () => {
+  const slow = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    return Response.json(source);
+  };
+  const { hook, fetch, onUnavailable } = await open(slow, slow);
+  await act(async () => vi.advanceTimersByTimeAsync(5100));
+  expect(onUnavailable).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(hook.current.data).toMatchObject({ kind: "online", source });
+});
+
+it("keeps a double stall in the page with a manual retry", async () => {
+  const { hook, fetch, onUnavailable } = await open(stalled, stalled);
+  await act(async () => vi.advanceTimersByTimeAsync(32000));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(onUnavailable).not.toHaveBeenCalled();
+  expect(hook.current.error).toBeTruthy();
+  fetch.mockResolvedValueOnce(Response.json(source));
+  await hook.rerender({ refresh: 1 });
+  expect(hook.current.data).toMatchObject({ kind: "online", source });
 });
 
 it("cancels a stalled opening without retrying or reporting an outage after leaving", async () => {
@@ -160,4 +186,36 @@ it("keeps Try again available on an HTTP failure and lets it replace the schedul
   expect(hook.current.data).toMatchObject({ kind: "online", source });
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a dropped Sources list read in the workspace and retries at polling speed", async () => {
+  const { researchRequest, keywordPageReader } =
+    await import("./research-library-data.ts");
+  const { SourceKeywordHitsQuerySchema } =
+    await import("@research-video/contracts");
+  const { useResearchRead } = await import("./research-refresh.ts");
+  const onUnavailable = vi.fn();
+  const request = researchRequest({
+    authorization: "",
+    onUnavailable,
+    isCurrent: () => true,
+  });
+  const fetch = vi.fn(dropped);
+  vi.stubGlobal("fetch", fetch);
+  const read = keywordPageReader(
+    request,
+    project,
+    SourceKeywordHitsQuerySchema.parse({}),
+  );
+  const hook = await renderRecordHook(
+    () => useResearchRead(read, true, 0, true, "sources"),
+    undefined,
+  );
+  cleanup = hook.unmount;
+  expect(hook.current.error).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(3999));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(onUnavailable).not.toHaveBeenCalled();
 });

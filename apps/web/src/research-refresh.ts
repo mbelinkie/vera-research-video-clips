@@ -85,7 +85,7 @@ export function startResearchRead<T>(
   onData: (data: T) => void,
   onError: (error: unknown) => void,
   env: ReadEnvironment,
-  mode?: "opening",
+  mode?: "opening" | "sources",
 ) {
   let current: AbortController | undefined;
   let disposed = false;
@@ -103,6 +103,7 @@ export function startResearchRead<T>(
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
+    if (mode === "sources" && retryTimer !== undefined) return;
     const gapMs = failures
       ? Math.max(intervalMs, researchRefreshMs)
       : intervalMs;
@@ -117,9 +118,15 @@ export function startResearchRead<T>(
     void (async () => {
       try {
         const data =
-          initial && failures < 2
-            ? await openingAttempt(load, controller.signal, failures === 1)
-            : await load(controller.signal);
+          mode === "sources"
+            ? await openingAttempt(load, controller.signal, "sources")
+            : initial && failures < 2
+              ? await openingAttempt(
+                  load,
+                  controller.signal,
+                  failures === 1 ? "retry" : "first",
+                )
+              : await load(controller.signal);
         if (mayPublish()) {
           initial = false;
           failures = 0;
@@ -132,6 +139,23 @@ export function startResearchRead<T>(
       } catch (error) {
         if (mayPublish()) {
           failures += 1;
+          // Respect the Sources read's own wait across polls, focus and
+          // refresh. Without a server hint, keep the usual polling cadence.
+          if (
+            mode === "sources" &&
+            error instanceof ResearchRequestError &&
+            error.retryAfterMs !== undefined &&
+            !isLastingFailure(error)
+          ) {
+            retryTimer = setTimeout(
+              () => {
+                retryTimer = undefined;
+                pending = true;
+                run(true);
+              },
+              Math.max(1000, error.retryAfterMs),
+            );
+          }
           if (
             initial &&
             (isLastingFailure(error) ||
@@ -217,7 +241,7 @@ export function useResearchRead<T>(
   enabled = true,
   refresh = 0,
   poll: ReadPolling<T> = false,
-  mode?: "opening",
+  mode?: "opening" | "sources",
 ): ResearchReadState<T> {
   const [result, setResult] = useState<{
     load: typeof load;

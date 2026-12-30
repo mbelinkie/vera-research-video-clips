@@ -71,9 +71,20 @@ export class ResearchRequestError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
+}
+
+function retryAfterMs(header: string | null) {
+  if (!header) return undefined;
+  const wait = /^\d+$/u.test(header)
+    ? Number(header) * 1000
+    : Date.parse(header) - Date.now();
+  return Number.isFinite(wait) && wait > 0
+    ? Math.min(wait, 2_147_483_647)
+    : undefined;
 }
 
 export class ResearchScopeError extends Error {}
@@ -106,6 +117,7 @@ export async function readResearch<T>(
         ? error.data.error.message
         : "Research could not complete this request.",
       error.success ? error.data.error.code : undefined,
+      retryAfterMs(response.headers.get("retry-after")),
     );
   }
   return schema.parse(payload);

@@ -71,7 +71,25 @@ and visiting are event-driven. Three tabs alone should not hit the limit.
 At that polling rate, reaching it would require another 375 requests
 in five minutes, or 75 per minute, sustained across the tabs.
 
-The three automatic POSTs now share separate per-person and per-project
-counts with the same ceilings. They cannot spend a clip save's count.
-Authorization, byte limits and concurrent request limits still apply.
-A matching rerun is needed to measure refusals after this change.
+## Sources list refusals after separating saves
+
+[Run 52717868325](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52717868325)
+at 66a915a5 used the same hour-long settings. No saves were refused, no
+500s occurred, and none of 1,940 opens exceeded five seconds (worst 3.7 s).
+Of 45 failed actions in 13,558, 42 waited for Sources after a project
+switch or reload. The failures clustered across all six tabs roughly every
+five minutes. The API returned 429 for 770 keyword pages, 242 opens and
+141 Library visits.
+
+Those three POSTs still shared a rolling counter. The keyword page is a
+read that sends the query and known revisions in the body. Its own counter
+now has the same ceilings, independent of visits and saves. Authorization,
+byte limits and concurrent request limits still apply. The visible list
+already polled every four seconds, but ignored Retry-After. The trace alone
+does not explain why polling appeared to stop. Check list recovery and
+refusal counts again on the next matching run.
+
+The other three timeouts occurred while editing clips in minutes 51–57.
+The action includes locating the new row after clearing search, opening
+the editor and waiting for a matching PATCH response. The summary does
+not establish which step failed.

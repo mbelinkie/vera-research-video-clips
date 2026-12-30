@@ -101,18 +101,22 @@ const openingAttempts = new WeakMap<AbortSignal, OpeningAttempt>();
 export async function openingAttempt<T>(
   load: (signal: AbortSignal) => Promise<T>,
   parent: AbortSignal,
-  retry: boolean,
+  kind: "first" | "retry" | "sources",
 ): Promise<T> {
   const deadline = new AbortController();
   const signal = AbortSignal.any([parent, deadline.signal]);
-  const attempt: OpeningAttempt = { retry };
+  const attempt: OpeningAttempt = { retry: kind === "retry" };
   openingAttempts.set(signal, attempt);
-  // The slowest server response in the hour-long baseline was 1.6 s.
-  const timer = setTimeout(() => {
-    deadline.abort(
-      new DOMException("Research request timed out.", "TimeoutError"),
-    );
-  }, 2_000);
+  // Restart a stalled first read once. Allow the retry time for the full
+  // transcript chain and body. A local timeout says nothing about sign-in.
+  const timer = setTimeout(
+    () => {
+      deadline.abort(
+        new DOMException("Research request timed out.", "TimeoutError"),
+      );
+    },
+    kind === "first" ? 2_000 : 30_000,
+  );
   try {
     return await Promise.race([
       load(signal),
@@ -122,10 +126,6 @@ export async function openingAttempt<T>(
         });
       }),
     ]);
-  } catch (error) {
-    if (!parent.aborted && retry && deadline.signal.aborted)
-      attempt.unavailable?.();
-    throw error;
   } finally {
     clearTimeout(timer);
     openingAttempts.delete(signal);
