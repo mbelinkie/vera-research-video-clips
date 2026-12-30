@@ -273,6 +273,7 @@ import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
+  installPublicRegistrationLimits,
   registerAccountRegistrationRoutes,
   type RegistrationAdmission,
 } from "./account-registration-routes.ts";
@@ -333,6 +334,7 @@ export interface CloudApiDependencies {
         BrowserAuth,
         | "verifiedSubject"
         | "admitPublicLogin"
+        | "onRequest"
         | "frontDoor"
         | "discordSignInEnabled"
       >
@@ -574,6 +576,7 @@ export function createCloudApi(
     app.addHook("onRequest", (request, reply) =>
       browserBoundary.admitPublicLogin!(request, reply),
     );
+  if (dependencies) installPublicRegistrationLimits(app, dependencies);
   const researchSessions = dependencies?.browserAuth?.frontDoor;
   const authoringSessions = dependencies?.authoring?.sessions;
   const frontDoor = authoringSessions ?? researchSessions;
