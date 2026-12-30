@@ -76,6 +76,7 @@ type FakeCode =
   | "reload810owner"
   | "reload810member"
   | "reload810other"
+  | "home1060owner"
   | "home611old"
   | "home611new"
   | "signin850"
@@ -12604,7 +12605,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
 test("1060 Home keeps the project menu at the right of the Members line", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  const page = await signIn(context, "home1060owner");
   const name = "Narrow Home " + randomUUID();
   const { id } = await json<{ id: string }>(
     await api(context, accessListPath, "POST", { name }),
