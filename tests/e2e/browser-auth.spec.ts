@@ -15484,6 +15484,7 @@ const settings735Writable = new Set([
   "name",
   "desc",
   "rights",
+  "limit",
   "transcripts",
   "keywords",
 ]);
@@ -15680,6 +15681,200 @@ async function create735Fixture(
   return { actors, owner, project, before, base, open, reload };
 }
 
+test("735 the Research gear saves the five Authoring settings per project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [first, other] = await Promise.all(
+      ["First", "Other"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, accessListPath, "POST", {
+            name: `Authoring ${name} ${randomUUID()}`,
+          }),
+        ),
+      ),
+    );
+    // Authoring is its own app and is not run here. Everything on the Research
+    // side is real; the session says Authoring is beside it, and this stands in
+    // for its settings address.
+    await page.route("**/cloud-api/api/session", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...(await response.json()),
+          namedAuthoringAccess: true,
+          authoringGated: false,
+        },
+      });
+    });
+    const measured = {
+      wordsPerMinute: 171,
+      spokenWords: 90,
+      durationMs: 31_579,
+    };
+    const stored = new Map<string, Record<string, unknown>>([
+      [
+        first!.id,
+        {
+          narrationPace: {
+            source: "manual",
+            manualWordsPerMinute: 150,
+            measured,
+          },
+        },
+      ],
+      [other!.id, {}],
+    ]);
+    let revision = 0;
+    await page.route("**/authoring/projects/*/settings", async (route) => {
+      const request = route.request();
+      const projectId = new URL(request.url()).pathname.split("/").at(-2)!;
+      const settings = stored.get(projectId)!;
+      if (request.method() === "PATCH") {
+        const { setting, value } = request.postDataJSON() as {
+          setting: string;
+          value: unknown;
+        };
+        if (value === null) delete settings[setting];
+        else settings[setting] = value;
+        revision += 1;
+      }
+      await route.fulfill({
+        json: { projectId, settingsRevision: revision, settings },
+      });
+    });
+    const panel = page.locator("#tl-settings");
+    const pace = panel.locator('[data-sub="pace"]');
+    const still = panel.locator('[data-sub="still"]');
+    const motion = panel.locator('[data-sub="motion"]');
+    const background = panel.locator('[data-sub="bg"]');
+    const bars = panel.locator('[data-sub="bars"]');
+    const length = still.getByLabel("Still length in seconds");
+    const open = async (id: string) => {
+      await openProjectInUi(page, id);
+      await openMembers(page);
+      await panel.locator('[data-set-nav="script"]').click();
+    };
+    const close = () => panel.locator("[data-set-close]").click();
+
+    await page.goto("/");
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await pace.getByRole("radio", { name: "Calculate from footage" }).click();
+    await expect(pace).toContainText(
+      "Pace in use: 171 wpm · measured from footage",
+    );
+    await panel.locator('[data-set-nav="video"]').click();
+    await length.fill("4.5");
+    await length.press("Enter");
+    await expect(still.getByRole("status")).toContainText("4.5 seconds");
+    await motion.getByRole("radio", { name: "None" }).click();
+    await expect(motion.getByRole("status")).toContainText("None");
+    await background.getByRole("radio", { name: "Solid color" }).click();
+    await expect(background.getByRole("status")).toContainText("Solid color");
+    await bars.getByRole("checkbox").click();
+    await expect(bars.getByRole("status")).toContainText("On");
+    await close();
+
+    await open(other!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("3");
+    await expect(bars.getByRole("checkbox")).not.toBeChecked();
+    await close();
+
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 171 wpm");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("4.5");
+    await expect(motion.getByRole("radio", { name: "None" })).toBeChecked();
+    await expect(
+      background.getByRole("radio", { name: "Solid color" }),
+    ).toBeChecked();
+    await expect(bars.getByRole("checkbox")).toBeChecked();
+    await length.fill("");
+    await length.press("Enter");
+    const lengthError = still.getByText("Enter a length from 1 to 30 seconds.");
+    await expect(lengthError).toBeVisible();
+    await still
+      .getByRole("button", { name: "Reset still length to default" })
+      .click();
+    await expect(length).toHaveValue("3");
+    await expect(lengthError).toHaveCount(0);
+    expect(stored.get(first!.id)).not.toHaveProperty(
+      "visualOnlyStillDurationMs",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("1264 the Research gear keeps a monthly limit conflict that arrives in General", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const release = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: "Limit conflict " + randomUUID().slice(0, 8),
+      }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-sub="limit"]').click();
+    const limit = settings735Card(panel, "limit");
+    await limit.getByRole("radio", { name: "Limit to" }).check();
+    const amount = limit.getByRole("textbox", {
+      name: "Monthly limit in dollars",
+    });
+    await amount.fill("25");
+    const paid = await json<ProjectPaidServices>(
+      await api(context, base + "/paid-services"),
+    );
+    const path = base + "/paid-service-limit";
+    await json(
+      await api(context, path, "PUT", {
+        expectedVersion: paid.monthlyLimit!.version,
+        limitMicros: 10_000_000,
+      }),
+    );
+    await page.route("**" + path, async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    await panel.locator('[data-set-nav="general"]').click();
+    await expect(settings735Card(panel, "name")).toBeVisible();
+    const updatedLimit = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(base + "/paid-services") &&
+        response.request().method() === "GET" &&
+        response.ok(),
+      { timeout: 8_000 },
+    );
+    release.release();
+    await (await updatedLimit).finished();
+    await panel.locator('[data-set-sub="limit"]').click();
+    await expect(limit.getByRole("alert")).toContainText(
+      "Current: $10.00 a month. Your change: $25.00 a month.",
+    );
+    await expect(amount).toHaveValue("25");
+    await limit.getByRole("button", { name: "Apply again" }).click();
+    await expect(limit.getByRole("status")).toHaveText(
+      "Saved · $25.00 a month",
+    );
+  } finally {
+    release.release();
+    await context.close();
+  }
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -15787,6 +15982,39 @@ for (const viewport of [
               basis,
             );
 
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limit = settings735Card(panel, "limit");
+            const limitAmount = limit.getByRole("textbox", {
+              name: "Monthly limit in dollars",
+            });
+            const dollars = role === "owner" ? "40.00" : "12.50";
+            await expect(limitAmount).toHaveValue(
+              role === "owner" ? "" : "40.00",
+            );
+            await limit.getByRole("radio", { name: "Limit to" }).check();
+            await limitAmount.fill(dollars);
+            const releaseLimit = deferred();
+            await page.route(
+              "**" + base + "/paid-service-limit",
+              async (route) => {
+                await releaseLimit.promise;
+                await route.continue();
+              },
+            );
+            try {
+              await panel.locator('[data-set-nav="general"]').click();
+              await expect(name).toBeVisible();
+            } finally {
+              releaseLimit.release();
+            }
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limit.getByRole("status")).toHaveText(
+              `Saved · $${dollars} a month`,
+            );
+            await expect(limit).toContainText(
+              `The monthly limit is $${dollars} a month.`,
+            );
+
             await panel.locator('[data-set-sub="transcripts"]').click();
             const captions = settings735Caption(panel);
             await expect(captions).toBeChecked({ checked: !saved.preferred });
@@ -15816,6 +16044,8 @@ for (const viewport of [
             await expect(rights.locator("[data-rt-current]")).toContainText(
               basis,
             );
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limitAmount).toHaveValue(dollars);
             await panel.locator('[data-set-sub="transcripts"]').click();
             await expect(settings735Caption(panel)).toBeChecked({
               checked: saved.preferred,
@@ -15880,6 +16110,16 @@ for (const viewport of [
               "Only a Producer can change it.",
             );
             await expect(rights.getByRole("button")).toHaveCount(0);
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limitAmount = settings735Card(panel, "limit").getByRole(
+              "textbox",
+              { name: "Monthly limit in dollars" },
+            );
+            await expect(limitAmount).toHaveValue("12.50");
+            await expect(limitAmount).toBeDisabled();
+            await expect(limitAmount).toHaveAccessibleDescription(
+              "Only Producers can change project settings.",
+            );
             await panel.locator('[data-set-sub="transcripts"]').click();
             const captions = settings735Caption(panel);
             await expect(captions).toBeChecked({ checked: saved.preferred });

@@ -896,3 +896,65 @@ it("286 lets an archived project be restored and deleted, still charging its mem
   expect((await state(alice, "archive")).statusCode).toBe(200);
   expect((await state(alice, "delete")).statusCode).toBe(200);
 });
+
+it.each([
+  ["person", 3, 9],
+  ["project", 9, 3],
+] as const)(
+  "keeps background POSTs out of the %s allowance for Library saves and edits",
+  async (scope, perPerson, perProject) => {
+    const f = setup({ count: { perPerson, perProject, windowMs: minute } });
+    const project = (await catalog.createProject(alice, { name: randomUUID() }))
+      .id;
+    const source = await catalog.library.createSource(alice, project, {
+      kind: "offline",
+      bibliography: { title: { value: "Fixture", state: "confirmed" } },
+      details: { subtype: "book" },
+    });
+    const base = "/api/projects/" + project;
+    const { admissionEpoch } = await catalog.getOwnMembership(alice, project);
+    const open = () =>
+      f.post(alice, base + "/opened", { mode: "research", admissionEpoch });
+    const seen = () => f.post(alice, base + "/library/seen", {});
+    const hits = () => f.post(alice, base + "/sources/keyword-hits", {});
+    expect((await open()).statusCode).toBe(204);
+    expect((await seen()).statusCode).toBe(200);
+    expect((await hits()).statusCode).toBe(200);
+    const limited = { status: 429, code: scope + "_write_limit" };
+    expect((await seen()).statusCode).toBe(200);
+    expect(refusal(await open())).toEqual(limited);
+    expect(refusal(await seen())).toEqual(limited);
+
+    // Quotes and clips use the same POST and PATCH routes.
+    const save = () =>
+      f.post(alice, base + "/items", {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Saved text" },
+      });
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(201);
+    const edit = await f.app.inject({
+      method: "PATCH",
+      url: base + "/items/" + saved.json().id,
+      headers: alice.headers,
+      payload: { expectedVersion: 1, notes: "Edited" },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await save()).statusCode).toBe(201);
+    expect(refusal(await save())).toEqual(limited);
+    // Both change allowances are full. Listing still has its own two reads.
+    expect((await hits()).statusCode).toBe(200);
+    expect((await hits()).statusCode).toBe(200);
+    const refused = await hits();
+    expect(refusal(refused)).toEqual({
+      status: 429,
+      code: scope + "_read_limit",
+    });
+    expect(refused.headers["retry-after"]).toBe("60");
+    f.advance(minute);
+    expect((await hits()).statusCode).toBe(200);
+    expect((await open()).statusCode).toBe(204);
+    expect((await save()).statusCode).toBe(201);
+  },
+);

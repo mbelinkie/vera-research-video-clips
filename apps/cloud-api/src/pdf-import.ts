@@ -26,6 +26,12 @@ import { mediaSlots } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
+export const pdfPagePicturePath = base + "/:sourceId/pages/:page/picture";
+export const QuotePicturePin = z.strictObject({
+  quoteId: z.uuid(),
+  versionId: z.string().min(1).max(1024),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+});
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
 const PageParams = SourceParams.extend({
@@ -258,6 +264,7 @@ export function registerPdfRoutes(
   {
     catalog,
     authenticate,
+    authoringPassagePictures,
     pdfProcessor: processor = pdfProcessor,
   }: CloudApiDependencies,
   importer: PdfImporter,
@@ -483,13 +490,18 @@ export function registerPdfRoutes(
     },
   );
 
-  app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
+  app.get(pdfPagePicturePath, async (request, reply) => {
     const { projectId, sourceId, page } = PageParams.parse(request.params);
+    const query = request.query as Record<string, unknown>;
+    const pin = authoringPassagePictures
+      ? QuotePicturePin.parse(query)
+      : undefined;
     const object = await catalog.library.getPdfPagePicture(
       await authenticate(request),
       projectId,
       sourceId,
       page,
+      pin,
     );
     return reply
       .type(object.contentType)

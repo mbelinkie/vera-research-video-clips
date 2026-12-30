@@ -1400,7 +1400,7 @@ const warnUnknownAccounts = (ids: readonly string[]) => {
 };
 
 const LOST_USAGE =
-  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
+  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-snapshot | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
 
 export function parseLostArgs(
   args: readonly string[],
@@ -1421,9 +1421,9 @@ export function parseLostArgs(
       oldHostStopped = true;
       continue;
     }
-    if (flag === "--journal-lost") {
+    if (flag === "--journal-lost" || flag === "--journal-snapshot") {
       if (journal) throw bad();
-      journal = "lost";
+      journal = flag.slice("--journal-".length);
       continue;
     }
     const value = rest[++at] ?? "";
@@ -1504,6 +1504,15 @@ export function formatLostReport(report: LostReport): string {
     journal === "lost"
       ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was deleted since. A project deleted after this backup opens again for the Owner you name: answer =nobody for any that was."
       : `Journal: last changed ${journal.changedAt}, with ${later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
+    ...(journal !== "lost" && journal.snapshot
+      ? [
+          `It was read from the iCloud snapshot ${journal.snapshot.file}, made ${journal.snapshot.madeAt}. Anything decided after that is UNKNOWN: removals and deleted projects may be missing. Use --keep or --shut-out for every account, and =nobody for every project you are not sure still exists.`,
+          ...journal.snapshot.unfinished.map(
+            (name) =>
+              `WARNING: ${name} never finished. It was not used. If it belongs to the lost Mac, a newer change was being copied and is missing here.`,
+          ),
+        ]
+      : []),
     ...later.map(
       ({ action: a }) =>
         `  ${a.kind}: ${nameOf(a.user)}${"project" in a ? ` in project ${a.project}` : ""}${a.kind === "member-role" ? `, now ${a.nextRole}` : ""}`,
