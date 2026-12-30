@@ -122,7 +122,7 @@ export function TypeQuotePanel({
   onClose(): void;
 }) {
   const registry = useContext(ProjectDraftContext);
-  const key = `type-quote:${source.id}:${source.version}`;
+  const key = `type-quote:${source.id}`;
   const draftOrigin = useRef(key);
   const saved = canWrite
     ? registry?.peek<{ draft: TypeQuoteDraft; intent: string }>(key)?.value

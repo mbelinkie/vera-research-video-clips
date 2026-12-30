@@ -1,3 +1,7 @@
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -116,11 +120,12 @@ function workspace(
   canWrite: boolean,
   openSelection?: AudioSelectionTarget,
   onLogged = vi.fn(),
+  version = source.version,
 ) {
   return (
     <AudioWorkspace
       request={request}
-      source={source}
+      source={{ ...source, version }}
       canWrite={canWrite}
       userId={userId}
       file={undefined}
@@ -300,16 +305,55 @@ describe("approved Sound layout values", () => {
       await panel.unmount();
     }
   });
+  it("keeps an audio note protected across a citation revision", async () => {
+    const request = fakeRead(async () => Response.json({ transcript: null }));
+    const registry = new ProjectDraftRegistry();
+    const view = (version: number) => (
+      <ProjectDraftContext.Provider value={registry}>
+        {workspace(request, true, undefined, undefined, version)}
+      </ProjectDraftContext.Provider>
+    );
+    const panel = await renderPanel(view(1));
+    try {
+      await act(async () =>
+        panel.type(
+          panel.find<HTMLTextAreaElement>('textarea[name="note"]'),
+          "Audio note",
+        ),
+      );
+      expect(registry.hasUnsaved()).toBe(true);
+      await panel.rerender(view(2));
+      expect(registry.hasUnsaved()).toBe(true);
+      registry.retainForNavigation();
+    } finally {
+      await panel.unmount();
+    }
+    const restored = await renderPanel(view(3));
+    try {
+      expect(
+        restored.find<HTMLTextAreaElement>('textarea[name="note"]').value,
+      ).toBe("Audio note");
+    } finally {
+      await restored.unmount();
+    }
+  });
   it("rejects a wrong range receipt, retaining the same retry key until a verified save", async () => {
     const request = fakeRead(
       async () => Response.json({ transcript: null }),
       true,
     );
     const logged = vi.fn();
+    const registry = new ProjectDraftRegistry();
     const panel = await renderPanel(
-      workspace(request, true, undefined, logged),
+      <ProjectDraftContext.Provider value={registry}>
+        {workspace(request, true, undefined, logged)}
+      </ProjectDraftContext.Provider>,
     );
     try {
+      await act(async () =>
+        panel.click(panel.find('[aria-label="In a little later"]')),
+      );
+      expect(registry.hasUnsaved()).toBe(true);
       const form = panel.find("form.audio-form");
       await act(async () =>
         panel.type(
@@ -328,6 +372,7 @@ describe("approved Sound layout values", () => {
         "The saved audio selection did not match",
       );
       expect(logged).not.toHaveBeenCalled();
+      expect(registry.hasUnsaved()).toBe(true);
       await act(async () => {
         submit();
       });
@@ -340,6 +385,7 @@ describe("approved Sound layout values", () => {
       expect(writes[1]).toEqual(writes[0]);
       expect(logged).toHaveBeenCalledOnce();
       expect(panel.host.textContent).toContain("Audio selection saved.");
+      expect(registry.hasUnsaved()).toBe(false);
     } finally {
       await panel.unmount();
     }
