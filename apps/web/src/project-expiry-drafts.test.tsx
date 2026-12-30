@@ -53,9 +53,13 @@ describe("project expiry draft registry", () => {
     expect(project.hasUnsaved()).toBe(false);
     const release = project.bind("note:1", "private", "Quote note");
     expect(project.hasUnsaved()).toBe(true);
+    const stillMounted = project.bind("batch", "links", "Batch");
     project.retainForNavigation();
     close();
     release();
+    project.finishNavigation();
+    stillMounted();
+    expect(project.peek("batch")).toBeUndefined();
     expect(project.hasUnsaved()).toBe(true);
     expect(project.peek("editor:1")?.value).toEqual({ page: 3 });
     expect(project.peek("note:1")?.value).toBe("private");
@@ -196,6 +200,48 @@ it("gives a restored clip note to its editor when React runs effects twice", asy
     // Cancelling really drops it.
     await act(async () => ui.click(ui.button("Cancel")));
     expect(registry.snapshot().size).toBe(0);
+  } finally {
+    await ui.unmount();
+  }
+});
+
+it("keeps an older clip edit available for review after another person saves", async () => {
+  const registry = new ProjectDraftRegistry();
+  const release = registry.bind(
+    "clip-metadata:clip:source:3",
+    { notes: "Mine", topics: "Draft", refused: false },
+    "Clip notes and Topics",
+  );
+  registry.retainForNavigation();
+  release();
+  const item = {
+    id: "clip",
+    projectId: "project",
+    sourceId: "source",
+    version: 4,
+    notes: "Theirs",
+    topics: [],
+  } as unknown as LibraryClip;
+  const ui = await renderPanel(
+    <StrictMode>
+      <ProjectDraftContext.Provider value={registry}>
+        <LibraryClipMetadataEditor
+          canWrite
+          item={item}
+          onSaved={vi.fn()}
+          request={vi.fn(() => new Promise<never>(() => {}))}
+          topicSuggestions={[]}
+        />
+      </ProjectDraftContext.Provider>
+    </StrictMode>,
+  );
+  try {
+    expect(ui.find<HTMLInputElement>("input").value).toBe("Draft");
+    ui.button("Reload latest clip");
+    expect(
+      registry.snapshot().get("clip-metadata:clip:source:4")?.value,
+    ).toEqual({ notes: "Mine", topics: "Draft", refused: true });
+    expect(registry.snapshot().size).toBe(1);
   } finally {
     await ui.unmount();
   }

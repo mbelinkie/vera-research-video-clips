@@ -49,7 +49,10 @@ import {
 import { HelpButton } from "./help/help-button.tsx";
 import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
-import { ProjectDraftContext, useUnsavedDrafts } from "./project-expiry-drafts.tsx";
+import {
+  ProjectDraftContext,
+  useUnsavedDrafts,
+} from "./project-expiry-drafts.tsx";
 
 const DiscordSettings = lazy(() =>
   import("./discord-settings.tsx").then(({ DiscordSettings }) => ({

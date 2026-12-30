@@ -55,7 +55,9 @@ export class ProjectDraftRegistry {
   private readonly listeners = new Set<() => void>();
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+    };
   };
   private notify() {
     for (const listener of this.listeners) listener();
@@ -69,14 +71,26 @@ export class ProjectDraftRegistry {
   // (selection anchors, editor identity and retry keys) travel with the text.
   // Ordinary cleanup after Save, Cancel or reverting a field stays destructive.
   retainForNavigation(...prefixes: string[]) {
-    const leaving = [...this.live].filter(([key]) =>
-      !prefixes.length || prefixes.some(prefix => key.startsWith(prefix)),
+    const leaving = [...this.live].filter(
+      ([key]) =>
+        !prefixes.length || prefixes.some((prefix) => key.startsWith(prefix)),
     );
-    if (!leaving.some(([,entry]) => entry.label)) return;
+    if (!leaving.some(([, entry]) => entry.label)) return;
     for (const [key, entry] of leaving) this.pending.set(key, entry);
+  }
+  // Some owners (e.g. the bulk editor) stay mounted across a tab change.
+  // Only detached owners need a pending copy after React commits navigation.
+  finishNavigation() {
+    for (const [key, entry] of this.live)
+      if (this.pending.get(key) === entry) this.pending.delete(key);
   }
   constructor(snapshot?: ProjectDraftSnapshot) {
     this.pending = new Map(snapshot);
+  }
+  pendingVersion(prefix: string) {
+    return Array.from(this.pending.keys()).find((key) =>
+      key.startsWith(prefix),
+    );
   }
   peek<T>(key: string): { value: T } | undefined {
     const entry = this.pending.get(key);
@@ -138,7 +152,11 @@ export function useUnsavedDrafts(registry: ProjectDraftRegistry | undefined) {
   );
 }
 
-export function useDraftWarning(registry: ProjectDraftRegistry | undefined, retained: boolean) {
+export function useDraftWarning(
+  registry: ProjectDraftRegistry | undefined,
+  retained: boolean,
+) {
+  useLayoutEffect(() => registry?.finishNavigation());
   useLayoutEffect(() => {
     function warn(event: BeforeUnloadEvent) {
       if (!retained && !registry?.hasUnsaved()) return;
@@ -146,7 +164,8 @@ export function useDraftWarning(registry: ProjectDraftRegistry | undefined, reta
       event.returnValue = true;
     }
     function update() {
-      if (retained || registry?.hasUnsaved()) window.addEventListener("beforeunload", warn);
+      if (retained || registry?.hasUnsaved())
+        window.addEventListener("beforeunload", warn);
       else window.removeEventListener("beforeunload", warn);
     }
     update();

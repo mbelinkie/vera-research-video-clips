@@ -1135,6 +1135,7 @@ export function WebPageWorkspace({
     ? { ...reasonHead, state: { ...reasonHead.state, open: false } }
     : reasonHead;
   const changeDetails = (open: boolean) => {
+    if (!open) registry?.retainForNavigation("citation:");
     setDetailsOpen(open);
     // A note read or saved in the panel doesn't open again in the header.
     // Escape keeps an unsaved draft, which the header then shows.
@@ -1172,6 +1173,12 @@ export function WebPageWorkspace({
           // destroying the currently valid pin or the pending word draft.
           if (next === "picture" && pictureEnabled)
             setPictureRefresh((n) => n + 1);
+          if (next !== view)
+            registry?.retainForNavigation(
+              "groups:",
+              "saved-page:",
+              "saved-page-quote:",
+            );
           setView(next);
         }}
         detailsOpen={detailsOpen}

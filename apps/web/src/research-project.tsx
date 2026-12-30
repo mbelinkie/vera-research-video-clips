@@ -647,7 +647,7 @@ export function ResearchProject({
     quote?: { id: string; version: number };
   };
   // Restore an editor only once its source and, for an existing quote, the
-  // exact item version have been freshly read in this generation.
+  // item have been freshly read in this generation.
   useEffect(() => {
     if (
       !draftRegistry ||
@@ -887,7 +887,8 @@ export function ResearchProject({
   const manualQuoteOpener = useRef<Element | null>(null);
   function openManualQuote(value: NonNullable<typeof manualQuote>) {
     manualQuoteOpener.current = document.activeElement;
-    if (manualQuote && manualQuote.quote?.id !== value.quote?.id) draftRegistry?.retainForNavigation();
+    if (manualQuote && manualQuote.quote?.id !== value.quote?.id)
+      draftRegistry?.retainForNavigation("typed-quote:");
     setManualQuote(value);
   }
   function closeManualQuote() {

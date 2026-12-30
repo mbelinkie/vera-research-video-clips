@@ -357,7 +357,9 @@ export function TypedQuotesWorkspace({
         setSelectedSource(source);
         if (quote && saved.quote && quote.version !== saved.quote.version) {
           setEditConflict(true);
-          setError("This quote was changed elsewhere. Reload its latest version before editing again.");
+          setError(
+            "This quote was changed elsewhere. Reload its latest version before editing again.",
+          );
           setEditingItem({ ...quote, version: saved.quote.version });
         } else setEditingItem(quote);
         setSourceDraft(saved.sourceDraft);
@@ -404,7 +406,8 @@ export function TypedQuotesWorkspace({
       ? typedQuoteDraftFromItem(editingItem)
       : emptyTypedQuoteDraft();
     const dirty =
-      (!selectedSource && JSON.stringify(sourceDraft) !== JSON.stringify(newOfflineDraft())) ||
+      (!selectedSource &&
+        JSON.stringify(sourceDraft) !== JSON.stringify(newOfflineDraft())) ||
       JSON.stringify(quoteDraft) !== JSON.stringify(baseline) ||
       topicsText !== (editingItem?.topics.join(", ") ?? "");
     return registry.bind(

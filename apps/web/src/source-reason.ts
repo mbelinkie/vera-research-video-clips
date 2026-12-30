@@ -6,7 +6,13 @@ import {
 } from "@research-video/contracts";
 import { articleIdentity } from "@research-video/db-cloud/article-identity";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
-import { useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   jsonWrite,
   projectPath,
@@ -383,7 +389,8 @@ export function useSourceReason(
         projectId,
         sourceId,
         canWrite,
-        (canWrite && registry?.peek<PendingSourceReason>(key)?.value) || pending,
+        (canWrite && registry?.peek<PendingSourceReason>(key)?.value) ||
+          pending,
         () => callbacks.current.onSaved?.(),
         () => {
           if (pending) callbacks.current.onResolved?.();
@@ -399,11 +406,18 @@ export function useSourceReason(
   useLayoutEffect(() => {
     if (!canWrite || !registry) return;
     registry.consume(key);
-    if (state.editing && (!state.confirmed || state.draft !== (state.confirmed.reason?.text ?? "")))
-      return registry.bind(key, {
-        draft: state.draft,
-        error: "Review the current shared note before saving your draft.",
-      }, "Source reason");
+    if (
+      state.editing &&
+      (!state.confirmed || state.draft !== (state.confirmed.reason?.text ?? ""))
+    )
+      return registry.bind(
+        key,
+        {
+          draft: state.draft,
+          error: "Review the current shared note before saving your draft.",
+        },
+        "Source reason",
+      );
   }, [registry, key, canWrite, state]);
   useLayoutEffect(() => {
     void controller.load();

@@ -497,6 +497,7 @@ function App() {
     if (!receipt) return;
     if (activeReceipt || researchTab === "library")
       projectDraftRegistry?.retainForNavigation();
+    else projectDraftRegistry?.retainForNavigation("typed-quote:intake:");
     captureExpiry.clear();
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
@@ -3127,7 +3128,10 @@ function App() {
     refreshAccountProjects,
   ]);
   const projectDraftRegistry = useMemo(() => {
-    if (!browserMode) return projectId && authorization ? new ProjectDraftRegistry() : undefined;
+    if (!browserMode)
+      return projectId && authorization
+        ? new ProjectDraftRegistry()
+        : undefined;
     if (!activeAdmission) return;
     const recovered = readmittedProjectExpiry.current;
     const registry = new ProjectDraftRegistry(
@@ -3149,6 +3153,16 @@ function App() {
     authorization,
     managedCsrf,
   ]);
+  // The legacy transcript editor already handles selection recovery on
+  // sign-in. Advertise only the unsaved fields to the common leave guard.
+  useLayoutEffect(() => {
+    if (selection && !loggedClipId && (clipNotes || clipTags))
+      return projectDraftRegistry?.bind(
+        "transcript:metadata",
+        { clipNotes, clipTags },
+        "Clip draft",
+      );
+  }, [projectDraftRegistry, selection, loggedClipId, clipNotes, clipTags]);
   useDraftWarning(
     projectDraftRegistry ?? accountDrafts.current?.registry,
     projectDraftLabels(pendingProjectExpiry.current?.drafts).length > 0,
@@ -3672,7 +3686,7 @@ function App() {
         sync={signInPaused ? "failed" : projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
-          projectDraftRegistry?.retainForNavigation();
+          if (tab !== researchTab) projectDraftRegistry?.retainForNavigation();
           setKeywordSources(undefined);
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
@@ -5158,109 +5172,109 @@ function App() {
         </aside>
       </section>
       <ProjectDraftContext.Provider value={projectDraftRegistry}>
-      {!frameHeader && (
-        <BatchWorkspace
-          key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
-          initialInputs={
-            bulkDraft.current &&
-            sameAdmission(bulkDraft.current, activeAdmission)
-              ? bulkDraft.current.text
-              : ""
-          }
-          onDraftChange={(text) => {
-            if (
-              activeAdmission &&
-              accountScope.current(generation) &&
-              currentSettingsProject.current === projectId &&
-              admissionRef.current === admission &&
-              activeAdmissionRef.current === activeAdmission
-            )
-              bulkDraft.current = { ...activeAdmission, text };
-          }}
-          hidden={hideResearchTools}
-          batchScope={handoff.scope}
-          bulkAddRequest={bulkAddRequest}
-          {...(handoff.request
-            ? { externalInputsRequest: handoff.request }
-            : {})}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          canStartProjects={canStartProjects}
-          autoConnect={!browserMode && !linkedBootstrapOwned}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          onAuthorizationChange={(value) => {
-            setDevAuthorization(value);
-            setProjects([]);
-            setProjectId(sourceReceipt?.projectId ?? "");
-            setProjectMessage(undefined);
-          }}
-          onOpenSource={(sourceId) => {
-            if (accountScope.current(generation))
-              openSourceReceipt(projectId, sourceId);
-          }}
-          onOpenVideo={(canonicalUrl) => {
-            if (!accountScope.current(generation)) return;
-            if (sourceReceipt) closeSourceReceipt();
-            loadVideoUrl(canonicalUrl);
-            window.scrollTo({ top: 0, behavior: "smooth" });
-          }}
-          onProjectChange={(nextProjectId) => {
-            if (!accountScope.current(generation)) return;
-            if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
-              closeSourceReceipt();
-            setProjectId(nextProjectId);
-          }}
-          onProjectsChange={(next) => {
-            if (accountScope.current(generation)) setProjects(next);
-          }}
-          projectId={projectId}
-          projects={projects}
-          hideProjectPicker={Boolean(projects.length)}
-          membersInHeader={Boolean(frameHeader)}
-        />
-      )}
-      {!frameHeader && (
-        <StillsWorkspace
-          canWrite={Boolean(activeProject && frameRole !== "viewer")}
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "stills",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-      )}
-      {!frameHeader && (
-        <TypedQuotesWorkspace
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "quotes",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-      )}
+        {!frameHeader && (
+          <BatchWorkspace
+            key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
+            initialInputs={
+              bulkDraft.current &&
+              sameAdmission(bulkDraft.current, activeAdmission)
+                ? bulkDraft.current.text
+                : ""
+            }
+            onDraftChange={(text) => {
+              if (
+                activeAdmission &&
+                accountScope.current(generation) &&
+                currentSettingsProject.current === projectId &&
+                admissionRef.current === admission &&
+                activeAdmissionRef.current === activeAdmission
+              )
+                bulkDraft.current = { ...activeAdmission, text };
+            }}
+            hidden={hideResearchTools}
+            batchScope={handoff.scope}
+            bulkAddRequest={bulkAddRequest}
+            {...(handoff.request
+              ? { externalInputsRequest: handoff.request }
+              : {})}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            canStartProjects={canStartProjects}
+            autoConnect={!browserMode && !linkedBootstrapOwned}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            onAuthorizationChange={(value) => {
+              setDevAuthorization(value);
+              setProjects([]);
+              setProjectId(sourceReceipt?.projectId ?? "");
+              setProjectMessage(undefined);
+            }}
+            onOpenSource={(sourceId) => {
+              if (accountScope.current(generation))
+                openSourceReceipt(projectId, sourceId);
+            }}
+            onOpenVideo={(canonicalUrl) => {
+              if (!accountScope.current(generation)) return;
+              if (sourceReceipt) closeSourceReceipt();
+              loadVideoUrl(canonicalUrl);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            onProjectChange={(nextProjectId) => {
+              if (!accountScope.current(generation)) return;
+              if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
+                closeSourceReceipt();
+              setProjectId(nextProjectId);
+            }}
+            onProjectsChange={(next) => {
+              if (accountScope.current(generation)) setProjects(next);
+            }}
+            projectId={projectId}
+            projects={projects}
+            hideProjectPicker={Boolean(projects.length)}
+            membersInHeader={Boolean(frameHeader)}
+          />
+        )}
+        {!frameHeader && (
+          <StillsWorkspace
+            canWrite={Boolean(activeProject && frameRole !== "viewer")}
+            hidden={hideResearchTools}
+            key={JSON.stringify([
+              "stills",
+              projectId,
+              authorization,
+              session?.authenticated ? session.user?.id : null,
+            ])}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            projectId={projectId}
+            projects={projects}
+          />
+        )}
+        {!frameHeader && (
+          <TypedQuotesWorkspace
+            hidden={hideResearchTools}
+            key={JSON.stringify([
+              "quotes",
+              projectId,
+              authorization,
+              session?.authenticated ? session.user?.id : null,
+            ])}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            projectId={projectId}
+            projects={projects}
+          />
+        )}
       </ProjectDraftContext.Provider>
     </main>
   );

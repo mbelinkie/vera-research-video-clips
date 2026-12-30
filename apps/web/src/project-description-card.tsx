@@ -65,7 +65,8 @@ export function ProjectDescriptionCard({
     )?.value;
     if (recovered) {
       setDraft(recovered.draft);
-      if (recovered.request) setStatus({ kind: "retry", request: recovered.request });
+      if (recovered.request)
+        setStatus({ kind: "retry", request: recovered.request });
     }
   }, [registry, canEdit]);
   useLayoutEffect(() => {
@@ -108,9 +109,21 @@ export function ProjectDescriptionCard({
     current.version > conflict.version;
 
   useLayoutEffect(() => {
-    if (!canEdit || !draft || busy || operation.current || status?.kind === "retry") return;
+    if (
+      !canEdit ||
+      !draft ||
+      busy ||
+      operation.current ||
+      status?.kind === "retry"
+    )
+      return;
     registry?.consume(DESCRIPTION_SAVE_DRAFT);
-    if (changed) return registry?.bind(DESCRIPTION_SAVE_DRAFT, { draft }, "Project description");
+    if (changed)
+      return registry?.bind(
+        DESCRIPTION_SAVE_DRAFT,
+        { draft },
+        "Project description",
+      );
   }, [canEdit, registry, draft, changed, busy, status]);
 
   async function send(request: UpdateProjectDescriptionRequest) {

@@ -1,7 +1,8 @@
 /** Research mount of the r7 shell, matching Timeline #1993 (0670d5e4).
  * Only the Research-owned first slice is writable. No sample project data.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { dialogTabStops, moveMenuFocus } from "./dialog-focus.ts";
 import { useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import type {
@@ -628,7 +629,9 @@ export function ResearchSettingsR7({
       card?.focus({ preventScroll: true });
     }
   }, [sectionId, sub]);
+  const registry = useContext(ProjectDraftContext);
   function show(id: string, card?: string) {
+    if (id !== sectionId) registry?.retainForNavigation("settings:");
     setSection(id);
     setSub(card ? { id: card } : undefined);
     if (card) return;

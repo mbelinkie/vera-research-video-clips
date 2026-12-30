@@ -199,16 +199,20 @@ export function PdfCaptureForm({
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useExpiryField<Record<string, string>>(
     `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`,
-    {}, true, mode === "typed" ? "Typed quote" : "Still metadata",
+    {},
+    true,
+    mode === "typed" ? "Typed quote" : "Still metadata",
   );
   function field(name: string) {
     return {
       name,
       value: fields[name] ?? "",
-      onChange(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
+      onChange(
+        event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+      ) {
         const value = event.currentTarget.value;
-        setFields(previous => {
-          const next = {...previous};
+        setFields((previous) => {
+          const next = { ...previous };
           if (value) next[name] = value;
           else delete next[name];
           return next;
