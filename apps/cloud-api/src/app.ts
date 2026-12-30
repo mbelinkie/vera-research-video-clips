@@ -381,6 +381,7 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  authoringPassagePictures?: true;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -3413,21 +3414,50 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/items/:itemId", async (request, reply) => {
     const { projectId, itemId } = ProjectItemParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const { known, locate, includePages } = z
+    const { known, locate, includePages, includePassagePicture } = z
       .strictObject({
         known: CatalogKnownRowsSchema.optional(),
         locate: z.literal("true").optional(),
+        ...(dependencies.authoringPassagePictures
+          ? { includePassagePicture: z.literal("true").optional() }
+          : { includePassagePicture: z.never().optional() }),
         ...ItemCountQuerySchema.shape,
       })
       .refine(
         (query) =>
           (query.known === undefined || query.locate === undefined) &&
+          (query.includePassagePicture === undefined ||
+            (query.known === undefined && query.locate === undefined)) &&
           // A plain item read never returns a Page.
           (query.includePages === undefined ||
             query.known !== undefined ||
             query.locate !== undefined),
       )
       .parse(request.query);
+    if (includePassagePicture) {
+      reply.header("cache-control", "private, no-store");
+      const result = await catalog.library.getQuoteWithPassagePicture(
+        actor,
+        projectId,
+        itemId,
+      );
+      const { item, passagePicture } = result;
+      if (passagePicture.state === "none") return result;
+      const base = `/api/projects/${projectId}`;
+      if ("captureId" in passagePicture) {
+        const { captureId, ...asset } = passagePicture;
+        const path = `${base}/extension-captures/${captureId}/assets/passage?revisionId=${asset.revisionId}`;
+        return { item, passagePicture: { ...asset, path } };
+      }
+      const { page, ...asset } = passagePicture;
+      const pin = new URLSearchParams({
+        quoteId: item.id,
+        versionId: asset.versionId,
+        sha256: asset.sha256,
+      });
+      const path = `${base}/pdfs/${item.sourceId}/pages/${page}/picture?${pin}`;
+      return { item, passagePicture: { ...asset, path } };
+    }
     if (locate === "true") {
       reply.header("cache-control", "private, no-store");
       return catalog.library.locateQuote(
