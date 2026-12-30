@@ -562,8 +562,14 @@ describe("browser BFF and catalog authorization", () => {
     ).toBe(201);
   });
 
-  it("#307 People-panel invitee completes their profile once before entering the project", async () => {
-    const { catalog, login, inject } = await setup();
+  it("#307 a public People-panel invitee completes their recorded profile", async () => {
+    const { catalog, login, inject } = await setup(
+      undefined,
+      false,
+      undefined,
+      false,
+      true,
+    );
     const producerSubject = identitySubject("alice");
     const subject = identitySubject("bob");
     const producer = await catalog.registerVerifiedSubject(
@@ -599,7 +605,27 @@ describe("browser BFF and catalog authorization", () => {
         payload: { displayName },
       });
     expect((await register("   ")).statusCode).toBe(400);
+    await expect(
+      catalog.registerVerifiedSubject(
+        identitySubject("carol"),
+        "Awaiting Approval",
+        { email: null, observedAt: new Date() },
+        0,
+        { requireAdmission: true },
+      ),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(
+      await catalog.findUserByVerifiedSubject(identitySubject("carol")),
+    ).toBeUndefined();
+    const saveProfile = vi.spyOn(catalog, "registerVerifiedSubject");
     const saved = await register("  Guest Name  ");
+    expect(saveProfile).toHaveBeenCalledWith(
+      subject,
+      "Guest Name",
+      expect.anything(),
+      expect.any(Number),
+      { requireAdmission: true },
+    );
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toMatchObject({
       id: grant.userId,
@@ -1610,6 +1636,10 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
     undefined,
     false,
     true,
+  );
+  await db.query(
+    "INSERT INTO users (id,external_subject,handle,normalized_handle,profile_pending) VALUES ($1,$2,'alice','alice',true)",
+    [randomUUID(), identitySubject("alice")],
   );
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
@@ -3669,7 +3699,7 @@ it("owner session logs a published English clip and reads the same Library item 
 }, 45_000);
 
 it("charges pre-profile writes to the verified account across browser sessions, not visitor headers", async () => {
-  const { login, inject } = await setup(
+  const { db, login, inject } = await setup(
     undefined,
     false,
     undefined,
@@ -3677,6 +3707,11 @@ it("charges pre-profile writes to the verified account across browser sessions, 
     true,
     true,
   );
+  for (const name of ["alice", "bob"] as const)
+    await db.query(
+      "INSERT INTO users (id,external_subject,handle,normalized_handle,profile_pending) VALUES ($1,$2,$3,$3,true)",
+      [randomUUID(), identitySubject(name), name],
+    );
   const first = await login("alice");
   const second = await login("alice");
   const other = await login("bob");

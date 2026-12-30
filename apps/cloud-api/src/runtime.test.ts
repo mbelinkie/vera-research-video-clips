@@ -390,13 +390,14 @@ it.each([false, true])(
       if (submitted.kind !== "new")
         throw new Error("Fixture request wasn't queued.");
       const owner = { userId: ownerId, externalSubject: subject };
-      await requests.prepareApproval(owner, submitted.id, {
+      const intent = await requests.prepareApproval(owner, submitted.id, {
         projects: [],
         canStartProjects: true,
       });
       await requests.finishApproval(
         owner,
         submitted.id,
+        intent.revision,
         `cognito:${issuer}#${randomUUID()}`,
         async () => {},
       );

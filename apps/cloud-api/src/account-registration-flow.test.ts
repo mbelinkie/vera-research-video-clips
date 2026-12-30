@@ -6,7 +6,10 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
-import { registerAccountRegistrationRoutes } from "./account-registration-routes.ts";
+import {
+  installPublicRegistrationLimits,
+  registerAccountRegistrationRoutes,
+} from "./account-registration-routes.ts";
 import type { CloudApiDependencies } from "./app.ts";
 import {
   cognitoRegistrationAdmission,
@@ -33,6 +36,7 @@ type PoolUser = {
 };
 const pool = new Map<string, PoolUser>();
 let loseNextAnswer = false;
+let afterProvision: (() => Promise<void>) | undefined;
 const transport = {
   adminGetUser: async (email: string) => pool.get(email),
   adminCreateUser: async (input: {
@@ -96,7 +100,7 @@ beforeAll(async () => {
     );
   }
   const admission = cognitoRegistrationAdmission(issuer, transport);
-  registerAccountRegistrationRoutes(app, {
+  const deps = {
     catalog,
     authenticate: async () => actor,
     browserAuth: {},
@@ -110,12 +114,15 @@ beforeAll(async () => {
           loseNextAnswer = false;
           throw new Error("The answer was lost.");
         }
+        await afterProvision?.();
         return identity;
       },
     },
     registrationPassword: cognitoRegistrationPassword(issuer, transport),
     registrationMail: { send: async () => {} },
-  } as unknown as CloudApiDependencies);
+  } as unknown as CloudApiDependencies;
+  installPublicRegistrationLimits(app, deps);
+  registerAccountRegistrationRoutes(app, deps);
 });
 afterAll(async () => {
   await app.close();
@@ -435,3 +442,66 @@ it("holds an approval durably before send and preserves its link if the process 
     ).statusCode,
   ).toBe(204);
 });
+
+it.each(["revise", "decline"] as const)(
+  "lets the owner %s after a project grant is refused",
+  async (decision) => {
+    const email = `${decision}@example.test`;
+    await ask(email);
+    const { id } = await requestFor(email);
+    const requests = catalog.accountRegistrationRequests;
+    const original = await requests.prepareApproval(owner, id, choices);
+    afterProvision = async () => {
+      await database.query(
+        "UPDATE project_members SET role='editor' WHERE project_id=$1 AND user_id=$2",
+        [project, owner.userId],
+      );
+    };
+    try {
+      expect(
+        (await post(`/api/account-requests/${id}/approve`, choices)).statusCode,
+      ).toBe(403);
+      expect(await accounts(email)).toEqual([]);
+      expect(await requestFor(email)).toMatchObject({
+        state: "pending",
+        approval: null,
+      });
+    } finally {
+      afterProvision = undefined;
+      await database.query(
+        "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
+        [project, owner.userId],
+      );
+    }
+    if (decision === "decline") {
+      expect(
+        (await post(`/api/account-requests/${id}/decline`, {})).statusCode,
+      ).toBe(200);
+      expect(await requestFor(email)).toBeUndefined();
+      expect(await accounts(email)).toEqual([]);
+      return;
+    }
+    const revised = { projects: [], canStartProjects: true };
+    const next = await requests.prepareApproval(owner, id, revised);
+    expect(next.revision).not.toBe(original.revision);
+    const sub = pool
+      .get(email)!
+      .UserAttributes.find(({ Name }) => Name === "sub")!.Value;
+    await requests.reopen(owner, id, original.revision);
+    await expect(
+      catalog.finishAccountRegistration(
+        owner,
+        id,
+        original.revision,
+        `cognito:${issuer}#${sub}`,
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(await accounts(email)).toEqual([]);
+    expect(
+      (await post(`/api/account-requests/${id}/approve`, revised)).statusCode,
+    ).toBe(200);
+    expect(await accounts(email)).toEqual([
+      expect.objectContaining({ can_start_projects: true }),
+    ]);
+  },
+);

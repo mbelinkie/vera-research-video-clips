@@ -223,6 +223,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     now,
   );
   const publicAdmitted = new WeakSet<FastifyRequest>();
+  // The public VERA listener uses recorded catalog admission. Legacy Access
+  // continues to provide its own gate for the first profile save.
+  const requireAdmission = Boolean(options.publicClientKey);
+  const subjectAllowed = (admission: {
+    disabled: boolean;
+    recorded: boolean;
+  }) => !admission.disabled && (!requireAdmission || admission.recorded);
   function refuseLogin(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -285,7 +292,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
         if (
           session.revoked ||
-          admission.disabled ||
+          !subjectAllowed(admission) ||
           session.admissionGeneration !== admission.generation
         ) {
           sessions.invalidateSubject(
@@ -479,6 +486,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         displayName,
         session.memberEmail,
         session.admissionGeneration,
+        { requireAdmission },
       );
     },
     routes(
@@ -597,7 +605,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             tokens.subject,
           );
           if (
-            admission.disabled ||
+            !subjectAllowed(admission) ||
             pending.admissionClock === undefined ||
             admission.generation > pending.admissionClock
           )
@@ -623,7 +631,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             );
             if (
               session.revoked ||
-              current.disabled ||
+              !subjectAllowed(current) ||
               current.generation !== session.admissionGeneration
             )
               throw invalidCallback();

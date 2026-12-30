@@ -20,6 +20,50 @@ export interface RegistrationAdmission {
   }): Promise<{ subject: string }>;
 }
 
+const sourceFor = (deps: CloudApiDependencies, request: FastifyRequest) =>
+  deps.publicClientKey?.(request) ?? accessIdentity(request) ?? request.ip;
+
+/** Install after ingress and before any shared HTTP lease is acquired. */
+export function installPublicRegistrationLimits(
+  app: FastifyInstance,
+  deps: CloudApiDependencies,
+) {
+  if (!deps.publicApiOrigin) return;
+  const origin = new URL(deps.publicApiOrigin).origin;
+  const submissions = new PublicWindowLimit(...publicRegistrationBudget);
+  const passwords = new PublicWindowLimit(...publicRegistrationBudget);
+  app.addHook("onRequest", async (request, reply) => {
+    const route = request.routeOptions.url;
+    if (
+      request.method !== "POST" ||
+      (route !== "/auth/account-request" &&
+        route !== "/auth/choose-registration-password")
+    )
+      return;
+    await deps.browserAuth?.onRequest?.(request);
+    if (request.headers.origin !== origin)
+      throw new AuthorizationError("Request origin is not allowed.");
+    const source = sourceFor(deps, request);
+    if (route === "/auth/account-request") {
+      if (submissions.take(source))
+        return reply.code(202).send(registrationThanks);
+      return;
+    }
+    const wait = passwords.take(source);
+    if (wait)
+      return reply
+        .header("retry-after", Math.ceil(wait / 1000))
+        .code(429)
+        .send({
+          error: {
+            code: "registration_password_limited",
+            message: `Too many attempts. Wait ${describeWait(wait)}, then try choosing your password again.`,
+            retryable: false,
+          },
+        });
+  });
+}
+
 export function registerAccountRegistrationRoutes(
   app: FastifyInstance,
   deps: CloudApiDependencies,
@@ -67,45 +111,17 @@ export function registerAccountRegistrationRoutes(
   // A deployment without explicit approval and the private admission adapter
   // does not expose registration. The existing ingress guard is never bypassed.
   if (!enabled || !admission || !password) return;
-  const origin = new URL(deps.publicApiOrigin!).origin;
-  // Bound work before the durable submission lock or password lookup. Keep
-  // each route's budget independent so submissions cannot crowd out setup.
-  const submissionAttempts = new PublicWindowLimit(...publicRegistrationBudget);
-  const passwordAttempts = new PublicWindowLimit(...publicRegistrationBudget);
-  const sourceFor = (request: FastifyRequest) =>
-    deps.publicClientKey?.(request) ?? accessIdentity(request) ?? request.ip;
   app.post("/auth/account-request", async (request, reply) => {
-    if (request.headers.origin !== origin)
-      throw new AuthorizationError("Request origin is not allowed.");
-    // The public site has no Access identity and every visitor arrives through
-    // the tunnel, so repeats are counted by the visitor's own network there.
-    const source = sourceFor(request);
-    if (submissionAttempts.take(source))
-      return reply.code(202).send(registrationThanks);
-    await requests.submit(request.body, source);
+    await requests.submit(request.body, sourceFor(deps, request));
     return reply.code(202).send(registrationThanks);
   });
   app.post("/auth/choose-registration-password", async (request, reply) => {
-    if (request.headers.origin !== origin)
-      throw new AuthorizationError("Request origin is not allowed.");
     const body = z
       .strictObject({
         token: z.string().max(128),
         password: z.string().min(8).max(256),
       })
       .parse(request.body);
-    const wait = passwordAttempts.take(sourceFor(request));
-    if (wait)
-      return reply
-        .header("retry-after", Math.ceil(wait / 1000))
-        .code(429)
-        .send({
-          error: {
-            code: "registration_password_limited",
-            message: `Too many attempts. Wait ${describeWait(wait)}, then try choosing your password again.`,
-            retryable: false,
-          },
-        });
     await requests.choosePassword(body.token, body.password, (input) =>
       password.setPassword(input),
     );
@@ -128,7 +144,11 @@ export function registerAccountRegistrationRoutes(
   app.post("/api/account-requests/:id/approve", async (request) => {
     const actor = await deps.authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
-    const intent = await requests.prepareApproval(actor, id, request.body);
+    const { revision, ...intent } = await requests.prepareApproval(
+      actor,
+      id,
+      request.body,
+    );
     if (intent.state === "approved") return intent;
     let identity: Awaited<ReturnType<RegistrationAdmission["provision"]>>;
     try {
@@ -139,12 +159,16 @@ export function registerAccountRegistrationRoutes(
       });
     } catch (error) {
       const status = (error as { statusCode?: number }).statusCode;
-      if (status === 403 || status === 409) await requests.reopen(actor, id);
+      if (status === 403 || status === 409)
+        await requests.reopen(actor, id, revision);
       throw error;
     }
-    // After provisioning, the provider identity is tied to this intent even
-    // if the catalog refuses to commit. Keep the exact choices for a retry.
-    return deps.catalog.finishAccountRegistration(actor, id, identity.subject);
+    return deps.catalog.finishAccountRegistration(
+      actor,
+      id,
+      revision,
+      identity.subject,
+    );
   });
   app.post("/api/account-requests/:id/decline", async (request) => {
     const actor = await deps.authenticate(request);

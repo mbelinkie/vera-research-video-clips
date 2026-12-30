@@ -2,9 +2,20 @@ import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { AuthorizationError } from "@research-video/auth";
-import type { CloudApiDependencies } from "./app.ts";
-import { registerAccountRegistrationRoutes } from "./account-registration-routes.ts";
+import { createCloudApi, type CloudApiDependencies } from "./app.ts";
+import {
+  installPublicRegistrationLimits,
+  registerAccountRegistrationRoutes,
+} from "./account-registration-routes.ts";
 import { publicClientKey } from "./public-client-limit.ts";
+
+function registerRoutes(
+  app: ReturnType<typeof Fastify>,
+  deps: CloudApiDependencies,
+) {
+  installPublicRegistrationLimits(app, deps);
+  registerAccountRegistrationRoutes(app, deps);
+}
 
 it("keeps every registration mutation and first-visit route off until all private ports are configured", async () => {
   const provision = vi.fn(),
@@ -16,7 +27,7 @@ it("keeps every registration mutation and first-visit route off until all privat
   ]) {
     const app = Fastify();
     try {
-      registerAccountRegistrationRoutes(app, {
+      registerRoutes(app, {
         catalog: {
           accountRegistrationSupported: true,
           accountRegistrationRequests: { submit },
@@ -71,7 +82,7 @@ it("keeps public responses indistinguishable and rejects foreign origins before 
   });
   const app = Fastify();
   try {
-    registerAccountRegistrationRoutes(app, {
+    registerRoutes(app, {
       catalog: {
         accountRegistrationSupported: true,
         accountRegistrationRequests: {
@@ -159,7 +170,7 @@ it("counts repeated requests by network on the public site, not by the tunnel ev
   const submit = vi.fn();
   const app = Fastify();
   try {
-    registerAccountRegistrationRoutes(app, {
+    registerRoutes(app, {
       catalog: {
         accountRegistrationSupported: true,
         accountRegistrationRequests: { submit },
@@ -212,7 +223,7 @@ it("bounds catalog work separately by public route and leaves room for another n
   const choosePassword = vi.fn();
   const app = Fastify();
   try {
-    registerAccountRegistrationRoutes(app, {
+    registerRoutes(app, {
       catalog: {
         accountRegistrationSupported: true,
         accountRegistrationRequests: { submit, choosePassword },
@@ -287,12 +298,13 @@ it("keeps approval choices frozen when the catalog refuses after provisioning", 
     });
   });
   try {
-    registerAccountRegistrationRoutes(app, {
+    registerRoutes(app, {
       catalog: {
         accountRegistrationSupported: true,
         accountRegistrationRequests: {
           prepareApproval: async () => ({
             state: "approving",
+            revision: randomUUID(),
             email: "fixture@example.test",
             displayName: "Fixture",
           }),
@@ -318,6 +330,62 @@ it("keeps approval choices frozen when the catalog refuses after provisioning", 
     expect(provision).toHaveBeenCalledOnce();
     expect(finishAccountRegistration).toHaveBeenCalledOnce();
     expect(reopen).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
+
+it("takes shared leases only for registration work admitted by the public limits", async () => {
+  const enter = vi.fn(async () => ({ complete: vi.fn() }));
+  const submit = vi.fn();
+  const choosePassword = vi.fn();
+  const app = createCloudApi({
+    catalog: {
+      accountRegistrationSupported: true,
+      accountRegistrationRequests: { submit, choosePassword },
+    },
+    browserAuth: { routes: vi.fn() },
+    accountCreatorSubject: "fixture",
+    publicApiOrigin: "https://vera.example",
+    registrationAdmission: { provision: vi.fn() },
+    registrationPassword: { setPassword: vi.fn() },
+    registrationMail: { send: vi.fn() },
+    accountRegistrationEnabled: true,
+    sharedAdmission: { enter },
+  } as unknown as CloudApiDependencies);
+  try {
+    for (const [route, payload, admitted, refused, work] of [
+      [
+        "account-request",
+        { displayName: "Fixture", email: "fixture@example.test" },
+        202,
+        202,
+        submit,
+      ],
+      [
+        "choose-registration-password",
+        { token: "a".repeat(43), password: "syntheticPassword" },
+        204,
+        429,
+        choosePassword,
+      ],
+    ] as const) {
+      enter.mockClear();
+      const post = (origin = "https://vera.example") =>
+        app.inject({
+          method: "POST",
+          url: `/cloud-api/auth/${route}`,
+          headers: { origin },
+          payload,
+        });
+      expect((await post("https://other.example")).statusCode).toBe(403);
+      for (let n = 0; n < 15; n++) {
+        expect((await post()).statusCode).toBe(admitted);
+      }
+      expect((await post()).statusCode).toBe(refused);
+      expect.soft(work).toHaveBeenCalledTimes(15);
+      expect.soft(enter).toHaveBeenCalledTimes(15);
+    }
   } finally {
     await app.close();
   }
