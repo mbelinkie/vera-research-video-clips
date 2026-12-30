@@ -1407,7 +1407,9 @@ async function sharedLock({ measureLatency = false } = {}) {
   // CI storage's flush latency to the browser's request queue.
   const memoryRoot =
     measureLatency && process.platform === "linux"
-      ? await mkdtemp(join("/dev/shm", prefix)).catch(() => undefined)
+      ? await realpath("/dev/shm")
+          .then((dir) => mkdtemp(join(dir, prefix)))
+          .catch(() => undefined)
       : undefined;
   const root =
     memoryRoot ?? (await mkdtemp(join(await realpath(tmpdir()), prefix)));
