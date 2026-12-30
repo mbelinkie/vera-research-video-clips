@@ -158,6 +158,7 @@ export function ProjectAuthoringSettingCards({
   const [busy, setBusy] = useState(here);
   const [missing, setMissing] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const [stillResetCount, setStillResetCount] = useState(0);
   const [saved, setSaved] = useState<AuthoringCard>();
   const [refused, setRefused] = useState<AuthoringCard>();
   /** Sent and not confirmed. The same command may be sent again. */
@@ -372,6 +373,7 @@ export function ProjectAuthoringSettingCards({
           <div className="ps-row">
             <span className="ps-label">Lasts</span>
             <NumberField
+              key={stillResetCount}
               label="Still length in seconds"
               value={still === undefined ? "" : String(still / 1000)}
               refusal={refusal}
@@ -490,7 +492,11 @@ export function ProjectAuthoringSettingCards({
                   aria-label={`Reset ${card.title.toLowerCase()} to default`}
                   disabled={!!refusal}
                   aria-description={refusal}
-                  onClick={() => save(id, null)}
+                  onClick={() => {
+                    if (id === "still")
+                      setStillResetCount((count) => count + 1);
+                    save(id, null);
+                  }}
                 >
                   Reset to default
                 </button>

@@ -15553,14 +15553,81 @@ test("735 the Research gear saves the five Authoring settings per project", asyn
       background.getByRole("radio", { name: "Solid color" }),
     ).toBeChecked();
     await expect(bars.getByRole("checkbox")).toBeChecked();
+    await length.fill("");
+    await length.press("Enter");
+    const lengthError = still.getByText("Enter a length from 1 to 30 seconds.");
+    await expect(lengthError).toBeVisible();
     await still
       .getByRole("button", { name: "Reset still length to default" })
       .click();
     await expect(length).toHaveValue("3");
+    await expect(lengthError).toHaveCount(0);
     expect(stored.get(first!.id)).not.toHaveProperty(
       "visualOnlyStillDurationMs",
     );
   } finally {
+    await context.close();
+  }
+});
+
+test("1264 the Research gear keeps a monthly limit conflict that arrives in General", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const release = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: "Limit conflict " + randomUUID().slice(0, 8),
+      }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-sub="limit"]').click();
+    const limit = settings735Card(panel, "limit");
+    await limit.getByRole("radio", { name: "Limit to" }).check();
+    const amount = limit.getByRole("textbox", {
+      name: "Monthly limit in dollars",
+    });
+    await amount.fill("25");
+    const paid = await json<ProjectPaidServices>(
+      await api(context, base + "/paid-services"),
+    );
+    const path = base + "/paid-service-limit";
+    await json(
+      await api(context, path, "PUT", {
+        expectedVersion: paid.monthlyLimit!.version,
+        limitMicros: 10_000_000,
+      }),
+    );
+    await page.route("**" + path, async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    await panel.locator('[data-set-nav="general"]').click();
+    await expect(settings735Card(panel, "name")).toBeVisible();
+    const updatedLimit = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(base + "/paid-services") &&
+        response.request().method() === "GET" &&
+        response.ok(),
+      { timeout: 8_000 },
+    );
+    release.release();
+    await (await updatedLimit).finished();
+    await panel.locator('[data-set-sub="limit"]').click();
+    await expect(limit.getByRole("alert")).toContainText(
+      "Current: $10.00 a month. Your change: $25.00 a month.",
+    );
+    await expect(amount).toHaveValue("25");
+    await limit.getByRole("button", { name: "Apply again" }).click();
+    await expect(limit.getByRole("status")).toHaveText(
+      "Saved · $25.00 a month",
+    );
+  } finally {
+    release.release();
     await context.close();
   }
 });
@@ -15683,18 +15750,24 @@ for (const viewport of [
             );
             await limit.getByRole("radio", { name: "Limit to" }).check();
             await limitAmount.fill(dollars);
-            // Leaving the section saves what was typed. The delay is a
-            // person's click: the field saves as the button goes down.
-            const limitSaved = page.waitForResponse(
-              (response) =>
-                response.url().endsWith("/paid-service-limit") &&
-                response.request().method() === "PUT",
+            const releaseLimit = deferred();
+            await page.route(
+              "**" + base + "/paid-service-limit",
+              async (route) => {
+                await releaseLimit.promise;
+                await route.continue();
+              },
             );
-            await panel
-              .locator('[data-set-nav="general"]')
-              .click({ delay: 200 });
-            expect((await limitSaved).status()).toBe(200);
+            try {
+              await panel.locator('[data-set-nav="general"]').click();
+              await expect(name).toBeVisible();
+            } finally {
+              releaseLimit.release();
+            }
             await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limit.getByRole("status")).toHaveText(
+              `Saved · $${dollars} a month`,
+            );
             await expect(limit).toContainText(
               `The monthly limit is $${dollars} a month.`,
             );

@@ -91,9 +91,10 @@ Turning transcription **Off** stops queued jobs and retries from starting new
 paid transcriptions. If the provider already has a job, VERA can still collect
 its result. The project may still be charged for that work.
 
-Under **Monthly limit**, a Producer can choose **Limit to**, type an amount in
-dollars. It saves when you press Enter or move on. The limit covers all three
-services together.
+Under **Monthly limit**, a Producer can choose **Limit to** and type an amount in
+dollars. It saves when you press Enter or leave the field, including when you
+open another section. Return to **Paid services** to see the result. The limit
+covers all three services together.
 Choose **No limit** to remove it.
 
 If another Producer changed the setting first, VERA shows their current
@@ -106,8 +107,10 @@ Open **Project settings**. Producers can set the **Narration pace** under
 **Research & script**, and **Still length**, **Image motion**, **Background
 behind images** and **Hide black bars in footage** under **Video & audio**.
 These are the same settings that Authoring shows, so a change in one appears in
-the other. **Reset to default** puts a changed video setting back. Open a new project in Authoring once before changing them in
-Research. In the Mac app, change them in Authoring.
+the other. **Reset to default** puts a changed video setting back. For **Still
+length**, it clears any unfinished edit and restores 3 seconds. Open a new
+project in Authoring once before changing them in Research. In the Mac app,
+change them in Authoring.
 
 ## Connect Discord
 
