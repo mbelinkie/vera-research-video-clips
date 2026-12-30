@@ -495,9 +495,7 @@ export function createOperatorApi(options: {
     pilotPublicAuthMode: options.pilotPublicAuthMode ?? null,
     publicPort: options.publicPort ?? null,
     release: options.release ?? null,
-    ...(options.checkAuthoring
-      ? { authoring: await options.checkAuthoring() }
-      : {}),
+    ...(await options.checkAuthoring?.()),
     process: options.counters.snapshot(),
     maintenance: options.gate ? await options.gate.status() : null,
     disk: options.disk

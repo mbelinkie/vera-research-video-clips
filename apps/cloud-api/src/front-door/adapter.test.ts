@@ -38,6 +38,7 @@ import { usageLimits } from "../usage-limits.ts";
 import { guardPilotRelease, PilotWriteGate } from "../pilot-operations.ts";
 import {
   ANSWER_HEADER,
+  askAuthoring,
   FRONT_DOOR_HEADER,
   SESSION_ENDED_PATH,
 } from "./handover.ts";
@@ -71,6 +72,7 @@ const answerTo = (statement: unknown) =>
 async function standIn(
   options: {
     honest?: boolean;
+    reportReadiness?: "true" | "false";
     deaf?: boolean;
     room?: boolean;
     /** Keeps a request unanswered until this settles, as a busy service does. */
@@ -126,6 +128,9 @@ async function standIn(
       const response = options.respond?.(request);
       outgoing.writeHead(response?.status ?? 200, {
         [ANSWER_HEADER]: answer(incoming),
+        ...(options.reportReadiness && {
+          "x-vera-problem-reports-configured": options.reportReadiness,
+        }),
         "content-type": "text/plain",
         "content-security-policy": "default-src 'none'",
         "set-cookie": "__Host-vera_session=stolen",
@@ -455,7 +460,9 @@ const body = (method: string) =>
 
 describe("every Authoring address", () => {
   it("answers a signed-in browser and hands over exactly who is asking", async () => {
-    const f = await frontDoor();
+    const f = await frontDoor({
+      authoring: await standIn({ reportReadiness: "true" }),
+    });
     await f.start();
     const who = f.signIn();
     for (const [method, path, forwarded] of requests) {
@@ -473,7 +480,12 @@ describe("every Authoring address", () => {
       expect(reply.headers["content-security-policy"]).toBe(
         "default-src 'none'",
       );
-      for (const name of ["set-cookie", "x-inside", ANSWER_HEADER])
+      for (const name of [
+        "set-cookie",
+        "x-inside",
+        ANSWER_HEADER,
+        "x-vera-problem-reports-configured",
+      ])
         expect(reply.headers[name], name).toBeUndefined();
       const [arrived] = f.authoring.seen.slice(before);
       expect(arrived!.method).toBe(method);
@@ -655,6 +667,7 @@ describe("every Authoring address", () => {
       ["GET", "/next/"],
       ["GET", "/next/../v1/x.js"],
       ["GET", "/next/regions/a.js"],
+      ["GET", `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video`],
       ["GET", `/authoring/projects/${project}/../../v1`],
       ["GET", `/authoring//projects/${project}`],
       ["GET", `/authoring/projects/${project}/document/`],
@@ -2266,6 +2279,31 @@ it("carries two people's edits both ways, complete and in order", async () => {
 });
 
 describe("Authoring's own side of the handover", () => {
+  it("accepts report readiness only from a successful signed Authoring probe", async () => {
+    const configured = await standIn({ reportReadiness: "true" });
+    const unconfigured = await standIn({ reportReadiness: "false" });
+    const older = await standIn();
+    const forged = await standIn({ honest: false, reportReadiness: "true" });
+    const failed = await standIn({
+      reportReadiness: "true",
+      respond: () => ({ status: 503, body: "" }),
+    });
+    expect(await askAuthoring(configured.port, secret)).toEqual({
+      authoring: "ok",
+      problemReportsConfigured: true,
+    });
+    expect(await askAuthoring(unconfigured.port, secret)).toEqual({
+      authoring: "ok",
+      problemReportsConfigured: false,
+    });
+    expect(await askAuthoring(older.port, secret)).toEqual({ authoring: "ok" });
+    expect(await askAuthoring(forged.port, secret)).toEqual({
+      authoring: "refused",
+    });
+    expect(await askAuthoring(failed.port, secret)).toEqual({
+      authoring: "refused",
+    });
+  });
   it("serves nothing from a program that only took the port", async () => {
     const f = await frontDoor({ authoring: await standIn({ honest: false }) });
     await f.start();
@@ -2412,6 +2450,39 @@ describe("living with the rest of the service", () => {
       ).toBe(200);
     },
   );
+
+  it("returns Authoring's lost-reply error and forwards a retry with the same report submission ID", async () => {
+    const path = "/api/problem-reports";
+    let attempt = 0;
+    const authoring = await standIn({
+      respond: (request) =>
+        request.url !== path
+          ? { status: 200, body: "from authoring" }
+          : ++attempt === 1
+            ? { status: 502, body: '{"error":"problem_report_not_sent"}' }
+            : { status: 201, body: '{"status":"sent"}' },
+    });
+    const f = await frontDoor({ authoring });
+    await f.start();
+    const headers = f.headers(f.signIn(), true);
+    const body = JSON.stringify({
+      projectId: project,
+      submissionId: randomUUID(),
+      description: "The timeline froze\nI had just added a row.",
+    });
+    expect(await send(f.port, "POST", path, headers, body)).toMatchObject({
+      status: 502,
+      body: '{"error":"problem_report_not_sent"}',
+    });
+    expect(attempt).toBe(1);
+    expect(await send(f.port, "POST", path, headers, body)).toMatchObject({
+      status: 201,
+      body: '{"status":"sent"}',
+    });
+    expect(
+      authoring.seen.filter(({ url }) => url === path).map((r) => r.body),
+    ).toEqual([body, body]);
+  });
 
   it("shares the write allowance with Authoring but leaves reads and sign-out available", async () => {
     const f = await frontDoor({
