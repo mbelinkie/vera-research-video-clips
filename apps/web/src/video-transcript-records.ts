@@ -44,7 +44,6 @@ import {
 // Only a verified in-progress worklist receipt starts this short completion cadence.
 const completionPolling = {
   intervalMs: 1_000,
-  quickFirstRetry: true,
   while: (load: TranscriptLoad) => load.state === "pending",
 };
 
@@ -201,6 +200,7 @@ export function useVideoTranscript(
     enabled,
     refresh,
     completionPolling,
+    "opening",
   );
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useProjectKeywords(request, projectId, enabled, refresh);

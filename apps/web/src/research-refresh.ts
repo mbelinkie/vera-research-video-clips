@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { openingAttempt } from "./browser-api.ts";
 import { z } from "zod";
 import {
   ResearchRequestError,
@@ -56,7 +57,6 @@ type ReadPolling<T> =
   | {
       intervalMs: number;
       while: (data: T) => boolean;
-      quickFirstRetry?: boolean;
     };
 
 type ReadEnvironment = {
@@ -73,7 +73,8 @@ type ReadEnvironment = {
 
 /**
  * A single scoped reader. Hiding cancels the in-flight read and all pagination.
- * A canceled loader that ignores its signal must settle before a new read starts.
+ * Ordinary polls wait for canceled loaders. Source opening attempts have
+ * a deadline even if the transport ignores cancellation.
  * Only the current visible generation may publish, including error results.
  * A conditional wait survives dropped reads: it asks again more slowly, and only
  * a refusal or an unreadable record ends it.
@@ -84,6 +85,7 @@ export function startResearchRead<T>(
   onData: (data: T) => void,
   onError: (error: unknown) => void,
   env: ReadEnvironment,
+  mode?: "opening",
 ) {
   let current: AbortController | undefined;
   let disposed = false;
@@ -94,6 +96,7 @@ export function startResearchRead<T>(
   let interval: number | undefined;
   let polling = false;
   let waiting = false;
+  let initial = mode === "opening";
   let failures = 0;
   let wasVisible = env.document.visibilityState === "visible";
   const visible = () => env.document.visibilityState === "visible";
@@ -101,11 +104,7 @@ export function startResearchRead<T>(
     if (disposed || !visible() || current) return;
     // A failed initial transcript read gets one quick retry. Keep the
     // existing backoff for dropped status polls and repeated failures.
-    const quickRetry =
-      typeof poll !== "boolean" &&
-      poll.quickFirstRetry &&
-      !waiting &&
-      failures === 1;
+    const quickRetry = typeof poll !== "boolean" && initial && failures === 1;
     const gapMs =
       failures && !quickRetry
         ? Math.max(intervalMs, researchRefreshMs)
@@ -119,8 +118,12 @@ export function startResearchRead<T>(
       !disposed && !controller.signal.aborted && visible();
     void (async () => {
       try {
-        const data = await load(controller.signal);
+        const data =
+          initial && failures < 2
+            ? await openingAttempt(load, controller.signal, failures === 1)
+            : await load(controller.signal);
         if (mayPublish()) {
+          initial = false;
           failures = 0;
           if (typeof poll !== "boolean") {
             waiting = poll.while(data);
@@ -131,6 +134,24 @@ export function startResearchRead<T>(
       } catch (error) {
         if (mayPublish()) {
           failures += 1;
+          if (
+            initial &&
+            (isLastingFailure(error) ||
+              (error instanceof Error && error.name === "AbortError") ||
+              (error instanceof ResearchRequestError && error.status < 500))
+          )
+            initial = false;
+          // Retry transport failures immediately. Transcript HTTP errors
+          // already have a one-second retry on the completion timer.
+          if (
+            initial &&
+            failures === 1 &&
+            (typeof poll === "boolean" ||
+              !(error instanceof ResearchRequestError))
+          ) {
+            pending = true;
+            return;
+          }
           if (typeof poll !== "boolean") {
             const lasting = isLastingFailure(error);
             setPolling(!lasting);
@@ -198,6 +219,7 @@ export function useResearchRead<T>(
   enabled = true,
   refresh = 0,
   poll: ReadPolling<T> = false,
+  mode?: "opening",
 ): ResearchReadState<T> {
   const [result, setResult] = useState<{
     load: typeof load;
@@ -231,13 +253,14 @@ export function useResearchRead<T>(
           },
         })),
       { document, window, now: () => performance.now() },
+      mode,
     );
     reader.current = active;
     return () => {
       active.stop();
       if (reader.current === active) reader.current = undefined;
     };
-  }, [enabled, load, poll]);
+  }, [enabled, load, poll, mode]);
   useEffect(() => {
     if (lastRefresh.current === refresh) return;
     lastRefresh.current = refresh;

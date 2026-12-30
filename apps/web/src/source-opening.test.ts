@@ -109,7 +109,9 @@ it.each([
   ["stalls", stalled],
 ] as const)("reports an outage once if the retry also %s", async (_, fail) => {
   const { fetch, onUnavailable } = await open(fail, fail);
-  await act(async () => vi.advanceTimersByTimeAsync(fail === dropped ? 3000 : 5000));
+  await act(async () =>
+    vi.advanceTimersByTimeAsync(fail === dropped ? 3000 : 5000),
+  );
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(onUnavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
 });

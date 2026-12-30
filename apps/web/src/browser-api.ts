@@ -89,6 +89,58 @@ export function signInUnconfirmed(status: number, payload: unknown): boolean {
   );
 }
 
+// Only opening reads get a second chance before replacing the signed-in
+// workspace. The signal also scopes response bodies and desktop IPC, which
+// can outlive an aborted fetch.
+type OpeningAttempt = {
+  retry: boolean;
+  unavailable?: () => void;
+};
+const openingAttempts = new WeakMap<AbortSignal, OpeningAttempt>();
+
+export async function openingAttempt<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  parent: AbortSignal,
+  retry: boolean,
+): Promise<T> {
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([parent, deadline.signal]);
+  const attempt: OpeningAttempt = { retry };
+  openingAttempts.set(signal, attempt);
+  // The slowest server response in the hour-long baseline was 1.6 s.
+  const timer = setTimeout(() => {
+    deadline.abort(
+      new DOMException("Research request timed out.", "TimeoutError"),
+    );
+  }, 2_000);
+  try {
+    return await Promise.race([
+      load(signal),
+      new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+    ]);
+  } catch (error) {
+    if (!parent.aborted && retry && deadline.signal.aborted)
+      attempt.unavailable?.();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    openingAttempts.delete(signal);
+  }
+}
+
+/** A reset during JSON streaming is a transport failure, unlike invalid JSON. */
+export function openingBodyFailure(signal: AbortSignal, error: unknown) {
+  const attempt = openingAttempts.get(signal);
+  if (attempt && !signal.aborted && error instanceof TypeError) {
+    if (attempt.retry) attempt.unavailable?.();
+    throw error;
+  }
+}
+
 export async function cloudFetch(
   path: string,
   init: RequestInit,
@@ -101,6 +153,13 @@ export async function cloudFetch(
 ): Promise<Response> {
   const isCurrent = browserMode ? auth.isCurrent : undefined;
   requireCurrent(isCurrent);
+  const opening = init.signal && openingAttempts.get(init.signal);
+  const deferOutage = opening && !opening.retry;
+  if (opening && (browserMode || managedResearch)) {
+    opening.unavailable = () => {
+      if (!isCurrent || isCurrent()) auth.onUnavailable?.("unavailable");
+    };
+  }
   try {
     const headers = new Headers(init.headers);
     // Managed requests may never override the proxy's private bearer.
@@ -123,7 +182,7 @@ export async function cloudFetch(
     if (
       (browserMode || managedResearch) &&
       !init.signal?.aborted &&
-      (response.status === 401 || hostUnreachable(response))
+      (response.status === 401 || (!deferOutage && hostUnreachable(response)))
     )
       auth.onUnavailable?.(response.status === 401 ? "expired" : "unavailable");
     requireCurrent(isCurrent);
@@ -134,6 +193,7 @@ export async function cloudFetch(
     if (
       (browserMode || managedResearch) &&
       !init.signal?.aborted &&
+      !deferOutage &&
       !(error instanceof Error && error.name === "AbortError")
     )
       auth.onUnavailable?.("unavailable");
