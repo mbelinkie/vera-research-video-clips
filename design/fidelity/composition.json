@@ -590,7 +590,7 @@
       "id": "settings.presenter",
       "area": "settings",
       "control": "Project settings: Presenter image",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1234",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -686,7 +686,7 @@
       "id": "settings.wot",
       "area": "settings",
       "control": "Project settings: Wall of Text countdown",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1232",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
