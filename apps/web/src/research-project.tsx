@@ -661,7 +661,7 @@ export function ResearchProject({
       ? retainedTarget
       : undefined;
   const draftRegistry = useContext(ProjectDraftContext);
-  const editorKey = source && `source-editor:${source.id}:${source.version}`;
+  const editorKey = source && `source-editor:${source.id}`;
   const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
   const [editorRecoveryRetry, setEditorRecoveryRetry] = useState(0);
   type EditorIntent = {
@@ -669,7 +669,7 @@ export function ResearchProject({
     quote?: { id: string; version: number };
   };
   // Restore an editor only once its source and, for an existing quote, the
-  // exact item version have been freshly read in this generation.
+  // item have been freshly read in this generation.
   useEffect(() => {
     if (
       !draftRegistry ||
@@ -698,12 +698,13 @@ export function ResearchProject({
             item.kind !== "quote" ||
             item.projectId !== projectId ||
             item.sourceId !== source.id ||
-            item.id !== intent.quote.id ||
-            item.version !== intent.quote.version
+            item.id !== intent.quote.id
           ) {
             draftRegistry.consume(editorKey);
             return;
           }
+          // The editor compares its saved baseline with this fresh version
+          // and requires conflict review before it will allow a write.
           quote = item;
         } catch (error) {
           if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
@@ -908,6 +909,8 @@ export function ResearchProject({
   const manualQuoteOpener = useRef<Element | null>(null);
   function openManualQuote(value: NonNullable<typeof manualQuote>) {
     manualQuoteOpener.current = document.activeElement;
+    if (manualQuote && manualQuote.quote?.id !== value.quote?.id)
+      draftRegistry?.retainForNavigation("typed-quote:");
     setManualQuote(value);
   }
   function closeManualQuote() {
@@ -1736,9 +1739,13 @@ export function ResearchProject({
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.
                 if (quote) {
+                  if (typeQuoteOpen)
+                    draftRegistry?.retainForNavigation("type-quote:");
                   setTypeQuote(undefined);
                   openManualQuote({ sourceId: source.id, quote });
                 } else {
+                  if (manualQuote)
+                    draftRegistry?.retainForNavigation("typed-quote:");
                   setManualQuote(undefined);
                   setTypeQuote({
                     request,

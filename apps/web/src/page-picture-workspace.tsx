@@ -1,4 +1,6 @@
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -511,6 +513,34 @@ export function PagePictureWorkspace({
     !failure &&
     !headReadFailed &&
     (!latest || !hasConflictingSavedHead(active, latest));
+  const registry = useContext(ProjectDraftContext);
+  const groupKey =
+    active && `groups:${active.sourceId}:${active.id}:${active.head.revision}`;
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canEditGroups) return;
+    const saved = registry.peek<{
+      rename?: typeof rename;
+      box?: typeof boxDraft;
+    }>(groupKey)?.value;
+    if (!saved) return;
+    registry.consume(groupKey);
+    setBoxDraft(saved.box);
+    setRename(saved.rename);
+  }, [registry, groupKey, canEditGroups]);
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canWrite) return;
+    if (
+      boxDraft?.newName ||
+      (rename &&
+        rename.name !==
+          active?.revision.groups.find((g) => g.id === rename.groupId)?.name)
+    )
+      return registry.bind(
+        groupKey,
+        { rename, box: boxDraft },
+        "Highlight group name",
+      );
+  }, [registry, groupKey, canWrite, active, rename, boxDraft]);
   const boxEdits =
     active?.revision.groups.flatMap((g) =>
       g.regions

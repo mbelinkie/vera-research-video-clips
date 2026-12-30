@@ -111,7 +111,7 @@ export async function writeAtomicFile(
   path: string,
   value: string,
   mode: number,
-): Promise<void> {
+) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temp = join(dirname(path), `.${randomUUID()}.tmp`);
   const handle = await open(
@@ -122,10 +122,12 @@ export async function writeAtomicFile(
       constants.O_NOFOLLOW,
     mode,
   );
+  let written;
   try {
     try {
       await handle.writeFile(value);
       await handle.sync();
+      written = await handle.stat();
     } finally {
       await handle.close();
     }
@@ -134,6 +136,7 @@ export async function writeAtomicFile(
     await rm(temp, { force: true });
   }
   await syncDirectory(dirname(path));
+  return written;
 }
 
 export async function syncDirectory(path: string): Promise<void> {

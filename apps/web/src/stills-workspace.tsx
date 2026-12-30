@@ -696,17 +696,18 @@ function StillWorkspaceSession({
   }, [selectedItemId, projectId, authorization]);
 
   const editKey =
-    selectedItem &&
-    `still-edit:${selectedItem.id}:${selectedItem.sourceId}:${selectedItem.version}`;
+    selectedItem && `still-edit:${selectedItem.id}:${selectedItem.sourceId}`;
   useEffect(() => {
     if (!registry || !canWrite || !selectedItem || !editKey) return;
-    const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
-      editKey,
-    )?.value;
+    const saved = registry.peek<{
+      draft: Draft;
+      conflict: boolean;
+      version: number;
+    }>(editKey)?.value;
     if (!saved) return;
     setEditDraft(saved.draft);
     setEditVersion(selectedItem.version);
-    setEditConflict(saved.conflict);
+    setEditConflict(saved.conflict || saved.version !== selectedItem.version);
     setEditing(true);
   }, [registry, canWrite, editKey]);
   useLayoutEffect(() => {
@@ -722,8 +723,15 @@ function StillWorkspaceSession({
     registry.consume(editKey);
     return registry.bind(
       editKey,
-      { draft: editDraft, conflict: editConflict },
-      "Still metadata",
+      { draft: editDraft, conflict: editConflict, version: editVersion },
+      selectedItem.kind === "still" &&
+        (editDraft.title !== (selectedItem.content.title ?? "") ||
+          editDraft.credit !== (selectedItem.content.credit ?? "") ||
+          editDraft.licence !== (selectedItem.content.licence ?? "") ||
+          editDraft.usageNote !== (selectedItem.content.usageNote ?? "") ||
+          editDraft.topics !== selectedItem.topics.join(", "))
+        ? "Still metadata"
+        : undefined,
     );
   }, [
     registry,
@@ -1678,6 +1686,8 @@ function StillWorkspaceSession({
                           (cropTargetId && cropTargetId !== item.id)
                         )
                           resetForm();
+                        if (item.id !== selectedItemId)
+                          registry?.retainForNavigation("still-edit:");
                         setSelectedItemId(item.id);
                       }}
                       aria-pressed={item.id === selectedItemId}
