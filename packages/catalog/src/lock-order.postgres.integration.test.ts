@@ -143,12 +143,12 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       return [one.value, two.value] as const;
     }
 
-    async function queuedBatch() {
+    async function queuedBatch(sourceLanguage = "en") {
       const project = await catalog.createProject(owner, {
         name: randomUUID(),
       });
-      const submit = (db: SharedProjectCatalog) =>
-        db.createTranscriptionBatch(owner, {
+      const submit = (db: SharedProjectCatalog, actor = owner) =>
+        db.createTranscriptionBatch(actor, {
           projectId: project.id,
           name: "Fixture batch",
           options: {
@@ -161,6 +161,7 @@ describe.skipIf(!hasPostgres && !pgUrl)(
           items: [
             {
               ...video,
+              sourceLanguage,
               durationMs: 60000,
               inputIndex: 0,
               input: video.canonicalUrl,
@@ -501,6 +502,84 @@ describe.skipIf(!hasPostgres && !pgUrl)(
           .queuedJobsCanceled,
       ).toBe(1);
     });
+
+    it.each(["failed", "canceled", "blocked"] as const)(
+      "allows triage while a new submitter flags a video with a %s job",
+      async (state) => {
+        const { projectId, item, submit } = await queuedBatch(
+          state === "blocked" ? "es" : "en",
+        );
+        const videoId = item.catalogVideoId!;
+        const submitter = {
+          userId: randomUUID(),
+          externalSubject: "fixture:" + randomUUID(),
+        };
+        await catalog.registerUser(submitter, "Fixture submitter");
+        await inviteAndAcceptFixtureMember(
+          catalog,
+          owner,
+          projectId,
+          submitter.userId,
+          "administrator",
+        );
+        const list = await catalog.listProjectVideoWorklist(owner, projectId, {
+          view: "all",
+          limit: 25,
+        });
+        let expectedProjectVideoVersion = list.items[0]!.projectVideoVersion;
+        const triage = (
+          db: SharedProjectCatalog,
+          action: "dismiss" | "restore",
+        ) =>
+          db.updateProjectVideoTriage(owner, projectId, {
+            action,
+            idempotencyKey: randomUUID(),
+            items: [{ videoId, expectedProjectVideoVersion }],
+          });
+        if (state === "canceled") {
+          const dismissed = await triage(catalog, "dismiss");
+          expect(dismissed.cancellation.queuedJobsCanceled).toBe(1);
+          expectedProjectVideoVersion = dismissed.items[0]!.projectVideoVersion;
+        } else {
+          const claim = await catalog.claimTranscriptionJob(
+            owner,
+            "local",
+            120,
+          );
+          expect(claim!.job.id).toBe(item.jobId);
+          const { attempt } = claim!.lease;
+          if (state === "failed") {
+            await catalog.failTranscriptionJob(owner, claim!.job.id, {
+              attempt,
+              code: "temporary_caption_failure",
+              message: "Temporary failure.",
+              retryable: true,
+            });
+          } else {
+            await catalog.keepOriginalTranscript(owner, claim!.job.id, {
+              attempt,
+              translatable: true,
+              transcript: await normalizeGeneratedTranscript({
+                videoId: video.youtubeVideoId,
+                language: "es",
+                provider: "fixture",
+                model: "fixture",
+                segments: [{ text: "Hola", startMs: 0, endMs: 1000 }],
+              }),
+            });
+          }
+        }
+        const [submitted, result] = await race(
+          /INSERT INTO project_video_flags\b/,
+          (db) => submit(db, submitter),
+          () => triage(other, state === "canceled" ? "restore" : "dismiss"),
+        );
+        expect(submitted.items[0]).toMatchObject({ state, jobId: item.jobId });
+        expect(result.items[0]!.triage.state).toBe(
+          state === "canceled" ? "active" : "dismissed",
+        );
+      },
+    );
 
     async function publishedClip() {
       const fixture = await claimedBatch();
