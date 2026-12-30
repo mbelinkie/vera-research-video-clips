@@ -9,7 +9,7 @@ import {
   normalizeGeneratedTranscript,
 } from "@research-video/transcript";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   asCloudDatabase,
   ConnectionAffineDatabase,
@@ -47,10 +47,7 @@ describe.skipIf(!hasPostgres && !pgUrl)(
           }),
         ),
       );
-    const owner = {
-      userId: randomUUID(),
-      externalSubject: "fixture:lock-owner",
-    };
+    let owner: { userId: string; externalSubject: string };
     const video = {
       youtubeVideoId: "M7lc1UVf-VE",
       canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
@@ -82,8 +79,16 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       if (tables.rows.length)
         throw new Error("A new empty test database is required");
       await runCloudMigrations(left);
-      await catalog.registerUser(owner, "Fixture owner");
     }, 30000);
+    beforeEach(async () => {
+      // Workers claim across all their projects. A failed race must not
+      // leave a queued job that the next test's worker can pick up.
+      owner = {
+        userId: randomUUID(),
+        externalSubject: "fixture:" + randomUUID(),
+      };
+      await catalog.registerUser(owner, "Fixture owner");
+    });
     afterAll(async () => {
       try {
         await Promise.all([left?.close(), right?.close()]);
