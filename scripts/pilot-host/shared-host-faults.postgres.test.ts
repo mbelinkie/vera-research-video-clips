@@ -58,8 +58,9 @@ run("when something is wrong", () => {
     await refused("authoring", "front-door.secret can be read by other people");
     await chmod(secret("front-door.secret"), 0o600);
     const intake = secret("intake.token");
-    await writeFile(intake, "synthetic_invalid_permissions\n", { mode: 0o644 });
+    await writeFile(intake, "synthetic_invalid_permissions\n", { mode: 0o600 });
     try {
+      await chmod(intake, 0o644);
       await refused("authoring", "intake.token can be read by other people");
     } finally {
       await rm(intake);
