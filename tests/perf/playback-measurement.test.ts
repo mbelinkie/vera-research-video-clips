@@ -126,20 +126,20 @@ describe("active playback budget", () => {
     missed[0]!.afterLog.transcriptReads = 0;
     expect(() => summarizePlayback(missed)).toThrow(/refresh evidence/);
   });
-  it("fails when opening or switching reaches its limit", () => {
-    for (const [key, metric, limit] of [
-      ["openMs", "saved open p50", 550],
-      ["switchMs", "saved switch p50", 500],
+  it("fails when opening or switching takes half a second", () => {
+    for (const [key, metric] of [
+      ["openMs", "saved open p50"],
+      ["switchMs", "saved switch p50"],
     ] as const) {
       const slow = rows();
-      for (const row of slow.slice(0, 3)) row[key] = limit;
+      for (const row of slow.slice(0, 3)) row[key] = 500;
       const report = summarizePlayback(slow);
       expect(report.passed).toBe(false);
       expect(report.targets.filter((target) => !target.pass)).toEqual([
-        { metric, actual: limit, limit, pass: false },
+        { metric, actual: 500, limit: 500, pass: false },
       ]);
       // The median of five decides, so two slow samples do not.
-      slow[0]![key] = limit - 1;
+      slow[0]![key] = 499;
       expect(summarizePlayback(slow).passed).toBe(true);
     }
   });
