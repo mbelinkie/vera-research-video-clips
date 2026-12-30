@@ -206,3 +206,119 @@ it("counts repeated requests by network on the public site, not by the tunnel ev
     await app.close();
   }
 });
+
+it("bounds catalog work separately by public route and leaves room for another network", async () => {
+  const submit = vi.fn();
+  const choosePassword = vi.fn();
+  const app = Fastify();
+  try {
+    registerAccountRegistrationRoutes(app, {
+      catalog: {
+        accountRegistrationSupported: true,
+        accountRegistrationRequests: { submit, choosePassword },
+      },
+      browserAuth: {},
+      accountCreatorSubject: "fixture",
+      publicApiOrigin: "https://vera.example",
+      publicClientKey: publicClientKey(["127.0.0.1"]),
+      registrationAdmission: { provision: vi.fn() },
+      registrationPassword: { setPassword: vi.fn() },
+      registrationMail: { send: vi.fn() },
+      accountRegistrationEnabled: true,
+    } as unknown as CloudApiDependencies);
+    const post = (url: string, network: string) =>
+      app.inject({
+        method: "POST",
+        url,
+        remoteAddress: "127.0.0.1",
+        headers: {
+          origin: "https://vera.example",
+          "cf-connecting-ip": network,
+        },
+        payload:
+          url === "/auth/account-request"
+            ? { displayName: "Fixture", email: "fixture@example.test" }
+            : { token: "a".repeat(43), password: "syntheticPassword" },
+      });
+
+    for (let n = 0; n < 16; n++) {
+      const response = await post("/auth/account-request", "203.0.113.1");
+      expect(response.statusCode).toBe(202);
+      expect(response.json()).toEqual({
+        message: "Thank you. Check your email for what to do next.",
+      });
+    }
+    expect.soft(submit).toHaveBeenCalledTimes(15);
+    expect(
+      (await post("/auth/account-request", "203.0.113.2")).statusCode,
+    ).toBe(202);
+    expect.soft(submit).toHaveBeenCalledTimes(16);
+
+    for (let n = 0; n < 15; n++) {
+      expect(
+        (await post("/auth/choose-registration-password", "203.0.113.1"))
+          .statusCode,
+      ).toBe(204);
+    }
+    const held = await post(
+      "/auth/choose-registration-password",
+      "203.0.113.1",
+    );
+    expect.soft(held.statusCode).toBe(429);
+    expect.soft(Number(held.headers["retry-after"])).toBeGreaterThan(0);
+    expect(
+      (await post("/auth/choose-registration-password", "203.0.113.2"))
+        .statusCode,
+    ).toBe(204);
+    expect.soft(choosePassword).toHaveBeenCalledTimes(16);
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps approval choices frozen when the catalog refuses after provisioning", async () => {
+  const app = Fastify();
+  const actor = { userId: randomUUID(), externalSubject: "fixture:owner" };
+  const reopen = vi.fn();
+  const provision = vi.fn(async () => ({ subject: "cognito:fixture" }));
+  const finishAccountRegistration = vi.fn(async () => {
+    throw Object.assign(new Error("Catalog refused the grant."), {
+      statusCode: 409,
+    });
+  });
+  try {
+    registerAccountRegistrationRoutes(app, {
+      catalog: {
+        accountRegistrationSupported: true,
+        accountRegistrationRequests: {
+          prepareApproval: async () => ({
+            state: "approving",
+            email: "fixture@example.test",
+            displayName: "Fixture",
+          }),
+          reopen,
+        },
+        finishAccountRegistration,
+      },
+      authenticate: async () => actor,
+      browserAuth: {},
+      accountCreatorSubject: actor.externalSubject,
+      publicApiOrigin: "https://vera.example",
+      registrationAdmission: { provision },
+      registrationPassword: { setPassword: vi.fn() },
+      registrationMail: { send: vi.fn() },
+      accountRegistrationEnabled: true,
+    } as unknown as CloudApiDependencies);
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/account-requests/${randomUUID()}/approve`,
+      payload: { projects: [], canStartProjects: true },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(provision).toHaveBeenCalledOnce();
+    expect(finishAccountRegistration).toHaveBeenCalledOnce();
+    expect(reopen).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
