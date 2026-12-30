@@ -500,10 +500,21 @@ async function ensureProject(
   const create = page.getByLabel("Create a project");
   await expect(create).toBeVisible({ timeout: 30_000 });
   await create.fill(name);
-  await page
-    .getByRole("button", { name: "Create project", exact: true })
-    .click();
-  await expect(page.getByText(`Created project “${name}”.`)).toBeVisible();
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === origin + "/cloud-api/api/projects" &&
+        response.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Create project", exact: true }).click(),
+  ]);
+  expect(created.status()).toBe(201);
+  // The status belongs to the form and can disappear when it remounts.
+  await expect(
+    page
+      .getByLabel("Target project", { exact: true })
+      .locator("option:checked"),
+  ).toHaveText(name);
   await page.close();
 }
 
