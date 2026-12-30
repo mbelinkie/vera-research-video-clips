@@ -120,16 +120,19 @@ describe
       onTestFinished,
     }) => {
       const fixture = await start(onTestFinished);
-      const { config } = fixture;
-      const { destination: folder, keyFile } = config.settings;
+      const { settings, shared } = fixture.config;
+      const { destination: folder, keyFile } = settings;
       await createKeyFile(keyFile);
-      config.shared.journalSecond = join(
-        config.shared.journalPrimary,
-        "..",
-        "journal-second",
-      );
-      await mkdir(config.shared.journalSecond, { mode: 0o700 });
-      config.shared.journalSnapshot = { folder, keyFile };
+      const journalSecond = join(shared.journalPrimary, "..", "journal-second");
+      await mkdir(journalSecond, { mode: 0o700 });
+      const config = {
+        ...fixture.config,
+        shared: {
+          ...shared,
+          journalSecond,
+          journalSnapshot: { folder, keyFile },
+        },
+      };
       // The cloud folder in this test is an ordinary scratch directory.
       const ready = vi
         .spyOn(snapshots, "assertSnapshotReady")
@@ -157,7 +160,7 @@ describe
       const copy = join(outbox, files[0]!);
       const original = await readFile(copy);
 
-      await recover(fixture);
+      await recoverShared(hostFor(config));
       const journal = journalOf(config.shared, deployment);
       (
         await journal.startSnapshots(() => ({
