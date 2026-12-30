@@ -30,6 +30,7 @@ import {
   startDisposablePostgres,
 } from "../disposable-postgres.ts";
 import {
+  authoringPicturesRoot,
   sharedReleaseDigests,
   sharedPrincipalNames,
 } from "../shared-backup-inventory.ts";
@@ -83,7 +84,6 @@ export async function startOpening() {
       "assets",
       "countdowns",
       "objects",
-      "pictures",
       "backups",
       "releases",
     ])
@@ -222,7 +222,10 @@ export async function startOpening() {
       gateRoot: at("pilot/shared/gate"),
       brokerSocket: at("pilot/shared/run/broker.sock"),
     };
+    const pictures = authoringPicturesRoot(root);
+    await mkdir(pictures, { recursive: true, mode: 0o700 });
     const config: OpeningConfig = {
+      authoringHome: root,
       settings: {
         home,
         pgUrl: "unused",
@@ -235,7 +238,7 @@ export async function startOpening() {
       },
       shared,
       database,
-      pictures: at("pictures"),
+      pictures,
       staged,
       approved,
     };

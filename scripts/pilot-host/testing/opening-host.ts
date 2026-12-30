@@ -6,6 +6,7 @@ import type { SharedHostContext, StagedPair } from "../shared-host.ts";
 import type { ReleaseDigests } from "../shared-release.ts";
 
 export type OpeningConfig = {
+  authoringHome: string;
   settings: HostSettings;
   shared: SharedSettings;
   database: string;
@@ -19,6 +20,7 @@ export const hostFor = (
   config: OpeningConfig,
   seen: string[] = [],
 ): SharedHostContext => ({
+  authoringHome: config.authoringHome,
   settings: config.settings,
   shared: config.shared,
   launchd: {
