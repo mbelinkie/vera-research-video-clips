@@ -444,6 +444,58 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       },
     );
 
+    it("rechecks dismissal when resubmission restores a flag on the same queued job", async () => {
+      const { projectId, item, submit } = await queuedBatch();
+      const videoId = item.catalogVideoId!;
+      const producer = {
+        userId: randomUUID(),
+        externalSubject: "fixture:triage-producer",
+      };
+      await catalog.registerUser(producer, "Fixture producer");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        projectId,
+        producer.userId,
+        "administrator",
+      );
+      await catalog.updateOwnProjectVideoFlag(owner, projectId, videoId, {
+        active: false,
+        expectedVersion: 1,
+      });
+      const list = () =>
+        catalog.listProjectVideoWorklist(owner, projectId, {
+          view: "all",
+          limit: 25,
+        });
+      const dismiss = (expectedProjectVideoVersion: number) =>
+        other.updateProjectVideoTriage(producer, projectId, {
+          action: "dismiss",
+          idempotencyKey: randomUUID(),
+          items: [{ videoId, expectedProjectVideoVersion }],
+        });
+      const before = (await list()).items[0]!;
+      const [submitted] = await race(
+        /UPDATE project_videos\s+SET version = version \+ 1/,
+        submit,
+        async () => {
+          await expect(
+            dismiss(before.projectVideoVersion),
+          ).rejects.toMatchObject({ statusCode: 409 });
+        },
+      );
+      expect(submitted.items[0]).toMatchObject({
+        state: "queued",
+        jobId: item.jobId,
+      });
+      const restored = (await list()).items[0]!;
+      expect(restored.ownFlag?.active).toBe(true);
+      expect(
+        (await dismiss(restored.projectVideoVersion)).cancellation
+          .queuedJobsCanceled,
+      ).toBe(1);
+    });
+
     it("logs a hosted clip while re-adding a previously unflagged video", async () => {
       const fixture = await claimedBatch();
       const { projectId, item } = fixture;

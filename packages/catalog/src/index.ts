@@ -15353,8 +15353,10 @@ export class SharedProjectCatalog {
                AND item.job_id IS NOT NULL
            )
          ORDER BY j.id`;
+      // A resubmission restoring a flag can already hold project_videos.
+      // Let its batch item reference this job while we wait for that row.
       const jobs = await this.database.query<DbRow>(
-        `${linkedJobs} FOR UPDATE OF j`,
+        `${linkedJobs} FOR NO KEY UPDATE OF j`,
         [projectId, videoIds],
       );
       const current = await this.database.query<DbRow>(
