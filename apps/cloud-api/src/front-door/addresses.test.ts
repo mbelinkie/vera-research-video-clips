@@ -24,6 +24,21 @@ const pairingDeletions = [
   "/authoring/projects/:id/agents/:id",
 ];
 const dictionaryDeletion = "/authoring/projects/:id/dictionary/words/:id";
+const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
+  "/authoring/projects/:id/document/page-authoring/article-presentation":
+    dataMethods,
+  "/authoring/projects/:id/preview-plan/cached/from/:id": dataMethods,
+  "/next/article-presentation-model.js": ["GET"],
+  "/next/article-presentation-player.js": ["GET"],
+  "/next/catalog-members.js": ["GET"],
+  "/next/open-research.js": ["GET"],
+  "/next/presenter-image.js": ["GET"],
+  "/next/presenter-row-plan.js": ["GET"],
+  "/next/presenter-row-player.js": ["GET"],
+  "/next/z33-quote-box-action.js": ["GET"],
+  "/next/z33-quote-box.js": ["GET"],
+  "/v1/projects/:id/document/page-authoring/article-presentation": [],
+};
 
 function methodsAtFrontDoor(address: string): string[] {
   const [, scope, section, project, tail] = address.split("/");
@@ -179,14 +194,18 @@ function methodMismatches(path: string, expected: readonly string[]): string[] {
 it("applies the front-door rules to Authoring's address inventory", () => {
   expect(addresses).toContain("/api/problem-reports");
   expect(addresses).toEqual(
-    expect.arrayContaining([...pairingDeletions, dictionaryDeletion]),
+    expect.arrayContaining([
+      ...pairingDeletions,
+      dictionaryDeletion,
+      ...Object.keys(addedAddressMethods),
+    ]),
   );
   const mismatches = addresses
     .filter((address) => !address.startsWith("^"))
     .flatMap((address) =>
       methodMismatches(
         address.replaceAll(":id", id).replaceAll(":n", "1"),
-        methodsAtFrontDoor(address),
+        addedAddressMethods[address] ?? methodsAtFrontDoor(address),
       ),
     );
   expect(mismatches).toEqual([]);
@@ -212,17 +231,20 @@ const script = fileURLToPath(
     import.meta.url,
   ),
 );
-function drift(checkout: string): string[] {
-  const live = JSON.parse(
+function readInventory(checkout: string): string[] {
+  return JSON.parse(
     execFileSync(process.execPath, [script, checkout], { encoding: "utf8" }),
   ) as string[];
-  const snapshot = new Set(addresses);
+}
+
+function drift(snapshot: readonly string[], live: readonly string[]): string[] {
+  const previous = new Set(snapshot);
   const current = new Set(live);
   return [
     ...live
-      .filter((address) => !snapshot.has(address))
+      .filter((address) => !previous.has(address))
       .map((address) => `New in Authoring: ${address}`),
-    ...addresses
+    ...snapshot
       .filter((address) => !current.has(address))
       .map((address) => `Missing from Authoring: ${address}`),
   ];
@@ -232,7 +254,7 @@ const checkout = process.env.VERA_AUTHORING_CHECKOUT;
 it.skipIf(!checkout)(
   "names every address added to or missing from the Authoring snapshot",
   () => {
-    expect(drift(checkout!)).toEqual([]);
+    expect(drift(addresses, readInventory(checkout!))).toEqual([]);
   },
 );
 
@@ -266,16 +288,24 @@ it.skipIf(!checkout)(
           "dir",
         );
       }
-      writeFileSync(join(next, "review-probe.js"), "export {};\n");
+      writeFileSync(join(next, "before.js"), "export {};\n");
+      writeFileSync(join(next, "index.html"), "<!doctype html>\n");
+      const before = readInventory(scratch);
+      expect(before).toContain("/next");
+
+      rmSync(join(next, "before.js"));
+      rmSync(join(next, "index.html"));
+      writeFileSync(join(next, "after.js"), "export {};\n");
       writeFileSync(join(next, "private.txt"), "not served\n");
-      symlinkSync("review-probe.js", join(next, "linked.js"));
-      const changes = drift(scratch);
-      expect(
-        changes.filter((message) => message.startsWith("New in Authoring:")),
-      ).toEqual(["New in Authoring: /next/review-probe.js"]);
-      expect(changes).toContain("Missing from Authoring: /next/app.js");
-      expect(changes).toContain("Missing from Authoring: /next/");
-      expect(changes).not.toContain("Missing from Authoring: /next");
+      symlinkSync("after.js", join(next, "linked.js"));
+      const after = readInventory(scratch);
+      expect(after).not.toContain("/next/private.txt");
+      expect(after).not.toContain("/next/linked.js");
+      expect(drift(before, after)).toEqual([
+        "New in Authoring: /next/after.js",
+        "Missing from Authoring: /next/",
+        "Missing from Authoring: /next/before.js",
+      ]);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

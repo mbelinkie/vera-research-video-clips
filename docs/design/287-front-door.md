@@ -346,7 +346,7 @@ API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
 examples in `addresses.test.ts`. The snapshot was verified against Authoring main
-at `656b0e04`. Review additions against the address table before updating
+at `3d2d75b9`. Review additions against the address table before updating
 the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
 and removal against that checkout. GitHub's Research and Authoring together
 workflow runs this comparison before merging.
