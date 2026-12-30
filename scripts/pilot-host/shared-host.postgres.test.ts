@@ -44,14 +44,28 @@ run("both services from their own LaunchAgents", () => {
           status,
         );
       }
-    // The public listener, with the tunnel switch off, never serves Authoring.
-    const { status } = await mac.ask(
-      mac.ports.api,
-      "GET",
-      `/p/${mac.projectId}/authoring`,
-      { host: "research.example.test" },
-    );
-    expect([401, 403]).toContain(status);
+    // With the tunnel switch off, the public listener sends page links to
+    // Research and refuses Authoring data.
+    const publicHost = { host: "research.example.test" };
+    expect(
+      await mac.ask(
+        mac.ports.api,
+        "GET",
+        `/p/${mac.projectId}/authoring`,
+        publicHost,
+      ),
+    ).toMatchObject({
+      status: 303,
+      headers: { location: `/p/${mac.projectId}/research` },
+    });
+    expect(
+      await mac.ask(
+        mac.ports.api,
+        "GET",
+        `/authoring/projects/${mac.projectId}/document`,
+        publicHost,
+      ),
+    ).toMatchObject({ status: 403 });
   });
 
   it("lets the owner revoke a pairing it offered", async () => {

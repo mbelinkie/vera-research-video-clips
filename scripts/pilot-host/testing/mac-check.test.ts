@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { journalEntries } from "../shared-lost.ts";
+import { linuxJournalFolder } from "./mac-check-device.ts";
 import {
   finishCheck,
   prepareRestart,
@@ -24,7 +26,7 @@ import {
   requireRehearsalResearch,
   writeReleaseReceipt,
 } from "./mac-check-release.ts";
-import { createScratch } from "./mac-check-safety.ts";
+import { createScratch, openScratch } from "./mac-check-safety.ts";
 
 let base: string;
 const at = (...parts: string[]) => join(base, ...parts);
@@ -33,6 +35,36 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
+});
+
+it("gives Linux activation an empty journal and keeps it for restart", async () => {
+  const location = at("second-device");
+  const token = "a".repeat(16);
+  const journal = await linuxJournalFolder(location, token, false);
+  const scratch = openScratch(location);
+  expect(await journalEntries(journal)).toEqual([]);
+
+  const record = join(journal, "journal.ndjson");
+  await writeFile(record, "interrupted backup");
+  await expect(linuxJournalFolder(location, token, true)).resolves.toBe(
+    journal,
+  );
+  expect(await readFile(record, "utf8")).toBe("interrupted backup");
+
+  await scratch.remove();
+  await expect(readFile(record)).rejects.toThrow(/ENOENT/u);
+});
+
+it("refuses to resume with a second journal symlink to a foreign folder", async () => {
+  const location = at("second-device");
+  const token = "a".repeat(16);
+  const scratch = await createScratch(location, token);
+  const foreign = at("foreign");
+  await mkdir(foreign);
+  await symlink(foreign, join(scratch.root, "journal"));
+  await expect(linuxJournalFolder(location, token, true)).rejects.toThrow(
+    "foreign journal folder",
+  );
 });
 
 it("refuses a staged Research release whose launchctl uses the live labels", async () => {
