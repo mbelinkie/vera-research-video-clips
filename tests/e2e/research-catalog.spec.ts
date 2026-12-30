@@ -6818,7 +6818,7 @@ for (const viewport of [
 }
 
 async function editOfflineNote(page: Page, hosted: boolean) {
-  const { items, switchAccount, renewMembership } = await research(
+  const { items, sources, switchAccount, renewMembership } = await research(
     page,
     hosted
       ? {
@@ -6848,7 +6848,16 @@ async function editOfflineNote(page: Page, hosted: boolean) {
   await edit.click();
   await expect(note).toHaveValue("Original note");
   await note.fill("Unfinished note");
-  return { open, edit, note, quote, items, switchAccount, renewMembership };
+  return {
+    open,
+    edit,
+    note,
+    quote,
+    items,
+    sources,
+    switchAccount,
+    renewMembership,
+  };
 }
 
 test("#1217 project drafts follow verified membership and stay private across accounts", async ({
@@ -7062,6 +7071,22 @@ for (const mode of ["new", "existing"]) {
     await expect(field).toHaveValue("Unfinished note");
   });
 }
+
+test("a typed note returns after another member revises the source while away", async ({
+  page,
+}) => {
+  const { open, note, quote, sources } = await editOfflineNote(page, false);
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === quote.sourceId)!.version++;
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeEnabled();
+});
 
 test("#1217 a newer quote requires review before saving a returning draft", async ({
   page,
