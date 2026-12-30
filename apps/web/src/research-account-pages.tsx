@@ -531,9 +531,9 @@ export function FirstProjectPage({
 
     // The activity response arrives as one batch. Wait to move rows until
     // clicking and tabbing can no longer be interrupted by the new order.
-    const canHover = matchMedia("(any-hover: hover)").matches;
     const settle = () => {
       if (sortActivity === next || rowPresses.current.size) return;
+      const canHover = window.matchMedia?.("(any-hover: hover)").matches;
       const hovering = canHover && page.querySelector("[data-prow]:hover");
       const rowInUse = page.querySelector(
         '[data-prow]:focus-within, [data-release-menu-trigger][aria-expanded="true"]',
@@ -548,7 +548,7 @@ export function FirstProjectPage({
     };
     const press = (event: PointerEvent) => {
       if (
-        event.target instanceof Element &&
+        event.target instanceof window.Element &&
         event.target.closest("[data-prow]")
       )
         rowPresses.current.add(event.pointerId);
