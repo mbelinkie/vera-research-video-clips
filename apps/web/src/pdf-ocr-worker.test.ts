@@ -98,3 +98,28 @@ it("terminates a silent worker at the bounded timeout", async () => {
   });
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
+
+it("ignores stale or mismatched worker replies and aborts without publishing progress", async () => {
+  const worker = new TestWorker("silent");
+  const controller = new AbortController();
+  const progress = vi.fn();
+  const pending = recognize(worker, controller.signal, progress);
+  const reply = (workerId: string, jobId: string, action: string) => {
+    worker.dispatchEvent(
+      new MessageEvent("message", {
+        data: { workerId, jobId, action, status: "resolve", data: {} },
+      }),
+    );
+  };
+  reply("old-worker", "load", "load");
+  reply("pdf-ocr", "recognize", "load");
+  reply("pdf-ocr", "load", "recognize");
+  await Promise.resolve();
+  expect(worker.actions.map(({ action }) => action)).toEqual(["load"]);
+  expect(progress.mock.calls).toEqual([[10]]);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  reply("pdf-ocr", "load", "load");
+  expect(progress.mock.calls).toEqual([[10]]);
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});

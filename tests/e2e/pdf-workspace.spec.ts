@@ -425,6 +425,8 @@ async function pdfWorkspaceScenario(
       await expect(
         workspace.getByText("Not searched: 1 image-only page"),
       ).toBeVisible();
+      await expect(workspace.locator(".pdf-find-count")).toHaveText("1 of 1");
+      await expect(page1.locator(".pdf-find-active").first()).toBeVisible();
       await expect(page1.locator(".pdf-ocr-keyword").first()).toBeVisible();
       await expect(recognize).toHaveCount(0);
       await find.fill("");
@@ -459,6 +461,15 @@ async function pdfWorkspaceScenario(
           .getByLabel("Saved PDF quotes")
           .getByRole("button", { name: /^Scanned evidence/ }),
       ).toBeVisible();
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      await workspace
+        .getByLabel("Saved PDF quotes")
+        .getByRole("button", { name: /^Scanned evidence/ })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
       await workspace.getByRole("button", { name: "Back to PDF" }).click();
       const number = workspace.getByRole("textbox", {
         name: /PDF page number/,
