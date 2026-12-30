@@ -94,6 +94,7 @@ export function startResearchRead<T>(
   const intervalMs =
     typeof poll === "boolean" ? researchRefreshMs : poll.intervalMs;
   let interval: number | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
   let waiting = false;
   let initial = mode === "opening";
@@ -102,14 +103,11 @@ export function startResearchRead<T>(
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
-    // A failed initial transcript read gets one quick retry. Keep the
-    // existing backoff for dropped status polls and repeated failures.
-    const quickRetry = typeof poll !== "boolean" && initial && failures === 1;
-    const gapMs =
-      failures && !quickRetry
-        ? Math.max(intervalMs, researchRefreshMs)
-        : intervalMs;
+    const gapMs = failures
+      ? Math.max(intervalMs, researchRefreshMs)
+      : intervalMs;
     if (!force && env.now() - lastStarted < gapMs) return;
+    clearTimeout(retryTimer);
     const controller = new AbortController();
     current = controller;
     pending = false;
@@ -141,16 +139,15 @@ export function startResearchRead<T>(
               (error instanceof ResearchRequestError && error.status < 500))
           )
             initial = false;
-          // Retry transport failures immediately. Transcript HTTP errors
-          // already have a one-second retry on the completion timer.
-          if (
-            initial &&
-            failures === 1 &&
-            (typeof poll === "boolean" ||
-              !(error instanceof ResearchRequestError))
-          ) {
-            pending = true;
-            return;
+          if (initial && failures === 1) {
+            // Retry a lost connection immediately. For a returned HTTP error,
+            // show the existing manual retry while scheduling one automatic
+            // attempt. A manual refresh or a scope change cancels that timer.
+            if (!(error instanceof ResearchRequestError)) {
+              pending = true;
+              return;
+            }
+            retryTimer = setTimeout(() => run(true), 1_000);
           }
           if (typeof poll !== "boolean") {
             const lasting = isLastingFailure(error);
@@ -206,6 +203,7 @@ export function startResearchRead<T>(
     },
     stop() {
       disposed = true;
+      clearTimeout(retryTimer);
       current?.abort();
       setPolling(false);
       env.document.removeEventListener("visibilitychange", visibilityChanged);

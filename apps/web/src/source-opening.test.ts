@@ -52,8 +52,8 @@ async function open(
     "en",
   );
   const hook = await renderRecordHook(
-    () => useResearchRead(read, true, 0, true, "opening"),
-    undefined,
+    (refresh: number) => useResearchRead(read, true, refresh, true, "opening"),
+    0,
   );
   cleanup = hook.unmount;
   return { hook, fetch, onUnavailable };
@@ -148,4 +148,16 @@ it("retries a dropped signed-in transcript request without retiring the session"
   expect(onUnavailable).not.toHaveBeenCalled();
   expect(attempts).toBe(2);
   expect(hook.current.load.state).toBe("unavailable");
+});
+
+it("keeps Try again available on an HTTP failure and lets it replace the scheduled retry", async () => {
+  const { hook, fetch } = await open(async () =>
+    Response.json({}, { status: 503 }),
+  );
+  expect(hook.current.error).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await hook.rerender(1);
+  expect(hook.current.data).toMatchObject({ kind: "online", source });
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
