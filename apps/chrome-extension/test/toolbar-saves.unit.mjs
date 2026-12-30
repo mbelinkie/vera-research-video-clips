@@ -721,3 +721,36 @@ test("a save still waiting to be sent, or already saved, can't be removed", asyn
   await assert.rejects(f.worker.remove(saved, binding));
   assert.equal(f.jobs.size, 1);
 });
+
+test("a second save on a tab still being captured is refused and leaves the first alone", async () => {
+  let release;
+  const barrier = new Promise((resolve) => {
+    release = resolve;
+  });
+  let next = 0;
+  let captures = 0;
+  const f = fixture({
+    id: () => "request-" + ++next,
+    capture: async () => {
+      captures++;
+      await barrier;
+      return { payload, navigationKey: "nav" };
+    },
+    upload: async (_paired, _project, body) => ({
+      ...receipt,
+      captureId: body.requestId,
+    }),
+  });
+  const first = await f.start();
+  await assert.rejects(f.start(), /Finish or retry the previous save first/);
+  assert.equal(f.jobs.size, 1);
+  release();
+  await finish(f.worker, first);
+  assert.equal(captures, 1);
+  assert.equal(f.jobs.get(first).state, "saved");
+  assert.equal(f.jobs.get(first).notes, "my note");
+  // Once it is done, the same tab can be saved again.
+  const second = await f.start();
+  await finish(f.worker, second);
+  assert.equal(f.jobs.get(second).state, "saved");
+});

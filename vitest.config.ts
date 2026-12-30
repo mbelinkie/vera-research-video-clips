@@ -11,6 +11,7 @@ export default defineConfig({
       "apps/web/**/*.test.tsx",
       "packages/**/*.test.ts",
       "scripts/**/*.test.ts",
+      "tests/heavy-use/**/*.test.ts",
       "tests/infra/**/*.test.ts",
       "tests/integration/**/*.test.ts",
       "tests/perf/**/*.test.ts",
