@@ -65,6 +65,7 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
     "tl1104-shell-r2-research-848",
+    "tl1104-shell-r2-research-516",
     "tl1104-shell-r2-research-1170",
     "tl1106-settings-r7",
     "rs248-pdf-sources-r3",
@@ -253,13 +254,19 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.signin-returning",
       "research.account.signin-failed",
       "research.account.signin-unavailable",
+      "research.account.onb-new-account",
+      "research.account.onb-empty-name",
       "research.account.onb-no-project",
       "research.account.members-owner",
       "research.account.members-producer-view",
+      "research.account.members-editor-view",
+      "research.account.members-researcher-view",
+      "research.account.members-viewer",
       "research.account.members-20",
       "research.account.members-long",
       "research.account.members-owner-long",
       "research.account.members-pending",
+      "research.account.members-invite-sent",
       "research.account.members-no-account-admin",
       "research.account.members-no-account-producer",
       "research.account.members-make-producer",
@@ -268,7 +275,9 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.members-leave",
       "research.account.members-owner-protected",
       "research.account.members-hand-ownership",
+      "research.account.members-conflict",
       "research.account.members-first-invite",
+      "research.account.members-open-to-join",
     ],
   );
   assert.deepEqual(
@@ -394,6 +403,7 @@ test("exceptions need the Producer's linked approval", () => {
     ignore: [],
     sizes: [],
     elementCounts: [],
+    absent: [],
     ids: ["example"],
   });
   assert.equal(
@@ -503,6 +513,7 @@ test("RS #644 refusal differences are structural and can only be isolated at the
         ignore: scoped.ignore,
         sizes: [],
         elementCounts: [],
+        absent: [],
         ids: [exceptionId],
       });
       assert.equal(compareStructure(design, app, allowed).match, true);
@@ -744,6 +755,7 @@ test("one accepted difference can apply to several regions and sizes", () => {
     ignore: [{ path: "div", properties: ["text"] }],
     sizes: [],
     elementCounts: [],
+    absent: [],
     ids: ["sample"],
   });
   const both = clone(list);
@@ -2835,26 +2847,32 @@ test("632 design correction is one property on the invite row", async () => {
   );
 });
 
-test("735 and 516 the fifteen Members views are locked against r7 at both sizes", () => {
+test("735 and 516 all twenty-one Members views are locked against r7 at both sizes", () => {
   const locked = inputs.regions.regions.filter(
     (r) => r.authority === "tl1106-settings-r7" && r.status === "locked",
   );
   assert.deepEqual(locked.map((r) => r.id).sort(), [
     "research.account.members-20",
+    "research.account.members-conflict",
+    "research.account.members-editor-view",
     "research.account.members-first-invite",
     "research.account.members-hand-ownership",
+    "research.account.members-invite-sent",
     "research.account.members-leave",
     "research.account.members-long",
     "research.account.members-make-producer",
     "research.account.members-no-account-admin",
     "research.account.members-no-account-producer",
+    "research.account.members-open-to-join",
     "research.account.members-owner",
     "research.account.members-owner-long",
     "research.account.members-owner-protected",
     "research.account.members-pending",
     "research.account.members-producer-view",
     "research.account.members-remove",
+    "research.account.members-researcher-view",
     "research.account.members-self-demote",
+    "research.account.members-viewer",
   ]);
   for (const region of locked) {
     assert.equal(region.plainBackdrop, true);
@@ -2885,18 +2903,18 @@ test("632 plain backdrop is limited to the locked Members panels", () => {
 
 test("632 and 735 exceptions accept only the exact approved words", () => {
   const list = inputs.exceptions.exceptions.filter((e) =>
-    e.id.startsWith("members-"),
+    /^members-(632|735)-/.test(e.id),
   );
   assert.deepEqual(
     list.map((e) => [e.id.slice(8), e.applies.length]),
     [
-      ["632-invite-help", 30],
-      ["632-producer-description", 30],
-      ["735-editor-description", 28],
-      ["632-researcher-description", 28],
+      ["632-invite-help", 36],
+      ["632-producer-description", 42],
+      ["735-editor-description", 38],
+      ["632-researcher-description", 40],
       ["632-self-demote-wording", 2],
       ["632-account-creator-name", 2],
-      ["632-open-to-join-wording", 10],
+      ["632-open-to-join-wording", 16],
     ],
   );
   const approvedText = {
@@ -3001,6 +3019,238 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.equal(differences(editor, [was, 10], [now, 10]), 0);
   assert.equal(differences(editor, [was, 10], [now + " Soon.", 10]), 1);
   assert.equal(differences(editor, [was, 10], [now, 11]), 1);
+});
+
+const KEEP_THE_APP =
+  "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386";
+
+test("516 exceptions accept only the five decided differences", () => {
+  const list = inputs.exceptions.exceptions.filter((e) =>
+    e.id.includes("-516-"),
+  );
+  const readers = ["editor-view", "researcher-view", "viewer"].map(
+    (view) => "research.account.members-" + view,
+  );
+  assert.deepEqual(
+    list.map((e) => [e.id, [...new Set(e.applies.map((part) => part.region))]]),
+    [
+      ["members-516-reader-privacy", readers],
+      [
+        "members-516-invitation-created",
+        ["research.account.members-invite-sent"],
+      ],
+      ["members-516-conflict-wording", ["research.account.members-conflict"]],
+      [
+        "members-516-open-to-join-question",
+        ["research.account.members-open-to-join"],
+      ],
+      [
+        "onboarding-516-window-corners",
+        ["research.account.onb-new-account", "research.account.onb-empty-name"],
+      ],
+    ],
+  );
+  const words = {
+    "members-516-invitation-created": [
+      [
+        "5 members · 3 can write the script",
+        "5 members · 3 can write the script · 1 invitation pending",
+      ],
+      [
+        "Invitation sent to noor.haddad@harborlights.org as Editor. They’ll show as a member once they accept.",
+        "Invitation created. Access begins only after acceptance.",
+      ],
+      [
+        "Invited by Alex Rivera · Today 10:24",
+        "Invited by Alex Rivera · Today 15:00",
+      ],
+    ],
+    "members-516-conflict-wording": [
+      [
+        "Mira Chen changed Jonah Lee’s role a moment ago, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it.",
+        "Jonah Lee’s role changed in another session, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it.",
+      ],
+    ],
+    "members-516-open-to-join-question": [
+      [
+        "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read the script, its History and comments, and comment on it.",
+        "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read and write Research items.",
+      ],
+    ],
+    "members-516-reader-privacy": ["alex", "mira", "jonah", "wren", "dana"].map(
+      (name) => [name + "@harborlights.org", ""],
+    ),
+  };
+  const own = { [readers[0]]: "Jonah Lee", [readers[1]]: "Wren Okafor" };
+  for (const exception of list) {
+    assert.deepEqual(exception.approval, {
+      by: "Producer",
+      link: KEEP_THE_APP,
+    });
+    for (const part of exception.applies) {
+      assert.ok(part.viewport);
+      if (exception.id === "onboarding-516-window-corners") {
+        assert.equal(part.structure, undefined);
+        const { width, height } = inputs.regions.regions.find(
+          (region) => region.id === part.region,
+        ).app.contentViewport[part.viewport];
+        assert.deepEqual(
+          part.pixels.rectangles,
+          [0, width - 9].map((x) => ({
+            x,
+            y: height - 9,
+            width: 9,
+            height: 9,
+          })),
+        );
+        continue;
+      }
+      // Every accepted value is exact, and only words change or move.
+      for (const entry of part.structure.ignore) {
+        assert.ok(entry.values, entry.path);
+        assert.equal(entry.subtree, undefined);
+        assert.match(
+          entry.properties.join(),
+          /^(text|box\.(x|y|width|height))$/,
+        );
+      }
+      assert.deepEqual(
+        part.structure.ignore
+          .filter((entry) => entry.properties[0] === "text")
+          .map(({ values: [pair] }) => [pair.design, pair.app]),
+        words[exception.id],
+      );
+      assert.deepEqual(
+        part.structure.absent?.map(({ tag, text, label }) => [
+          tag,
+          text,
+          label,
+        ]),
+        exception.id === "members-516-reader-privacy"
+          ? [
+              [
+                "button",
+                "⋯",
+                "More actions for " + (own[part.region] ?? "Dana Reyes"),
+              ],
+            ]
+          : undefined,
+      );
+    }
+  }
+});
+
+test("516 only the exact control an exception names may be missing from the app", () => {
+  const element = (path, text = "", label) => ({
+    path,
+    tag: text === "⋯" ? "button" : "span",
+    role: null,
+    text,
+    aria: label ? { "aria-label": label } : {},
+    box: { y: 1 },
+    style: {},
+  });
+  const design = [
+    element("li:0"),
+    element("li:0>span:0", "Viewer"),
+    element("li:0>button:1", "⋯", "More actions for Dana Reyes"),
+    element("li:1", "Next"),
+  ];
+  const app = design.filter((item) => item.tag !== "button");
+  const gone = {
+    path: "li:0>button:1",
+    tag: "button",
+    text: "⋯",
+    label: "More actions for Dana Reyes",
+  };
+  const count = (side, absent) =>
+    compareStructure(design, side, { absent }).differenceCount;
+  assert.equal(count(app, [gone]), 0);
+  assert.ok(count(app, []) > 0);
+  // Another person's control, a control that came back, and a second missing
+  // element are all still reported.
+  assert.ok(count(app, [{ ...gone, label: "More actions for Jonah Lee" }]) > 0);
+  assert.ok(
+    count(
+      [...app.slice(0, 2), element("li:0>button:1", "Menu"), app[2]],
+      [gone],
+    ) > 0,
+  );
+  assert.ok(count(app.slice(0, 2), [gone]) > 0);
+  assert.ok(count([app[0], app[2]], [gone]) > 0);
+  const list = clone(inputs.exceptions);
+  const part = list.exceptions.find(
+    (exception) => exception.id === "members-516-reader-privacy",
+  ).applies[0];
+  delete part.structure.absent[0].label;
+  assert.throws(
+    () => validateExceptions(list, inputs.regions),
+    /structure\.absent needs/,
+  );
+});
+
+test("the 516 revision changes only the page where a new account gives its name", async () => {
+  const design = (id) => inputs.references.designs.find((d) => d.id === id);
+  const read = (d) =>
+    readFile(
+      path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+      "utf8",
+    );
+  const revision = design("tl1104-shell-r2-research-516");
+  const before = await read(design("tl1104-shell-r2-research-848"));
+  let after = await read(revision);
+  const back = (now, was) => {
+    assert.equal(after.split(now).length, 2, now);
+    after = after.replace(now, () => was);
+  };
+  const logo =
+    '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 48 48" style="display:block;flex:none"><path fill="#c49b50" d="M4 8H15L27 40H16Z"></path><path fill="#76a5dc" d="M33 8H44L32 40H29.5L25.25 28.67Z"></path></svg>';
+  assert.ok(before.includes(logo), "the #848 header logo");
+  back(
+    `<div style="width:min(460px,100%);display:grid;gap:14px">${logo}`,
+    '<div style="width:min(460px,100%);display:grid;gap:14px"><span aria-hidden="true" style="height:30px;justify-self:start;display:inline-flex;align-items:center;padding:0 10px;border:1px solid #4a5260;border-radius:6px;background:#1c2028;font:800 12px/1 Inter,sans-serif;letter-spacing:.06em;color:#f4e1b9">VERA</span>',
+  );
+  back(
+    's.onb === "new" ? "Your VERA account is ready. Choose the name others will see." : ',
+    "",
+  );
+  back(
+    '"Set up your profile"',
+    '"You’ve been added to Harbor Lights Explainer as a Researcher."',
+  );
+  back(
+    '"After you continue, VERA will load the projects you can access."',
+    "CAN.R",
+  );
+  back(
+    'onbBtn: "Continue"',
+    'onbBtn: s.onb === "new" ? "Open Harbor Lights Explainer" : "Continue"',
+  );
+  // Sign out is the account menu's own row, as a plain button.
+  const row = before.match(
+    /<button type="button" role="menuitem" data-acct-signout="1".*?<\/button>/,
+  )[0];
+  back(
+    row.replace(
+      'role="menuitem" data-acct-signout="1"',
+      'data-acct-signout="1" aria-label="Sign out"',
+    ) + "</div></div>",
+    "",
+  );
+  back(
+    '<div style="display:grid;gap:8px"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">',
+    "",
+  );
+  assert.equal(after, before);
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.reference.design === revision.id)
+      .map((r) => [r.id, r.authority]),
+    ["onb-new-account", "onb-empty-name"].map((state) => [
+      "research.account." + state,
+      revision.id,
+    ]),
+  );
 });
 
 test("980 changes only General's words in the settings design", async () => {
@@ -3430,21 +3680,12 @@ test("918 Members comparisons use the approved r7 harness", () => {
     "members-owner-long",
     "members-pending",
   ];
-  // These differ in words or privacy the Producer has not accepted (#516).
-  const stillPending = [
-    "members-editor-view",
-    "members-researcher-view",
-    "members-viewer",
-    "members-invite-sent",
-    "members-open-to-join",
-  ];
   for (const [state, actions] of Object.entries(states)) {
     const r = byState(state);
-    const pending = stillPending.includes(state);
-    assert.equal(r.status, pending ? "pending" : "locked", state);
+    assert.equal(r.status, "locked", state);
     assert.equal(r.reference.design, "tl1106-settings-r7");
     assert.equal(r.authority, "tl1106-settings-r7");
-    assert.equal(r.plainBackdrop, pending ? undefined : true);
+    assert.equal(r.plainBackdrop, true);
     assert.equal(
       r.design.membersRosterPreset,
       rosters.includes(state) ? state : undefined,
@@ -3573,6 +3814,7 @@ test("537 rejects incomplete, extraneous and invalid app content viewport geomet
   );
   const overview = clone(regions);
   welcome(overview).kind = "overview";
+  welcome(overview).status = "pending";
   assert.throws(
     () => validateRegionMap(overview, references),
     /contentViewport requires a named design frame region/,
@@ -4944,14 +5186,14 @@ test("606 role-view fidelity retains exact state, crop, sizes and strict lock be
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
-    // #735 locks manager-only views; #918 moves reader views to r7 but keeps them pending.
+    // #735 locks manager-only views, and #516 the reader views.
     const readerPersona = {
       "members-editor-view": "Editor (Jonah)",
       "members-researcher-view": "Researcher (Wren)",
       "members-viewer": "Viewer (Dana)",
     }[state];
     const reader = Boolean(readerPersona);
-    assert.equal(region.status, reader ? "pending" : "locked", id);
+    assert.equal(region.status, "locked", id);
     const design = "tl1106-settings-r7";
     assert.equal(region.authority, design);
     assert.deepEqual(region.reference, { design, entry: "default" });

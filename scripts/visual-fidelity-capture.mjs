@@ -1238,6 +1238,7 @@ export async function openDesign(
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
     "tl1104-shell-r2-research-848",
+    "tl1104-shell-r2-research-516",
     "tl1104-shell-r2-research-1170",
     "tl1106-settings-r7",
   ].includes(design.id);
@@ -2428,6 +2429,7 @@ function compareCaptures(
     ignore = [],
     sizes = [],
     elementCounts = [],
+    absent = [],
   } = {},
 ) {
   // A size difference is compared only when an exception names both exact
@@ -2450,6 +2452,7 @@ function compareCaptures(
           ignoreProperties,
           ignore,
           elementCounts,
+          absent,
         })
       : {
           match: false,

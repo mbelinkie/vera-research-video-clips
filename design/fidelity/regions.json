@@ -4111,10 +4111,10 @@
     {
       "id": "research.account.onb-new-account",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-516",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-516",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4141,7 +4141,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-name]" } }
           ],
           "1024x768": [
             {
@@ -4166,7 +4167,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-name]" } }
           ]
         }
       },
@@ -4185,15 +4187,15 @@
         }
       },
       "routes": [],
-      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
+      "note": "#516: locked at both sizes against the first sign-in revision, which draws the app's general welcome and Sign out, with the name field focused as in the app. Only the drawn window's lower corners are excepted."
     },
     {
       "id": "research.account.onb-empty-name",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-516",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-516",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4220,7 +4222,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-go]" } }
           ],
           "1024x768": [
             {
@@ -4245,7 +4248,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-go]" } }
           ]
         }
       },
@@ -4264,7 +4268,7 @@
         }
       },
       "routes": [],
-      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
+      "note": "#516: locked at both sizes against the first sign-in revision, which draws the app's general welcome and Sign out, with the name field focused as in the app. Only the drawn window's lower corners are excepted."
     },
     {
       "id": "research.account.onb-no-project",
@@ -4550,7 +4554,7 @@
     {
       "id": "research.account.members-editor-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4652,12 +4656,13 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 680 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-researcher-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4759,12 +4764,13 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 444 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4866,7 +4872,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 220 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-20",
@@ -5243,7 +5250,7 @@
     {
       "id": "research.account.members-invite-sent",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -5747,7 +5754,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 13 structure differences. Not worth fixing: r7 says the invitation was sent, but VERA sends no email. The app also counts the pending invitation, and its time comes from the test clock. A lock needs the Producer to accept those three lines."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “Invitation created”, the pending count and the test clock's time."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -7252,7 +7260,7 @@
     {
       "id": "research.account.members-conflict",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7368,7 +7376,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 7 structure differences. Not worth fixing: r7 names who changed the role, which VERA does not know. The role menu now points to the message for screen readers, as r7 does. A lock needs the Producer to accept that line."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “changed in another session”."
     },
     {
       "id": "research.account.members-first-invite",
@@ -7649,7 +7658,7 @@
     {
       "id": "research.account.members-open-to-join",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7747,7 +7756,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 8 structure differences. Not worth fixing: r7 describes what a Researcher can do with the script, and leaves out that they can add and change Research items. A lock needs the Producer to accept that line."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “Researchers can read and write Research items.”."
     },
     {
       "id": "research.home.home-few",
