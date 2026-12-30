@@ -12612,7 +12612,6 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
   await page.reload();
   const row = page.locator(`[data-prow="${id}"]`);
   const menu = row.getByRole("button", { name: "More for " + name });
-  const members = row.locator("[data-mcellwrap]");
   await expect(menu).toBeVisible();
 
   // The browser's 125% zoom makes a 760px window 608 CSS px wide.
@@ -12622,18 +12621,26 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
     { width: 608, height: 614 },
   ]) {
     await page.setViewportSize(viewport);
-    const rowBox = (await row.boundingBox())!;
-    const menuBox = (await menu.boundingBox())!;
-    const membersBox = (await members.boundingBox())!;
-    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
-      14,
-      0,
-    );
-    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
-      membersBox.y + membersBox.height / 2,
-      0,
-    );
-    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+    // Activity can settle and move the row between browser calls.
+    const geometry = await row.evaluate((el) => {
+      const rowBox = el.getBoundingClientRect();
+      const menuBox = el
+        .querySelector("[data-release-menu-trigger]")!
+        .getBoundingClientRect();
+      const membersBox = el
+        .querySelector("[data-mcellwrap]")!
+        .getBoundingClientRect();
+      return {
+        rightInset: rowBox.right - menuBox.right,
+        menuCenter: menuBox.y + menuBox.height / 2,
+        membersCenter: membersBox.y + membersBox.height / 2,
+        menuLeft: menuBox.left,
+        membersRight: membersBox.right,
+      };
+    });
+    expect(geometry.rightInset).toBeCloseTo(14, 0);
+    expect(geometry.menuCenter).toBeCloseTo(geometry.membersCenter, 0);
+    expect(geometry.menuLeft).toBeGreaterThanOrEqual(geometry.membersRight);
   }
   await menu.click();
   await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();
