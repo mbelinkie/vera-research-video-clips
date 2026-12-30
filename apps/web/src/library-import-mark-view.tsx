@@ -14,9 +14,14 @@ export function LibraryImportMarkView({
   const [tip, setTip] = useState(false);
   if (!mark) return null;
   const address = mark.address;
+  // The owner Electron front door has no preload and denies new windows.
+  // Keep ordinary browser new-tab navigation; Electron follows the same-origin
+  // canonical link in its existing window. This is presentation, not access.
+  const newTab =
+    !onOpen && !/\bElectron\//i.test(globalThis.navigator?.userAgent ?? "");
   const description =
     mark.tooltip &&
-    `${mark.tooltip} Opens the original in that project’s Library${onOpen ? "." : ", in a new tab."}`;
+    `${mark.tooltip} Opens the original in that project’s Library${newTab ? ", in a new tab." : "."}`;
   const events = {
     "data-f": "from-mark",
     "aria-describedby": id,
@@ -41,7 +46,12 @@ export function LibraryImportMarkView({
               {mark.name}
             </button>
           ) : (
-            <a {...events} href={mark.href} target="_blank" rel="noopener">
+            <a
+              {...events}
+              href={mark.href}
+              target={newTab ? "_blank" : undefined}
+              rel={newTab ? "noopener" : undefined}
+            >
               {mark.name}
             </a>
           )

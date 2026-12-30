@@ -108,6 +108,14 @@ it("keeps live resolution separate and rejects live metadata on unavailable resp
     access: "member",
     currentProjectName: "Renamed",
   };
+  const archived = { ...identity, access: "archived" };
+  expect(LibraryImportOriginSchema.parse(archived)).toEqual(archived);
+  expect(
+    LibraryImportOriginSchema.safeParse({
+      ...archived,
+      currentProjectName: "Private",
+    }).success,
+  ).toBe(false);
   expect(LibraryImportOriginSchema.parse(unavailable)).toEqual(unavailable);
   expect(LibraryImportOriginSchema.parse(member)).toEqual(member);
   expect(

@@ -50,6 +50,10 @@ export const LibraryImportOriginSchema = z.discriminatedUnion("access", [
   }),
   z.strictObject({
     ...importOriginIdentity,
+    access: z.literal("archived"),
+  }),
+  z.strictObject({
+    ...importOriginIdentity,
     access: z.literal("unavailable"),
   }),
 ]);

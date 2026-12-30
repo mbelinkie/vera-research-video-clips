@@ -57,6 +57,14 @@ it("mounts only eligible links, exposes the renamed tooltip on focus and dismiss
     );
     expect(panel.host.querySelector("a,button")).toBeNull();
     expect(panel.host.textContent).toContain("you no longer have access to it");
+    await panel.rerender(
+      <LibraryImportMarkView
+        mark={libraryImportMark(item, "", { ...identity, access: "archived" })}
+      />,
+    );
+    expect(panel.host.querySelector("a,button")).toBeNull();
+    expect(panel.host.textContent).toContain("Original project");
+    expect(panel.host.textContent).not.toContain("no longer");
     await panel.rerender(<LibraryImportMarkView />);
     expect(panel.host.querySelector("[data-f=from-block]")).toBeNull();
     const open = vi.fn();
@@ -66,6 +74,21 @@ it("mounts only eligible links, exposes the renamed tooltip on focus and dismiss
     });
     expect(open).toHaveBeenCalledWith(mark.address);
     expect(panel.host.querySelector("a")).toBeNull();
+    // The owner front door has no preload/onOpen callback.
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 Chrome/132.0 Electron/34.0.0",
+    });
+    await panel.rerender(<LibraryImportMarkView mark={mark} />);
+    const ownerLink = panel.find<HTMLAnchorElement>("a");
+    expect(ownerLink.getAttribute("href")).toBe(mark.href);
+    expect(ownerLink.getAttribute("target")).toBeNull();
+    expect(ownerLink.getAttribute("rel")).toBeNull();
+    await act(async () => {
+      ownerLink.dispatchEvent(event("focusin"));
+    });
+    expect(
+      panel.find<HTMLElement>('[role="tooltip"]').textContent,
+    ).not.toContain("in a new tab");
   } finally {
     await panel.unmount();
   }

@@ -149,7 +149,7 @@ it("returns historical provenance for copied items after origin deletion and omi
       await catalog.library.resolveImportOrigin(actor, target, copied),
     ).toEqual({
       ...identity,
-      access: "unavailable",
+      access: "archived",
     });
     await db.query("UPDATE projects SET state='active' WHERE id=$1", [origin]);
     await expect(

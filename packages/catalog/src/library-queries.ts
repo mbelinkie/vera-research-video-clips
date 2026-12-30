@@ -380,7 +380,7 @@ export async function readLibraryItemRow(
   return { item: mapItem(row), legacy: row.legacy === true };
 }
 
-/** Resolve only a live target copy; origin eligibility is explicit active membership. */
+/** Resolve only a live target copy; distinguish archived membership from lost access. */
 export async function readLibraryImportOrigin(
   db: LibraryQueryDatabase,
   userId: string,
@@ -391,12 +391,13 @@ export async function readLibraryImportOrigin(
     rows: [row],
   } = await db.query(
     `SELECT h.project_id, h.target_item_id, h.origin_project_id,
-      h.origin_item_id, h.origin_version, current_origin.name AS current_project_name
+      h.origin_item_id, h.origin_version, current_origin.name AS current_project_name,
+      current_origin.state AS current_project_state
       FROM library_import_provenance h
       JOIN project_library_items i ON i.project_id=h.project_id AND i.id=h.target_item_id AND i.kind<>'page'
       JOIN project_members target_member ON target_member.project_id=h.project_id AND target_member.user_id=$3
       LEFT JOIN project_members origin_member ON origin_member.project_id=h.origin_project_id AND origin_member.user_id=$3
-      LEFT JOIN projects current_origin ON current_origin.id=origin_member.project_id AND current_origin.state='active'
+      LEFT JOIN projects current_origin ON current_origin.id=origin_member.project_id AND current_origin.state IN ('active', 'archived')
       WHERE h.project_id=$1 AND h.target_item_id=$2`,
     [projectId, itemId, userId],
   );
@@ -407,9 +408,11 @@ export async function readLibraryImportOrigin(
     originProjectId: row.origin_project_id,
     originItemId: row.origin_item_id,
     originVersion: row.origin_version,
-    ...(row.current_project_name == null
-      ? { access: "unavailable" }
-      : { access: "member", currentProjectName: row.current_project_name }),
+    ...(row.current_project_state === "archived"
+      ? { access: "archived" }
+      : row.current_project_name == null
+        ? { access: "unavailable" }
+        : { access: "member", currentProjectName: row.current_project_name }),
   });
 }
 

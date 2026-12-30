@@ -15957,6 +15957,35 @@ for (const [width, height] of [
         await originPage.close();
       }
 
+      // Emulate the owner Electron renderer, whose front door denies new
+      // windows. The canonical link must open the exact original in this page.
+      const ownerPage = await a.context.newPage();
+      try {
+        await ownerPage.addInitScript(() => {
+          const ua = navigator.userAgent;
+          Object.defineProperty(navigator, "userAgent", {
+            get: () => ua + " Electron/34.0.0",
+          });
+        });
+        await ownerPage.setViewportSize({ width, height });
+        await ownerPage.goto(address(target.id, copy));
+        const ownerLink = ownerPage
+          .locator('[data-f="from-block"]')
+          .getByRole("link", { name: p.name, exact: true });
+        await expect(ownerLink).toHaveAttribute(
+          "href",
+          address(p.id, original.id),
+        );
+        await expect(ownerLink).not.toHaveAttribute("target", "_blank");
+        await ownerLink.click();
+        await expect(ownerPage.getByLabel("Target project")).toHaveValue(p.id);
+        await expect(
+          ownerPage.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("RS293 exact original");
+      } finally {
+        await ownerPage.close();
+      }
+
       expect(
         (
           await api(a.context, p.root + "/items/" + original.id, "DELETE", {
@@ -15989,12 +16018,20 @@ for (const [width, height] of [
         }),
         200,
       );
+      const archivedResolution = a.page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/items/" + copy + "/import-origin") &&
+          response.ok(),
+      );
       await a.page.goto(address(target.id, copy));
+      expect(await (await archivedResolution).json()).toMatchObject({
+        access: "archived",
+      });
       await expect(a.page.getByLabel("Target project")).toHaveValue(target.id);
       await expect(row).toHaveAttribute("aria-selected", "true");
       await expect(detail).toBeVisible();
       await expect(block).toContainText(p.name);
-      await expect(block).toContainText("you no longer have access to it");
+      await expect(block).not.toContainText("you no longer have access to it");
       await expect(block.getByRole("link")).toHaveCount(0);
       await expect(block).not.toContainText(renamed);
       // At the narrow approved viewport, the open detail replaces the list.
