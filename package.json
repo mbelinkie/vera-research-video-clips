@@ -15,6 +15,7 @@
   "scripts": {
     "align:captions": "node --import tsx scripts/align-captions.ts",
     "pilot": "node --import tsx scripts/pilot-host/cli.ts",
+    "pilot:mac-check": "\"${npm_node_execpath:-node}\" --import tsx scripts/pilot-host/testing/mac-check.ts",
     "controls": "node --import tsx scripts/producer-controls/server.ts",
     "roadmap": "node scripts/roadmap.mjs",
     "test:roadmap": "node --test scripts/roadmap.test.mjs",
