@@ -37,11 +37,7 @@ const { startSyntheticMac } =
   await import("../pilot-host/testing/shared-mac.ts");
 const mac = await startSyntheticMac({ secondRoot, researchWeb: web });
 try {
-  const opened = await mac.pilot(
-    "shared-activate",
-    mac.live,
-    mac.at("pictures"),
-  );
+  const opened = await mac.pilot("shared-activate", mac.live, mac.pictures);
   if (
     opened.code !== 0 ||
     !opened.output.includes("The shared catalog is open.")

@@ -41,6 +41,7 @@ import {
   provisionSharedCatalog,
   provisionSharedRoles,
 } from "../shared-provisioning.ts";
+import { authoringPicturesRoot } from "../shared-backup-inventory.ts";
 import { authoringCheckout } from "../shared-rehearsal-fixture.ts";
 import {
   checkPortsList,
@@ -144,6 +145,8 @@ export async function startSyntheticMac(
     }
     const at = (...names: string[]) => join(root, ...names);
     const home = at("pilot");
+    const pictures = authoringPicturesRoot(root);
+    if (!resume) await mkdir(pictures, { recursive: true, mode: 0o700 });
     if (!resume)
       for (const path of [
         home,
@@ -156,7 +159,6 @@ export async function startSyntheticMac(
         at("assets"),
         at("countdowns"),
         at("objects"),
-        at("pictures"),
         at("backups"),
         at("launchd"),
         at("Library"),
@@ -810,6 +812,7 @@ export async function startSyntheticMac(
     return {
       root,
       home,
+      pictures,
       bin,
       at,
       second,
