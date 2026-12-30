@@ -888,6 +888,7 @@ export async function sharedContext(
   return {
     settings,
     shared,
+    authoringHome: homedir(),
     launchd: sharedLaunchd,
     writePlists: (record) => writeSharedPlists(launchd, record),
     waitForApi: (commit, timeoutMs) =>

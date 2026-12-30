@@ -2,7 +2,7 @@
 // takes. Recovery finishes it or leaves everything as it was, and until then
 // nobody gets in. Starts its own throwaway PostgreSQL with invented people.
 import { randomBytes, randomUUID } from "node:crypto";
-import { access, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi, type TestContext } from "vitest";
@@ -242,15 +242,32 @@ describe
       await isOpen(fixture, "right pictures");
     });
 
+    it("refuses another private folder before Authoring saves its first picture", async ({
+      onTestFinished,
+    }) => {
+      const fixture = await start(onTestFinished);
+      const { config } = fixture;
+      const before = await fixture.everything();
+      await expect(
+        activate(fixture, { pictures: config.shared.assetsRoot }),
+      ).rejects.toThrow(/Nothing was opened.*pictures folder/u);
+      await isClosed(fixture, "empty wrong folder");
+      expect(await fixture.everything()).toEqual(before);
+      await activate(fixture);
+      await isOpen(fixture, "Authoring's pictures folder");
+      expect((await readRecord(config.settings.home))?.pictures).toBe(
+        config.pictures,
+      );
+    });
+
     it("refuses a missing pictures folder even before a script uses one", async ({
       onTestFinished,
     }) => {
       const fixture = await start(onTestFinished);
-      await expect(
-        activate(fixture, {
-          pictures: join(fixture.config.pictures, "missing"),
-        }),
-      ).rejects.toThrow(/Nothing was opened.*pictures folder/u);
+      await rmdir(fixture.config.pictures);
+      await expect(activate(fixture)).rejects.toThrow(
+        /Nothing was opened.*pictures folder/u,
+      );
       await isClosed(fixture, "missing folder");
     });
 

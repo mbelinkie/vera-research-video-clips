@@ -22,6 +22,7 @@ import type {
   SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
 import {
+  authoringPicturesRoot,
   checkPictureFolder,
   readRetainedPicture,
 } from "./shared-backup-inventory.ts";
@@ -576,6 +577,7 @@ export class SharedUpdateRolledBack extends Error {
  * people; nothing issued before this point is a shared credential. */
 export async function activateSharedCatalog(input: {
   gate: SharedAdmissionGate;
+  authoringHome: string;
   retainedPicturesRoot: string;
   journal: { initialize(ceiling: number): Promise<AuthorityJournal> };
   deployment: string;
@@ -599,13 +601,16 @@ export async function activateSharedCatalog(input: {
     if (rows.length !== 1 || !clock || clock.enabled) throw refuse();
     const inventory = await verifySharedRelease(db, input.approved);
     try {
-      // Backups require a private folder even before the first picture is saved.
-      await checkPictureFolder(input.retainedPicturesRoot);
+      // The first future save must go to the same place as today's backup.
+      const root = authoringPicturesRoot(input.authoringHome);
+      if (input.retainedPicturesRoot.replace(/\/+$/u, "") !== root)
+        throw refuse();
+      await checkPictureFolder(root);
       for (const pin of inventory.pictures)
-        await readRetainedPicture(input.retainedPicturesRoot, pin);
+        await readRetainedPicture(root, pin);
     } catch {
       throw new Error(
-        "Nothing was opened. Check that the pictures folder is private and contains every saved picture, then run `shared-activate` again.",
+        "Nothing was opened. Use Authoring’s pictures folder at ~/.local/state/vera/research-quote-pictures. Check that it is private and contains every saved picture, then run `shared-activate` again.",
       );
     }
     const journal = await input.journal.initialize(

@@ -162,9 +162,12 @@ the cutover (#287, #288), with the Producer present.
    `\password` in `psql`, never on a command line.
 6. Run each release's `npm run shared:migrate`. Compare the digests from
    `sharedReleaseDigests` with those from a rehearsal on a throwaway copy.
-7. `npm run pilot -- shared-activate` opens it for the first time. The gate folder and
-   both journal folders must be empty, and outside access off (`disconnect`). Only
-   afterwards, when people may come in, run `connect`.
+7. Run `npm run pilot -- shared-activate DATABASE "$HOME/.local/state/vera/research-quote-pictures"`
+   as the account that runs Authoring. Replace `DATABASE` with the catalog name.
+   The pictures folder must already exist, be private (0700) and contain every
+   saved picture. Use that folder even before the first picture is saved.
+   The gate folder and both journal folders must be empty, and outside access
+   off (`disconnect`). Only afterwards, when people may come in, run `connect`.
 
 ### Settings for the switch
 

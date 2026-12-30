@@ -80,6 +80,8 @@ const serviceNames = {
 } as const;
 
 export type SharedHostContext = {
+  /** The service account's HOME, distinct from PILOT_HOME. */
+  authoringHome: string;
   settings: HostSettings;
   shared: SharedSettings;
   launchd: AccessLaunchd;

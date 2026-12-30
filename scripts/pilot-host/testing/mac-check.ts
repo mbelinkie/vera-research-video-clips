@@ -918,7 +918,7 @@ async function main(args: string[]) {
             mac,
             "shared-activate",
             mac.live,
-            mac.at("pictures"),
+            mac.pictures,
           );
           await healthy(mac);
           return output;
