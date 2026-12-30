@@ -10789,9 +10789,15 @@ test("810 a different person signing in never gets the last person's project", a
     );
     await page.goto("/");
     await openProjectInUi(page, project.id);
-    await page.locator('[data-restab="library"]').click();
-    await page.reload();
+    const libraryTab = page.locator('[data-restab="library"]');
+    const projectAddress = `/p/${project.id}/research`;
+    await libraryTab.click();
+    await expect(libraryTab).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(projectAddress);
+    await page.reload({ waitUntil: "commit" });
     await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    await expect(libraryTab).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(projectAddress);
     expect(
       await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
     ).not.toContain(name);

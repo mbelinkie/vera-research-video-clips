@@ -63,7 +63,7 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     `);
     for (const migration of [
       "0127_account_registration_requests.sql",
-      "0129_registration_mail_attempts.sql",
+      "0130_registration_mail_attempts.sql",
     ]) {
       await db.exec(
         await readFile(

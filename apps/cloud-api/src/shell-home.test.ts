@@ -51,6 +51,7 @@ type Answer = {
 async function setup(
   options: {
     authoring?: "through tunnel" | "Mac only";
+    namedPerson?: string;
     origin?: string;
     authoringStatus?: number;
     writesPaused?: boolean;
@@ -128,6 +129,13 @@ async function setup(
   const administrator = "cognito:issuer#administrator";
   const home = await realpath(await mkdtemp(join(tmpdir(), "vera-306-home-")));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const namedActor = options.namedPerson
+    ? {
+        userId: randomUUID(),
+        externalSubject: `cognito:issuer#${options.namedPerson}`,
+      }
+    : undefined;
+  if (namedActor) await catalog.registerUser(namedActor, options.namedPerson!);
   const app = createCloudApi({
     catalog,
     browserAuth: auth,
@@ -154,6 +162,7 @@ async function setup(
             port: (authoring.address() as AddressInfo).port,
             secret,
             throughTunnel: options.authoring === "through tunnel",
+            ...(namedActor && { people: [namedActor.userId] }),
             sessions: auth.frontDoor,
           },
         }
@@ -930,4 +939,58 @@ it("306 holds a running place while Authoring's page opens, and gives it back af
   expect((await page(eve, missing)).headers.location).toBe(
     `/p/${missing}/research`,
   );
+});
+
+it("1191 projects the same named-only gate in home, session and the direct page", async () => {
+  const f = await setup({
+    authoring: "Mac only",
+    namedPerson: "alex",
+    report: (answer) => answer.end(JSON.stringify({ projects: [] })),
+  });
+  const [alex, eve] = [await f.person("alex"), await f.person("eve")];
+  const project = await f.catalog.createProject(alex.actor, { name: "Shared" });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    project.id,
+    eve.actor.userId,
+    "editor",
+  );
+  const privateProject = await f.catalog.createProject(eve.actor, {
+    name: "Private",
+  });
+  const page = `/p/${project.id}/authoring`;
+  expect((await f.get(alex, page)).statusCode).toBe(200);
+  expect((await f.get(alex, "/api/session")).json()).toMatchObject({
+    authoringGated: false,
+  });
+  const allowed = await f.homeOf(alex);
+  expect(allowed.authoringGated).toBe(false);
+  expect(f.row(allowed, project.id).opensIn).toBe("authoring");
+  expect(f.asked).toHaveLength(1);
+  const before = f.served.length;
+  const denied = await f.get(eve, "/api/session");
+  expect(denied.json()).toMatchObject({ authoringGated: true });
+  expect(denied.body).not.toContain(alex.actor.userId);
+  expect((await f.homeOf(eve)).authoringGated).toBe(true);
+  for (const id of [project.id, randomUUID()]) {
+    const target = `/p/${id}/authoring`;
+    const reply = await f.get(eve, target, { "x-user-id": alex.actor.userId });
+    expect([reply.statusCode, reply.headers.location]).toEqual([
+      303,
+      `/p/${id}/research`,
+    ]);
+    const anonymous = await f.app.inject({
+      url: target,
+      headers: { host: eve.headers.host },
+    });
+    expect([anonymous.statusCode, anonymous.headers.location]).toEqual([
+      303,
+      `/p/${id}/research`,
+    ]);
+  }
+  expect(
+    (await f.get(alex, `/p/${privateProject.id}/authoring`)).headers.location,
+  ).toBe(`/p/${privateProject.id}/research`);
+  expect(f.served).toHaveLength(before);
 });

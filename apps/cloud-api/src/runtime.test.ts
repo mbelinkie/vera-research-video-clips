@@ -25,6 +25,12 @@ import {
   RegistrationMailFailure,
   type RegistrationMail,
 } from "./registration-mail.ts";
+import { createCloudApi } from "./app.ts";
+
+vi.mock("./app.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./app.ts")>();
+  return { ...actual, createCloudApi: vi.fn(actual.createCloudApi) };
+});
 
 const { send, startSharedResearchProcess } = vi.hoisted(() => ({
   send: vi.fn<RegistrationMail["send"]>(async () => {}),
@@ -85,6 +91,7 @@ it.each([false, true])(
       await writeFile(secretFile, randomBytes(32).toString("base64url"), {
         mode: 0o600,
       });
+      const namedPerson = randomUUID();
       const config = loadConfig({
         VERA_RUNTIME_MODE: "mac-pilot",
         DATABASE_MODE: "postgres",
@@ -108,6 +115,7 @@ it.each([false, true])(
         COGNITO_CLIENT_ID: "synthetic-client",
         COGNITO_CLIENT_SECRET: "synthetic-client-secret",
         AUTHORING_PORT: "15113",
+        ...(enabled ? { AUTHORING_PEOPLE: namedPerson } : {}),
         AUTHORING_FRONT_DOOR_SECRET_FILE: secretFile,
         ...(enabled ? { AUTHORING_RESEARCH_PORT: String(privatePort) } : {}),
       });
@@ -133,12 +141,24 @@ it.each([false, true])(
         "research",
       );
       startSharedResearchProcess.mockResolvedValue({ database, lifetime });
+      vi.mocked(createCloudApi).mockClear();
       const listen = vi.spyOn(Server.prototype, "listen");
       try {
         running = await startSharedCloudApi(
           { ...config, cloudApiPort: 0, operatorPort: 0 },
           infrastructure,
         );
+        // The opt-in private Research API is constructed first, without
+        // Authoring admission options. Only the browser front door gets them.
+        const frontDoors = vi
+          .mocked(createCloudApi)
+          .mock.calls.map(([dependencies]) => dependencies?.authoring)
+          .filter((options) => options !== undefined);
+        expect(frontDoors).toHaveLength(1);
+        const options = frontDoors[0];
+        expect(options?.throughTunnel).toBe(false);
+        expect(options?.people).toEqual(enabled ? [namedPerson] : []);
+        expect(Object.isFrozen(options?.people)).toBe(true);
         const sockets = (listen.mock.contexts as Server[]).map((server) =>
           server.address(),
         );

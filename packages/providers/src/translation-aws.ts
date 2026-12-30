@@ -181,25 +181,38 @@ export class AwsTranslationProvider implements TranslationProvider {
     const results = new Array<{ sourceSegmentId: string; text: string }>(
       input.segments.length,
     );
+    const count = Math.min(this.#concurrency, input.segments.length);
+    const stop = new AbortController();
+    const request =
+      count > 1
+        ? {
+            ...input,
+            signal: input.signal
+              ? AbortSignal.any([input.signal, stop.signal])
+              : stop.signal,
+          }
+        : input;
     let cursor = 0;
     const worker = async () => {
-      while (cursor < input.segments.length) {
-        const index = cursor++;
-        const segment = input.segments[index]!;
-        if (input.signal?.aborted) throw input.signal.reason;
-        results[index] = {
-          sourceSegmentId: segment.id,
-          text: await this.translateSegment(segment.text, input),
-        };
+      try {
+        while (cursor < input.segments.length) {
+          request.signal?.throwIfAborted();
+          const index = cursor++;
+          const segment = input.segments[index]!;
+          results[index] = {
+            sourceSegmentId: segment.id,
+            text: await this.translateSegment(segment.text, request),
+          };
+        }
+      } catch (error) {
+        // Keep the first error and drain even senders that ignore cancellation.
+        stop.abort(error);
       }
     };
 
-    await Promise.all(
-      Array.from(
-        { length: Math.min(this.#concurrency, input.segments.length) },
-        worker,
-      ),
-    );
+    await Promise.all(Array.from({ length: count }, worker));
+    stop.signal.throwIfAborted();
+    input.signal?.throwIfAborted();
     return { provider: "amazon-translate", segments: results };
   }
 
@@ -210,6 +223,7 @@ export class AwsTranslationProvider implements TranslationProvider {
     const pieces = splitForAmazonTranslate(text);
     const translated: string[] = [];
     for (const piece of pieces) {
+      request.signal?.throwIfAborted();
       let output: Pick<TranslateTextCommandOutput, "TranslatedText">;
       try {
         output = await this.#send(
