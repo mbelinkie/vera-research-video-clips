@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
@@ -187,6 +187,19 @@ async function listen(server: Server) {
   });
 }
 
+async function settleRequests(
+  server: Server,
+  ...requests: (Promise<unknown> | undefined)[]
+) {
+  // Drop connections that are still open when cleanup runs out of time.
+  const watchdog = setTimeout(() => server.closeAllConnections(), 8_000);
+  try {
+    return await Promise.allSettled(requests);
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
 type Reply = {
   status: number;
   headers: IncomingMessage["headers"];
@@ -204,6 +217,10 @@ const send = (
       { host: "127.0.0.1", port, method, path, headers, agent: false },
       (response) => {
         let text = "";
+        response.once("aborted", () =>
+          reject(new Error("HTTP response aborted")),
+        );
+        response.on("error", reject);
         response.on("data", (chunk: Buffer) => (text += chunk.toString()));
         response.on("end", () =>
           resolve({
@@ -217,6 +234,19 @@ const send = (
     outgoing.on("error", reject);
     outgoing.end(body);
   });
+
+it("rejects a partial response when the cleanup watchdog closes it", async () => {
+  const server = createServer((_incoming, outgoing) => {
+    outgoing.writeHead(200, { "content-length": 20 });
+    outgoing.write("partial body");
+  });
+  await listen(server);
+  const port = (server.address() as AddressInfo).port;
+  expect(await settleRequests(server, send(port, "GET", "/", {}))).toEqual([
+    { status: "rejected", reason: new Error("HTTP response aborted") },
+  ]);
+});
+
 /** A browser's upgrade by hand, so every header can be forged. */
 const upgrade = (port: number, path: string, headers: OutgoingHttpHeaders) =>
   new Promise<{ status: number; socket?: Duplex; closed: Promise<number> }>(
@@ -368,9 +398,26 @@ async function frontDoor(
     return { cookie: `${SESSION_COOKIE}=${id}`, csrf: session.csrf, session };
   };
   // A Mac browser on the plain listener needs the port in its origin.
+  // Pick below the ephemeral range, where port 0 listeners and outgoing
+  // connections do not take ports (#1236).
   const reserve = createServer();
-  await new Promise<void>((r) => reserve.listen(0, "127.0.0.1", r));
-  const port = (reserve.address() as AddressInfo).port;
+  let port = 0;
+  for (let attempt = 1; !port; attempt++) {
+    const candidate = 20_000 + randomInt(10_000);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        reserve.once("error", reject);
+        reserve.listen(candidate, "127.0.0.1", () => {
+          reserve.off("error", reject);
+          resolve();
+        });
+      });
+      port = candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+      if (attempt === 10) throw error;
+    }
+  }
   await new Promise((r) => reserve.close(r));
   const origin = options.origin ?? `http://127.0.0.1:${port}`;
   const auth = createBrowserAuth({
@@ -395,7 +442,17 @@ async function frontDoor(
     ...options.extra,
   });
   cleanup.push(() => app.close());
-  const start = () => app.listen({ host: "127.0.0.1", port });
+  // The origin already names this port, so a taken one is retried, not replaced.
+  const start = async () => {
+    for (let attempt = 1; ; attempt++)
+      try {
+        return await app.listen({ host: "127.0.0.1", port });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+        if (attempt === 20) throw error;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+  };
   const host = new URL(origin).host;
   const headers = (who: { cookie: string; csrf: string }, change = false) => ({
     host,
@@ -1466,12 +1523,10 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       await f.start();
       const someoneElse = f.headers(f.signIn("two"));
       const open = async (...paths: string[]) => {
-        const start = performance.now();
         for (const path of paths)
           expect((await send(f.port, "GET", path, someoneElse)).status).toBe(
             200,
           );
-        return Math.round(performance.now() - start);
       };
       const measure = () =>
         Promise.all([
@@ -1481,11 +1536,30 @@ describe("Research request places with the maintenance lock (#1052)", () => {
             `/authoring/projects/${other}/document`,
           ),
         ]);
-      const baseline = await measure();
+      await measure();
+      // Admitted flood reads stay unanswered, outside the disk lock, until the
+      // neighbour has opened both: order shows blocking, on any runner (#1236).
+      let releaseFlood = () => {};
+      const floodHeld = new Promise<void>(
+        (resolve) => (releaseFlood = resolve),
+      );
+      const list = f.catalog.listProjects.bind(f.catalog);
+      vi.spyOn(f.catalog, "listProjects").mockImplementation(
+        async (...args) => {
+          if (args[0].userId === user.id) await floodHeld;
+          return list(...args);
+        },
+      );
 
       const who = f.headers(f.signIn());
       const { inFlight, waiting } = usageLimits.writes;
       await vi.waitFor(() => mkdir(lockPath, { mode: 0o700 }));
+      let locked = true;
+      const unlock = async () => {
+        if (!locked) return;
+        locked = false;
+        await rmdir(lockPath);
+      };
       enter.mockClear();
       let refused = 0;
       let finished = 0;
@@ -1522,14 +1596,16 @@ describe("Research request places with the maintenance lock (#1052)", () => {
           () => expect(enter).toHaveBeenCalledTimes(holding + 2),
           { interval: 5, timeout: 400 },
         );
+        await unlock();
+        // A guard against hanging, not a speed limit.
+        await vi.waitFor(() => neighbour, { timeout: 10_000 });
+        // No admitted flood read has been answered yet.
+        expect(finished).toBe(reloads ? 512 : refused);
       } finally {
-        await rmdir(lockPath);
-        await Promise.allSettled([flood, neighbour]);
+        releaseFlood();
+        await unlock();
+        await settleRequests(f.app.server, flood, neighbour);
       }
-      const underLoad = (await neighbour)!;
-      console.info("Research, Authoring opening ms", { baseline, underLoad });
-      for (const [index, elapsed] of underLoad.entries())
-        expect(elapsed - baseline[index]!).toBeLessThan(500);
       const replies = await flood;
       if (reloads) expect(enter).toHaveBeenCalledTimes(3);
       expect(replies.filter((reply) => reply.status === 200)).toHaveLength(
@@ -1538,7 +1614,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       for (const reply of replies.filter((reply) => reply.status === 429))
         expect(reply.headers["retry-after"]).toBe("5");
     },
-    20_000,
+    30_000,
   );
 
   it("lets a Research save wait outside the lock while Authoring fills every place", async () => {
