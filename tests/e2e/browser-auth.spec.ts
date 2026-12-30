@@ -15583,6 +15583,7 @@ test("1264 the Research gear keeps a monthly limit conflict that arrives in Gene
       }),
     );
     const base = `${accessListPath}/${project.id}`;
+    await page.goto("/");
     await openProjectInUi(page, project.id);
     const panel = await openMembers(page);
     await panel.locator('[data-set-sub="limit"]').click();
