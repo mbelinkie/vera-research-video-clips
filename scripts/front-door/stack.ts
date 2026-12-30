@@ -36,12 +36,33 @@ async function freePort(): Promise<number> {
 
 /** Needs a Script to Timeline checkout and what the #1256 rehearsal needs. */
 export const canRunStack = canRehearse && authoringCheckout !== undefined;
-export type SignedIn = { cookie: string; csrf: string; userId: string };
+export type Transport = "local" | "outside";
+export type SignedIn = {
+  cookie: string;
+  csrf: string;
+  userId: string;
+  transport: Transport;
+};
+
+/** A simulated outside request, not an actual tunnel or Cloudflare proof. */
+export const transportHeaders = (
+  transport: Transport,
+): Record<string, string> =>
+  transport === "outside" ? { "cf-ray": "synthetic-front-door" } : {};
+
+export const personTransport = (
+  namedEditor: boolean,
+  who: Person,
+): Transport => (namedEditor && who === "editor" ? "outside" : "local");
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
 /** `web` is a built Research app; without one only the services are served.
  * `usage` replaces the ordinary usage limits, to compare with none. */
-export async function startStack(web?: string, usage?: UsageControl) {
+export async function startStack(
+  web?: string,
+  usage?: UsageControl,
+  { namedEditor = false }: { namedEditor?: boolean } = {},
+) {
   const checkout = authoringCheckout;
   if (!checkout || !canRehearse)
     throw new Error(
@@ -130,6 +151,21 @@ export async function startStack(web?: string, usage?: UsageControl) {
         revoke: async () => undefined,
       },
     });
+    // Register the synthetic Editor before constructing the listener. The list
+    // contains the canonical stored catalog UUID, never the provider subject.
+    // The ordinary fixture still registers both people through the HTTP API.
+    const authoringPeople = Object.freeze(
+      namedEditor
+        ? [
+            (
+              await catalog.registerUser(
+                { userId: randomUUID(), externalSubject: subjects.editor },
+                "editor",
+              )
+            ).id,
+          ]
+        : [],
+    );
     const app = createCloudApi({
       catalog,
       browserAuth: auth,
@@ -138,6 +174,7 @@ export async function startStack(web?: string, usage?: UsageControl) {
         port: authoringPort,
         secret,
         throughTunnel: false,
+        ...(namedEditor && { people: authoringPeople }),
         sessions: auth.frontDoor,
       },
       ...(usage && { usage }),
@@ -154,21 +191,30 @@ export async function startStack(web?: string, usage?: UsageControl) {
     /** Sign in as a browser would: login, provider, callback. */
     async function signIn(who: Person): Promise<SignedIn> {
       next.who = who;
-      const begun = await fetch(origin + "/auth/login", { redirect: "manual" });
+      const transport = personTransport(namedEditor, who);
+      const marker = transportHeaders(transport);
+      const begun = await fetch(origin + "/auth/login", {
+        redirect: "manual",
+        headers: marker,
+      });
       const callback = begun.headers.get("location")!;
       const state = new URL(callback).searchParams.get("state")!;
       const done = await fetch(callback, {
         redirect: "manual",
-        headers: { cookie: cookieOf(begun, loginCookieName(state))! },
+        headers: {
+          ...marker,
+          cookie: cookieOf(begun, loginCookieName(state))!,
+        },
       });
       const cookie = cookieOf(done, "__Host-vera_session")!;
       const session = (await (
-        await fetch(origin + "/api/session", { headers: { cookie } })
+        await fetch(origin + "/api/session", { headers: { ...marker, cookie } })
       ).json()) as { csrfToken: string; user: { id: string } | null };
       return {
         cookie,
         csrf: session.csrfToken,
         userId: session.user?.id ?? "",
+        transport,
       };
     }
     const call = (
@@ -181,6 +227,7 @@ export async function startStack(web?: string, usage?: UsageControl) {
         method,
         redirect: "manual",
         headers: {
+          ...transportHeaders(who.transport),
           cookie: who.cookie,
           "sec-fetch-site": "same-origin",
           "x-vera-authoring": "1",
@@ -236,7 +283,12 @@ export async function startStack(web?: string, usage?: UsageControl) {
       join(checkout, "packages/project-collaboration/package.json"),
     )("ws");
     /** The product's own live-editing client, through the front door. */
-    async function edit(who: SignedIn, project = projectId) {
+    async function edit(
+      who: SignedIn,
+      project = projectId,
+      // Allows the negative control: a local ticket cannot open outside.
+      upgradeTransport = who.transport,
+    ) {
       const base = `/authoring/projects/${project}`;
       const access = await expectOk(await call(who, "GET", base + "/access"));
       const { ticket } = await expectOk(
@@ -249,7 +301,13 @@ export async function startStack(web?: string, usage?: UsageControl) {
       const socket = new Socket(
         origin.replace("http", "ws") + base + "/collaboration",
         ["vera-collaboration-v1", "vera-ticket." + String(ticket)],
-        { headers: { cookie: who.cookie, origin } },
+        {
+          headers: {
+            ...transportHeaders(upgradeTransport),
+            cookie: who.cookie,
+            origin,
+          },
+        },
       );
       const client = new collaboration.CollaborationClient();
       socket.binaryType = "nodebuffer";
@@ -307,6 +365,7 @@ export async function startStack(web?: string, usage?: UsageControl) {
     return {
       origin,
       authoringPort,
+      authoringPeople,
       projectId,
       catalog,
       next,
@@ -317,7 +376,9 @@ export async function startStack(web?: string, usage?: UsageControl) {
       /** A project of this person's own, with a script, that nobody else is in. */
       async addProject(who: SignedIn) {
         const { id } = await expectOk(
-          await call(who, "POST", "/api/projects", { name: "Elsewhere" }),
+          await call(who, "POST", "/api/projects", {
+            name: `Elsewhere ${randomUUID()}`,
+          }),
         );
         await createScript(String(id), who);
         return String(id);

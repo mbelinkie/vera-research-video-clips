@@ -44,28 +44,26 @@ run("both services from their own LaunchAgents", () => {
           status,
         );
       }
-    // With the tunnel switch off, the public listener sends page links to
-    // Research and refuses Authoring data.
+    // With the tunnel switch off, page links go to Research and API calls are refused.
     const publicHost = { host: "research.example.test" };
-    expect(
-      await mac.ask(
-        mac.ports.api,
-        "GET",
-        `/p/${mac.projectId}/authoring`,
-        publicHost,
-      ),
-    ).toMatchObject({
-      status: 303,
-      headers: { location: `/p/${mac.projectId}/research` },
+    const gatedPage = await mac.ask(
+      mac.ports.api,
+      "GET",
+      `/p/${mac.projectId}/authoring`,
+      publicHost,
+    );
+    expect(gatedPage.status).toBe(303);
+    expect(gatedPage.headers.location).toBe(`/p/${mac.projectId}/research`);
+    const gatedDocument = await mac.ask(
+      mac.ports.api,
+      "GET",
+      `/authoring/projects/${mac.projectId}/document`,
+      publicHost,
+    );
+    expect(gatedDocument.status).toBe(403);
+    expect(JSON.parse(gatedDocument.text)).toMatchObject({
+      error: { code: "authoring_not_available" },
     });
-    expect(
-      await mac.ask(
-        mac.ports.api,
-        "GET",
-        `/authoring/projects/${mac.projectId}/document`,
-        publicHost,
-      ),
-    ).toMatchObject({ status: 403 });
   });
 
   it("lets the owner revoke a pairing it offered", async () => {
