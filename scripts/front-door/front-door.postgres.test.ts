@@ -226,15 +226,31 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     });
     try {
       await mkdir(folder);
-      stack.next.who = "owner";
+      const producer = await stack.openOwnerEntry();
       const page = await context.newPage();
-      // Authoring's signed-out bookmark redirects through the fixture provider;
-      // Research's signed-out page instead presents a sign-in choice.
-      await page.goto(`${stack.origin}/p/${project}/authoring`);
-      await page.locator('#next-frame[data-state="ready"]').waitFor();
-      await page.goto(`${stack.origin}/p/${project}/research`);
+      // A catalog Owner signed in via the ordinary fixture provider is not a
+      // Producer launcher session. Exercise the actual owner admission path.
+      await page.goto(producer.launcher, { waitUntil: "domcontentloaded" });
+      await page.waitForURL(`${producer.origin}/`);
+      const admission = await page.evaluate(async () => {
+        const response = await fetch("/cloud-api/api/session");
+        const session = await response.json();
+        return {
+          status: response.status,
+          entry: response.headers.get("x-vera-session-entry"),
+          authoringAvailable: session.authoringAvailable,
+          authoringGated: session.authoringGated,
+        };
+      });
+      expect(admission).toEqual({
+        status: 200,
+        entry: "owner",
+        authoringAvailable: true,
+        authoringGated: false,
+      });
+      await page.goto(`${producer.origin}/p/${project}/research`);
       await page.locator(".research-frame-header").waitFor();
-      expect(page.url()).toBe(`${stack.origin}/p/${project}/research`);
+      expect(page.url()).toBe(`${producer.origin}/p/${project}/research`);
       const png = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
         canvas.width = 16;
@@ -268,7 +284,7 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await expect
         .poll(() => reopened.locator("[data-wot-folder]").textContent())
         .toBe("synthetic-countdown");
-      await page.goto(`${stack.origin}/p/${project}/authoring`);
+      await page.goto(`${producer.origin}/p/${project}/authoring`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       await page.locator("[data-gear]").click();
       await page.locator('[data-set-nav="video"]').click();
