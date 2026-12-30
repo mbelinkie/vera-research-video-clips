@@ -3630,6 +3630,15 @@ function App() {
           },
         }
       : undefined;
+  const authoringHref = activeProject
+    ? ownerAuthoringAddress(
+        ownerEntry,
+        session,
+        !explicitFixture && !signInPaused && projectRequestCurrent()
+          ? memberProjectId(activeProject)
+          : undefined,
+      )
+    : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -3643,13 +3652,7 @@ function App() {
         viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         plannedDowntime={plannedDowntime}
         projectName={activeProject.name}
-        authoringHref={ownerAuthoringAddress(
-          ownerEntry,
-          session,
-          !explicitFixture && !signInPaused && projectRequestCurrent()
-            ? memberProjectId(activeProject)
-            : undefined,
-        )}
+        authoringHref={authoringHref}
         projectSwitcher={{
           currentId: activeProject.id,
           projects,
@@ -3693,6 +3696,7 @@ function App() {
             activeEntry && activeProject.administratorAccess,
           ),
           discordContact: Boolean(discordSettings),
+          authoringSettings: authoringHref !== undefined,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",
