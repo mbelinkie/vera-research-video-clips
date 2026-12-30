@@ -383,6 +383,7 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  authoringPassagePictures?: true;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
