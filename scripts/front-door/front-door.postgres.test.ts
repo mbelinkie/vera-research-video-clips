@@ -228,7 +228,13 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await mkdir(folder);
       stack.next.who = "owner";
       const page = await context.newPage();
+      // Authoring's signed-out bookmark redirects through the fixture provider;
+      // Research's signed-out page instead presents a sign-in choice.
+      await page.goto(`${stack.origin}/p/${project}/authoring`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
       await page.goto(`${stack.origin}/p/${project}/research`);
+      await page.locator(".research-frame-header").waitFor();
+      expect(page.url()).toBe(`${stack.origin}/p/${project}/research`);
       const png = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
         canvas.width = 16;
