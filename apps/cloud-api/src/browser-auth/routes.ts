@@ -85,11 +85,26 @@ export interface BrowserAuth {
     app: FastifyInstance,
     downtime?: PlannedDowntime,
     /** Whether Authoring is closed to whoever asks (#306). */
-    authoringGated?: (request: FastifyRequest) => boolean,
+    authoringGated?: (
+      request: FastifyRequest,
+      verifiedUserId?: string,
+    ) => boolean,
     sharedSignOut?: SignOutHandler,
+    /** Whether this server checks released videos for YouTube comments (#981). */
+    youtubeComments?: boolean,
+    /** An additional Authoring gate after transport trust, before API mutation checks. */
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+    /** Positive reachability only for the verified named outside account. */
+    namedAuthoringAccess?: (
+      request: FastifyRequest,
+      verifiedUserId: string,
+    ) => boolean,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
-  onRequest(request: FastifyRequest): Promise<void>;
+  onRequest(
+    request: FastifyRequest,
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+  ): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   register(request: FastifyRequest, displayName: string): Promise<User>;
   /** Live admitted account, including before profile registration. */
@@ -388,7 +403,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     invalidateSubject(subject, beforeGeneration) {
       sessions.invalidateSubject(subject, beforeGeneration);
     },
-    async onRequest(request) {
+    async onRequest(request, beforeApiMutation) {
       // Never downgrade to bearer credentials in friend-facing browser mode.
       if (request.headers.authorization !== undefined) throw AuthRejected();
       // A TLS proxy must preserve the exact public Host. Forwarded headers
@@ -415,6 +430,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         request.routeOptions.url === "/__objects/:token"
       ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+          if (beforeApiMutation) await beforeApiMutation(request);
           if (
             typeof request.headers.origin !== "string" ||
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
@@ -465,8 +481,18 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         session.admissionGeneration,
       );
     },
-    routes(app, downtime, authoringGated, sharedSignOut) {
-      app.addHook("onRequest", (request) => this.onRequest(request));
+    routes(
+      app,
+      downtime,
+      authoringGated,
+      sharedSignOut,
+      youtubeComments = false,
+      beforeApiMutation,
+      namedAuthoringAccess,
+    ) {
+      app.addHook("onRequest", (request) =>
+        this.onRequest(request, beforeApiMutation),
+      );
       app.addHook("onSend", async (request, reply, payload) => {
         if (
           request.url.startsWith("/api/") ||
@@ -951,8 +977,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               }
             : {}),
           ...(user && authoringGated
-            ? { authoringGated: authoringGated(request) }
+            ? { authoringGated: authoringGated(request, user.id) }
             : {}),
+          ...(user && namedAuthoringAccess?.(request, user.id)
+            ? { namedAuthoringAccess: true }
+            : {}),
+          ...(user && youtubeComments ? { youtubeComments: true } : {}),
           ...(user && downtime
             ? {
                 plannedDowntime: await noticeFor(downtime, {

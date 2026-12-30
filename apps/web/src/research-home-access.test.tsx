@@ -164,3 +164,29 @@ test("611 roster loader bounds parallel reads to four and aborts pending request
   pending.resolve([]);
   expect(request).toHaveBeenCalledTimes(4);
 });
+
+test("973 Administrator roster requires the real membership state and never invents self", () => {
+  expect(
+    projectHomeRoster([member(otherUser)], projectId, userId, "owner", {
+      membershipRole: null,
+    }),
+  ).toMatchObject({
+    status: "ready",
+    members: [{ userId: otherUser, role: "viewer" }],
+  });
+  expect(
+    projectHomeRoster([member()], projectId, userId, "owner", {
+      membershipRole: null,
+    }),
+  ).toEqual({ status: "unavailable" });
+  expect(
+    projectHomeRoster([member()], projectId, userId, "owner", {
+      membershipRole: "viewer",
+    }),
+  ).toMatchObject({ status: "ready" });
+  expect(
+    projectHomeRoster([member()], projectId, userId, "owner", {
+      membershipRole: "owner",
+    }),
+  ).toEqual({ status: "unavailable" });
+});

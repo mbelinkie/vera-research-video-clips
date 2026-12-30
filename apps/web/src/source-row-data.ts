@@ -8,6 +8,7 @@ import type {
   SourceLoggedCounts,
   LibrarySource,
   ProjectMemberSummary,
+  VeraAdministrator,
   SourceKind,
   PdfPreparationStatus,
 } from "@research-video/contracts";
@@ -106,6 +107,7 @@ export function sourceCreatorName(
   source: LibrarySource,
   userId: string | undefined,
   members: readonly ProjectMemberSummary[] | undefined,
+  administrator?: VeraAdministrator,
 ): string | undefined {
   if (!source.addedBy) return undefined;
   if (source.addedBy === userId) return "you";
@@ -116,7 +118,9 @@ export function sourceCreatorName(
     return undefined;
   return (
     members.find(({ user }) => user.id === source.addedBy)?.user.displayName ??
-    "Former member"
+    (administrator?.userId === source.addedBy
+      ? administrator.displayName
+      : "Former member")
   );
 }
 

@@ -49,7 +49,7 @@ run("a first opening cut off on a Mac with both services", () => {
       const child = await mac.pilotProcess(
         "shared-activate",
         mac.live,
-        mac.at("pictures"),
+        mac.pictures,
       );
       const until = Date.now() + 90_000;
       while (

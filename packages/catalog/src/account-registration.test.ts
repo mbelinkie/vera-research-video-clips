@@ -61,15 +61,17 @@ it("persists requests without account writes, limits repeats, gates owner decisi
         user_id uuid REFERENCES users(id), role text NOT NULL, PRIMARY KEY(project_id,user_id));
       CREATE TABLE verified_member_emails(user_id uuid PRIMARY KEY REFERENCES users(id), email text);
     `);
-    await db.exec(
-      await readFile(
-        new URL(
-          "../../db-cloud/migrations/0127_account_registration_requests.sql",
-          import.meta.url,
+    for (const migration of [
+      "0127_account_registration_requests.sql",
+      "0130_registration_mail_attempts.sql",
+    ]) {
+      await db.exec(
+        await readFile(
+          new URL(`../../db-cloud/migrations/${migration}`, import.meta.url),
+          "utf8",
         ),
-        "utf8",
-      ),
-    );
+      );
+    }
     const owner = {
       userId: randomUUID(),
       externalSubject: "cognito:fixture#owner",
@@ -198,18 +200,14 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     expect(mail.filter((m) => m.kind === "approval")).toHaveLength(1);
     expect(mail.filter((m) => m.kind === "owner_alert")).toHaveLength(1);
     expect(mail.filter((m) => m.kind === "acknowledgement")).toHaveLength(3);
-    await requests.markMailSent(
-      owner,
-      mail.find((m) => m.kind === "approval")!.id,
-    );
-    expect(await requests.list(owner)).toHaveLength(1);
     let token = "";
-    await requests.deliverApprovalMail(
+    await requests.deliverMail(
       owner,
-      id,
-      mail.find((m) => m.kind === "approval")!.id,
+      mail.find((m) => m.kind === "approval")!,
       async (link) => {
-        token = link.token;
+        expect(await requests.list(owner)).toHaveLength(1);
+        token = link!;
+        return "sent";
       },
     );
     expect(await requests.list(owner)).toEqual([]);

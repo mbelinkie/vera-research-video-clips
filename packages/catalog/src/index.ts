@@ -601,10 +601,7 @@ import {
   CatalogKeywordExistsError,
   CatalogKeywordLimitError,
 } from "./catalog-errors.ts";
-import {
-  lockPaidServiceMembership,
-  requirePaidServiceAllowed,
-} from "./paid-service-policy.ts";
+import { requirePaidServiceAllowed } from "./paid-service-policy.ts";
 import {
   batchProviderConsents,
   deterministicProviderOperationId,
@@ -624,6 +621,14 @@ import {
 } from "./paid-service-requests.ts";
 import { isNewBatchWork, updateMonthlyLimit } from "./paid-service-limit.ts";
 import { catalogTransaction, ProjectLibrary } from "./project-library.ts";
+import {
+  effectiveProjectRole,
+  isVeraAdministrator,
+  projectWriteLock,
+  readResearchProjectAccess,
+  readEffectiveProjectRole,
+  readVeraAdministrator,
+} from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
 import { searchMemberResearch } from "./library-queries.ts";
 import {
@@ -1368,6 +1373,7 @@ export class SharedProjectCatalog {
           sourceId,
           publication,
         ),
+      this.hostedProjectCreation,
     );
   }
 
@@ -3146,6 +3152,7 @@ export class SharedProjectCatalog {
     let cancelRequestedAt: string | undefined;
 
     await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const result = await this.database.query<DbRow>(
         `SELECT er.*, j.state,
                 ${exportRightsBasisSelect},
@@ -3161,9 +3168,6 @@ export class SharedProjectCatalog {
          LEFT JOIN logged_export_success_results export_success
            ON export_success.export_request_id = er.id
          JOIN clip_candidates cancel_clip ON cancel_clip.id = er.clip_id
-         JOIN project_members cancel_member
-           ON cancel_member.project_id = er.project_id
-          AND cancel_member.user_id = $1
          LEFT JOIN logged_export_deliveries delivery
            ON delivery.export_request_id = er.id
          LEFT JOIN logged_export_cancel_intents intent
@@ -3172,18 +3176,13 @@ export class SharedProjectCatalog {
            ON failure.export_request_id = er.id
          LEFT JOIN logged_export_canceled_results canceled
            ON canceled.export_request_id = er.id
-         WHERE er.id = $2 AND er.project_id = $3
+         WHERE er.id = $1 AND er.project_id = $2
          FOR UPDATE OF er, j, cancel_clip`,
-        [actor.userId, requestId, projectId],
+        [requestId, projectId],
       );
       const row = result.rows[0];
       if (!row)
         throw new AuthorizationError("Export cancellation is not authorized.");
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
 
       if (
         row.intent_idempotency_key &&
@@ -4665,7 +4664,14 @@ export class SharedProjectCatalog {
         targetProjectId,
         input,
         now,
-        (id) => this.authorizeLocked(actor, id, "write"),
+        async (id) => {
+          await this.authorizeLocked(
+            actor,
+            id,
+            "write",
+            id === input.originProjectId.toLowerCase(),
+          );
+        },
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
@@ -4684,24 +4690,48 @@ export class SharedProjectCatalog {
     writableOnly = false,
     /** The home page's main list leaves archived projects out (#286). */
     state: "active" | "archived" = "active",
+    /** Account-personal views are not widened by project authority. */
+    membersOnly = false,
   ): Promise<ProjectSummary[]> {
     await this.requireRegistered(actor);
+    const administrator =
+      !membersOnly &&
+      (await isVeraAdministrator(this.sql, actor, this.hostedProjectCreation));
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
-              p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
+              p.state, p.created_at, p.updated_at,
+              CASE WHEN $5::boolean THEN 'owner' ELSE pm.role END AS current_user_role,
+              pm.role AS membership_role, $5::boolean AS administrator_access,
               (SELECT count(*)::integer FROM project_members members
                WHERE members.project_id = p.id) AS member_count,
               ${RELEASE_SUMMARY_COLUMNS}
        FROM projects p
-       JOIN project_members pm ON pm.project_id = p.id
+       JOIN users account ON account.id = $1 AND account.external_subject = $6
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
-       WHERE pm.user_id = $1 AND p.state = $3
+       WHERE (pm.user_id IS NOT NULL OR $5::boolean) AND p.state = $3
          AND (NOT $2::boolean
+              OR $5::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
-       ORDER BY p.updated_at DESC`,
-      [actor.userId, writableOnly, state, this.now().toISOString()],
+       ORDER BY (pm.user_id IS NULL), p.updated_at DESC`,
+      [
+        actor.userId,
+        writableOnly,
+        state,
+        this.now().toISOString(),
+        administrator,
+        actor.externalSubject,
+      ],
     );
-    return result.rows.map((row) => mapProjectSummary(row));
+    const veraAdministrator =
+      result.rows.length > 0
+        ? await readVeraAdministrator(this.sql, this.hostedProjectCreation)
+        : undefined;
+    return result.rows.map((row) => ({
+      ...mapProjectSummary(row),
+      ...(veraAdministrator && { veraAdministrator }),
+    }));
   }
 
   /** Own personal state only. A missing row is the normal fresh-admission case. */
@@ -4786,8 +4816,8 @@ export class SharedProjectCatalog {
 
   /** Last-used modes, and who last changed Research and whether that is new,
    * for this person's open projects only. What is new to them is named before
-   * their own later work. Only current members are named, as on every other
-   * screen. Authoring keeps its scripts where Research may not read them, so
+   * their own later work. Only current members and the VERA Administrator are
+   * named, as on every other screen. Authoring keeps its scripts where Research may not read them, so
    * `authoring` is what it reported about each script's latest change, or
    * undefined when that is unknown. A project it reported that is not this
    * person's own open one is dropped here. */
@@ -4828,12 +4858,16 @@ export class SharedProjectCatalog {
        ) research ON true
        LEFT JOIN project_members changer_member
          ON changer_member.project_id=p.id AND changer_member.user_id=research.actor
-       LEFT JOIN users changer ON changer.id=changer_member.user_id
+       LEFT JOIN users changer ON changer.id=research.actor
+         AND (changer_member.user_id IS NOT NULL OR (changer.external_subject=$6
+           AND NOT changer.admission_disabled AND NOT changer.profile_pending))
        LEFT JOIN unnest($3::uuid[], $4::uuid[], $5::timestamptz[])
          AS authoring(project_id, actor, at) ON authoring.project_id=p.id
        LEFT JOIN project_members author_member
          ON author_member.project_id=p.id AND author_member.user_id=authoring.actor
-       LEFT JOIN users author ON author.id=author_member.user_id
+       LEFT JOIN users author ON author.id=authoring.actor
+         AND (author_member.user_id IS NOT NULL OR (author.external_subject=$6
+           AND NOT author.admission_disabled AND NOT author.profile_pending))
        WHERE m.user_id=$1 AND u.external_subject=$2
          AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
        ORDER BY p.id`,
@@ -4843,6 +4877,7 @@ export class SharedProjectCatalog {
         reported.map((change) => change.projectId),
         reported.map((change) => change.actorId),
         reported.map((change) => change.at),
+        this.hostedProjectCreation?.ownerSubject ?? null,
       ],
     );
     const lastChange = (
@@ -4952,6 +4987,9 @@ export class SharedProjectCatalog {
           projectId,
           project.currentUserRole,
           this.now(),
+          project.administratorAccess
+            ? project.administratorAccess.membershipRole
+            : project.currentUserRole,
         );
       },
       { repeatableRead: true },
@@ -4991,7 +5029,7 @@ export class SharedProjectCatalog {
     input: EstimatePaidServiceRequest,
     durationMs: number | undefined,
   ): Promise<PaidServiceRequestEstimate> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     return this.paidRequests.estimate(
       projectId,
       actor.userId,
@@ -5006,7 +5044,7 @@ export class SharedProjectCatalog {
     input: CreatePaidServiceRequest,
     durationMs: number | undefined,
   ): Promise<PaidServiceRequest> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     return this.paidRequests.create(projectId, actor.userId, input, durationMs);
   }
 
@@ -5029,7 +5067,13 @@ export class SharedProjectCatalog {
     input: DecidePaidServiceRequest,
   ): Promise<PaidServiceRequest> {
     await this.authorize(actor, projectId, "manage_project");
-    return this.paidRequests.decide(projectId, actor.userId, requestId, input);
+    return this.paidRequests.decide(
+      projectId,
+      actor.userId,
+      requestId,
+      input,
+      () => this.lockProjectManagement(actor, projectId),
+    );
   }
 
   async closePaidServiceRequest(
@@ -5039,7 +5083,7 @@ export class SharedProjectCatalog {
     action: "withdraw" | "release",
     expectedVersion: number,
   ): Promise<PaidServiceRequest> {
-    await this.authorize(actor, projectId, "read");
+    await this.authorize(actor, projectId, "read", true);
     return this.paidRequests.close(
       projectId,
       actor.userId,
@@ -5054,7 +5098,7 @@ export class SharedProjectCatalog {
     projectId: string,
     requestId: string,
   ) {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     return this.paidRequests.startContext(projectId, actor.userId, requestId);
   }
 
@@ -5082,7 +5126,7 @@ export class SharedProjectCatalog {
     projectId: string,
     claim: PaidStartClaim,
   ): Promise<CreateTranscriptionBatchResponse> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     const requests = this.paidRequests;
     await requests.endIfEstimateRose(projectId, actor.userId, claim);
     const work = await requests.startWork(projectId, actor.userId, claim);
@@ -5107,7 +5151,7 @@ export class SharedProjectCatalog {
   ): Promise<AccountPaidServices> {
     return this.transaction(
       async () => {
-        const projects = await this.listProjects(actor);
+        const projects = await this.listProjects(actor, false, "active", true);
         const store = new PaidServiceStore(this.database);
         const result = [];
         for (const project of projects) {
@@ -5144,6 +5188,7 @@ export class SharedProjectCatalog {
       service,
       input,
       this.now().toISOString(),
+      () => this.lockProjectManagement(actor, projectId),
     );
   }
 
@@ -5159,6 +5204,7 @@ export class SharedProjectCatalog {
       actor.userId,
       input,
       this.now().toISOString(),
+      () => this.lockProjectManagement(actor, projectId),
     );
   }
 
@@ -5167,20 +5213,37 @@ export class SharedProjectCatalog {
     projectId: string,
     includeRelease = true,
   ): Promise<ProjectSummary> {
-    await this.authorize(actor, projectId, "read");
+    await this.requireRegistered(actor);
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
-              p.state, p.created_at, p.updated_at, pm.role AS current_user_role,
+              p.state, p.created_at, p.updated_at,
+              CASE WHEN $4::boolean THEN 'owner' ELSE pm.role END AS current_user_role,
+              pm.role AS membership_role, $4::boolean AS administrator_access,
               (SELECT count(*)::integer FROM project_members members
                WHERE members.project_id = p.id) AS member_count,
               ${RELEASE_SUMMARY_COLUMNS.replaceAll("$4", "$3")}
        FROM projects p
-       JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+       JOIN users account ON account.id = $2 AND account.external_subject = $5
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
-       WHERE p.id = $1 AND p.state <> 'closed'`,
-      [projectId, actor.userId, this.now().toISOString()],
+       WHERE p.id = $1 AND p.state <> 'closed'
+         AND (pm.user_id IS NOT NULL OR $4::boolean)`,
+      [
+        projectId,
+        actor.userId,
+        this.now().toISOString(),
+        administrator,
+        actor.externalSubject,
+      ],
     );
-    if (!result.rows[0]) throw new CatalogNotFoundError();
+    if (!result.rows[0])
+      throw new AuthorizationError("You do not have access to this project.");
     return mapProjectSummary(result.rows[0], includeRelease);
   }
 
@@ -5562,18 +5625,17 @@ export class SharedProjectCatalog {
       // All clip command replays are resolved before touching video metadata.
       // Scope the lock to the existing project-wide command identity.
       if (hostedPin) {
+        await this.database.query(
+          `SELECT id FROM projects WHERE id=$1 ${projectWriteLock(actor, this.hostedProjectCreation)}`,
+          [projectId],
+        );
         // Serialize this actor's hosted commands and preference changes.
         await this.database.query(
           "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE",
           [actor.userId],
         );
       }
-      const member = await this.database.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m JOIN users u ON u.id=m.user_id
-         WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 FOR SHARE OF m`,
-        [projectId, actor.userId, actor.externalSubject],
-      );
-      requirePermission(member.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       await this.database.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,80))",
         [JSON.stringify([projectId, input.idempotencyKey])],
@@ -5696,8 +5758,6 @@ export class SharedProjectCatalog {
              title = EXCLUDED.title,
              channel = EXCLUDED.channel,
              source_language = COALESCE(EXCLUDED.source_language, videos.source_language),
-             source_provider = EXCLUDED.source_provider,
-             provider_media_id = EXCLUDED.provider_media_id,
              updated_at = EXCLUDED.updated_at
          RETURNING id`,
         [
@@ -5870,7 +5930,8 @@ export class SharedProjectCatalog {
       await this.database.query(
         `INSERT INTO clip_follows
            (project_id, clip_id, user_id, following, version, updated_at)
-         VALUES ($1, $2, $3, true, 1, $4)
+         SELECT $1, $2, $3, true, 1, $4
+         FROM project_members WHERE project_id=$1 AND user_id=$3
          ON CONFLICT (project_id, clip_id, user_id) DO UPDATE
          SET following = true,
              version = clip_follows.version + 1,
@@ -6665,12 +6726,16 @@ export class SharedProjectCatalog {
     await this.authorize(actor, projectId, "write");
     const now = this.now().toISOString();
     await catalogTransaction(this.sql, async (tx) => {
-      const member = await tx.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m JOIN users u ON u.id=m.user_id
-         WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 FOR SHARE OF m`,
-        [projectId, actor.userId, actor.externalSubject],
+      requirePermission(
+        await readEffectiveProjectRole(
+          tx,
+          actor,
+          projectId,
+          this.hostedProjectCreation,
+          true,
+        ),
+        "write",
       );
-      requirePermission(member.rows[0]?.role, "write");
       const updated = await tx.query<DbRow>(
         `UPDATE clip_candidates
          SET notes = $1, version = version + 1, updated_at = $2,
@@ -7472,6 +7537,7 @@ export class SharedProjectCatalog {
       input: parsed,
     });
     const commentId = await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.resolveClipCommentCommandReplay(
         projectId,
         clipId,
@@ -7589,6 +7655,7 @@ export class SharedProjectCatalog {
       input: parsed,
     });
     const resolvedCommentId = await this.transaction(async () => {
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.resolveClipCommentCommandReplay(
         projectId,
         clipId,
@@ -7717,7 +7784,6 @@ export class SharedProjectCatalog {
     input: ModerateClipCommentRequest,
   ): Promise<ClipComment> {
     await this.authorize(actor, projectId, "write");
-    await this.requireClipCommentModerator(actor.userId, projectId);
     const parsed = ModerateClipCommentRequestSchema.parse(input);
     return this.deleteClipCommentInternal(
       actor,
@@ -7735,7 +7801,7 @@ export class SharedProjectCatalog {
     clipId: string,
     input: UpdateClipFollowRequest,
   ): Promise<ClipFollow> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     const parsed = UpdateClipFollowRequestSchema.parse(input);
     const fingerprint = sha256Fingerprint({ projectId, clipId, input: parsed });
     return this.transaction(async () => {
@@ -8463,16 +8529,15 @@ export class SharedProjectCatalog {
     let batchId: string | undefined;
 
     await this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT members.role
-         FROM projects project
-         JOIN project_members members
-           ON members.project_id = project.id AND members.user_id = $1
-         WHERE project.id = $2
-         FOR UPDATE OF project, members`,
-        [actor.userId, projectId],
+      await this.database.query(
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [projectId],
       );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.database.query(
+        "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE",
+        [projectId, actor.userId],
+      );
+      await this.authorizeLocked(actor, projectId, "write");
 
       const existing = await this.database.query<DbRow>(
         `SELECT * FROM logged_export_batches
@@ -8804,16 +8869,15 @@ export class SharedProjectCatalog {
     await this.transaction(async () => {
       // Serialize project writers without blocking the range save's FK key-share
       // locks while it holds a shared membership lock. Keep membership exclusive.
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT members.role
-         FROM projects project
-         JOIN project_members members
-           ON members.project_id = project.id AND members.user_id = $1
-         WHERE project.id = $2
-         FOR NO KEY UPDATE OF project FOR UPDATE OF members`,
-        [actor.userId, projectId],
+      await this.database.query(
+        "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE",
+        [projectId],
       );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.database.query(
+        "SELECT user_id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE",
+        [projectId, actor.userId],
+      );
+      await this.authorizeLocked(actor, projectId, "write");
 
       const parentResult = await this.database.query<DbRow>(
         `SELECT er.*, j.state, j.payload AS retry_parent_job_payload,
@@ -9210,18 +9274,26 @@ export class SharedProjectCatalog {
     projectId: string,
     includeDiscordContact = false,
   ): Promise<ProjectMemberRosterEntry[]> {
-    // Bind the roster and contact disclosure to the same live membership query.
+    // Bind the roster and contact disclosure to the same live account query.
+    // Only actual membership rows are returned, even for the Administrator.
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const result = await this.database.query<DbRow>(
       `SELECT pm.project_id, pm.user_id, pm.role, pm.version,
               pm.created_at, pm.updated_at, u.handle,
               COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS display_name,
-              requester.role AS requester_role,
-              CASE WHEN requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
-              ${includeDiscordContact ? ", CASE WHEN requester.role IN ('owner','administrator') THEN d.username ELSE NULL END AS discord_username" : ""}
+              CASE WHEN $5::boolean THEN 'owner' ELSE requester.role END AS requester_role,
+              CASE WHEN $5::boolean OR requester.role IN ('owner','administrator') THEN e.email ELSE NULL END AS email
+              ${includeDiscordContact ? ", CASE WHEN $5::boolean OR requester.role IN ('owner','administrator') THEN d.username ELSE NULL END AS discord_username" : ""}
        FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id AND p.state <> 'closed'
        JOIN users u ON u.id = pm.user_id
-       JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = $3
-       JOIN users account ON account.id = requester.user_id AND account.external_subject = $4 AND NOT account.admission_disabled
+       JOIN users account ON account.id = $3 AND account.external_subject = $4
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       LEFT JOIN project_members requester ON requester.project_id = pm.project_id AND requester.user_id = account.id
        LEFT JOIN verified_member_emails e ON e.user_id = pm.user_id AND e.observed_at > $2
        ${
          includeDiscordContact
@@ -9232,7 +9304,7 @@ export class SharedProjectCatalog {
            WHERE conflict.external_subject = CONCAT('discord:', d.discord_id) AND conflict.id <> u.id)`
            : ""
        }
-       WHERE pm.project_id = $1
+       WHERE pm.project_id = $1 AND (requester.user_id IS NOT NULL OR $5::boolean)
        ORDER BY CASE pm.role WHEN 'owner' THEN 0 WHEN 'administrator' THEN 1 ELSE 2 END,
                 u.normalized_handle, u.id`,
       [
@@ -9240,6 +9312,7 @@ export class SharedProjectCatalog {
         this.memberEmailCutoff(),
         actor.userId,
         actor.externalSubject,
+        administrator,
       ],
     );
     if (!result.rows.length)
@@ -9349,14 +9422,18 @@ export class SharedProjectCatalog {
     inviteeNames = false,
   ): Promise<ProjectInvitation[]> {
     await this.requireRegistered(actor);
-    const membership = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
     );
-    requireProjectDecision({
-      operation: "manage_project",
-      actorRole: membership.rows[0]?.role,
-    });
+    requireProjectDecision({ operation: "manage_project", actorRole: role });
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const now = this.now().toISOString();
     await this.database.query(
       `UPDATE project_invitations
@@ -9366,13 +9443,14 @@ export class SharedProjectCatalog {
     );
     const result = await this.database.query<DbRow>(
       `${projectInvitationSelect}
-       JOIN project_members requester ON requester.project_id = pi.project_id
-         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
-       JOIN users account ON account.id = requester.user_id
-         AND account.external_subject = $3 AND NOT account.admission_disabled
-       WHERE pi.project_id = $1
+       JOIN users account ON account.id = $2 AND account.external_subject = $3
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       JOIN projects project ON project.id = pi.project_id AND project.state <> 'closed'
+       LEFT JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = account.id AND requester.role IN ('owner', 'administrator')
+       WHERE pi.project_id = $1 AND (requester.user_id IS NOT NULL OR $4::boolean)
        ORDER BY pi.created_at DESC, pi.id DESC LIMIT 100`,
-      [projectId, actor.userId, actor.externalSubject],
+      [projectId, actor.userId, actor.externalSubject, administrator],
     );
     const emails = names
       ? await this.invitedEmails(actor, projectId)
@@ -9407,20 +9485,33 @@ export class SharedProjectCatalog {
     projectId: string,
   ): Promise<Map<string, string>> {
     const commandType = "invitation.create_by_email";
+    const administrator = await isVeraAdministrator(
+      this.sql,
+      actor,
+      this.hostedProjectCreation,
+    );
     const { rows } = await this.database.query<DbRow>(
       `SELECT pi.id, pi.role, pi.created_at, pi.expires_at, e.email,
               c.idempotency_key, c.request_hash
        FROM project_invitations pi
-       JOIN project_members requester ON requester.project_id = pi.project_id
-         AND requester.user_id = $2 AND requester.role IN ('owner', 'administrator')
-       JOIN users account ON account.id = requester.user_id
-         AND account.external_subject = $3 AND NOT account.admission_disabled
+       JOIN users account ON account.id = $2 AND account.external_subject = $3
+         AND NOT account.admission_disabled AND NOT account.profile_pending
+       JOIN projects project ON project.id = pi.project_id AND project.state <> 'closed'
+       LEFT JOIN project_members requester ON requester.project_id = pi.project_id
+         AND requester.user_id = account.id AND requester.role IN ('owner', 'administrator')
        JOIN verified_member_emails e ON e.user_id = pi.invitee_user_id
          AND e.email IS NOT NULL
        JOIN project_governance_commands c ON c.project_id = pi.project_id
          AND c.command_type = $4 AND c.result_json->>'id' = pi.id::text
-       WHERE pi.project_id = $1 AND pi.state = 'pending'`,
-      [projectId, actor.userId, actor.externalSubject, commandType],
+       WHERE pi.project_id = $1 AND pi.state = 'pending'
+         AND (requester.user_id IS NOT NULL OR $5::boolean)`,
+      [
+        projectId,
+        actor.userId,
+        actor.externalSubject,
+        commandType,
+        administrator,
+      ],
     );
     const emails = new Map<string, string>();
     for (const row of rows) {
@@ -9720,11 +9811,30 @@ export class SharedProjectCatalog {
         const state = input.decision === "accept" ? "accepted" : "rejected";
         if (state === "accepted") {
           requireActiveState(project);
-          const inviter = await tx.query<{ role: ProjectRole }>(
-            `SELECT pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id
-           WHERE pm.project_id = $1 AND pm.user_id = $2 AND NOT u.admission_disabled`,
+          const inviter = await tx.query<{
+            role: ProjectRole | null;
+            external_subject: string;
+            id: string;
+          }>(
+            `SELECT pm.role, u.external_subject, u.id FROM users u
+           LEFT JOIN project_members pm ON pm.project_id = $1 AND pm.user_id = u.id
+           WHERE u.id = $2 AND NOT u.admission_disabled AND NOT u.profile_pending`,
             [projectId, row.inviter_user_id],
           );
+          const inviterAccount = inviter.rows[0];
+          const inviterRole = inviterAccount
+            ? effectiveProjectRole(
+                inviterAccount.role ?? undefined,
+                await isVeraAdministrator(
+                  tx,
+                  {
+                    userId: inviterAccount.id,
+                    externalSubject: inviterAccount.external_subject,
+                  },
+                  this.hostedProjectCreation,
+                ),
+              )
+            : undefined;
           if (actorRole !== undefined)
             throw new CatalogConflictError(
               "This account is already a project member; the invitation was not changed.",
@@ -9734,7 +9844,7 @@ export class SharedProjectCatalog {
             actorRole,
             targetRole: actorRole,
             proposedRole: row.role as ProjectRole,
-            inviterRole: inviter.rows[0]?.role,
+            inviterRole,
             boundInvitee: true,
             eligible: project.kind === "shared",
             pending: true,
@@ -9801,6 +9911,8 @@ export class SharedProjectCatalog {
           throw new CatalogNotFoundError("Invitation not found.");
         return [row.rows[0].inviter_user_id];
       },
+      undefined,
+      true,
     );
   }
 
@@ -9977,6 +10089,9 @@ export class SharedProjectCatalog {
         );
         return summary;
       },
+      [],
+      undefined,
+      true,
     );
   }
 
@@ -10081,7 +10196,7 @@ export class SharedProjectCatalog {
           await this.swapOwnership(
             tx,
             projectId,
-            actor.userId,
+            _targets[1]!,
             actorRole,
             targetId,
             now,
@@ -10096,6 +10211,10 @@ export class SharedProjectCatalog {
               projectId,
               false,
             );
+          // The Administrator is still admitted even after removing their
+          // actual membership; return the new summary instead of a former row.
+          if (selfRemovalReceipt?.administratorAccess)
+            selfRemovalReceipt = undefined;
           if (action.type === "remove_member") {
             await this.mutateMember(
               tx,
@@ -10152,7 +10271,17 @@ export class SharedProjectCatalog {
         );
         return summary;
       },
-      "userId" in input.action ? [input.action.userId] : [],
+      async (tx, role) => {
+        const action = input.action;
+        if (action.type === "transfer_ownership") {
+          if (role !== "owner") throw new AuthorizationError();
+          return [
+            action.userId,
+            await this.realOwnerUnderProjectLock(tx, projectId),
+          ];
+        }
+        return "userId" in action ? [action.userId] : [];
+      },
     );
   }
 
@@ -10614,6 +10743,23 @@ export class SharedProjectCatalog {
     return (await this.getOwnProjectAccess(actor, projectId)).membership;
   }
 
+  /** Research entry authority, distinct from the caller's actual membership. */
+  async getResearchProjectAccess(actor: AuthenticatedActor, projectId: string) {
+    const access = await readResearchProjectAccess(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
+    );
+    if (!access)
+      throw new AuthorizationError("You do not have access to this project.");
+    const veraAdministrator = await readVeraAdministrator(
+      this.sql,
+      this.hostedProjectCreation,
+    );
+    return { ...access, ...(veraAdministrator && { veraAdministrator }) };
+  }
+
   /** The person's own membership and the project's state, read as one. */
   async getOwnProjectAccess(
     actor: AuthenticatedActor,
@@ -10675,11 +10821,18 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members changer_member
          ON changer_member.project_id = member.project_id
         AND changer_member.user_id = event.actor_id
-       LEFT JOIN users changer ON changer.id = changer_member.user_id
+       LEFT JOIN users changer ON changer.id = event.actor_id
+         AND (changer_member.user_id IS NOT NULL OR changer.external_subject = $5)
          AND NOT changer.admission_disabled AND NOT changer.profile_pending
        WHERE member.project_id = $1 AND caller.id = $2 AND caller.external_subject = $3
          AND NOT caller.admission_disabled AND NOT caller.profile_pending`,
-      [projectId, actor.userId, actor.externalSubject, membershipVersion],
+      [
+        projectId,
+        actor.userId,
+        actor.externalSubject,
+        membershipVersion,
+        this.hostedProjectCreation?.ownerSubject ?? null,
+      ],
     );
     if (!rows[0])
       throw new AuthorizationError("You do not have access to this project.");
@@ -10964,7 +11117,7 @@ export class SharedProjectCatalog {
         await this.swapOwnership(
           tx,
           projectId,
-          actor.userId,
+          _targets[1]!,
           actorRole,
           targetUserId,
           now,
@@ -10981,14 +11134,32 @@ export class SharedProjectCatalog {
           now,
         );
       },
-      [targetUserId],
+      async (tx, role) => {
+        if (role !== "owner") throw new AuthorizationError();
+        return [
+          targetUserId,
+          await this.realOwnerUnderProjectLock(tx, projectId),
+        ];
+      },
     );
+  }
+
+  /** The caller already holds the project lock. Discover the real owner before
+   * memberWrite takes the sorted user and membership lock set. */
+  private async realOwnerUnderProjectLock(tx: CatalogQuery, projectId: string) {
+    const { rows } = await tx.query<{ user_id: string }>(
+      "SELECT user_id FROM project_members WHERE project_id = $1 AND role = 'owner'",
+      [projectId],
+    );
+    if (rows.length !== 1)
+      throw new CatalogConflictError("Project owner has changed.");
+    return rows[0]!.user_id;
   }
 
   private async swapOwnership(
     tx: CatalogQuery,
     projectId: string,
-    actorId: string,
+    ownerId: string,
     actorRole: ProjectRole | undefined,
     targetId: string,
     now: string,
@@ -11003,18 +11174,22 @@ export class SharedProjectCatalog {
     );
     if (!targetAccount.rows.length)
       throw new CatalogNotFoundError("Member not found.");
-    const owner = await this.readMember(tx, projectId, actorId);
+    const owner = await this.readMember(tx, projectId, ownerId);
     const target = await this.readMember(tx, projectId, targetId);
     if (!target) throw new CatalogNotFoundError("Member not found.");
     requireProjectDecision({
       operation: "transfer",
       actorRole,
       targetRole: target.role,
-      selfTarget: actorId.toLowerCase() === targetId.toLowerCase(),
+      selfTarget: ownerId.toLowerCase() === targetId.toLowerCase(),
     });
     const ownerVersion = expectedOwnerVersion ?? Number(owner?.version);
     const targetVersion = expectedTargetVersion ?? Number(target.version);
-    if (!owner || Number(owner.version) !== ownerVersion)
+    if (
+      !owner ||
+      owner.role !== "owner" ||
+      Number(owner.version) !== ownerVersion
+    )
       throw new CatalogConflictError("Owner version has changed.");
     if (Number(target.version) !== targetVersion)
       throw new CatalogConflictError("Target version has changed.");
@@ -11022,7 +11197,7 @@ export class SharedProjectCatalog {
       {
         kind: "member-role",
         project: projectId.toLowerCase(),
-        user: actorId.toLowerCase(),
+        user: ownerId.toLowerCase(),
         generation: ownerVersion,
         priorRole: owner.role,
         nextRole: "administrator",
@@ -11039,7 +11214,7 @@ export class SharedProjectCatalog {
     const demoted = await tx.query(
       `UPDATE project_members SET role = 'administrator', updated_at = $1
        WHERE project_id = $2 AND user_id = $3 AND version = $4 AND role = 'owner' RETURNING user_id`,
-      [now, projectId, actorId, ownerVersion],
+      [now, projectId, ownerId, ownerVersion],
     );
     if (!demoted.rows.length)
       throw new CatalogConflictError("Owner version has changed.");
@@ -11174,15 +11349,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
       const locked = await this.database.query<DbRow>(
         "SELECT source_captions_version FROM projects WHERE id=$1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!locked.rows[0]) throw new CatalogNotFoundError("Project not found.");
       const replay = await this.database.query<DbRow>(
         "SELECT setting, request_sha256, response_json FROM project_settings_commands WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
@@ -11254,13 +11425,7 @@ export class SharedProjectCatalog {
 
     return this.transaction(async () => {
       await this.lockPilotAdmission(actor, projectId);
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const selected = await this.database.query<DbRow>(
         `SELECT local_processing_version FROM projects
          WHERE id = $1 FOR UPDATE`,
@@ -11441,10 +11606,7 @@ export class SharedProjectCatalog {
     const command = UpdateProjectRightsBasisRequestSchema.parse(input);
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      requirePermission(
-        await lockPaidServiceMembership(this.database, projectId, actor.userId),
-        "manage_project",
-      );
+      await this.lockProjectManagement(actor, projectId);
       await this.requireActiveProject(projectId);
       const replay = await this.readGovernanceReplay(
         actor,
@@ -11587,12 +11749,7 @@ export class SharedProjectCatalog {
     await this.requireRegistered(actor);
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const current = await this.database.query<DbRow>(
         `SELECT pv.active_transcript_version_id, p.keyword_set_version,
                 (SELECT count(*)::integer FROM project_keywords k
@@ -12421,16 +12578,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     try {
       return await this.transaction(async () => {
-        const membership = await this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members
-           WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-          [projectId, actor.userId],
-        );
-        requirePermission(membership.rows[0]?.role, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         const replay = await this.loadProjectKeywordCommandReplay(
@@ -12553,16 +12705,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -12620,16 +12767,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -12738,17 +12880,12 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects
          WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13005,16 +13142,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13092,16 +13224,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13234,15 +13361,11 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     try {
       return await this.transaction(async () => {
-        const membership = await this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-          [projectId, actor.userId],
-        );
-        requirePermission(membership.rows[0]?.role, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version, state FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         requireActiveState(project.rows[0]);
@@ -13541,16 +13664,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13767,11 +13885,7 @@ export class SharedProjectCatalog {
     const requestSha256 = hashCommand(command);
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "write");
+      await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.loadProjectBookmarkReplay(
         projectId,
         actor.userId,
@@ -13976,12 +14090,7 @@ export class SharedProjectCatalog {
     const requestSha256 = hashCommand({ bookmarkId, ...command });
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      const role = membership.rows[0]?.role;
-      requirePermission(role, "write");
+      const role = await this.authorizeLocked(actor, projectId, "write");
       const replay = await this.loadProjectBookmarkReplay(
         projectId,
         actor.userId,
@@ -14005,7 +14114,7 @@ export class SharedProjectCatalog {
           [actor.userId],
         )
       ).rows[0]!;
-      await mutation(row, now, profile, role!);
+      await mutation(row, now, profile, role);
       const updated = (
         await this.database.query<DbRow>(
           "SELECT * FROM project_bookmarks WHERE id=$1",
@@ -14138,6 +14247,8 @@ export class SharedProjectCatalog {
         }
         parameters.push(query.limit + 1);
         const limitParameter = parameters.length;
+        parameters.push(this.hostedProjectCreation?.ownerSubject ?? null);
+        const administratorParameter = parameters.length;
         const rows = await this.database.query<DbRow>(
           `SELECT pv.project_id, pv.video_id, pv.active_transcript_version_id,
                   pv.version AS project_video_version,
@@ -14162,7 +14273,8 @@ export class SharedProjectCatalog {
              ON dismissed_member.project_id = pv.project_id
             AND dismissed_member.user_id = pv.dismissed_by
            LEFT JOIN users dismissed
-             ON dismissed.id = dismissed_member.user_id
+             ON dismissed.id = pv.dismissed_by
+            AND (dismissed_member.user_id IS NOT NULL OR dismissed.external_subject = $${administratorParameter})
            LEFT JOIN project_video_flags own
              ON own.project_id = pv.project_id
             AND own.video_id = pv.video_id
@@ -14246,12 +14358,17 @@ export class SharedProjectCatalog {
           this.database.query<DbRow>(
             `SELECT c.*, u.handle, u.display_name
              FROM project_video_claims c
-             JOIN project_members pm
+             LEFT JOIN project_members pm
                ON pm.project_id = c.project_id
               AND pm.user_id = c.claimant_user_id
              JOIN users u ON u.id = c.claimant_user_id
-             WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])`,
-            [projectId, videoIds],
+             WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])
+               AND (pm.user_id IS NOT NULL OR u.external_subject = $3)`,
+            [
+              projectId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           this.database.query<DbRow>(
             `SELECT DISTINCT ON (c.video_id)
@@ -14264,29 +14381,43 @@ export class SharedProjectCatalog {
              LEFT JOIN project_members opened_member
                ON opened_member.project_id = c.project_id
               AND opened_member.user_id = c.opened_by
-             LEFT JOIN users opened ON opened.id = opened_member.user_id
+             LEFT JOIN users opened ON opened.id = c.opened_by
+               AND (opened_member.user_id IS NOT NULL OR opened.external_subject = $3)
              LEFT JOIN project_members completed_member
                ON completed_member.project_id = c.project_id
               AND completed_member.user_id = c.completed_by
-             LEFT JOIN users completed
-               ON completed.id = completed_member.user_id
+             LEFT JOIN users completed ON completed.id = c.completed_by
+               AND (completed_member.user_id IS NOT NULL OR completed.external_subject = $3)
              WHERE c.project_id = $1 AND c.video_id = ANY($2::uuid[])
              ORDER BY c.video_id, c.cycle_number DESC`,
-            [projectId, videoIds],
+            [
+              projectId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           this.database.query<DbRow>(
             `SELECT event.video_id, count(*)::integer AS unread_count
                FROM project_video_activity_receipts receipt
                JOIN project_video_activity_events event
                  ON event.id = receipt.event_id
-               JOIN project_members actor_member
+               JOIN project_members recipient
+                 ON recipient.project_id = event.project_id AND recipient.user_id = receipt.user_id
+               JOIN users event_actor ON event_actor.id = event.actor_id
+               LEFT JOIN project_members actor_member
                  ON actor_member.project_id = event.project_id
                 AND actor_member.user_id = event.actor_id
                WHERE event.project_id = $1 AND receipt.user_id = $2
+                 AND (actor_member.user_id IS NOT NULL OR event_actor.external_subject = $4)
                  AND receipt.state = 'unread'
                  AND event.video_id = ANY($3::uuid[])
                GROUP BY event.video_id`,
-            [projectId, actor.userId, videoIds],
+            [
+              projectId,
+              actor.userId,
+              videoIds,
+              this.hostedProjectCreation?.ownerSubject ?? null,
+            ],
           ),
           Promise.all(
             videoIds.map((videoId) =>
@@ -14431,7 +14562,7 @@ export class SharedProjectCatalog {
     videoId: string,
     input: UpdateOwnProjectVideoFlagRequest,
   ): Promise<ProjectVideoOwnFlagResponse> {
-    await this.authorize(actor, projectId, "write");
+    await this.authorize(actor, projectId, "write", true);
     const now = this.now().toISOString();
     return this.transaction(async () => {
       await this.requireProjectVideo(projectId, videoId);
@@ -14518,20 +14649,21 @@ export class SharedProjectCatalog {
     const nowIso = now.toISOString();
 
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
+      const role = await readEffectiveProjectRole(
+        this.sql,
+        actor,
+        projectId,
+        this.hostedProjectCreation,
+        true,
       );
       if (
-        !membership.rows[0] ||
+        !role ||
         !new Set<ProjectRole>([
           "owner",
           "administrator",
           "editor",
           "researcher",
-        ]).has(membership.rows[0].role)
+        ]).has(role)
       ) {
         throw new AuthorizationError(
           "Your project role cannot coordinate review claims.",
@@ -14791,13 +14923,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const role = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(role.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const projectVideo = await this.database.query<DbRow>(
         `SELECT * FROM project_videos
          WHERE project_id = $1 AND video_id = $2
@@ -14894,12 +15020,7 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2 FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM project_video_priority_commands
@@ -14998,20 +15119,19 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
-      const [projectVideo, membership] = await Promise.all([
-        this.database.query<DbRow>(
-          `SELECT * FROM project_videos
-           WHERE project_id = $1 AND video_id = $2
-           FOR UPDATE`,
-          [projectId, videoId],
-        ),
-        this.database.query<{ role: ProjectRole }>(
-          `SELECT role FROM project_members
-           WHERE project_id = $1 AND user_id = $2
-           FOR SHARE`,
-          [projectId, actor.userId],
-        ),
-      ]);
+      const roleValue = await readEffectiveProjectRole(
+        this.sql,
+        actor,
+        projectId,
+        this.hostedProjectCreation,
+        true,
+      );
+      const projectVideo = await this.database.query<DbRow>(
+        `SELECT * FROM project_videos
+         WHERE project_id = $1 AND video_id = $2
+         FOR UPDATE`,
+        [projectId, videoId],
+      );
       const projectVideoRow = projectVideo.rows[0];
       if (!projectVideoRow) {
         throw new CatalogNotFoundError("Project video not found.");
@@ -15047,7 +15167,6 @@ export class SharedProjectCatalog {
           "The project-video review cycle changed before this command.",
         );
       }
-      const roleValue = membership.rows[0]?.role;
       let eventType: "completed" | "reopened";
       let previousCycleId: string | undefined;
 
@@ -15199,13 +15318,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
-      const role = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(role.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
       const replay = await this.database.query<DbRow>(
         `SELECT request_sha256, response_json
          FROM project_video_triage_commands
@@ -15224,6 +15337,35 @@ export class SharedProjectCatalog {
       }
 
       const videoIds = command.items.map((item) => item.videoId).sort();
+      // Workers lock jobs before publishing a transcript or language evidence.
+      // Keep bulk triage in that order, with a stable order within each set.
+      const cancelable = "j.state IN ('queued', 'claimed', 'processing')";
+      const linkedJobs = `SELECT j.id, j.state, ${cancelable} AS cancelable
+         FROM jobs j
+         WHERE j.kind = 'transcription'
+           AND j.id IN (
+             SELECT item.job_id
+             FROM transcription_batch_items item
+             JOIN transcription_batches batch ON batch.id = item.batch_id
+             WHERE batch.project_id = $1
+               AND item.catalog_video_id = ANY($2::uuid[])
+               AND item.job_id IS NOT NULL
+           )
+         ORDER BY j.id`;
+      // A resubmission can hold project_videos while locking a finished job
+      // or a kept original. Only lock jobs we can cancel, and let new batch
+      // items reference them. Restore still checks every linked request.
+      const before = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      const locked = await this.database.query<DbRow>(
+        `SELECT j.id FROM jobs j
+         WHERE j.id = ANY($1::uuid[]) AND ${cancelable}
+         ORDER BY j.id FOR NO KEY UPDATE OF j`,
+        [before.rows.map((row) => row.id)],
+      );
+      const lockedIds = new Set(locked.rows.map((row) => row.id));
       const current = await this.database.query<DbRow>(
         `SELECT pv.*, dismissed.handle AS dismissed_handle,
                 dismissed.display_name AS dismissed_display_name
@@ -15256,6 +15398,25 @@ export class SharedProjectCatalog {
             `A project video is already ${command.action === "dismiss" ? "dismissed" : "active"}.`,
           );
         }
+      }
+
+      // A batch may have been submitted or retried while we waited for the
+      // videos. Never cancel a detached job or lock a new one out of order.
+      const jobs = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      if (
+        jobs.rows.length !== before.rows.length ||
+        jobs.rows.some(
+          (row, index) =>
+            row.id !== before.rows[index]?.id ||
+            (row.cancelable && !lockedIds.has(row.id)),
+        )
+      ) {
+        throw new CatalogConflictError(
+          "The video's transcription jobs changed; reload before trying again.",
+        );
       }
 
       const updatedRows: DbRow[] = [];
@@ -15306,22 +15467,6 @@ export class SharedProjectCatalog {
       let queuedJobsCanceled = 0;
       let activeJobsRequested = 0;
       let requestsRevoked = 0;
-      const jobs = await this.database.query<DbRow>(
-        `SELECT j.id, j.state
-         FROM jobs j
-         WHERE j.kind = 'transcription'
-           AND j.id IN (
-             SELECT item.job_id
-             FROM transcription_batch_items item
-             JOIN transcription_batches batch ON batch.id = item.batch_id
-             WHERE batch.project_id = $1
-               AND item.catalog_video_id = ANY($2::uuid[])
-               AND item.job_id IS NOT NULL
-           )
-         ORDER BY j.id
-         FOR UPDATE OF j`,
-        [projectId, videoIds],
-      );
       for (const job of jobs.rows) {
         const activeDependency = Boolean(
           (
@@ -15451,7 +15596,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: ProjectVideoActivityQuery,
   ): Promise<ProjectVideoActivityPage> {
-    await this.authorize(actor, projectId, "read");
+    await this.authorize(actor, projectId, "read", true);
     const query = ProjectVideoActivityQuerySchema.parse(input);
     const cursor = query.cursor
       ? parseProjectVideoActivityCursor(query.cursor)
@@ -15481,6 +15626,9 @@ export class SharedProjectCatalog {
       )`;
     }
     parameters.push(query.limit + 1);
+    const limitParameter = parameters.length;
+    parameters.push(this.hostedProjectCreation?.ownerSubject ?? null);
+    const administratorParameter = parameters.length;
     const rows = await this.database.query<DbRow>(
       `SELECT receipt.*, event.project_id, event.video_id, event.event_type,
               event.actor_id, event.reason, event.created_at AS event_created_at,
@@ -15491,14 +15639,15 @@ export class SharedProjectCatalog {
        JOIN project_members member
          ON member.project_id = event.project_id AND member.user_id = receipt.user_id
        JOIN users actor ON actor.id = event.actor_id
-       JOIN project_members actor_member
+       LEFT JOIN project_members actor_member
          ON actor_member.project_id = event.project_id
         AND actor_member.user_id = event.actor_id
        JOIN videos video ON video.id = event.video_id
        WHERE event.project_id = $1 AND receipt.user_id = $2
+         AND (actor_member.user_id IS NOT NULL OR actor.external_subject = $${administratorParameter})
          ${stateClause} ${cursorClause}
        ORDER BY event.created_at DESC, event.id DESC
-       LIMIT $${parameters.length}`,
+       LIMIT $${limitParameter}`,
       parameters,
     );
     const unreadCount = Number(
@@ -15509,12 +15658,18 @@ export class SharedProjectCatalog {
            JOIN project_video_activity_events event ON event.id = receipt.event_id
            JOIN project_members member
              ON member.project_id = event.project_id AND member.user_id = receipt.user_id
-           JOIN project_members actor_member
+           JOIN users event_actor ON event_actor.id = event.actor_id
+           LEFT JOIN project_members actor_member
              ON actor_member.project_id = event.project_id
             AND actor_member.user_id = event.actor_id
            WHERE event.project_id = $1 AND receipt.user_id = $2
+             AND (actor_member.user_id IS NOT NULL OR event_actor.external_subject = $3)
              AND receipt.state = 'unread'`,
-          [projectId, actor.userId],
+          [
+            projectId,
+            actor.userId,
+            this.hostedProjectCreation?.ownerSubject ?? null,
+          ],
         )
       ).rows[0]?.count ?? 0,
     );
@@ -15541,7 +15696,7 @@ export class SharedProjectCatalog {
     projectId: string,
     input: MarkProjectVideoActivitySeenRequest,
   ): Promise<MarkProjectVideoActivitySeenResponse> {
-    await this.authorize(actor, projectId, "read");
+    await this.authorize(actor, projectId, "read", true);
     const command = MarkProjectVideoActivitySeenRequestSchema.parse(input);
     const now = this.now().toISOString();
     return this.transaction(async () => {
@@ -15557,14 +15712,20 @@ export class SharedProjectCatalog {
            FROM project_video_activity_receipts receipt
            JOIN project_video_activity_events event ON event.id = receipt.event_id
            JOIN users actor ON actor.id = event.actor_id
-           JOIN project_members actor_member
+           LEFT JOIN project_members actor_member
              ON actor_member.project_id = event.project_id
             AND actor_member.user_id = event.actor_id
            JOIN videos video ON video.id = event.video_id
            WHERE receipt.event_id = $1 AND receipt.user_id = $2
              AND event.project_id = $3
+             AND (actor_member.user_id IS NOT NULL OR actor.external_subject = $4)
            FOR UPDATE OF receipt`,
-          [item.eventId, actor.userId, projectId],
+          [
+            item.eventId,
+            actor.userId,
+            projectId,
+            this.hostedProjectCreation?.ownerSubject ?? null,
+          ],
         );
         if (!current.rows[0]) {
           throw new CatalogNotFoundError("Project activity receipt not found.");
@@ -16202,12 +16363,7 @@ export class SharedProjectCatalog {
       const tx = this.database;
       let approvedRequest: DbRow | undefined;
       if (input.chromeRequestId) {
-        const member = await tx.query(
-          "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3 AND m.role IN ('owner','administrator','editor','researcher') FOR SHARE OF m",
-          [input.projectId, actor.userId, actor.externalSubject],
-        );
-        if (!member.rows.length)
-          throw new AuthorizationError("Write access is required.");
+        await this.authorizeLocked(actor, input.projectId, "write");
         // Serialize captures in this project, including distinct users submitting
         // one video simultaneously. Both their notes must join the same source.
         await tx.query(
@@ -16480,9 +16636,10 @@ export class SharedProjectCatalog {
          ON decision_member.project_id = b.project_id
         AND decision_member.user_id = b.hosted_approval_by
        LEFT JOIN users decision_user
-         ON decision_user.id = decision_member.user_id
+         ON decision_user.id = b.hosted_approval_by
+        AND (decision_member.user_id IS NOT NULL OR decision_user.external_subject = $3)
        WHERE b.id = $1 AND b.project_id = $2`,
-      [batchId, projectId],
+      [batchId, projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const batch = batchResult.rows[0];
     if (!batch)
@@ -16868,6 +17025,24 @@ export class SharedProjectCatalog {
     return "requested";
   }
 
+  // Heartbeat and completion lock the job before its items. Check the
+  // link again after locking the item in case it changed while we waited.
+  private async lockBatchItemJob(
+    projectId: string,
+    batchId: string,
+    itemId: string,
+  ) {
+    const job = await this.database.query<DbRow>(
+      `SELECT j.id, j.state FROM jobs j
+       JOIN transcription_batch_items bi ON bi.job_id = j.id
+       JOIN transcription_batches b ON b.id = bi.batch_id
+       WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
+       FOR UPDATE OF j`,
+      [itemId, batchId, projectId],
+    );
+    return job.rows[0];
+  }
+
   async cancelTranscriptionBatchItem(
     actor: AuthenticatedActor,
     projectId: string,
@@ -16900,6 +17075,7 @@ export class SharedProjectCatalog {
         );
       }
 
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*
          FROM transcription_batch_items bi
@@ -16911,6 +17087,12 @@ export class SharedProjectCatalog {
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+
+      if (item.job_id !== (job?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before canceling.",
+        );
+      }
 
       let outcome: "canceled" | "canceling" | "already_canceled";
       let jobCancellationRequested = false;
@@ -17069,17 +17251,30 @@ export class SharedProjectCatalog {
         );
       }
 
+      // Batch controls take the batch before jobs. Allow concurrent item
+      // cancellation receipts to reference it while we wait for their job.
+      await this.database.query(
+        `SELECT id FROM transcription_batches
+         WHERE id = $1 AND project_id = $2 FOR NO KEY UPDATE`,
+        [batchId, projectId],
+      );
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*, b.archived_at
          FROM transcription_batch_items bi
          JOIN transcription_batches b ON b.id = bi.batch_id
          WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
-         FOR UPDATE OF bi, b`,
+         FOR UPDATE OF bi`,
         [itemId, batchId, projectId],
       );
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+      if (item.job_id !== (job?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before retrying.",
+        );
+      }
       if (item.archived_at !== null) {
         throw new CatalogConflictError(
           "Archived transcription batches cannot be retried.",
@@ -17104,11 +17299,7 @@ export class SharedProjectCatalog {
             "Only retryable failed transcription items can be retried.",
           );
         }
-        const job = await this.database.query<DbRow>(
-          "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",
-          [item.job_id],
-        );
-        if (String(job.rows[0]?.state) !== "failed") {
+        if (String(job?.state) !== "failed") {
           throw new CatalogConflictError(
             "The transcription job is no longer failed; reload it before retrying.",
           );
@@ -17296,11 +17487,13 @@ export class SharedProjectCatalog {
         await requireRevivedHoldFits(this.database, projectId, this.now, {
           batchId,
         });
+      // A single-item cancellation may need a foreign-key reference to
+      // this batch while we wait for its job.
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches
          WHERE id = $1 AND project_id = $2
-         FOR UPDATE`,
+         FOR NO KEY UPDATE`,
         [batchId, projectId],
       );
       const batch = result.rows[0];
@@ -17325,6 +17518,28 @@ export class SharedProjectCatalog {
       ) {
         throw new CatalogConflictError(
           "Canceled batch dispatch cannot be paused or resumed.",
+        );
+      }
+
+      // Batches can share jobs. Lock them in the same order as triage
+      // before changing any items. The updates recheck eligibility below.
+      if (
+        command.action === "cancel_all" ||
+        command.action === "cancel_unstarted"
+      ) {
+        await this.database.query(
+          `SELECT j.id FROM jobs j
+           WHERE j.id IN (
+             SELECT job_id FROM transcription_batch_items
+             WHERE batch_id = $1 AND state = ANY($2::text[])
+           )
+           ORDER BY j.id FOR UPDATE OF j`,
+          [
+            batchId,
+            command.action === "cancel_all"
+              ? [...cancelableTranscriptionItemStates]
+              : ["queued"],
+          ],
         );
       }
 
@@ -17522,13 +17737,7 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
 
     return this.transaction(async () => {
-      const membership = await this.database.query<{ role: ProjectRole }>(
-        `SELECT role FROM project_members
-         WHERE project_id = $1 AND user_id = $2
-         FOR SHARE`,
-        [projectId, actor.userId],
-      );
-      requirePermission(membership.rows[0]?.role, "manage_project");
+      await this.authorizeLocked(actor, projectId, "manage_project");
 
       const selected = await this.database.query<DbRow>(
         `SELECT * FROM transcription_batches
@@ -17814,9 +18023,7 @@ export class SharedProjectCatalog {
     return this.transaction(async () => {
       await this.lockPilotScheduler();
       const producerId = await this.requirePilotQueueProducer(subject);
-      // Use the same job-first order as worker heartbeat/finalize. Existing
-      // public item cancellation can lock the item first; NOWAIT on items
-      // rolls this entire command back rather than deadlocking that writer.
+      // Use the same job-first order as worker heartbeat and item cancellation.
       const selected = await this.database.query<DbRow>(
         `SELECT j.id, j.project_id, j.state, j.attempt, a.generation
          FROM jobs j JOIN projects p ON p.id=j.project_id
@@ -21653,13 +21860,22 @@ export class SharedProjectCatalog {
     )
       throw stale();
 
+    // Re-adding a video locks the registry row before restoring a project
+    // flag. Keep the key available for concurrent transcript imports here
+    // and in the clip upsert, which only updates non-identity columns.
+    const video = await this.database.query<DbRow>(
+      `SELECT v.id FROM videos v
+       JOIN project_videos pv ON pv.video_id = v.id
+       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF v`,
+      [projectId, input.video.youtubeVideoId],
+    );
+    if (!video.rows[0]) throw stale();
     // Both base activation and derived publication serialize on this pointer.
     const locked = await this.database.query<DbRow>(
-      `SELECT pv.active_transcript_version_id FROM project_videos pv
-       JOIN videos v ON v.id = pv.video_id
-       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
-         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF pv`,
-      [projectId, input.video.youtubeVideoId],
+      `SELECT active_transcript_version_id FROM project_videos
+       WHERE project_id = $1 AND video_id = $2 FOR NO KEY UPDATE`,
+      [projectId, video.rows[0].id],
     );
     const active = locked.rows[0]?.active_transcript_version_id;
     if (active !== pin.transcriptVersionId) throw stale();
@@ -23293,15 +23509,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members opened_member
          ON opened_member.project_id = c.project_id
         AND opened_member.user_id = c.opened_by
-       LEFT JOIN users opened ON opened.id = opened_member.user_id
+       LEFT JOIN users opened ON opened.id = c.opened_by
+        AND (opened_member.user_id IS NOT NULL OR opened.external_subject = $3)
        LEFT JOIN project_members completed_member
          ON completed_member.project_id = c.project_id
         AND completed_member.user_id = c.completed_by
-       LEFT JOIN users completed ON completed.id = completed_member.user_id
+       LEFT JOIN users completed ON completed.id = c.completed_by
+        AND (completed_member.user_id IS NOT NULL OR completed.external_subject = $3)
        WHERE c.project_id = $1 AND c.video_id = $2
        ORDER BY c.cycle_number DESC
        LIMIT 1${lock ? " FOR UPDATE OF c" : ""}`,
-      [projectId, videoId],
+      [projectId, videoId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     if (!result.rows[0]) {
       throw new CatalogConflictError(
@@ -23392,22 +23610,31 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members proposer_member
          ON proposer_member.project_id = s.project_id
         AND proposer_member.user_id = s.proposed_by
-       LEFT JOIN users proposer ON proposer.id = proposer_member.user_id
+       LEFT JOIN users proposer ON proposer.id = s.proposed_by
+        AND (proposer_member.user_id IS NOT NULL OR proposer.external_subject = $2)
        LEFT JOIN project_members reviewer_member
          ON reviewer_member.project_id = s.project_id
         AND reviewer_member.user_id = s.reviewed_by
-       LEFT JOIN users reviewer ON reviewer.id = reviewer_member.user_id
+       LEFT JOIN users reviewer ON reviewer.id = s.reviewed_by
+        AND (reviewer_member.user_id IS NOT NULL OR reviewer.external_subject = $2)
        LEFT JOIN project_members withdrawer_member
          ON withdrawer_member.project_id = s.project_id
         AND withdrawer_member.user_id = s.withdrawn_by
-       LEFT JOIN users withdrawer ON withdrawer.id = withdrawer_member.user_id
+       LEFT JOIN users withdrawer ON withdrawer.id = s.withdrawn_by
+        AND (withdrawer_member.user_id IS NOT NULL OR withdrawer.external_subject = $2)
        WHERE s.project_id = $1
        ${
          suggestionId === undefined
            ? "ORDER BY CASE s.state WHEN 'pending' THEN 0 ELSE 1 END, s.created_at DESC, s.id DESC LIMIT 200"
-           : "AND s.id = $2"
+           : "AND s.id = $3"
        }`,
-      suggestionId === undefined ? [projectId] : [projectId, suggestionId],
+      suggestionId === undefined
+        ? [projectId, this.hostedProjectCreation?.ownerSubject ?? null]
+        : [
+            projectId,
+            this.hostedProjectCreation?.ownerSubject ?? null,
+            suggestionId,
+          ],
     );
   }
 
@@ -23443,15 +23670,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members creator_member
          ON creator_member.project_id = k.project_id
         AND creator_member.user_id = k.created_by
-       LEFT JOIN users creator ON creator.id = creator_member.user_id
+       LEFT JOIN users creator ON creator.id = k.created_by
+        AND (creator_member.user_id IS NOT NULL OR creator.external_subject = $2)
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = k.project_id
         AND updater_member.user_id = k.updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = k.updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE k.project_id = $1
        ORDER BY k.normalized_label, k.id
        LIMIT 200`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const aliases = await this.database.query<DbRow>(
       `SELECT a.*, creator.handle AS creator_handle,
@@ -23462,15 +23691,17 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members creator_member
          ON creator_member.project_id = a.project_id
         AND creator_member.user_id = a.created_by
-       LEFT JOIN users creator ON creator.id = creator_member.user_id
+       LEFT JOIN users creator ON creator.id = a.created_by
+        AND (creator_member.user_id IS NOT NULL OR creator.external_subject = $2)
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = a.project_id
         AND updater_member.user_id = a.updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = a.updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE a.project_id = $1
        ORDER BY a.keyword_id, a.language, a.normalized_phrase, a.id
        LIMIT 20000`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const suggestions = await this.loadProjectKeywordSuggestionRows(projectId);
     const totals = await this.database.query<DbRow>(
@@ -23673,9 +23904,10 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = p.id
         AND updater_member.user_id = p.source_captions_updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = p.source_captions_updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE p.id = $1`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const row = project.rows[0];
     if (!row) throw new CatalogNotFoundError("Project not found.");
@@ -23753,9 +23985,10 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members updater_member
          ON updater_member.project_id = p.id
         AND updater_member.user_id = p.local_processing_updated_by
-       LEFT JOIN users updater ON updater.id = updater_member.user_id
+       LEFT JOIN users updater ON updater.id = p.local_processing_updated_by
+        AND (updater_member.user_id IS NOT NULL OR updater.external_subject = $2)
        WHERE p.id = $1`,
-      [projectId],
+      [projectId, this.hostedProjectCreation?.ownerSubject ?? null],
     );
     const row = project.rows[0];
     if (!row) throw new CatalogNotFoundError("Project not found.");
@@ -25687,6 +25920,11 @@ export class SharedProjectCatalog {
       deletionKind,
     });
     const resolvedCommentId = await this.transaction(async () => {
+      await this.authorizeLocked(
+        actor,
+        projectId,
+        deletionKind === "moderation" ? "manage_project" : "write",
+      );
       const replay = await this.resolveClipCommentCommandReplay(
         projectId,
         clipId,
@@ -25777,25 +26015,6 @@ export class SharedProjectCatalog {
       return commentId;
     });
     return this.getClipComment(projectId, clipId, resolvedCommentId);
-  }
-
-  private async requireClipCommentModerator(
-    actorId: string,
-    projectId: string,
-  ): Promise<void> {
-    const result = await this.database.query<{ role: ProjectRole }>(
-      `SELECT role FROM project_members
-       WHERE project_id = $1 AND user_id = $2`,
-      [projectId, actorId],
-    );
-    if (
-      result.rows[0]?.role !== "owner" &&
-      result.rows[0]?.role !== "administrator"
-    ) {
-      throw new AuthorizationError(
-        "Only Producers may moderate clip comments.",
-      );
-    }
   }
 
   private async requireClipCommentRange(
@@ -26027,7 +26246,8 @@ export class SharedProjectCatalog {
     await this.database.query(
       `INSERT INTO clip_follows
          (project_id, clip_id, user_id, following, version, updated_at)
-       VALUES ($1, $2, $3, true, 1, $4)
+       SELECT $1, $2, $3, true, 1, $4
+       FROM project_members WHERE project_id=$1 AND user_id=$3
        ON CONFLICT (project_id, clip_id, user_id) DO UPDATE
        SET following = true,
            version = CASE WHEN clip_follows.following THEN clip_follows.version
@@ -26110,6 +26330,7 @@ export class SharedProjectCatalog {
           actorRole: ProjectRole | undefined,
         ) => Promise<readonly string[]>) = [],
     lockTimeoutMs?: number,
+    membershipOnly = false,
   ): Promise<Result> {
     return withAuthorityWriter(
       this.database,
@@ -26132,7 +26353,7 @@ export class SharedProjectCatalog {
         }
         const registered = async () => {
           const result = await tx.query(
-            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled",
+            "SELECT 1 FROM users WHERE id = $1 AND external_subject = $2 AND NOT admission_disabled AND NOT profile_pending",
             [actor.userId, actor.externalSubject],
           );
           if (!result.rows[0]) {
@@ -26143,9 +26364,16 @@ export class SharedProjectCatalog {
         };
         await registered();
         const before = await this.readMember(tx, projectId, actor.userId);
+        const administrator = async () =>
+          !membershipOnly &&
+          project.state !== "closed" &&
+          (await isVeraAdministrator(tx, actor, this.hostedProjectCreation));
         const targets =
           typeof discoverTargets === "function"
-            ? await discoverTargets(tx, before?.role)
+            ? await discoverTargets(
+                tx,
+                effectiveProjectRole(before?.role, await administrator()),
+              )
             : discoverTargets;
         const ids = [
           ...new Set([actor.userId, ...targets].map((id) => id.toLowerCase())),
@@ -26197,7 +26425,13 @@ export class SharedProjectCatalog {
             );
         }
         const membership = snapshots.get(actor.userId.toLowerCase());
-        return action(tx, membership?.role, project, targets, prepare);
+        return action(
+          tx,
+          effectiveProjectRole(membership?.role, await administrator()),
+          project,
+          targets,
+          prepare,
+        );
       },
     );
   }
@@ -26233,28 +26467,32 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     permission: "read" | "write" | "manage_project" | "manage_members",
+    membershipOnly = false,
   ) {
     await this.requireRegistered(actor);
-    const result = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      membershipOnly ? undefined : this.hostedProjectCreation,
     );
-    requirePermission(result.rows[0]?.role, permission);
+    requirePermission(role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
   }
 
-  /** For what only people who can write may read. It stays readable while the
-   * project is archived, when `authorize` refuses them a write (#286). */
+  /** For what only people who can write may read, including archived projects. */
   private async authorizeWriterToRead(
     actor: AuthenticatedActor,
     projectId: string,
   ) {
-    await this.authorize(actor, projectId, "read");
-    const result = await this.database.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
-      [projectId, actor.userId],
+    await this.requireRegistered(actor);
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      this.hostedProjectCreation,
     );
-    requirePermission(result.rows[0]?.role, "write");
+    requirePermission(role, "write");
   }
 
   /** #286. In a statement of its own, so after a wait it reads the present
@@ -26273,20 +26511,34 @@ export class SharedProjectCatalog {
    * share lock on the membership row until it ends, so a removal or downgrade
    * cannot commit between this check and the writes that depend on it.
    */
+  private async lockProjectManagement(
+    actor: AuthenticatedActor,
+    projectId: string,
+  ) {
+    await this.database.query(
+      "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+      [projectId],
+    );
+    return this.authorizeLocked(actor, projectId, "manage_project");
+  }
+
   private async authorizeLocked(
     actor: AuthenticatedActor,
     projectId: string,
     permission: "read" | "write" | "manage_project" | "manage_members",
+    membershipOnly = false,
   ) {
     await this.requireRegistered(actor);
-    const result = await this.database.query<{ role: ProjectRole }>(
-      `SELECT role FROM project_members
-       WHERE project_id = $1 AND user_id = $2
-       FOR SHARE`,
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.sql,
+      actor,
+      projectId,
+      membershipOnly ? undefined : this.hostedProjectCreation,
+      true,
     );
-    requirePermission(result.rows[0]?.role, permission);
+    requirePermission(role, permission);
     if (permission !== "read") await this.requireActiveProject(projectId);
+    return role;
   }
 
   private async transaction<Result>(
@@ -27076,6 +27328,9 @@ function mapProjectSummary(row: DbRow, includeRelease = true): ProjectSummary {
     ...mapProject(row),
     ...(row.state !== "active" && { state: row.state }),
     currentUserRole: row.current_user_role,
+    ...(row.administrator_access === true && {
+      administratorAccess: { membershipRole: row.membership_role ?? null },
+    }),
     memberCount: Number(row.member_count),
     ...(includeRelease &&
       row.release_revision != null && {

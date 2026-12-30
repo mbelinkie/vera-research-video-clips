@@ -26,7 +26,11 @@ import { promisify } from "node:util";
 import { isDeepStrictEqual } from "node:util";
 
 import { Pool } from "pg";
-import { loadConfig, pilotQueuePolicy } from "@research-video/config";
+import {
+  loadConfig,
+  parseAuthoringPeople,
+  pilotQueuePolicy,
+} from "@research-video/config";
 
 import {
   backupPilot,
@@ -47,6 +51,7 @@ import { readLauncherRepoPath } from "../producer-controls/launcher.ts";
 import { ensurePrivateDir, readState, writeState } from "./files.ts";
 import {
   labelFor,
+  runPilotLaunchctl,
   PILOT_JOBS,
   type PilotJob,
   type StandaloneJob,
@@ -88,6 +93,7 @@ export type HostSettings = {
   home: string;
   pgUrl: string;
   transcriptionEnabled?: boolean;
+  authoringPeopleCount?: number;
   producerSubject?: string;
   pilotAdmission?: ReturnType<typeof pilotQueuePolicy>;
   objectRoot: string;
@@ -99,9 +105,12 @@ export type HostSettings = {
   drillPgUrl?: string;
   publicOrigin?: string;
   monitor?: MonitorConfig;
+  /** #1237: the shared backup closes both services, so it stays nightly. */
+  sharedCatalog?: boolean;
 };
 
-export const BACKUP_STALE_HOURS = 36;
+export const BACKUP_STALE_HOURS = 3;
+export const SHARED_BACKUP_STALE_HOURS = 36;
 export const DRILL_STALE_DAYS = 8;
 
 const inside = (parent: string, child: string) => {
@@ -111,6 +120,9 @@ const inside = (parent: string, child: string) => {
     (!diff.startsWith(`..${sep}`) && diff !== ".." && !isAbsolute(diff))
   );
 };
+
+export const overlapsBackupDestination = (root: string, destination: string) =>
+  inside(root, destination) || inside(destination, root);
 
 export function hostSettings(
   env: Record<string, string | undefined>,
@@ -128,9 +140,11 @@ export function hostSettings(
   };
   const settings: HostSettings = {
     home: absolute("PILOT_HOME"),
+    ...(env.PILOT_SHARED_CATALOG === "on" && { sharedCatalog: true }),
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
+    authoringPeopleCount: parseAuthoringPeople(env.AUTHORING_PEOPLE).length,
     ...(env.PILOT_INVITED_TRANSCRIPTION_ENABLED === "true"
       ? {
           pilotAdmission: pilotQueuePolicy(
@@ -160,10 +174,7 @@ export function hostSettings(
       "PILOT_BACKUP_KEY_FILE must not be inside the backup destination",
     );
   for (const local of [settings.objectRoot, settings.home])
-    if (
-      inside(local, settings.destination) ||
-      inside(settings.destination, local)
-    )
+    if (overlapsBackupDestination(local, settings.destination))
       throw new Error(
         "PILOT_BACKUP_DESTINATION must be separate from pilot data",
       );
@@ -473,24 +484,25 @@ async function runBackupAttempt(
     const key = await readKeyFile(s.keyFile);
     await ensurePrivateDir(join(s.home, "staging"));
     await ensurePrivateDir(staging);
-    // #50 protocol: write gate, drain via the loopback operator port,
     // PostgreSQL dump + exact pinned transcript objects + checksummed manifest.
-    // Record who owns the write gate, so a backup killed mid-way (power
-    // loss, SIGKILL) leaves a gate that `run-api` can prove is stale.
-    // Durable before the gate exists (writeState fsyncs file and folder).
+    // #1237: hourly backups copy live, so nobody's saving pauses. Only the
+    // offline pre-update backup takes the #50 write gate. Record who owns it,
+    // so a backup killed mid-way (power loss, SIGKILL) leaves a gate that
+    // `run-api` can prove is stale. Durable before the gate exists.
     const owner: GateOwner = {
       pid: process.pid,
       startedAtMs: Date.now() - process.uptime() * 1000,
       bootAtMs: bootTimeMs(),
     };
-    await writeState(gateOwnerFile(s), owner);
+    if (offline) await writeState(gateOwnerFile(s), owner);
     try {
       await backupPilot(s.pgUrl, s.objectRoot, join(staging, "backup"), {
         offline,
+        live: !offline,
         apiOrigin: `http://127.0.0.1:${s.operatorPort}`,
       });
     } finally {
-      await rm(gateOwnerFile(s), { force: true });
+      if (offline) await rm(gateOwnerFile(s), { force: true });
     }
     await tar(["-C", staging, "-cf", join(staging, "archive.tar"), "backup"]);
     const name = backupName(now);
@@ -503,15 +515,24 @@ async function runBackupAttempt(
     const handle = await open(partial, "r+");
     await handle.sync();
     await handle.close();
-    // Never replaces an existing backup; the directory entry is synced
-    // before anything is pruned or success is recorded.
-    await publishNoReplace(partial, target);
-    // Re-read the off-device copy: hash and every authenticated record.
-    if ((await sha256File(target)) !== sha256)
-      throw new Error("Off-device copy does not match the encrypted backup");
-    await decryptFile(target, key);
+    try {
+      // Re-read the off-device copy, hash and every authenticated record,
+      // before it gets a backup name that retention and the drill go by.
+      if ((await sha256File(partial)) !== sha256)
+        throw new Error("Off-device copy does not match the encrypted backup");
+      await decryptFile(partial, key);
+      // Never replaces an existing backup; the directory entry is synced
+      // before anything is pruned or success is recorded.
+      await publishNoReplace(partial, target);
+    } catch (error) {
+      await rm(partial, { force: true });
+      throw error;
+    }
     const bytes = (await stat(target)).size;
-    const pruned = await pruneDestination(s, now);
+    // The newest backup a drill restored outlives any retention bucket.
+    const proven = (await readState<RunState>(stateFile(s, "drill")))
+      ?.lastSuccess?.backup;
+    const pruned = await pruneDestination(s, now, [name, proven]);
     return { name, bytes, sha256, pruned };
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -547,8 +568,8 @@ export async function runSharedBackup(input: {
       s.keyFile,
       retainedPicturesRoot,
     ].every(isAbsolute) ||
-    [s.home, s.objectRoot, retainedPicturesRoot].some(
-      (root) => inside(root, s.destination) || inside(s.destination, root),
+    [s.home, s.objectRoot, retainedPicturesRoot].some((root) =>
+      overlapsBackupDestination(root, s.destination),
     ) ||
     inside(s.destination, s.keyFile)
   )
@@ -737,8 +758,8 @@ export async function runSharedHistoricalStage(input: {
       s.keyFile,
       input.retainedPicturesRoot,
     ].every(isAbsolute) ||
-    [s.home, s.objectRoot, input.retainedPicturesRoot].some(
-      (root) => inside(root, s.destination) || inside(s.destination, root),
+    [s.home, s.objectRoot, input.retainedPicturesRoot].some((root) =>
+      overlapsBackupDestination(root, s.destination),
     ) ||
     [s.objectRoot, input.retainedPicturesRoot].some(
       (root) =>
@@ -916,9 +937,13 @@ export async function runSharedHistoricalStage(input: {
   });
 }
 
-async function pruneDestination(s: HostSettings, now: Date): Promise<string[]> {
+async function pruneDestination(
+  s: HostSettings,
+  now: Date,
+  keep: readonly unknown[],
+): Promise<string[]> {
   const names = await readdir(s.destination);
-  const doomed = backupsToPrune(names, now);
+  const doomed = backupsToPrune(names).filter((name) => !keep.includes(name));
   for (const name of doomed)
     await rm(join(s.destination, name), { force: true });
   // Interrupted copies from earlier runs (only our own exact names).
@@ -1176,7 +1201,7 @@ export type JobState = {
 export async function launchdJob(job: PilotJob): Promise<JobState> {
   const uid = process.getuid?.() ?? 0;
   try {
-    const { stdout } = await run("launchctl", [
+    const { stdout } = await runPilotLaunchctl([
       "print",
       `gui/${uid}/${labelFor(job)}`,
     ]);
@@ -1321,7 +1346,10 @@ export async function collectStatus(
   if (!database) problems.push("PostgreSQL is not reachable");
   if (jobs.tunnel.loaded && !tunnelReady)
     problems.push("Tunnel is loaded but not connected to Cloudflare");
-  if (backupAge === undefined || backupAge > BACKUP_STALE_HOURS)
+  const staleHours = s.sharedCatalog
+    ? SHARED_BACKUP_STALE_HOURS
+    : BACKUP_STALE_HOURS;
+  if (backupAge === undefined || backupAge > staleHours)
     problems.push(
       backupAge === undefined
         ? "No successful backup yet"
@@ -1408,6 +1436,7 @@ export async function collectStatus(
 
   return {
     checkedAt: now.toISOString(),
+    authoringPeopleCount: s.authoringPeopleCount ?? 0,
     transcription: {
       enabled: s.transcriptionEnabled ?? false,
       queued: counts?.queued ?? null,
@@ -1520,6 +1549,7 @@ export function formatStatus(
     ...(status.api.running && status.api.release
       ? [`Research API release: ${status.api.release}`]
       : []),
+    `Authoring people configured: ${status.authoringPeopleCount} (applied on restart)`,
     `Local transcription: ${status.transcription.enabled ? (status.jobs.worker.running ? "running" : "stopped") : "disabled"} (queued: ${status.transcription.queued ?? "unknown"}, claimed or processing: ${status.transcription.running ?? "unknown"})`,
     `PostgreSQL reachable: ${yes(status.database.reachable)}`,
     `Tunnel: ${status.tunnel.loaded ? (status.tunnel.connected ? "connected" : "loaded, NOT connected") : "disconnected (not loaded)"}`,

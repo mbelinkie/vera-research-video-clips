@@ -539,6 +539,10 @@
         {
           "file": "lifted/vera-home-values.ts",
           "text": "not available yet"
+        },
+        {
+          "file": "research-account-pages.tsx",
+          "text": "row.aNA ? \"Not available yet\""
         }
       ]
     },
@@ -579,42 +583,6 @@
         {
           "file": "library-web-export-panel.tsx",
           "text": "desktopUnavailable: true"
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-asr",
-      "area": "settings",
-      "control": "Project settings: Online transcription",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-asr\", \"Online transcription\""
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-mt",
-      "area": "settings",
-      "control": "Project settings: Online translation",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-mt\", \"Online translation\""
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-tts",
-      "area": "settings",
-      "control": "Project settings: Narration voices",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-tts\", \"Narration voices\""
         }
       ]
     },

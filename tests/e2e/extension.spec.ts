@@ -500,10 +500,24 @@ async function ensureProject(
   const create = page.getByLabel("Create a project");
   await expect(create).toBeVisible({ timeout: 30_000 });
   await create.fill(name);
-  await page
-    .getByRole("button", { name: "Create project", exact: true })
-    .click();
-  await expect(page.getByText(`Created project “${name}”.`)).toBeVisible();
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === origin + "/cloud-api/api/projects" &&
+        response.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Create project", exact: true }).click(),
+  ]);
+  expect(created.status()).toBe(201);
+  const project = record(await created.json());
+  expect(project).toMatchObject({
+    id: expect.stringMatching(UUID_PATTERN),
+    name,
+  });
+  // Only close the setup page once the extension's project list can find it.
+  expect(await cloudJson(context, origin, "/projects")).toContainEqual(
+    expect.objectContaining({ id: project.id, name }),
+  );
   await page.close();
 }
 

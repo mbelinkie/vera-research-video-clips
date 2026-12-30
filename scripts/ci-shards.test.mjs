@@ -322,3 +322,31 @@ test("main is tested by the schedule, not after every merge (#943)", async () =>
   );
   assert.match(starter, /^ {10}gh workflow run test\.yml --ref main$/m);
 });
+
+test("a PR changing any shared cloud host entry point or dependency runs both apps", async () => {
+  const bothApps = await readFile(
+    path.join(REPOSITORY_ROOT, ".github/workflows/both-apps.yml"),
+    "utf8",
+  );
+  const pathFilters =
+    /^ {2}pull_request:\n {4}paths:\n((?: {6}- [^\n]+\n)+)/m.exec(bothApps);
+  assert.ok(pathFilters, "both-apps.yml must declare pull_request.paths");
+  const paths = pathFilters[1]
+    .trimEnd()
+    .split("\n")
+    .map((line) => line.slice(8));
+  for (const file of [
+    "shared-main.ts",
+    "runtime.ts",
+    "shared-http-admission.ts",
+    "pilot-operations.ts",
+    "usage-control.ts",
+    "usage-limits.ts",
+  ]) {
+    const changedPath = `apps/cloud-api/src/${file}`;
+    assert.ok(
+      paths.includes(changedPath),
+      `A PR touching only ${changedPath} must trigger both apps`,
+    );
+  }
+});

@@ -2,12 +2,13 @@
  * What the video source view's rail lists (RS-DF-13c, #256): the video's
  * logged clips, read from the project's Library, and who logged them.
  */
-import { useCallback } from "react";
+import { createContext, useCallback, useContext } from "react";
 
 import {
   ProjectMemberSummarySchema,
   type LibraryItem,
   type ProjectMemberSummary,
+  type VeraAdministrator,
 } from "@research-video/contracts";
 
 import { useResearchRead } from "./research-refresh.ts";
@@ -19,6 +20,12 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
+
+/** VERA's Administrator, for every screen of the open project that names who
+ * did something. They can work there without being on its member list. */
+export const VeraAdministratorContext = createContext<
+  VeraAdministrator | undefined
+>(undefined);
 
 export function useVideoRailRecords(
   request: ResearchRequest,
@@ -70,9 +77,10 @@ export function useMemberNames(
     [projectId, request],
   );
   const members = useResearchRead(loadMembers, enabled, refresh, true).data;
+  const administrator = useContext(VeraAdministratorContext);
   const memberName = useCallback(
-    (id: string) => resolveMemberName(members, id),
-    [members],
+    (id: string) => resolveMemberName(members, id, administrator),
+    [members, administrator],
   );
   return { members, memberName };
 }
@@ -93,14 +101,17 @@ export function railClipRecord(item: LibraryItem): RailClip[] {
     : [];
 }
 
+/** The Administrator can work in a project without being on its member list. */
 export function resolveMemberName(
   members: readonly ProjectMemberSummary[] | undefined,
   id: string,
+  administrator?: VeraAdministrator,
 ) {
-  return !members
-    ? ""
-    : (members.find(({ user }) => user.id === id)?.user.displayName ??
-        "Former member");
+  if (!members) return "";
+  return (
+    members.find(({ user }) => user.id === id)?.user.displayName ??
+    (administrator?.userId === id ? administrator.displayName : "Former member")
+  );
 }
 
 /** Nonvisual attribution for legacy lists with no approved visual author slot. */

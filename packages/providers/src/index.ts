@@ -417,12 +417,21 @@ export interface SpeechToTextProvider {
     inputPath: string;
     signal?: AbortSignal;
   }): Promise<string | undefined>;
+  /** A bound recovery that can only finish work the provider already has. */
+  recoveryFor?(
+    workId: string,
+    audio?: { videoId: string; inputPath: string; language?: string },
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
     language?: string;
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
+    /** The result belongs to a different job that already paid for it. */
+    onReuse?: (resultId: string) => void;
+    /** Recheck permission after any staging, immediately before dispatch. */
+    beforeStart?: () => Promise<void>;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
