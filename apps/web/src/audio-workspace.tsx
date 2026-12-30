@@ -400,6 +400,10 @@ export function AudioWorkspace({
   }
   const topicsList = useId();
   const wordAnchor = useRef<TranscriptSelectionBoundary | undefined>(undefined);
+  const [logged, setLogged] = useState<{
+    range: Selection | undefined;
+    topics: string;
+  }>();
   const [rangeDraft, setRangeDraft] = useExpiryField<
     | {
         range: Selection;
@@ -407,7 +411,9 @@ export function AudioWorkspace({
         contentSha256?: string;
       }
     | undefined
-  >(audioDraftKey + ":range", undefined, canWrite, "Audio selection bounds");
+  >(audioDraftKey + ":range", undefined, canWrite, (draft) =>
+    draft?.range === logged?.range ? undefined : "Audio selection bounds",
+  );
   const [name, setName] = useExpiryField(
     audioDraftKey + ":name",
     "",
@@ -418,7 +424,8 @@ export function AudioWorkspace({
     audioDraftKey + ":topics",
     "",
     canWrite,
-    "Audio selection Topics",
+    (value) =>
+      value === logged?.topics ? undefined : "Audio selection Topics",
   );
   const [speaker, setSpeaker] = useExpiryField(
     audioDraftKey + ":speaker",
@@ -842,6 +849,7 @@ export function AudioWorkspace({
           "The saved audio selection did not match this request. Try again.",
         );
       changeIntent();
+      setLogged({ range: rangeDraft?.range, topics });
       // Clear only what was logged: the next clip may already be typed.
       setName((now) => (now === name ? "" : now));
       setSpeaker((now) => (now === speaker ? "" : now));

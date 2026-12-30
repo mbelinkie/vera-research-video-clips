@@ -1,3 +1,7 @@
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -306,10 +310,17 @@ describe("approved Sound layout values", () => {
       true,
     );
     const logged = vi.fn();
+    const registry = new ProjectDraftRegistry();
     const panel = await renderPanel(
-      workspace(request, true, undefined, logged),
+      <ProjectDraftContext.Provider value={registry}>
+        {workspace(request, true, undefined, logged)}
+      </ProjectDraftContext.Provider>,
     );
     try {
+      await act(async () =>
+        panel.click(panel.find('[aria-label="In a little later"]')),
+      );
+      expect(registry.hasUnsaved()).toBe(true);
       const form = panel.find("form.audio-form");
       await act(async () =>
         panel.type(
@@ -328,6 +339,7 @@ describe("approved Sound layout values", () => {
         "The saved audio selection did not match",
       );
       expect(logged).not.toHaveBeenCalled();
+      expect(registry.hasUnsaved()).toBe(true);
       await act(async () => {
         submit();
       });
@@ -340,6 +352,7 @@ describe("approved Sound layout values", () => {
       expect(writes[1]).toEqual(writes[0]);
       expect(logged).toHaveBeenCalledOnce();
       expect(panel.host.textContent).toContain("Audio selection saved.");
+      expect(registry.hasUnsaved()).toBe(false);
     } finally {
       await panel.unmount();
     }

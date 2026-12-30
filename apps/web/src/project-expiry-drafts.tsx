@@ -196,7 +196,7 @@ export function useExpiryField<T>(
   key: string,
   initial: T | (() => T),
   enabled = true,
-  label?: string,
+  label?: string | ((value: T) => string | undefined),
   always = false,
 ): [T, Dispatch<SetStateAction<T>>] {
   const registry = useContext(ProjectDraftContext);
@@ -212,12 +212,14 @@ export function useExpiryField<T>(
     const restored = enabled ? registry?.peek<T>(key) : undefined;
     return restored ? restored.value : baseline;
   });
+  // A saved range can stay in the player as context for the next edit.
+  const dirtyLabel = typeof label === "function" ? label(value) : label;
   useLayoutEffect(() => {
     if (!registry || !enabled || origin.current?.key !== key) return;
     registry.consume(key);
     // Defaults don't describe an unsaved edit, nor need to be retained.
     if (!always && JSON.stringify(value) === JSON.stringify(baseline)) return;
-    return registry.bind(key, value, label);
-  }, [registry, key, enabled, label, value, baseline, always]);
+    return registry.bind(key, value, dirtyLabel);
+  }, [registry, key, enabled, dirtyLabel, value, baseline, always]);
   return [value, setValue];
 }
