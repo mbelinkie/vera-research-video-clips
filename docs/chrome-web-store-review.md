@@ -29,9 +29,12 @@ These go in the dashboard's test instructions. They can't be used until VERA's p
 > 1. Install VERA. A welcome page opens. Choose **I have an account**.
 > 2. Choose **Connect to VERA**, and choose **Allow** when Chrome asks about vera.matthewbelinkie.com.
 > 3. A VERA page opens. Sign in with the account above. Type the eight-digit code shown on the extension's settings page, and choose **Connect**.
-> 4. Open any public news article. Select a sentence, click VERA in the toolbar and choose **Log quote**. If VERA shows the quote for you to check, save it there.
-> 5. On the same article, click VERA and choose **Save page**.
-> 6. Right-click a picture in the article and choose VERA's command to save the still.
+>
+> In steps 4 to 7, if VERA opens a window for you to check what you're saving, choose the save button there. Nothing is saved until you do.
+>
+> 4. Open any public news article. Select a sentence, click VERA in the toolbar and choose **Log quote**.
+> 5. Open a different news article, one you haven't saved anything from. Click VERA and choose **Save page**. (VERA doesn't offer **Save page** for an article that's already in the project.)
+> 6. Right-click a picture in either article and choose VERA's command to save the still.
 > 7. Open a public YouTube video, let it play, click VERA and choose **Save this moment**.
 > 8. Choose **Open in Research** in the menu, or open https://vera.matthewbelinkie.com, to see what you saved.
 > 9. To disconnect, open the extension's **Settings** and choose **Disconnect…**.

@@ -30,13 +30,13 @@ A few companies help run VERA:
 
 If you save a link to a video, PDF or audio file, VERA contacts the site that holds it, such as YouTube, to get the file or its details.
 
-VERA does not sell what you save, use it for ads, or use it to judge anyone's credit. It is used only to give you and your project the research tools you see in VERA. Outside your project, only the administrator can read it, and only to run the project you share, to help when you ask, for security, or when the law requires it.
+VERA does not sell what you save, use it for ads, or use it to judge anyone's credit. It is used only to give you and your project the research tools you see in VERA. Outside your project, only the administrator can read it, and only to run VERA, to help when you ask, for security, or when the law requires it.
 
 The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.
 
 ### What stays on your computer
 
-Chrome keeps your connection key, your account name, your list of projects and your last project. Saves that couldn't be sent wait there until VERA can be reached. Removing the extension deletes all of it.
+Chrome keeps your connection key, your account name, your list of projects and your last project. Saves that couldn't be sent wait there until VERA can be reached. If you disconnect while some are waiting, they stay in Chrome until you connect to the same account again. Removing the extension deletes all of it.
 
 ### How long it's kept, and how to have it removed
 
