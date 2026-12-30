@@ -22,8 +22,11 @@ to add the person to, pick a role for each, and select **Approve**. The person
 gets an email with a link to choose a password. **Decline** sends nothing.
 Only the account owner sees these requests.
 
-If you can’t save a password after several attempts, wait a few minutes
-and try again.
+If a project you chose is no longer available for approval, choose from the
+projects shown or decline the request.
+
+If you make too many attempts to save a password, the form tells you how long
+to wait before trying again.
 
 If VERA can’t send an approval email, a notice on Home opens **Review**.
 It shows whether VERA will try again or needs you to check if the email
