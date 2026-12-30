@@ -16,6 +16,7 @@ const requestSchema = z.object({
   note: z.string(),
   createdAt: z.iso.datetime(),
   state: z.enum(["pending", "approving", "approved"]),
+  approvalMailProblem: z.enum(["retrying", "unconfirmed"]).optional(),
   approval: z
     .object({
       projects: z.array(z.object({ projectId: z.uuid(), role: roleSchema })),
@@ -56,33 +57,54 @@ export function useAccountRequests(
   useEffect(() => {
     if (!enabled || !csrf) return;
     const controller = new AbortController();
-    void fetch("/cloud-api/api/account-requests", {
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async (polling = false) => {
+      try {
+        const response = await fetch("/cloud-api/api/account-requests", {
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if ([401, 403, 404].includes(response.status)) polling = false;
+        if (!response.ok || controller.signal.aborted) return;
         const parsed = responseSchema.safeParse(await response.json());
-        if (!controller.signal.aborted && parsed.success)
+        if (!controller.signal.aborted && parsed.success) {
           setFound({ ...parsed.data, csrf });
-      })
-      .catch(() => {});
-    return () => controller.abort();
+          polling = parsed.data.requests.some(
+            ({ state, approvalMailProblem }) =>
+              state === "approved" && approvalMailProblem !== "unconfirmed",
+          );
+        }
+      } catch {
+        // A transient failure during polling leaves the last known status visible.
+      } finally {
+        if (polling && !controller.signal.aborted)
+          timer = setTimeout(() => void read(true), 5_000);
+      }
+    };
+    // An approval response can be lost after the server commits it. Keep
+    // reading after a refresh until we get the new list or access is refused.
+    void read(revision > 0);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [enabled, csrf, revision]);
   const data = enabled && csrf && found?.csrf === csrf ? found : undefined;
-  const waiting = (data?.requests ?? []).filter(
-    ({ state }) => state !== "approved",
-  );
+  const requests = [...(data?.requests ?? [])];
   // The email's link only puts its request first; it can't reveal another.
-  waiting.sort(
+  requests.sort(
     (a, b) =>
       Number(b.id === initialRequestId) - Number(a.id === initialRequestId),
   );
   return {
-    waiting,
+    requests,
+    waitingCount: requests.filter(({ state }) => state !== "approved").length,
+    mailProblem: requests.some(
+      ({ approvalMailProblem }) => approvalMailProblem,
+    ),
     projects: data?.projects ?? [],
-    reviewing: open && waiting.length > 0,
+    reviewing: open && requests.length > 0,
     review: () => setOpen(true),
     close: () => {
       setOpen(false);
@@ -95,19 +117,26 @@ export function useAccountRequests(
 
 export function AccountRegistrationNotice({
   count,
+  mailProblem,
   onReview,
 }: {
   count: number;
+  mailProblem?: boolean;
   onReview(): void;
 }) {
-  if (!count) return null;
+  if (!count && !mailProblem) return null;
   return (
     <div className="registration-notice" role="status">
-      <span>
-        {count === 1
-          ? "1 person is asking for an account."
-          : `${count} people are asking for an account.`}
-      </span>
+      <div>
+        {count > 0 && (
+          <div>
+            {count === 1
+              ? "1 person is asking for an account."
+              : `${count} people are asking for an account.`}
+          </div>
+        )}
+        {mailProblem && <div>There’s a problem with an approval email.</div>}
+      </div>
       <button
         type="button"
         className="registration-button registration-button--main"
@@ -145,6 +174,25 @@ function ReviewRequest({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
+  if (request.state === "approved")
+    return (
+      <section className="registration-request" aria-labelledby={id + "title"}>
+        <h1 className="registration-title--request" id={id + "title"}>
+          {request.displayName}’s account was approved
+        </h1>
+        {request.approvalMailProblem ? (
+          <p role="alert" className="registration-problem">
+            {request.approvalMailProblem === "retrying"
+              ? "VERA couldn’t send the approval email. It’ll try again automatically."
+              : "VERA couldn’t confirm that the approval email was sent. Check with the person you approved."}
+          </p>
+        ) : (
+          <p role="status" className="registration-quiet">
+            The approval email is queued.
+          </p>
+        )}
+      </section>
+    );
   // Approval began but its outcome is unknown: only the same choices may finish
   // it, so nobody is ever given two accounts or a different set of projects.
   const locked = request.state === "approving";
