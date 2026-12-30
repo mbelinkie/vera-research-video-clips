@@ -13,7 +13,10 @@ import {
 } from "./project-source-captions-settings.ts";
 import {
   canConfigureService,
+  dollars,
+  parseDollars,
   readPaidServices,
+  saveMonthlyLimit,
   savePaidService,
 } from "./project-paid-service-settings.ts";
 
@@ -31,6 +34,8 @@ const labels: Record<PaidServicePolicy, string> = {
 };
 const roleReason = "Only Producers can change project settings.";
 type Intent = { service: PaidService; policy: PaidServicePolicy };
+const limitText = (amount: number | null) =>
+  amount === null ? "No limit" : `$${dollars(amount)} a month`;
 export function ProjectPaidServiceCards({
   source,
   role,
@@ -45,11 +50,17 @@ export function ProjectPaidServiceCards({
   const [snapshot, setSnapshot] = useState<ProjectPaidServices>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<{
-    service?: PaidService;
+    service?: PaidService | "limit";
     message: string;
   }>();
   const [conflict, setConflict] = useState<Intent>();
-  const [saved, setSaved] = useState<PaidService>();
+  const [saved, setSaved] = useState<PaidService | "limit">();
+  // What is typed for the monthly limit, until it is saved or given up.
+  const [amount, setAmount] = useState<string>();
+  const [limitError, setLimitError] = useState<string>();
+  const [limitConflict, setLimitConflict] = useState<{
+    limitMicros: number | null;
+  }>();
   const valid = (scope: SourceCaptionsScope) =>
     scopeRef.current === scope && !scope.signal.aborted && scope.isCurrent();
   async function load(scope: SourceCaptionsScope) {
@@ -149,7 +160,76 @@ export function ProjectPaidServiceCards({
       }
     }
   }
+  async function applyLimit(limitMicros: number | null) {
+    const scope = scopeRef.current;
+    if (
+      !scope ||
+      !snapshot ||
+      !valid(scope) ||
+      running.current ||
+      !snapshot.monthlyLimit?.canEdit ||
+      !canEditSourceCaptions(scope.currentRole())
+    )
+      return;
+    running.current = true;
+    setBusy(true);
+    setError(undefined);
+    setLimitError(undefined);
+    setLimitConflict(undefined);
+    setSaved(undefined);
+    try {
+      const result = await saveMonthlyLimit(scope, snapshot, limitMicros);
+      if (!valid(scope)) return;
+      setSnapshot(result.current);
+      setAmount(undefined);
+      if (result.kind === "conflict") setLimitConflict({ limitMicros });
+      else setSaved("limit");
+    } catch {
+      if (valid(scope)) {
+        setSnapshot(undefined);
+        setAmount(undefined);
+        setError({
+          service: "limit",
+          message:
+            "Could not confirm the change. Read the current settings before trying again.",
+        });
+      }
+    } finally {
+      if (valid(scope)) {
+        running.current = false;
+        setBusy(false);
+      }
+    }
+  }
+  function saveTypedLimit() {
+    if (amount === undefined) return;
+    const limitMicros = parseDollars(amount);
+    if (limitMicros === undefined) {
+      setLimitError("Enter an amount in dollars, such as 25 or 12.50.");
+      return;
+    }
+    if (limitMicros === limit?.limitMicros) {
+      setAmount(undefined);
+      setLimitError(undefined);
+      return;
+    }
+    void applyLimit(limitMicros);
+  }
   const producer = canEditSourceCaptions(role) && snapshot?.canEdit === true;
+  const limit = snapshot?.monthlyLimit;
+  const limitRefusal =
+    !canEditSourceCaptions(role) || (snapshot && !snapshot.canEdit)
+      ? roleReason
+      : !limit
+        ? "Read the current settings first."
+        : busy
+          ? "Wait for the current operation."
+          : conflict || limitConflict
+            ? "Resolve the conflicting change first."
+            : undefined;
+  const capped = amount !== undefined || typeof limit?.limitMicros === "number";
+  const savedAmount =
+    typeof limit?.limitMicros === "number" ? dollars(limit.limitMicros) : "";
   return (
     <>
       {cards.map(([id, label, service]) => {
@@ -165,7 +245,7 @@ export function ProjectPaidServiceCards({
                 ? "No provider is set up on this server."
                 : busy
                   ? "Wait for the current operation."
-                  : conflict
+                  : conflict || limitConflict
                     ? "Resolve the conflicting change first."
                     : undefined;
         return (
@@ -267,6 +347,160 @@ export function ProjectPaidServiceCards({
           </section>
         );
       })}
+      <section className="ps-card" data-sub="limit" tabIndex={-1}>
+        <span className="ps-title">Monthly limit</span>
+        <span className="ps-note">
+          One limit for the whole project, across all three services. Running,
+          queued and approved jobs hold their amount, so two people can’t both
+          use the same dollars. At the limit, paid work pauses and VERA uses the
+          free route wherever one exists; transcripts, translations and
+          narration already made stay available.
+        </span>
+        <div className="ps-row" role="radiogroup" aria-label="Monthly limit">
+          <label className="ps-choice">
+            <input
+              type="radio"
+              name="ps-limit"
+              checked={!!limit && !capped}
+              disabled={!!limitRefusal}
+              aria-description={limitRefusal}
+              onChange={() => {
+                if (limitRefusal) return;
+                setLimitError(undefined);
+                setAmount(undefined);
+                if (limit?.limitMicros !== null) void applyLimit(null);
+              }}
+            />
+            No limit
+          </label>
+          <label className="ps-choice">
+            <input
+              type="radio"
+              name="ps-limit"
+              checked={!!limit && capped}
+              disabled={!!limitRefusal}
+              aria-description={limitRefusal}
+              onChange={() => {
+                if (limitRefusal || capped) return;
+                setSaved(undefined);
+                setAmount("");
+              }}
+            />
+            Limit to
+          </label>
+          <span className="ps-row">
+            <span className="ps-label">$</span>
+            <input
+              className="ps-number"
+              type="text"
+              inputMode="decimal"
+              aria-label="Monthly limit in dollars"
+              value={amount ?? savedAmount}
+              disabled={!!limitRefusal || !capped}
+              aria-description={
+                limitRefusal ??
+                (capped
+                  ? undefined
+                  : "Choose Limit to before typing an amount.")
+              }
+              aria-invalid={limitError ? true : undefined}
+              onChange={(event) => {
+                if (limitRefusal) return;
+                setLimitError(undefined);
+                setSaved(undefined);
+                setAmount(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                saveTypedLimit();
+              }}
+            />
+            <span className="ps-note">a month</span>
+          </span>
+        </div>
+        {amount !== undefined && !limitRefusal && (
+          <div className="ps-actions">
+            <button
+              type="button"
+              className="ps-btn ps-btn-gold"
+              onClick={saveTypedLimit}
+            >
+              Save limit
+            </button>
+            <button
+              type="button"
+              className="ps-btn"
+              onClick={() => {
+                setAmount(undefined);
+                setLimitError(undefined);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+        {limitError && (
+          <div role="alert" className="ps-failed">
+            <span>{limitError}</span>
+          </div>
+        )}
+        {saved === "limit" && limit && (
+          <span role="status" className="ps-saved">
+            Saved · {limitText(limit.limitMicros)}
+          </span>
+        )}
+        {error?.service === "limit" && (
+          <div role="alert" className="ps-failed">
+            <span>{error.message}</span>
+            <button
+              className="ps-btn ps-start"
+              disabled={busy}
+              aria-description={
+                busy ? "Wait for the current operation." : undefined
+              }
+              onClick={() => {
+                if (scopeRef.current) void load(scopeRef.current);
+              }}
+            >
+              Retry read
+            </button>
+          </div>
+        )}
+        {limitConflict && limit && (
+          <div role="alert" className="ps-conflict">
+            <span className="ps-conflict-title">
+              Changed by another session
+            </span>
+            <span>
+              Current: {limitText(limit.limitMicros)}. Your change:{" "}
+              {limitText(limitConflict.limitMicros)}.
+            </span>
+            <div className="ps-actions">
+              <button
+                className="ps-btn"
+                onClick={() => setLimitConflict(undefined)}
+              >
+                Keep current
+              </button>
+              {producer && (
+                <button
+                  className="ps-btn ps-btn-gold"
+                  onClick={() => void applyLimit(limitConflict.limitMicros)}
+                >
+                  Apply again
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <span className="ps-note">
+          {limitRefusal ??
+            (limit?.limitMicros === null
+              ? "No monthly limit is set."
+              : `The monthly limit is ${limitText(limit!.limitMicros)}.`)}
+        </span>
+      </section>
     </>
   );
 }

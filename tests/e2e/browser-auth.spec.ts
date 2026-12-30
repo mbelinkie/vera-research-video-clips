@@ -15197,6 +15197,7 @@ const settings735Writable = new Set([
   "name",
   "desc",
   "rights",
+  "limit",
   "transcripts",
   "keywords",
 ]);
@@ -15500,6 +15501,22 @@ for (const viewport of [
               basis,
             );
 
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limit = settings735Card(panel, "limit");
+            const limitAmount = limit.getByRole("textbox", {
+              name: "Monthly limit in dollars",
+            });
+            const dollars = role === "owner" ? "40.00" : "12.50";
+            await expect(limitAmount).toHaveValue(
+              role === "owner" ? "" : "40.00",
+            );
+            await limit.getByRole("radio", { name: "Limit to" }).check();
+            await limitAmount.fill(dollars);
+            await limit.getByRole("button", { name: "Save limit" }).click();
+            await expect(limit.getByRole("status")).toContainText(
+              `$${dollars} a month`,
+            );
+
             await panel.locator('[data-set-sub="transcripts"]').click();
             const captions = settings735Caption(panel);
             await expect(captions).toBeChecked({ checked: !saved.preferred });
@@ -15529,6 +15546,8 @@ for (const viewport of [
             await expect(rights.locator("[data-rt-current]")).toContainText(
               basis,
             );
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limitAmount).toHaveValue(dollars);
             await panel.locator('[data-set-sub="transcripts"]').click();
             await expect(settings735Caption(panel)).toBeChecked({
               checked: saved.preferred,
@@ -15593,6 +15612,16 @@ for (const viewport of [
               "Only a Producer can change it.",
             );
             await expect(rights.getByRole("button")).toHaveCount(0);
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limitAmount = settings735Card(panel, "limit").getByRole(
+              "textbox",
+              { name: "Monthly limit in dollars" },
+            );
+            await expect(limitAmount).toHaveValue("12.50");
+            await expect(limitAmount).toBeDisabled();
+            await expect(limitAmount).toHaveAccessibleDescription(
+              "Only Producers can change project settings.",
+            );
             await panel.locator('[data-set-sub="transcripts"]').click();
             const captions = settings735Caption(panel);
             await expect(captions).toBeChecked({ checked: saved.preferred });

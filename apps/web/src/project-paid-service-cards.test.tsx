@@ -389,3 +389,121 @@ describe("project paid service policies", () => {
     },
   );
 });
+
+describe("monthly limit", () => {
+  const card = () => panel!.find('[data-sub="limit"]');
+  const amount = () =>
+    card().querySelector<HTMLInputElement>(
+      '[aria-label="Monthly limit in dollars"]',
+    )!;
+  const radio = (index: number) =>
+    card().querySelectorAll<HTMLInputElement>('input[type="radio"]')[index]!;
+  const choose = (index: number) =>
+    act(async () => {
+      radio(index).checked = true;
+      panel!.click(radio(index));
+    });
+  const type = (text: string) => act(async () => panel!.type(amount(), text));
+  const press = (name: string) =>
+    act(async () => panel!.click(panel!.button(name)));
+  function serve(limitMicros: number | null = null, canEdit = true) {
+    const monthlyLimit = {
+      limitMicros,
+      currency: "USD" as const,
+      version: 3,
+      canEdit,
+    };
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      if (init.method === "GET")
+        return Response.json({ ...fixture(canEdit), monthlyLimit });
+      expect(path).toBe(
+        `/cloud-api/api/projects/${project}/paid-service-limit`,
+      );
+      const request = JSON.parse(String(init.body));
+      requests.push(request);
+      if (request.expectedVersion !== monthlyLimit.version)
+        return Response.json(
+          {
+            error: {
+              code: "version_conflict",
+              message: "Stale.",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        );
+      monthlyLimit.limitMicros = request.limitMicros;
+      monthlyLimit.version++;
+      return Response.json(monthlyLimit);
+    });
+    return { monthlyLimit, requests };
+  }
+
+  it("sets, changes and removes the limit to the exact amount typed", async () => {
+    const { monthlyLimit, requests } = serve();
+    panel = await renderPanel(render());
+    expect(radio(0).checked).toBe(true);
+    expect(card().textContent).toContain("No monthly limit is set.");
+    expect(amount().disabled).toBe(true);
+    await choose(1);
+    expect(requests).toEqual([]);
+    await type("12.50");
+    await press("Save limit");
+    expect(requests).toEqual([{ limitMicros: 12_500_000, expectedVersion: 3 }]);
+    expect(card().textContent).toContain("Saved · $12.50 a month");
+    expect(amount().value).toBe("12.50");
+    await type("ten");
+    await press("Save limit");
+    expect(card().textContent).toContain("Enter an amount in dollars");
+    await press("Cancel");
+    expect(amount().value).toBe("12.50");
+    await choose(0);
+    expect(monthlyLimit).toMatchObject({ limitMicros: null, version: 5 });
+    expect(card().textContent).toContain("Saved · No limit");
+  });
+
+  it("shows another Producer's newer limit and changes it only when asked", async () => {
+    const { monthlyLimit } = serve(20_000_000);
+    panel = await renderPanel(render());
+    Object.assign(monthlyLimit, { limitMicros: 5_000_000, version: 4 });
+    await type("30");
+    await press("Save limit");
+    expect(card().textContent).toContain(
+      "Current: $5.00 a month. Your change: $30.00 a month.",
+    );
+    expect(monthlyLimit.limitMicros).toBe(5_000_000);
+    expect(select("svc-tts").disabled).toBe(true);
+    await press("Apply again");
+    expect(monthlyLimit).toMatchObject({ limitMicros: 30_000_000, version: 5 });
+  });
+
+  it("shows an Editor the limit without letting them change it", async () => {
+    const { requests } = serve(20_000_000, false);
+    panel = await renderPanel(render(project, "editor"));
+    expect(amount().value).toBe("20.00");
+    for (const input of card().querySelectorAll("input")) {
+      expect(input.disabled).toBe(true);
+      expect(input.getAttribute("aria-description")).toBe(
+        "Only Producers can change project settings.",
+      );
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("asks for a fresh read when a save is not confirmed", async () => {
+    serve(20_000_000);
+    panel = await renderPanel(render());
+    const read = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      if (init.method === "PUT") throw new TypeError("connection lost");
+      return read(path, init);
+    });
+    await type("25");
+    await press("Save limit");
+    expect(card().textContent).toContain("Could not confirm the change.");
+    expect(card().textContent).not.toContain("Saved");
+    await press("Retry read");
+    expect(amount().value).toBe("20.00");
+  });
+});
