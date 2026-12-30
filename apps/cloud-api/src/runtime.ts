@@ -109,6 +109,7 @@ type SharedResearchProcess = Awaited<
   ReturnType<typeof startSharedResearchProcess>
 >;
 type RunningCloudApi = { stop(): Promise<void> };
+type DrainProbe = { delay(): Promise<void>; complete(): void };
 
 export function startStandaloneCloudApi(
   config: AppConfig,
@@ -120,6 +121,7 @@ export function startStandaloneCloudApi(
 export async function startSharedCloudApi(
   config: AppConfig,
   infrastructure: SharedResearchInfrastructure,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api")
     throw new Error("Shared cloud API role required");
@@ -137,7 +139,7 @@ export async function startSharedCloudApi(
     },
   );
   try {
-    const running = await startCloudApiRuntime(config, shared);
+    const running = await startCloudApiRuntime(config, shared, drainProbe);
     stop = running.stop;
     if (idleFailed) await stop();
     return running;
@@ -151,6 +153,7 @@ export async function startSharedCloudApi(
 async function startCloudApiRuntime(
   config: AppConfig,
   shared?: SharedResearchProcess,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api") {
     throw new Error("The cloud API requires APP_RUNTIME_ROLE=cloud-api.");
@@ -1017,6 +1020,7 @@ async function startCloudApiRuntime(
   let closing: Promise<void> | undefined;
   const stopResources = async () => {
     stopPumps();
+    await drainProbe?.delay();
     // All listeners share the same durable lifetime. Close private ingress
     // before closing the public listener and its database pool.
     await operator?.close();
@@ -1031,6 +1035,7 @@ async function startCloudApiRuntime(
   const onSignal = () => {
     void stop().then(
       () => {
+        drainProbe?.complete();
         process.exitCode = 0;
       },
       () => {

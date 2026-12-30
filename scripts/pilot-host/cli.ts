@@ -502,6 +502,11 @@ async function runApi(): Promise<number> {
   if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   childEnv.PILOT_ENV_FILE = loaded.envFile;
+  const check = checkEnvironment();
+  if (check) {
+    childEnv.HOME = check.root;
+    childEnv.VERA_MAC_CHECK_TOKEN = check.token;
+  }
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
   for (const key of Object.keys(childEnv))
@@ -937,22 +942,15 @@ async function writeSharedPlists(
   launchd: Omit<LaunchdSettings, "repoRoot">,
   record: SharedRecord,
 ) {
-  if (checkEnvironment()) {
-    const library = dirname(agentsDir);
-    if ((await realpath(library)) !== library)
-      throw new Error("Mac check refused: Library resolves outside scratch");
-    await ensurePrivateDir(agentsDir);
-    if ((await realpath(agentsDir)) !== agentsDir)
-      throw new Error(
-        "Mac check refused: LaunchAgents directory resolves outside scratch",
-      );
+  const check = checkEnvironment();
+  for (const job of [...PILOT_JOBS, ...SHARED_JOBS]) {
+    const contents = renderPlist(job, {
+      ...launchd,
+      repoRoot: record.roots.research,
+    });
+    if (check) await check.writePlist(job, contents);
+    else await writeAtomicFile(plistPath(job), contents, 0o644);
   }
-  for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
-    await writeAtomicFile(
-      plistPath(job),
-      renderPlist(job, { ...launchd, repoRoot: record.roots.research }),
-      0o644,
-    );
 }
 
 /** Build both `main` branches; Authoring's from its own checkout. */
