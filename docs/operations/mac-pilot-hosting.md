@@ -696,9 +696,12 @@ services while it runs, so it stays nightly at `PILOT_BACKUP_HOUR` (default
    **re-read and fully verified** at the destination before anything is
    pruned.
 4. Retention: the newest 24, plus the newest of each of the last 24 hours, 30
-   days, 8 ISO weeks and 12 months that have a backup. Time asleep and extra
-   manual backups do not shorten that history. Only exact backup file names are
-   ever deleted.
+   days, 8 ISO weeks and 12 months that have a backup. Time asleep does not
+   shorten that history. Known limit (#1256): a manual backup made before that
+   hour's scheduled one counts as that hour's backup, so the oldest hourly
+   backup can be deleted early, normally less than an hour before the next
+   scheduled run would delete it. The daily, weekly and monthly backups are not
+   shortened. Only exact backup file names are ever deleted.
 5. A failure is recorded, shown first in `status`, and pops a macOS
    notification. Nothing fails silently.
 

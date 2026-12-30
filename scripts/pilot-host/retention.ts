@@ -4,9 +4,10 @@
  * Policy (all in UTC): always keep the newest 24 backups; additionally keep
  * the newest backup of each of the last 24 hours, 30 days, 8 ISO weeks and 12
  * months that have one (#1237). Hours or days without a backup, because the
- * Mac slept, never use up a place, and neither do extra manual backups. Only
- * files that match the exact backup name are ever considered, so nothing else
- * in the destination folder can be deleted.
+ * Mac slept, never use up a place. A manual backup counts as its hour's backup,
+ * so one made before that hour's scheduled run can push out the oldest hourly
+ * one early (#1256). Only files that match the exact backup name are ever
+ * considered, so nothing else in the destination folder can be deleted.
  */
 import { randomBytes } from "node:crypto";
 
