@@ -230,6 +230,8 @@ async function base64(blob) {
  * @param onTimeLimit tells the save window that the deadline left a partial page.
  * @param onQuoteMoved tells the save window that the quote was missed because it
  *   moved down the page after the length to save was chosen.
+ * @param onPicturesComing tells the save window that a picture it stopped
+ *   waiting for has begun to arrive, so another try can have it.
  * @param onRestored says the page is back with the reader; only encoding is left.
  * @param timings is filled with how long each stage took, numbers only.
  *   `screens` is made up of `read` (waiting for the page), `slot` (waiting for
@@ -245,6 +247,7 @@ export async function captureLongPage({
   onProgress = () => {},
   onTimeLimit = () => {},
   onQuoteMoved = () => {},
+  onPicturesComing = () => {},
   onRestored = () => {},
   timings = {},
 }) {
@@ -763,11 +766,12 @@ export async function captureLongPage({
   );
 
   // Finalize the screens already checked, even after capture time runs out.
-  const { orders, quoteBottom } = await timed("restore", async () => {
+  const { orders, quoteBottom, coming } = await timed("restore", async () => {
     const found = await within(page.call("order"), TIMES.page);
     await within(page.call("restore"), TIMES.page);
     return found;
   });
+  if (coming) onPicturesComing();
   onRestored();
   const encodingFrom = Date.now();
 

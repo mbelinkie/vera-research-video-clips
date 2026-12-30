@@ -70,8 +70,8 @@ export const PARTS = [
 ];
 
 /**
- * Trying again can't change these: the length of the page, and a picture the
- * page never finished loading, which has been waited for already.
+ * Trying again can't change these: the length of the page, and a picture that
+ * never began to arrive, which has been waited for already.
  */
 const LASTING = new Set([
   "page_longer_than_capture",
@@ -247,6 +247,7 @@ export class WholePage {
     this.result = undefined;
     this.timeLimited = false;
     this.quoteMoved = false;
+    this.picturesComing = false;
     this.freed = false;
     const timings = {};
     this.stop.hidden = !this.save;
@@ -274,6 +275,9 @@ export class WholePage {
         onQuoteMoved: () => {
           this.quoteMoved = true;
         },
+        onPicturesComing: () => {
+          this.picturesComing = true;
+        },
         onRestored: () => {
           if (this.stopped || this.closing) return;
           this.freed = true;
@@ -286,12 +290,7 @@ export class WholePage {
       });
       if (this.stopped || this.closing) return;
       this.result = result;
-      if (
-        result.warnings.some(({ code }) => !LASTING.has(code)) ||
-        this.timeLimited ||
-        this.quoteMoved
-      )
-        this.part = result;
+      if (this.worthRetrying()) this.part = result;
     } catch (error) {
       if (this.stopped || this.closing) return;
       const reason = this.released
@@ -378,14 +377,21 @@ export class WholePage {
     setTimeout(() => this.closers.forEach((close) => close()), 900);
   }
 
+  /** Whether another try could save more than this one did. */
+  worthRetrying() {
+    return (
+      this.timeLimited ||
+      this.quoteMoved ||
+      this.picturesComing ||
+      this.result.warnings.some(({ code }) => !LASTING.has(code))
+    );
+  }
+
   /** Says what was left out, if anything was. */
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
     if (this.timeLimited) codes.delete("page_longer_than_capture");
-    const retry =
-      this.timeLimited ||
-      this.quoteMoved ||
-      [...codes].some((code) => !LASTING.has(code));
+    const retry = this.worthRetrying();
     const held = retry && this.save && !this.finished;
     const notice = PARTS.find(([code]) => codes.has(code));
     const part = this.timeLimited

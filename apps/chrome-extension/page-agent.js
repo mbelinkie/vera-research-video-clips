@@ -154,13 +154,13 @@
   }
 
   /** The element itself paints something you can't see through. */
-  function paints(element) {
+  function paints(element, { opacity = 0.1, tint = 0.45 } = {}) {
     const style = getComputedStyle(element);
-    if (style.visibility !== "visible" || opacityOf(element) < 0.1)
+    if (style.visibility !== "visible" || opacityOf(element) < opacity)
       return false;
     if (/^(IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$/u.test(element.tagName))
       return true;
-    if (rgba(style.backgroundColor)[3] > 0.45) return true;
+    if (rgba(style.backgroundColor)[3] > tint) return true;
     if (/blur/u.test(style.backdropFilter ?? "")) return true;
     if (style.backgroundImage === "none") return false;
     if (/url\(/u.test(style.backgroundImage)) return true;
@@ -369,8 +369,7 @@
           .some(
             (hit) =>
               contains(element, hit) &&
-              rgba(getComputedStyle(hit).backgroundColor)[3] * opacityOf(hit) >
-                0.9,
+              paints(hit, { opacity: 0.9, tint: 0.9 }),
           );
         if (!solid) return false;
       }
@@ -979,7 +978,7 @@
       hidden: new Map(),
       paused: [],
       pictures: [],
-      late: new WeakSet(),
+      late: new Set(),
       live: [],
       selection: null,
       panel: null,
@@ -1222,7 +1221,9 @@
         orders[ids.get(node)] = index;
     }
     const quote = quoteBottom();
-    return { orders, quoteBottom: quote };
+    // Known in size by now: it is only slow, and would be there next time.
+    const coming = [...state.late].some(({ naturalWidth }) => naturalWidth > 0);
+    return { orders, quoteBottom: quote, coming };
   }
 
   function restore() {

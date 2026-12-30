@@ -319,6 +319,16 @@ test("a picture that never arrives is waited for once", async ({ lab }) => {
   expect(codes(saved)).toContain("pictures_loading");
   expect(codes(saved)).not.toContain("stopped_early");
   expect(outcome.timings!.pagePictures).toBeLessThan(5_000);
+  expect(outcome.coming).toBe(false);
+});
+
+test("a picture that is only slow is worth another try", async ({ lab }) => {
+  const outcome = await lab.capture(await lab.open("a-slow-lead"));
+  expect(codes(accepted(outcome))).toEqual([
+    "pictures_loading",
+    "page_longer_than_capture",
+  ]);
+  expect(outcome.coming).toBe(true);
 });
 
 test("control: unremembered, it is waited for on every screen", async () => {
@@ -421,6 +431,8 @@ test("control: unless both pictures agree at the join, it stops there", async ()
 for (const [name, least, most] of [
   ["signin-locked", 0, 800],
   ["solid-wall", 0, 800],
+  ["gradient-wall", 0, 800],
+  ["picture-wall", 0, 800],
   ["later-dialog", 1000, 2600],
 ] as const)
   test(`stops at the box: ${name}`, async ({ lab }) => {
@@ -431,6 +443,24 @@ for (const [name, least, most] of [
     expect(saved.raster.height).toBeLessThan(most);
     await expect(page.locator("#box")).toBeVisible();
   });
+
+test("control: judged by its color alone, a painted wall is passed", async () => {
+  await withFaults(
+    [
+      [
+        "page-agent.js",
+        "paints(hit, { opacity: 0.9, tint: 0.9 })",
+        "rgba(getComputedStyle(hit).backgroundColor)[3] > 0.9",
+      ],
+    ],
+    async (broken) => {
+      for (const name of ["a-gradient-wall", "a-picture-wall"]) {
+        const outcome = await broken.capture(await broken.open(name));
+        expect(outcome.page!.raster.height).toBeGreaterThan(3000);
+      }
+    },
+  );
+});
 
 test("control: without the rule for boxes, a sign-in box is passed", async () => {
   await withFaults(

@@ -211,6 +211,13 @@ test("mixed directions get a box per word, and faded text is left out", async ({
   expect(run.map(({ text }) => text).join("")).toBe("prefixنورsuffix");
   expect(overlaps(run)).toBe(0);
 
+  // Drawn in two places, with the next word between them.
+  const apart = wordsIn(await letters("apart"), saved);
+  expect(apart.map(({ text }) => text).sort()).toEqual(
+    ["pre", "نور", "الدين", "after"].sort(),
+  );
+  expect(overlaps(apart)).toBe(0);
+
   const text = saved.words.map((word) => word.text).join(" ");
   expect(text).toContain("readable gray");
   for (const gone of ["vanished", "ghostly", "washed", "paint"])
@@ -222,6 +229,17 @@ test("mixed directions get a box per word, and faded text is left out", async ({
     async (broken) => {
       const outcome = await broken.capture(await broken.open("mixed"));
       expect(outcome.page!.words.map((word) => word.text)).toContain("washed");
+    },
+  );
+
+  // Control: with one box per word, that word lies over its neighbor.
+  await withFaults(
+    [["page-agent.js", "covered >= whole.right - whole.left - 1", "true"]],
+    async (broken) => {
+      const again = accepted(await broken.capture(await broken.open("mixed")));
+      expect(overlaps(wordsIn(await letters("apart"), again))).toBeGreaterThan(
+        0,
+      );
     },
   );
 });

@@ -349,11 +349,9 @@ test("switching tabs stops the save and puts the page back", async ({
   ).toBe(false);
 });
 
-test("a window that is covered or minimized stops the save", async ({
-  lab,
-}) => {
-  const page = await lab.open("long");
-  await lab.worker.evaluate(() => {
+// Three seconds in, during the save.
+const minimizeSoon = (worker: Worker) =>
+  worker.evaluate(() => {
     const { chrome } = globalThis as any;
     const real = chrome.windows.get.bind(chrome.windows);
     setTimeout(() => {
@@ -363,12 +361,10 @@ test("a window that is covered or minimized stops the save", async ({
       });
     }, 3000);
   });
-  expect((await lab.capture(page)).stopped).toBe("switched");
 
-  // A window under another one tells the page it is hidden.
-  const second = await lab.open("long");
-  await second.evaluate(() => scrollTo(0, 300));
-  await lab.worker.evaluate(async () => {
+// A window under another one tells the page it is hidden.
+const coverSoon = (worker: Worker) =>
+  worker.evaluate(async () => {
     const { chrome } = globalThis as any;
     const [tab] = await chrome.tabs.query({ active: true });
     chrome.windows.get = async () => ({ state: "normal" });
@@ -384,6 +380,18 @@ test("a window that is covered or minimized stops the save", async ({
       3000,
     );
   });
+
+test("a window that is covered or minimized stops the save", async ({
+  lab,
+}) => {
+  const page = await lab.open("long");
+  await minimizeSoon(lab.worker);
+  expect((await lab.capture(page)).stopped).toBe("switched");
+
+  // A window under another one tells the page it is hidden.
+  const second = await lab.open("long");
+  await second.evaluate(() => scrollTo(0, 300));
+  await coverSoon(lab.worker);
   expect((await lab.capture(second)).stopped).toBe("switched");
   await expect.poll(() => second.evaluate(() => scrollY)).toBe(300);
 });
@@ -403,6 +411,22 @@ test("control: unnoticed, a switched tab does not stop the save", async () => {
       await lookBetweenPhotographs(broken.worker);
       expect((await broken.capture(page)).stopped).toBeUndefined();
       expect(await looks(broken.worker)).toBe(1);
+    },
+  );
+});
+
+test("control: unnoticed, a covered or minimized window does not stop the save", async () => {
+  await withFaults(
+    [
+      ["src/whole-page.mjs", 'frame.state === "minimized"', "false"],
+      ["src/long-page.mjs", "if (!now.visible)", "if (false)"],
+    ],
+    async (broken) => {
+      for (const soon of [minimizeSoon, coverSoon]) {
+        const page = await broken.open("long");
+        await soon(broken.worker);
+        expect((await broken.capture(page)).stopped).toBeUndefined();
+      }
     },
   );
 });

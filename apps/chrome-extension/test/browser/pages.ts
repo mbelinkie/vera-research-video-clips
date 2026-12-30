@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 
 /**
  * Synthetic pages. Every word sits on its own background color, so a test can
@@ -81,7 +81,8 @@ const pages: Record<string, () => string> = {
     ),
   mixed: () =>
     shell(
-      `<p id="mixed">Call <b>Noor</b> نور الدين at pier 9 غدا مساء before noon.</p>
+      `<p id="apart">preنور الدين after</p>
+       <p id="mixed">Call <b>Noor</b> نور الدين at pier 9 غدا مساء before noon.</p>
        <p dir="rtl" id="mixed-rtl">قال Wren Okafor إن الميناء مغلق</p>
        <p id="joined">prefixنورsuffix</p>
        <p id="faded" style="opacity:.04">vanished entirely</p>
@@ -307,6 +308,17 @@ Object.assign(pages, {
       `${article(24)}<div id="box"><h2>Subscribe to keep reading</h2><p>Members only.</p></div>`,
       `#box{position:fixed;inset:0;background:#fff;padding:24px}`,
     ),
+  // The same, painted with a gradient and with a picture.
+  "a-gradient-wall": () =>
+    shell(
+      `${article(24)}<div id="box"><h2>Subscribe to keep reading</h2><p>Members only.</p></div>`,
+      `#box{position:fixed;inset:0;background:linear-gradient(#fff,rgb(230,235,250));padding:24px}`,
+    ),
+  "a-picture-wall": () =>
+    shell(
+      `${article(24)}<div id="box"><h2>Subscribe to keep reading</h2><p>Members only.</p></div>`,
+      `#box{position:fixed;inset:0;background:${PHOTO} center/cover;padding:24px}`,
+    ),
   // The other slides wait beside the window, where Chrome never loads them.
   "a-slides-beside": () =>
     shell(
@@ -317,6 +329,12 @@ Object.assign(pages, {
   "a-stuck-picture": () =>
     shell(
       `${article(3)}<img loading="lazy" width="600" height="1500" style="display:block" src="/stuck.svg">${article(26)}`,
+    ),
+  // The lead picture arrives once the save is well past it.
+  "a-slow-lead": () =>
+    shell(
+      `<img loading="lazy" width="600" height="300" style="display:block" src="/later.svg">${article(62)}<script>
+       let visits=0,below=false; addEventListener("scroll",()=>{ const now=scrollY>3000; if(now&&!below&&++visits===2) fetch("/later-go"); below=now; });</script>`,
     ),
   // The third line's letters start just below the second screen, but the
   // box around them starts just above its edge.
@@ -570,6 +588,7 @@ export async function servePages(): Promise<PageServer> {
   const project = "11111111-1111-4111-8111-111111111111";
   const alternate = "55555555-5555-4555-8555-555555555555";
   let alternateCapture: string | undefined;
+  const later: ServerResponse[] = [];
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "POST") {
@@ -658,6 +677,22 @@ export async function servePages(): Promise<PageServer> {
     }
     // Never answered. The connection ends with the server.
     if (url.pathname === "/stuck.svg") return;
+    // Answered when the page says so.
+    if (url.pathname === "/later.svg") {
+      later.push(response);
+      return;
+    }
+    if (url.pathname === "/later-go") {
+      for (const picture of later.splice(0)) {
+        picture.writeHead(200, { "content-type": "image/svg+xml" });
+        picture.end(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" fill="rgb(30,120,90)"/></svg>',
+        );
+      }
+      response.writeHead(204);
+      response.end();
+      return;
+    }
     if (url.pathname === "/slow.svg") {
       setTimeout(() => {
         response.writeHead(200, { "content-type": "image/svg+xml" });
