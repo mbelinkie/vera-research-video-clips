@@ -11380,6 +11380,99 @@ for (const viewport of [
   });
 }
 
+test("1103 Home settles activity order after the pointer and focus leave", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    timezoneId: "UTC",
+  });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const create = (name: string) =>
+      api(context, "/cloud-api/api/projects", "POST", { name }).then(
+        json<{ id: string }>,
+      );
+    const prefix = "Last update " + randomUUID();
+    const newer = await create(prefix + " Z");
+    const older = await create(prefix + " A");
+    const activityPath = "**/cloud-api/api/home";
+    await context.route(activityPath, async (route) => {
+      await hold;
+      await route.fulfill({
+        json: {
+          authoringGated: false,
+          ownProjectNames: [],
+          projects: [newer, older].map(({ id }) => ({
+            projectId: id,
+            lastMode: null,
+            opensIn: "research",
+            researchUpdated: true,
+            researchLastChange: { who: "you", at: "2026-12-07T09:42:00Z" },
+            authoringUpdated: id === newer.id ? true : null,
+            ...(id === newer.id && {
+              authoringLastChange: { who: "you", at: "2026-12-08T14:12:00Z" },
+            }),
+          })),
+        },
+      });
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+    const rows = page.locator(
+      `[data-prow="${older.id}"], [data-prow="${newer.id}"]`,
+    );
+    const first = rows.first();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    const link = rows.locator(`[data-popen="${older.id}"]`);
+    await link.hover();
+    await link.focus();
+
+    release();
+    const authoring = rows.locator("[data-anew]");
+    await expect(authoring).toContainText("2:12 pm");
+    await expect(authoring.locator("[title]")).toHaveAttribute(
+      "title",
+      /2:12 pm$/,
+    );
+    await expect(link).toHaveAttribute(
+      "aria-label",
+      /Research: You · .*9:42 am/,
+    );
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    const paint = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+    const newProject = page.locator("[data-newp-btn]");
+    await newProject.focus();
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await link.focus();
+    await page.mouse.move(0, 0);
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    await newProject.focus();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await expect(newProject).toBeFocused();
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
 test("1103 Home project links work while activity is pending", async ({
   browser,
 }) => {
@@ -12295,24 +12388,14 @@ for (const [width, height] of [
       await expect(query).toHaveValue("");
       await query.fill(prefix);
       await home.locator("[data-home-sort]").selectOption("updated");
-      const summaries = await json<
-        Array<{ id: string; updatedAt: string; name: string }>
-      >(await api(ownerContext, accessListPath));
-      const ordered = summaries
-        .filter((p) => projects.some((item) => item.id === p.id))
-        .sort(
-          (a, b) =>
-            Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
-            a.name.localeCompare(b.name) ||
-            a.id.localeCompare(b.id),
-        );
+      // These projects have no activity yet, so the sort uses the stable name order.
       await expect
         .poll(() =>
           rows.evaluateAll((els) =>
             els.map((el) => el.getAttribute("data-prow")),
           ),
         )
-        .toEqual(ordered.map((p) => p.id));
+        .toEqual(projects.toReversed().map((project) => project.id));
       const viewerRow = viewer.locator(`[data-prow="${target.id}"]`);
       await expect(viewerRow).toHaveCount(0); // pending invitations are not membership
       expect(

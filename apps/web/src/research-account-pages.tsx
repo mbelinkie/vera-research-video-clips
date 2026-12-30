@@ -189,6 +189,7 @@ export function FirstProjectPage({
   const compact = useCompact();
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<HomeSort>("updated");
+  const [sortActivity, setSortActivity] = useState(own ?? null);
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(() =>
@@ -522,6 +523,36 @@ export function FirstProjectPage({
       )?.focus();
     });
   };
+  useLayoutEffect(() => {
+    const page = root.current;
+    const next = own ?? null;
+    if (!page || sortActivity === next) return;
+
+    // The activity response arrives as one batch. Wait to move rows until
+    // clicking and tabbing can no longer be interrupted by the new order.
+    const canHover = matchMedia("(any-hover: hover)").matches;
+    const settle = () => {
+      const hovering = canHover && page.querySelector("[data-prow]:hover");
+      const rowInUse = page.querySelector(
+        '[data-prow]:focus-within, [data-release-menu-trigger][aria-expanded="true"]',
+      );
+      if (!hovering && !rowInUse) setSortActivity(next);
+    };
+    let frame: number | undefined;
+    const afterLeave = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(settle);
+    };
+    settle();
+    page.addEventListener("pointerout", afterLeave);
+    page.addEventListener("focusout", afterLeave);
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      page.removeEventListener("pointerout", afterLeave);
+      page.removeEventListener("focusout", afterLeave);
+    };
+  }, [own, sortActivity, projects, status, query, renderInstead, menuId]);
+
   const homeValues = veraHomeValues({
     projects,
     status,
@@ -530,6 +561,7 @@ export function FirstProjectPage({
     sort,
     ...(rosters ? { rosters } : {}),
     own,
+    sortActivity,
     activityPending,
     userId,
     tooltip,

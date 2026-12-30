@@ -45,8 +45,8 @@ test("611 lists Viewer and owner using verified metadata; no invented activity o
   const params = input();
   const values = veraHomeValues(params);
   expect(values.homeList).toBe(true);
-  expect(values.rows.map((row) => row.id)).toEqual(["view", "own"]);
-  expect(values.rows[0]).toMatchObject({
+  expect(values.rows.map((row) => row.id)).toEqual(["own", "view"]);
+  expect(values.rows[1]).toMatchObject({
     role: "Viewer",
     owner: false,
     rNew: false,
@@ -58,7 +58,7 @@ test("611 lists Viewer and owner using verified metadata; no invented activity o
     writers: [],
     readers: "2 members · Roster unavailable",
   });
-  expect(values.rows[1]).toMatchObject({
+  expect(values.rows[0]).toMatchObject({
     role: "Producer",
     owner: true,
     opensLabel: "Opens in Research",
@@ -66,12 +66,12 @@ test("611 lists Viewer and owner using verified metadata; no invented activity o
   const event = { preventDefault: vi.fn() } as unknown as Parameters<
     NonNullable<(typeof values.rows)[0]["open"]>
   >[0];
-  values.rows[0]!.open!(event);
+  values.rows[1]!.open!(event);
   expect(event.preventDefault).toHaveBeenCalledOnce();
   expect(params.onOpen).toHaveBeenCalledExactlyOnceWith("view");
 });
 
-test("611 filters case-insensitively by name and description and sorts by metadata timestamp or name", () => {
+test("611 filters case-insensitively by name and description and supports sorting by name", () => {
   expect(
     veraHomeValues(input({ query: " DOCUMENTARY " })).rows.map((row) => row.id),
   ).toEqual(["own"]);
@@ -90,6 +90,70 @@ test("611 filters case-insensitively by name and description and sorts by metada
       }),
     ).showTools,
   ).toBe(true);
+});
+
+test("1103 sorts by visible activity, falls back to Research, and puts missing times last", () => {
+  const [zebra, alpha] = projects as [HomeProject, HomeProject];
+  const noActivity = { ...zebra, id: "blank", name: "Aardvark" };
+  const alsoNoActivity = { ...noActivity, id: "also-blank" };
+  const unavailable = { ...alpha, id: "unavailable", name: "Unreported" };
+  const change = (day: number) => ({
+    who: "you" as const,
+    at: `2026-12-${day}T12:00:00Z`,
+  });
+  const own: OwnHomeState = {
+    authoringGated: false,
+    ownProjectNames: [],
+    projects: [
+      {
+        projectId: alpha.id,
+        lastMode: null,
+        opensIn: "research",
+        researchUpdated: false,
+        researchLastChange: change(10),
+        authoringUpdated: true,
+        authoringLastChange: change(16),
+      },
+      {
+        projectId: zebra.id,
+        lastMode: null,
+        opensIn: "research",
+        researchUpdated: false,
+        researchLastChange: change(15),
+        authoringUpdated: false,
+        authoringLastChange: change(12),
+      },
+      {
+        projectId: unavailable.id,
+        lastMode: null,
+        opensIn: "research",
+        researchUpdated: false,
+        researchLastChange: change(14),
+        authoringUpdated: null,
+      },
+    ],
+  };
+  const order = (activity: OwnHomeState) =>
+    veraHomeValues(
+      input({
+        projects: [zebra, noActivity, unavailable, alsoNoActivity, alpha],
+        own: activity,
+      }),
+    ).rows.map((row) => row.id);
+  expect(order(own)).toEqual([
+    "own",
+    "view",
+    "unavailable",
+    "also-blank",
+    "blank",
+  ]);
+  expect(order({ ...own, authoringGated: true })).toEqual([
+    "view",
+    "unavailable",
+    "own",
+    "also-blank",
+    "blank",
+  ]);
 });
 
 test("611 hides cached rows in loading, failed and offline states; only ready empty shows first-project card", () => {
@@ -118,8 +182,9 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
       },
     ],
   ]);
-  const wide = veraHomeValues(input({ rosters, tooltip: "own", userId: "1" }))
-    .rows[1]!;
+  const wide = veraHomeValues(
+    input({ rosters, tooltip: "own", userId: "1" }),
+  ).rows.find((row) => row.id === "own")!;
   expect(wide.writers).toEqual([{ i: "AO" }, { i: "EE" }]);
   expect(wide.readers).toBe("+1 · 1 Viewer");
   expect(wide.tipGroups).toEqual([
@@ -129,7 +194,9 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
   ]);
   expect(wide.tipId).toBe("memtip-own");
   expect(
-    veraHomeValues(input({ rosters, compact: true })).rows[1]!.readers,
+    veraHomeValues(input({ rosters, compact: true })).rows.find(
+      (row) => row.id === "own",
+    )!.readers,
   ).toBe("+1");
   expect(veraHomeValues(input({ rosters })).rows[0]!.writers).toEqual([]);
 });
@@ -151,13 +218,13 @@ test("980 retains the release marker and menu slot without changing open order",
       renderMenu: menu,
     }),
   );
-  expect(values.rows.map((r) => r.id)).toEqual(["view", "own"]);
-  expect(values.rows[0]).toMatchObject({
+  expect(values.rows.map((r) => r.id)).toEqual(["own", "view"]);
+  expect(values.rows[1]).toMatchObject({
     released: true,
     releaseLabel: "Released December 25, 2026",
     menu: "row menu",
   });
-  expect(values.rows[1]?.released).toBe(false);
+  expect(values.rows[0]?.released).toBe(false);
   expect(menu).toHaveBeenCalledTimes(2);
 });
 
@@ -196,21 +263,21 @@ test("306 opens each row in the person's own last mode, shows what is new, and c
       input({ own: own(gated), now: new Date("2026-12-07T10:24:00") }),
     ).rows;
   // This one is new to the person, and the other has nothing to tell.
-  const [other, free] = rows(false);
+  const [free, other] = rows(false);
   expect(free).toMatchObject({
     href: "/p/own/authoring",
     opensLabel: "Opens in Authoring",
-    aria: "Open Alpha in Authoring. Research: Wren Okafor · Today 09:42, new. Authoring: Mira Chen · Yesterday 08:15, new.",
+    aria: "Open Alpha in Authoring. Research: Wren Okafor · Today 9:42 am, new. Authoring: Mira Chen · Yesterday 8:15 am, new.",
     aNew: true,
     aSeen: false,
     aWho: "Mira Chen",
     aSep: "\u00a0·\u00a0",
-    aWhen: "Yesterday 08:15",
-    aLine: "Mira Chen · Yesterday 08:15",
+    aWhen: "Yesterday 8:15 am",
+    aLine: "Mira Chen · Yesterday 8:15 am",
     rWho: "Wren Okafor",
     rSep: "\u00a0·\u00a0",
-    rWhen: "Today 09:42",
-    rLine: "Wren Okafor · Today 09:42",
+    rWhen: "Today 9:42 am",
+    rLine: "Wren Okafor · Today 9:42 am",
     rNew: true,
     rSeen: false,
     aNA: false,
@@ -267,17 +334,17 @@ test("1103 says who last changed Research and when, in the design's words", () =
   };
   expect(cell(null)).toBe("Nothing logged yet");
   expect(cell({ who: "you", at: "2026-12-07T07:58:00" })).toBe(
-    "You · Today 07:58",
+    "You · Today 7:58 am",
   );
   expect(cell({ who: "former", at: "2026-12-06T10:30:00" })).toBe(
-    "Former member · Yesterday 10:30",
+    "Former member · Yesterday 10:30 am",
   );
   expect(cell({ who: "unknown", at: "2026-11-28T14:12:00" })).toBe(
-    "Someone · 28 Nov 14:12",
+    "Someone · 28 Nov 2:12 pm",
   );
   expect(
     cell({ who: "member", name: "Priya", at: "2025-12-07T00:05:00" }),
-  ).toBe("Priya · 7 Dec 2025 00:05");
+  ).toBe("Priya · 7 Dec 2025 12:05 am");
 });
 
 test("1103 tells no script yet from an Authoring that did not answer, and never tells a gated person", () => {
@@ -323,7 +390,14 @@ test("1103 tells no script yet from an Authoring that did not answer, and never 
   ).toEqual([false, false, true, "No script yet", "", "No script yet"]);
   expect(
     cell(false, { authoringUpdated: false, authoringLastChange: change }),
-  ).toEqual([false, false, true, "You", "Today 08:15", "You · Today 08:15"]);
+  ).toEqual([
+    false,
+    false,
+    true,
+    "You",
+    "Today 8:15 am",
+    "You · Today 8:15 am",
+  ]);
   // Even if a server did say something, a gated page would not repeat it.
   expect(
     cell(true, { authoringUpdated: true, authoringLastChange: change }),

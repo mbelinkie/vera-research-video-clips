@@ -113,6 +113,21 @@ export class AccountScope {
   }
 }
 
+export function formatClockTime(
+  time: Date | number,
+  timeZone?: string,
+): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    ...(timeZone ? { timeZone } : {}),
+  }).formatToParts(time);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "";
+  return `${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()}`;
+}
+
 /** Metadata from a completed, active session read that failed. */
 export type UnavailableCheck = { lastTriedAt: number; retried: boolean };
 
@@ -122,15 +137,7 @@ export function unavailableStatus(
 ): string {
   if (!check || !Number.isFinite(new Date(check.lastTriedAt).getTime()))
     return "Tries again every 30 seconds";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    ...(timeZone ? { timeZone } : {}),
-  }).formatToParts(check.lastTriedAt);
-  const part = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((entry) => entry.type === type)?.value ?? "";
-  const clock = `${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()}`;
+  const clock = formatClockTime(check.lastTriedAt, timeZone);
   return check.retried
     ? `Still unavailable · last tried ${clock} · tries again every 30 seconds`
     : `Last tried ${clock} · tries again every 30 seconds`;

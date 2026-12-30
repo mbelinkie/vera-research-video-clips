@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatClockTime } from "../account-state.ts";
 import { releaseDate } from "../project-release.ts";
 import type {
   HomeLastChange,
@@ -48,6 +49,8 @@ type HomeInput = {
   userId?: string | undefined;
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
+  /** Previous activity to use for ordering while someone is interacting with a row. */
+  sortActivity?: OwnHomeState | null;
   activityPending?: boolean | undefined;
   /** Tests only: the moment that "Today" is measured from. */
   now?: Date;
@@ -67,16 +70,13 @@ const ROLE: Record<ProjectRole, string> = {
   viewer: "Viewer",
 };
 export const roleName = (role: ProjectRole) => ROLE[role];
-/** "Today 09:42", "Yesterday 10:30" or "28 Nov 14:12", in the reader's own
+/** "Today 9:42 am", "Yesterday 10:30 am" or "28 Nov 2:12 pm", in the reader's own
  * time. The design draws no other year, so one is named only when it differs. */
 export function changedWhen(at: string, now = new Date()) {
   const then = new Date(at);
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  const time = then.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const time = formatClockTime(then);
   const day = then.toDateString();
   if (day === now.toDateString()) return "Today " + time;
   if (day === yesterday.toDateString()) return "Yesterday " + time;
@@ -105,6 +105,11 @@ function lastUpdate(
   const when = changedWhen(change.at, now);
   return { who, sep: "\u00a0·\u00a0", when, line: `${who} · ${when}` };
 }
+function changeTime(change: HomeLastChange | null | undefined) {
+  const time = change ? Date.parse(change.at) : NaN;
+  return Number.isFinite(time) ? time : -Infinity;
+}
+
 const GROUPS = ["Producer", "Editor", "Researcher", "Viewer"] as const;
 
 export function veraHomeValues(
@@ -124,6 +129,16 @@ export function veraHomeValues(
     "position:relative;" +
     grid +
     "padding:13px 14px;border-top:1px solid #262b33";
+  const gated = input.own?.authoringGated === true;
+  const activity = new Map(
+    input.own?.projects.map((row) => [row.projectId, row]),
+  );
+  const sortActivity =
+    input.sortActivity === undefined
+      ? activity
+      : new Map(
+          input.sortActivity?.projects.map((row) => [row.projectId, row]),
+        );
   const rows = ready
     ? input.projects
         .filter(
@@ -131,16 +146,28 @@ export function veraHomeValues(
             !query ||
             (p.name + " " + p.description).toLowerCase().includes(query),
         )
+        .map((project) => {
+          const otherProject = isOtherProject(project);
+          const own = otherProject ? undefined : activity.get(project.id);
+          const previous = own && sortActivity.get(project.id);
+          const updated = Math.max(
+            changeTime(previous?.researchLastChange),
+            changeTime(
+              !gated && own?.authoringLastChange
+                ? previous?.authoringLastChange
+                : undefined,
+            ),
+          );
+          return { project, otherProject, own, updated };
+        })
         .sort(
           (a, b) =>
-            Number(isOtherProject(a)) - Number(isOtherProject(b)) ||
-            (input.sort === "updated"
-              ? Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
-              : 0) ||
-            a.name.localeCompare(b.name) ||
-            a.id.localeCompare(b.id),
+            Number(a.otherProject) - Number(b.otherProject) ||
+            (input.sort === "updated" ? b.updated - a.updated : 0) ||
+            a.project.name.localeCompare(b.project.name) ||
+            a.project.id.localeCompare(b.project.id),
         )
-        .map((p) => {
+        .map(({ project: p, otherProject, own }) => {
           const roster = input.rosters?.get(p.id);
           // A count in the authorized project summary is not a roster or a role breakdown.
           const members =
@@ -176,16 +203,11 @@ export function veraHomeValues(
               ? "Loading roster…"
               : "Roster unavailable";
           const tipOn = input.tooltip === p.id;
-          const otherProject = isOtherProject(p);
-          const own = otherProject
-            ? undefined
-            : input.own?.projects.find((o) => o.projectId === p.id);
           const membershipRole = p.administratorAccess
             ? p.administratorAccess.membershipRole
             : p.currentUserRole;
           const pending =
             !otherProject && !own && input.activityPending === true;
-          const gated = input.own?.authoringGated === true;
           const opensIn =
             !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
           const rNew = own?.researchUpdated === true;
