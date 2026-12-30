@@ -47,7 +47,8 @@ import {
   PILOT_JOBS,
   SHARED_JOBS,
   labelFor,
-  reloadSchedules,
+  loadSchedules,
+  isRunningJob,
   renderPlist,
   type PilotJob,
   type LaunchdSettings,
@@ -784,6 +785,20 @@ const accessLaunchd = {
   unload: (job: PilotJob) => unload(job),
   setEnabled,
 };
+async function loadBackupAndDrill() {
+  const refreshed = await loadSchedules({
+    ...accessLaunchd,
+    running: (job) =>
+      run("launchctl", ["print", `${domain()}/${labelFor(job)}`]).then(
+        ({ stdout }) => isRunningJob(stdout),
+        () => false,
+      ),
+  });
+  if (!refreshed)
+    process.stdout.write(
+      "A backup is running, so its schedule was left as it was. Run `npm run pilot -- install --load` again when it finishes.\n",
+    );
+}
 /** Shared services may take their whole 150 seconds, and a little more. */
 const sharedLaunchd = {
   ...accessLaunchd,
@@ -1065,7 +1080,7 @@ async function install(flags: Set<string>) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
       if (context.settings.transcriptionEnabled)
         await enableAccessJob(accessLaunchd, "worker");
-      await reloadSchedules(accessLaunchd);
+      await loadBackupAndDrill();
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
   });
@@ -1101,7 +1116,7 @@ async function installShared(context: SharedLoaded, flags: Set<string>) {
     if (flags.has("--load")) {
       await changeAccess(settings.home, accessLaunchd, "start");
       await enableSharedServices(context);
-      await reloadSchedules(accessLaunchd);
+      await loadBackupAndDrill();
     }
   });
 }

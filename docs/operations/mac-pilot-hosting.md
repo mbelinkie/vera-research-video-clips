@@ -716,8 +716,10 @@ upload is a full copy, about 0.23 GB a day at that size.
 
 An install made before hourly backups keeps its old schedule until `update` or
 `install --load` is run from a checkout that has this change (`install` without
-`--load` only rewrites the files). The drill's newest restored backup is never
-pruned. Check the schedule with
+`--load` only rewrites the files). `install --load` never stops a restore drill.
+If a backup is running it leaves that backup and its old schedule alone and says
+so: run it again when the backup finishes. The drill's newest restored backup is
+never pruned. Check the schedule with
 `launchctl print gui/$(id -u)/com.vera-research.pilot.backup`.
 
 ### The backup key (Producer action)

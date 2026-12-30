@@ -47,15 +47,23 @@ export function hasDisabledOverride(output: string, job: ServiceJob): boolean {
   return output.split(/\r?\n/u).some((line) => off.includes(line.trim()));
 }
 
-/** `load` leaves a loaded job alone, so a rewritten schedule needs both. */
-export async function reloadSchedules(control: {
+/** `launchctl print` gives a pid only while the job is running. */
+export const isRunningJob = (output: string) => /^\s*pid = \d+/mu.test(output);
+
+/** #1237: `load` leaves a loaded job alone, so the rewritten backup schedule
+ * needs an unload first. That stops a running job, so a running backup keeps
+ * its old schedule and this returns false. The drill's schedule did not
+ * change: it is only loaded, never stopped. */
+export async function loadSchedules(control: {
+  running(job: PilotJob): Promise<boolean>;
   unload(job: PilotJob): Promise<unknown>;
   load(job: PilotJob): Promise<unknown>;
-}) {
-  for (const job of ["backup", "drill"] as const) {
-    await control.unload(job);
-    await control.load(job);
-  }
+}): Promise<boolean> {
+  await control.load("drill");
+  if (await control.running("backup")) return false;
+  await control.unload("backup");
+  await control.load("backup");
+  return true;
 }
 
 export type LaunchdSettings = {

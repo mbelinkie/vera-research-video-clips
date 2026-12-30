@@ -44,7 +44,8 @@ import {
 import {
   labelFor,
   PILOT_JOBS,
-  reloadSchedules,
+  loadSchedules,
+  isRunningJob,
   renderPlist,
   type PilotJob,
 } from "../../scripts/pilot-host/launchd.ts";
@@ -755,19 +756,46 @@ describe("launchd jobs", () => {
       "<key>Weekday</key><integer>0</integer>",
     );
   });
-  it("replaces an already loaded backup schedule with the new one", async () => {
-    // As launchd: loading a loaded job keeps the schedule it already has.
-    const loaded = new Map<PilotJob, string>([["backup", "nightly"]]);
-    await reloadSchedules({
-      unload: async (job) => loaded.delete(job),
+  // As launchd: loading a loaded job keeps the schedule it already has.
+  const schedules = async (before: [PilotJob, string][], running = false) => {
+    const loaded = new Map<PilotJob, string>(before);
+    const stopped: PilotJob[] = [];
+    const refreshed = await loadSchedules({
+      running: async (job) => running && job === "backup",
+      unload: async (job) => {
+        stopped.push(job);
+        loaded.delete(job);
+      },
       load: async (job) => {
-        if (!loaded.has(job)) loaded.set(job, "hourly");
+        if (!loaded.has(job)) loaded.set(job, "new");
       },
     });
-    expect([...loaded]).toEqual([
-      ["backup", "hourly"],
-      ["drill", "hourly"],
-    ]);
+    return { loaded: Object.fromEntries(loaded), stopped, refreshed };
+  };
+  it("replaces a loaded backup schedule and never stops the drill", async () => {
+    expect(
+      await schedules([
+        ["backup", "old"],
+        ["drill", "old"],
+      ]),
+    ).toEqual({
+      loaded: { backup: "new", drill: "old" },
+      stopped: ["backup"],
+      refreshed: true,
+    });
+    expect((await schedules([])).loaded).toEqual({
+      backup: "new",
+      drill: "new",
+    });
+  });
+  it("does not cut off a running backup to change its schedule", async () => {
+    expect(await schedules([["backup", "old"]], true)).toEqual({
+      loaded: { backup: "old", drill: "new" },
+      stopped: [],
+      refreshed: false,
+    });
+    expect(isRunningJob("\tstate = running\n\tpid = 412\n")).toBe(true);
+    expect(isRunningJob("\tstate = not running\n\truns = 3\n")).toBe(false);
   });
   it("rejects relative paths and line breaks", () => {
     expect(() =>
