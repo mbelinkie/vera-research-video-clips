@@ -192,6 +192,7 @@ describe("LaunchAgents", () => {
     cloudflaredPath: "/usr/local/bin/cloudflared",
     backupHour: 3,
     drillWeekday: 0,
+    liveBackup: true,
   };
   it("exist for the broker and Authoring only in shared mode", () => {
     for (const job of ["broker", "authoring"] as const) {
@@ -247,13 +248,11 @@ it("prunes only listed shared backups, by today's rule, and keeps one it is told
       approved: { roleAclDigest: "", schemaDigest: "" },
     };
   });
-  const doomed = sharedBackupsToPrune(list, now);
+  const doomed = sharedBackupsToPrune(list);
   expect(doomed.length).toBeGreaterThan(15);
   for (const recent of list.slice(0, 30)) expect(doomed).not.toContain(recent);
   const kept = doomed[0]!;
-  expect(sharedBackupsToPrune(list, now, [kept.operation])).toEqual(
-    doomed.slice(1),
-  );
+  expect(sharedBackupsToPrune(list, [kept.operation])).toEqual(doomed.slice(1));
 });
 
 it("tells the new pair from the old one when only Authoring changed", () => {

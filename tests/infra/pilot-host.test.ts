@@ -42,6 +42,7 @@ import {
   type AccessLaunchd,
 } from "../../scripts/pilot-host/access-intent.ts";
 import {
+  backsUpLive,
   labelFor,
   PILOT_JOBS,
   loadSchedules,
@@ -399,7 +400,7 @@ esac
   for (const job of jobs)
     await writeFile(join(agents, `${labelFor(job)}.plist`), "old checkout");
 
-  await run("install");
+  const installed = await run("install");
 
   await expect(stat(marker)).resolves.toBeDefined();
   expect((await readdir(agents)).sort()).toEqual(
@@ -418,6 +419,19 @@ esac
     );
     expect(plist, job).toContain(`<string>${stableNode}</string>`);
   }
+  // #1237: this release predates live backups, so its backup would pause
+  // saving every hour. The same install goes hourly once the release can.
+  const backup = () =>
+    readFile(join(agents, `${labelFor("backup")}.plist`), "utf8");
+  expect(installed.stdout).toContain("backups stay nightly");
+  expect(await backup()).toContain("<key>Hour</key><integer>3</integer>");
+  await mkdir(join(release.root, "scripts/pilot-host"), { recursive: true });
+  await copyFile(
+    join(process.cwd(), "scripts/pilot-host/launchd.ts"),
+    join(release.root, "scripts/pilot-host/launchd.ts"),
+  );
+  expect((await run("install")).stdout).not.toContain("nightly");
+  expect(await backup()).not.toContain("<key>Hour</key>");
 }, 30_000);
 
 describe("interrupted update login recovery", () => {
@@ -629,7 +643,7 @@ describe("backup retention", () => {
     // Two backups a day for 400 days.
     for (let hour = 0; hour < 400 * 24; hour += 12)
       names.push(backupName(new Date(now.getTime() - hour * 3_600_000)));
-    const doomed = backupsToPrune(names, now);
+    const doomed = backupsToPrune(names);
     const kept = names.filter((n) => !doomed.includes(n));
     expect(doomed).not.toContain("readme.txt");
     expect(doomed).not.toContain("vera-research-x.verabk");
@@ -643,9 +657,7 @@ describe("backup retention", () => {
       .sort((a, b) => a - b)[0]!;
     expect(now.getTime() - oldest).toBeGreaterThan(300 * 86_400_000);
     // A single backup is always kept no matter how old.
-    expect(backupsToPrune([backupName(new Date("2020-01-01"))], now)).toEqual(
-      [],
-    );
+    expect(backupsToPrune([backupName(new Date("2020-01-01"))])).toEqual([]);
   });
 
   it("keeps the last 24 hourly and 30 daily backups of an hourly schedule", () => {
@@ -655,7 +667,7 @@ describe("backup retention", () => {
     const names = Array.from({ length: 90 * 24 }, (_, hour) =>
       backupName(at(hour)),
     );
-    const doomed = new Set(backupsToPrune(names, now));
+    const doomed = new Set(backupsToPrune(names));
     const kept = names.filter((name) => !doomed.has(name));
     for (const name of names.slice(0, 24)) expect(kept).toContain(name);
     const days = new Set(
@@ -668,6 +680,53 @@ describe("backup retention", () => {
           .slice(0, 10),
       );
     expect(kept.length).toBeLessThanOrEqual(75);
+  });
+
+  it("does not lose an hourly backup to extra manual ones", () => {
+    const hourly = Array.from({ length: 24 }, (_, hour) =>
+      backupName(new Date(Date.UTC(2026, 10, 20, 23 - hour, 15))),
+    );
+    const manual = Array.from({ length: 30 }, (_, minute) =>
+      backupName(new Date(Date.UTC(2026, 10, 20, 23, 16 + minute))),
+    );
+    const doomed = backupsToPrune([...hourly, ...manual]);
+    // The 11:15 pm one has newer backups in its own hour.
+    for (const name of hourly.slice(1)) expect(doomed).not.toContain(name);
+    expect(doomed).not.toContain(manual.at(-1));
+  });
+
+  it("counts only hours, days, weeks and months that have a backup", () => {
+    const kept = (dates: Date[]) => {
+      const names = dates.map((date) => backupName(date));
+      const doomed = new Set(backupsToPrune(names));
+      return names.map((name) => !doomed.has(name));
+    };
+    const all = (count: number) => Array<boolean>(count).fill(true);
+    // Four backups on each weekday, asleep at weekends: 30 dates is six weeks.
+    const weekdays = Array.from(
+      { length: 60 },
+      (_, day) => new Date(Date.UTC(2026, 10, 20 - day)),
+    )
+      .filter((date) => date.getUTCDay() % 6 !== 0)
+      .slice(0, 30);
+    const hours = weekdays.flatMap((date) =>
+      [18, 15, 12, 9].map(
+        (hour) => new Date(date.getTime() + hour * 3_600_000),
+      ),
+    );
+    const keptHours = kept(hours);
+    expect(keptHours.slice(0, 24)).toEqual(all(24));
+    expect(keptHours.filter((_, at) => at % 4 === 0)).toEqual(all(30));
+    // Used every second week or month: gaps do not use up a place either.
+    const recent = Array.from(
+      { length: 30 },
+      (_, day) => new Date(Date.UTC(2026, 10, 20 - day)),
+    );
+    const older = Array.from(
+      { length: 9 },
+      (_, at) => new Date(Date.UTC(2026, 8 - 2 * at, 15)),
+    );
+    expect(kept([...recent, ...older])).toEqual(all(39));
   });
 });
 
@@ -721,7 +780,21 @@ describe("launchd jobs", () => {
     cloudflaredPath: "/usr/local/bin/cloudflared",
     backupHour: 3,
     drillWeekday: 0,
+    liveBackup: true,
   };
+  it("stays nightly for a release whose backup pauses saves", async () => {
+    // The checkout writing the LaunchAgent may be newer than what it runs.
+    const release = await newRoot();
+    const file = join(release, "scripts/pilot-host/launchd.ts");
+    expect(await backsUpLive(release)).toBe(false);
+    await mkdir(join(release, "scripts/pilot-host"), { recursive: true });
+    await writeFile(file, "export const macCheckLaunchctlProtocol = 1;\n");
+    expect(await backsUpLive(release)).toBe(false);
+    expect(await backsUpLive(process.cwd())).toBe(true);
+    expect(renderPlist("backup", { ...settings, liveBackup: false })).toContain(
+      "<dict><key>Hour</key><integer>3</integer><key>Minute</key>",
+    );
+  });
   it("keeps the API and tunnel alive, schedules backups gently and never embeds secrets", () => {
     const api = renderPlist("api", settings);
     expect(api).toContain("<key>KeepAlive</key><true/>");

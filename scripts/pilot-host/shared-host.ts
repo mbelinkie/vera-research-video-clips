@@ -491,7 +491,6 @@ async function listBackup(
 /** Today's retention rule, on the listed shared backups only. */
 export function sharedBackupsToPrune(
   list: readonly SharedBackupEntry[],
-  now: Date,
   keep: readonly (string | undefined)[] = [],
 ): SharedBackupEntry[] {
   const named = new Map(
@@ -500,14 +499,14 @@ export function sharedBackupsToPrune(
       entry,
     ]),
   );
-  return backupsToPrune([...named.keys()], now)
+  return backupsToPrune([...named.keys()])
     .map((name) => named.get(name)!)
     .filter((entry) => !keep.includes(entry.operation));
 }
 
 export async function sharedBackup(
   ctx: SharedHostContext,
-  options: { drill?: boolean; now?: Date } = {},
+  options: { drill?: boolean } = {},
 ): Promise<BackupResult & { operation: string; problems: string[] }> {
   const { home, destination } = ctx.settings;
   await access(destination).catch(() => {
@@ -527,7 +526,7 @@ export async function sharedBackup(
     },
   );
   const list = await readBackups(home);
-  const doomed = sharedBackupsToPrune(list, options.now ?? new Date());
+  const doomed = sharedBackupsToPrune(list);
   for (const entry of doomed)
     if (entry.file === `vera-shared-${entry.operation}.verabk`)
       await rm(join(destination, entry.file), { force: true });

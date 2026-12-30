@@ -695,8 +695,9 @@ services while it runs, so it stays nightly at `PILOT_BACKUP_HOUR` (default
    replacing an existing file, with the folder entry flushed to disk, then
    **re-read and fully verified** at the destination before anything is
    pruned.
-4. Retention: the newest 24, plus one per day for 30 days, one per ISO week for 8
-   weeks and one per month for 12 months. Only exact backup file names are
+4. Retention: the newest 24, plus the newest of each of the last 24 hours, 30
+   days, 8 ISO weeks and 12 months that have a backup. Time asleep and extra
+   manual backups do not shorten that history. Only exact backup file names are
    ever deleted.
 5. A failure is recorded, shown first in `status`, and pops a macOS
    notification. Nothing fails silently.
@@ -714,9 +715,12 @@ older than 8 days.
 the destination (9.4 MB each on December 29, 2026: about 0.7 GB). Each hourly
 upload is a full copy, about 0.23 GB a day at that size.
 
-An install made before hourly backups keeps its old schedule until `update` or
-`install --load` is run from a checkout that has this change (`install` without
-`--load` only rewrites the files). `install --load` never stops a restore drill.
+An install made before hourly backups stays nightly until `update` installs a
+release that has this change. `install` checks the installed release, not the
+checkout: an older one pauses saving for each backup, so `install` keeps it
+nightly and says so. Until then `status` may report the nightly backup as old.
+`install` without `--load` only rewrites the files, and `install --load` never
+stops a restore drill.
 If a backup is running it leaves that backup and its old schedule alone and says
 so: run it again when the backup finishes. The drill's newest restored backup is
 never pruned. Check the schedule with

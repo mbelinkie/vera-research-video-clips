@@ -8,6 +8,8 @@
  * job once on wake if the Mac slept through it.
  */
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { checkEnvironment } from "./testing/mac-check-safety.ts";
 
@@ -16,6 +18,21 @@ const exec = promisify(execFile);
 // Protocol 1 uses scoped labels and sends every launchctl call through the
 // rehearsal's own executable, including calls from jobs started by launchd.
 export const macCheckLaunchctlProtocol = 1;
+/** #1237: this code's `backup` copies while people keep saving. Releases
+ * without this line pause saves for every backup, so they stay nightly. */
+export const liveBackupProtocol = 1;
+/** Whether the code a LaunchAgent will run, not the code writing it, backs up
+ * without pausing saves. */
+export async function backsUpLive(root: string): Promise<boolean> {
+  const source = await readFile(
+    join(root, "scripts/pilot-host/launchd.ts"),
+    "utf8",
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  return /^export const liveBackupProtocol = 1;$/mu.test(source);
+}
 export function runPilotLaunchctl(args: string[], timeout?: number) {
   const check = checkEnvironment();
   return exec(check ? check.root + "/bin/launchctl" : "launchctl", args, {
@@ -95,6 +112,8 @@ export type LaunchdSettings = {
   drillWeekday: number;
   /** #287: leaves both services time for a full drain. */
   shared?: boolean;
+  /** `backsUpLive(repoRoot)`. Without it backups are nightly, not hourly. */
+  liveBackup?: boolean;
 };
 
 const escapeXml = (value: string) =>
@@ -164,8 +183,8 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
     ? ""
     : job === "backup"
       ? // #1237: hourly. The shared backup closes both services while it
-        // runs, so that one stays nightly.
-        `<key>StartCalendarInterval</key><dict>${settings.shared ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
+        // runs, and an older release pauses saves, so those stay nightly.
+        `<key>StartCalendarInterval</key><dict>${settings.shared || !settings.liveBackup ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
       : job === "drill"
         ? `<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>${settings.drillWeekday}</integer><key>Hour</key><integer>${(settings.backupHour + 1) % 24}</integer><key>Minute</key><integer>15</integer></dict>`
         : "";

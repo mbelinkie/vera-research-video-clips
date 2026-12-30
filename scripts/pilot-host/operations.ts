@@ -943,9 +943,7 @@ async function pruneDestination(
   keep: readonly unknown[],
 ): Promise<string[]> {
   const names = await readdir(s.destination);
-  const doomed = backupsToPrune(names, now).filter(
-    (name) => !keep.includes(name),
-  );
+  const doomed = backupsToPrune(names).filter((name) => !keep.includes(name));
   for (const name of doomed)
     await rm(join(s.destination, name), { force: true });
   // Interrupted copies from earlier runs (only our own exact names).

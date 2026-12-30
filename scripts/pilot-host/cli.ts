@@ -55,6 +55,7 @@ import {
   SHARED_JOBS,
   labelFor,
   loadSchedules,
+  backsUpLive,
   isRunningJob,
   renderPlist,
   runPilotLaunchctl,
@@ -1071,12 +1072,14 @@ async function install(flags: Set<string>) {
   await assertNoPendingUpdate(context.settings.home);
   if (isShared(context)) return installShared(context, flags);
   const release = await activeRelease(context.settings.home);
+  const root = release?.root ?? repoRoot;
   const launchd = {
     ...(await launchdSettings(
       context,
       release ? await stablePilotNode(repoRoot) : process.execPath,
     )),
-    repoRoot: release?.root ?? repoRoot,
+    repoRoot: root,
+    liveBackup: await backsUpLive(root),
   };
   if (flags.has("--dry-run")) {
     for (const job of PILOT_JOBS)
@@ -1118,6 +1121,10 @@ async function install(flags: Set<string>) {
     for (const { job, contents } of plists)
       await writeAtomicFile(plistPath(job), contents, 0o644);
     process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
+    if (!launchd.liveBackup)
+      process.stdout.write(
+        "The installed release pauses saving during a backup, so backups stay nightly. Run `npm run pilot -- update` for hourly backups.\n",
+      );
     if (flags.has("--load")) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
       if (context.settings.transcriptionEnabled)
