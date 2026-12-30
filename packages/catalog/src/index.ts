@@ -1257,6 +1257,27 @@ const clipCanBeRetimed = `(c.export_status NOT IN ('queued', 'processing')
            OR (c.export_status = 'failed' AND er.batch_item_id IS NOT NULL)))
   AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
                   WHERE e.clip_id = c.id AND e.role = 'preferred'))`;
+const footageRangeAdvancedByTiming = `EXISTS (
+  SELECT 1 FROM jobs timing
+  WHERE timing.kind = 'word_timing' AND timing.state = 'complete'
+    AND timing.project_id = c.project_id
+    AND timing.payload->'clips' @> jsonb_build_array(
+          jsonb_build_object('id', c.id::text,
+                             'rangeRevision', c.range_revision - 1),
+          jsonb_build_object('id', c.id::text,
+                             'rangeRevision', c.range_revision)))`;
+const footageConfirmerMayExport = `(NOT member.admission_disabled AND NOT member.profile_pending
+  AND confirmer.role IN ('owner', 'administrator', 'editor', 'researcher'))`;
+
+type ClipFootageConfirmationRequired = {
+  code: "fresh_confirmation_required";
+  reason:
+    | "confirmation_missing"
+    | "range_changed"
+    | "source_changed"
+    | "rights_basis_changed"
+    | "confirmer_lost_access";
+};
 /** A timed clip whose footage is made again, as the person who confirmed it. */
 export type ClipFootageRemake = {
   projectId: string;
@@ -6718,11 +6739,21 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     clipId: string,
-  ): Promise<ClipCandidate> {
+    includeFootageConfirmation = false,
+  ): Promise<
+    ClipCandidate & { footageConfirmation?: ClipFootageConfirmationRequired }
+  > {
     return this.transaction(
       async () => {
         await this.authorize(actor, projectId, "read");
-        return this.readClipCandidate(projectId, clipId);
+        const clip = await this.readClipCandidate(projectId, clipId);
+        if (!includeFootageConfirmation || (clip.rangeRevision ?? 1) < 2)
+          return clip;
+        const footageConfirmation = await this.readClipFootageConfirmation(
+          projectId,
+          clip.id,
+        );
+        return footageConfirmation ? { ...clip, footageConfirmation } : clip;
       },
       { repeatableRead: true },
     );
@@ -21089,6 +21120,50 @@ export class SharedProjectCatalog {
     );
   }
 
+  /** Explain why an earlier confirmation cannot cover this range. When there
+   * are several confirmations, any eligible one is enough. */
+  private async readClipFootageConfirmation(projectId: string, clipId: string) {
+    const { rows } = await this.database.query<{
+      reason: ClipFootageConfirmationRequired["reason"] | null;
+    }>(
+      `SELECT CASE
+           WHEN made.id IS NULL THEN 'confirmation_missing'
+           WHEN NOT (${footageRangeAdvancedByTiming})
+             OR made.range_revision <> c.range_revision - 1 THEN 'range_changed'
+           WHEN c.source_provider <> 'youtube'
+             OR made.source_media_id <> c.youtube_video_id THEN 'source_changed'
+           WHEN made.rights_basis_version <> p.rights_basis_version THEN 'rights_basis_changed'
+           WHEN NOT COALESCE(${footageConfirmerMayExport}, false) THEN 'confirmer_lost_access'
+         END AS reason
+       FROM clip_candidates c
+       JOIN projects p ON p.id = c.project_id
+       LEFT JOIN clip_footage_confirmations made
+         ON made.clip_id = c.id AND made.range_revision < c.range_revision
+       LEFT JOIN users member ON member.id = made.confirmed_by
+       LEFT JOIN project_members confirmer
+         ON confirmer.project_id = c.project_id AND confirmer.user_id = made.confirmed_by
+       WHERE c.project_id = $1 AND c.id = $2
+         AND (made.id IS NOT NULL OR ${footageRangeAdvancedByTiming})
+         AND NOT EXISTS (
+           SELECT 1 FROM clip_footage_confirmations current
+           WHERE current.clip_id = c.id AND current.range_revision = c.range_revision)
+         AND NOT EXISTS (
+           SELECT 1 FROM clip_footage_remakes again
+           WHERE again.clip_id = c.id AND again.range_revision = c.range_revision
+             AND again.made_at IS NOT NULL)
+       ORDER BY (made.range_revision = c.range_revision - 1) DESC,
+                (made.source_media_id = c.youtube_video_id) DESC,
+                (made.rights_basis_version = p.rights_basis_version) DESC,
+                (${footageConfirmerMayExport}) DESC NULLS LAST
+       LIMIT 1`,
+      [projectId, clipId],
+    );
+    const reason = rows[0]?.reason;
+    return reason
+      ? ({ code: "fresh_confirmation_required", reason } as const)
+      : undefined;
+  }
+
   /** The next clip whose words were timed after its footage was made, and whose
    * footage may be made again on the same confirmation (#1189). Anything but
    * timing since then means a person is asked, as before: another saved range,
@@ -21114,25 +21189,16 @@ export class SharedProjectCatalog {
           AND made.range_revision = c.range_revision - 1
           AND made.source_media_id = c.youtube_video_id
           AND made.rights_basis_version = p.rights_basis_version
-         JOIN users member
-           ON member.id = made.confirmed_by AND NOT member.admission_disabled
+         JOIN users member ON member.id = made.confirmed_by
          JOIN project_members confirmer
            ON confirmer.project_id = c.project_id
           AND confirmer.user_id = made.confirmed_by
-          AND confirmer.role IN ('owner', 'administrator', 'editor', 'researcher')
          LEFT JOIN clip_footage_remakes again
            ON again.clip_id = c.id AND again.range_revision = c.range_revision
          WHERE ${timingWorkerMay} AND c.source_provider = 'youtube'
            AND c.export_status NOT IN ('queued', 'processing')
-           AND EXISTS (
-             SELECT 1 FROM jobs timing
-             WHERE timing.kind = 'word_timing' AND timing.state = 'complete'
-               AND timing.project_id = c.project_id
-               AND timing.payload->'clips' @> jsonb_build_array(
-                     jsonb_build_object('id', c.id::text,
-                                        'rangeRevision', c.range_revision - 1),
-                     jsonb_build_object('id', c.id::text,
-                                        'rangeRevision', c.range_revision)))
+           AND ${footageConfirmerMayExport}
+           AND ${footageRangeAdvancedByTiming}
            AND NOT EXISTS (
              SELECT 1 FROM clip_footage_confirmations current
              WHERE current.clip_id = c.id
@@ -21178,10 +21244,12 @@ export class SharedProjectCatalog {
     });
   }
 
-  /** Asked again right before the source is fetched, since a claimed remake can
-   * outlive the confirmer's access or the rights basis they confirmed. */
+  /** Recheck the claimed confirmation immediately before fetching the source. */
   async assertClipFootageRemakeAllowed({
     projectId,
+    clipId,
+    clipVersion,
+    rangeRevision,
     confirmedBy,
     rightsBasisVersion,
   }: ClipFootageRemake): Promise<void> {
@@ -21192,6 +21260,29 @@ export class SharedProjectCatalog {
         if (basis.version !== rightsBasisVersion)
           throw new CatalogConflictError(
             "The rights basis changed since the source was confirmed.",
+          );
+        const { rows } = await this.database.query(
+          `SELECT 1 FROM clip_candidates c
+           JOIN clip_footage_remakes again
+             ON again.clip_id = c.id AND again.range_revision = c.range_revision
+           JOIN clip_footage_confirmations made ON made.id = again.confirmation_id
+           WHERE c.project_id = $1 AND c.id = $2 AND c.version = $3
+             AND c.range_revision = $4 AND c.source_provider = 'youtube'
+             AND made.range_revision = c.range_revision - 1
+             AND made.source_media_id = c.youtube_video_id
+             AND made.confirmed_by = $5 AND made.rights_basis_version = $6`,
+          [
+            projectId,
+            clipId,
+            clipVersion,
+            rangeRevision,
+            confirmedBy.userId,
+            rightsBasisVersion,
+          ],
+        );
+        if (!rows.length)
+          throw new CatalogConflictError(
+            "The clip no longer matches the confirmation.",
           );
       },
       { repeatableRead: true },

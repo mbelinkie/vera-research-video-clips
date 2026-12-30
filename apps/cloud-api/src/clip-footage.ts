@@ -121,9 +121,13 @@ export async function cutClipFootage(
             clip.catalogVideoId,
             own.transcriptVersionId,
           );
+          const selection =
+            clip.selection.selectionType === "player_time_range"
+              ? clip.selection.transcriptAttachment
+              : clip.selection;
           if (
             providerMediaId !== clipExportProviderMediaId(clip.video) ||
-            bundle.manifest.version !== clip.selection.transcriptVersion ||
+            bundle.manifest.version !== selection?.transcriptVersion ||
             (clip.video.sourceLanguage &&
               bundle.manifest.sourceLanguage.toLowerCase() !==
                 clip.video.sourceLanguage.toLowerCase())

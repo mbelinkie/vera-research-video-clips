@@ -765,6 +765,9 @@ describe("making a timed clip's footage again (#1189)", () => {
   const night = (f: Fixture) => f.now();
   const remake = (f: Fixture, retryBefore = night(f)) =>
     f.catalog.claimClipFootageRemake(f.worker, retryBefore);
+  const confirmation = async (f: Fixture, id: string) =>
+    (await f.catalog.getClipCandidate(f.worker, f.project.id, id, true))
+      .footageConfirmation;
   const confirmBasis = async (
     f: Fixture,
     basis: "fair_use" | "permission_on_file",
@@ -825,6 +828,7 @@ describe("making a timed clip's footage again (#1189)", () => {
     // Nothing to do until the timing changes the clip.
     expect(await remake(f)).toBeUndefined();
     await time(f);
+    expect(await confirmation(f, logged.id)).toBeUndefined();
     const due = (await remake(f))!;
     expect(due).toEqual({
       projectId: f.project.id,
@@ -850,57 +854,86 @@ describe("making a timed clip's footage again (#1189)", () => {
     );
     await time(f);
     expect((await clip(f, exported!.id)).rangeRevision).toBe(2);
+    expect(await confirmation(f, exported!.id)).toEqual({
+      code: "fresh_confirmation_required",
+      reason: "confirmation_missing",
+    });
     expect(await remake(f)).toBeUndefined();
   });
 
   it("asks a person again when anything but the timing changed", async () => {
-    const reasons: Record<
-      string,
-      (f: Fixture, made: Awaited<ReturnType<typeof madeFootage>>) => unknown
-    > = {
-      "the range was saved again after timing": async (f, { logged }) => {
-        const { clip: words } = await clipFrom(f, 0);
-        await f.catalog.reviseClipRange(f.worker, f.project.id, logged.id, {
-          expectedVersion: (await clip(f, logged.id)).version,
-          selection: words.selection,
-          languageEvidence: words.languageEvidence,
-        });
+    const cases: {
+      reason?: string;
+      change: (
+        f: Fixture,
+        made: Awaited<ReturnType<typeof madeFootage>>,
+      ) => unknown;
+    }[] = [
+      {
+        reason: "range_changed",
+        change: async (f, { logged }) => {
+          const { clip: words } = await clipFrom(f, 0);
+          await f.catalog.reviseClipRange(f.worker, f.project.id, logged.id, {
+            expectedVersion: (await clip(f, logged.id)).version,
+            selection: words.selection,
+            languageEvidence: words.languageEvidence,
+          });
+        },
       },
-      "the rights basis changed": (f) => confirmBasis(f, "permission_on_file"),
-      "the source changed": (f, { logged }) =>
-        f.database.query(
-          "UPDATE clip_candidates SET youtube_video_id = 'OtherVideo1' WHERE id = $1",
-          [logged.id],
-        ),
-      "the confirmer may no longer export": (f, { editor }) =>
-        f.database.query(
-          "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
-          [editor.userId],
-        ),
-      "the confirmer left the project": (f, { editor }) =>
-        f.database.query("DELETE FROM project_members WHERE user_id = $1", [
-          editor.userId,
-        ]),
-      "someone made this range's footage already": async (f, { logged }) =>
-        f.catalog.recordAuthoringFootage(
-          f.worker,
-          f.project.id,
-          await clip(f, logged.id),
-          f.now(),
-          1,
-        ),
-      "a person is exporting it now": (f, { logged }) =>
-        f.database.query(
-          "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
-          [logged.id],
-        ),
-    };
-    for (const [reason, change] of Object.entries(reasons)) {
+      {
+        reason: "rights_basis_changed",
+        change: (f) => confirmBasis(f, "permission_on_file"),
+      },
+      {
+        reason: "source_changed",
+        change: (f, { logged }) =>
+          f.database.query(
+            "UPDATE clip_candidates SET youtube_video_id = 'OtherVideo1' WHERE id = $1",
+            [logged.id],
+          ),
+      },
+      {
+        reason: "confirmer_lost_access",
+        change: (f, { editor }) =>
+          f.database.query(
+            "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
+            [editor.userId],
+          ),
+      },
+      {
+        reason: "confirmer_lost_access",
+        change: (f, { editor }) =>
+          f.database.query("DELETE FROM project_members WHERE user_id = $1", [
+            editor.userId,
+          ]),
+      },
+      {
+        change: async (f, { logged }) =>
+          f.catalog.recordAuthoringFootage(
+            f.worker,
+            f.project.id,
+            await clip(f, logged.id),
+            f.now(),
+            1,
+          ),
+      },
+      {
+        change: (f, { logged }) =>
+          f.database.query(
+            "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
+            [logged.id],
+          ),
+      },
+    ];
+    for (const { reason, change } of cases) {
       const f = await fixture();
       const made = await madeFootage(f);
       await time(f);
       await change(f, made);
       expect(await remake(f), reason).toBeUndefined();
+      expect(await confirmation(f, made.logged.id)).toEqual(
+        reason ? { code: "fresh_confirmation_required", reason } : undefined,
+      );
     }
   }, 120_000);
 
@@ -916,6 +949,10 @@ describe("making a timed clip's footage again (#1189)", () => {
     await time(f);
     expect((await clip(f, logged.id)).rangeRevision).toBe(3);
     expect(await remake(f)).toBeUndefined();
+    expect(await confirmation(f, logged.id)).toEqual({
+      code: "fresh_confirmation_required",
+      reason: "range_changed",
+    });
   });
 
   it("keeps the rights basis the cut started under", async () => {
