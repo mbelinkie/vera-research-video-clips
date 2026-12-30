@@ -325,3 +325,18 @@ describe("video rail list model", () => {
     );
   });
 });
+
+it("formats a long rail without a locale lookup for every clip", () => {
+  const format = vi.spyOn(Date.prototype, "toLocaleString");
+  try {
+    const list = values({
+      clips: Array.from({ length: 400 }, (_, index) =>
+        clip({ id: String(index) }),
+      ),
+    });
+    expect(list.values.logged).toHaveLength(400);
+    expect(format.mock.calls.length).toBeLessThan(2);
+  } finally {
+    format.mockRestore();
+  }
+});

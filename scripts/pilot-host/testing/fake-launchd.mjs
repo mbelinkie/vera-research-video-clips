@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { createServer, connect } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 const [folder, mode, ...args] = process.argv.slice(2);
@@ -139,10 +140,17 @@ if (mode !== "serve") {
       return ok();
     }
     if (verb === "shutdown") {
-      if (
-        !/^\/.*\/vmc-\d+-[a-zA-Z0-9]{6}\/launchd$/u.test(folder) ||
-        loaded.size
-      )
+      // Match the per-login reservation and token made by mac-check-safety.ts.
+      const scratchFolder = new RegExp(
+        `^/.*/vmc-${userInfo().uid}-[a-f0-9]{16}/launchd$`,
+        "u",
+      );
+      if (!scratchFolder.test(folder))
+        return fail(
+          "Refusing to stop a stand-in outside a Mac check folder",
+          1,
+        );
+      if (loaded.size)
         return fail("Refusing to stop a stand-in with loaded jobs", 1);
       server.close();
       return ok();

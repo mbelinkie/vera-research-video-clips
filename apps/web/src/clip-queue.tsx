@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  useContext,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   ClipCandidateSchema,
@@ -37,6 +44,47 @@ export function ClipQueue({
   const [tagsText, setTagsText] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("Loading project clips…");
+
+  const registry = useContext(ProjectDraftContext);
+  type Edit = {
+    notes: string;
+    tagsText: string;
+    version: number;
+    refused: boolean;
+  };
+  useLayoutEffect(() => {
+    if (
+      !allowMetadataEdit ||
+      !editingClipId ||
+      !editBaseline ||
+      editBaseline.projectId !== projectId
+    )
+      return;
+    if (
+      notes === editBaseline.notes &&
+      tagsText === editBaseline.tags.join(", ")
+    )
+      return;
+    return registry?.bind(
+      "queue:" + editingClipId,
+      {
+        notes,
+        tagsText,
+        version: editBaseline.version,
+        refused: editRefused,
+      } satisfies Edit,
+      "Clip notes and tags",
+    );
+  }, [
+    registry,
+    projectId,
+    allowMetadataEdit,
+    editingClipId,
+    editBaseline,
+    notes,
+    tagsText,
+    editRefused,
+  ]);
 
   async function reload() {
     if (!projectId) return;
@@ -90,13 +138,23 @@ export function ClipQueue({
   }, [clips, query, statusFilter, tagFilter]);
 
   function beginEdit(clip: ClipCandidate) {
-    if (!allowMetadataEdit) return;
+    if (
+      !allowMetadataEdit ||
+      clip.projectId !== projectId ||
+      editingClipId === clip.id
+    )
+      return;
+    registry?.retainForNavigation("queue:");
+    const saved = registry?.peek<Edit>("queue:" + clip.id)?.value;
+    registry?.consume("queue:" + clip.id);
     setEditingClipId(clip.id);
     setEditBaseline(clip);
-    setEditRefused(false);
+    setEditRefused(
+      !!saved && (saved.refused || saved.version !== clip.version),
+    );
     setReviewClip(undefined);
-    setNotes(clip.notes);
-    setTagsText(clip.tags.join(", "));
+    setNotes(saved?.notes ?? clip.notes);
+    setTagsText(saved?.tagsText ?? clip.tags.join(", "));
     setMessage("");
   }
 
