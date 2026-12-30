@@ -39,7 +39,7 @@ async function fixture() {
   `);
   for (const name of [
     "0127_account_registration_requests",
-    "0129_project_enrollment",
+    "0133_project_enrollment",
   ])
     await sql.exec(
       await readFile(

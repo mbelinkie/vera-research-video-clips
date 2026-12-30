@@ -40,18 +40,26 @@ export function signInReturnTo(address: Address): string {
     : sourceReceiptReturnTo(address.pathname, address.search);
 }
 
-/** Only a verified owner session on a configured shared front door shows the
- * approved mode link. The server independently admits the project on entry. */
+/** Authoring admits members only. The VERA Administrator may be visiting a
+ * project in Research without belonging to it, so offer no link there. */
+export const memberProjectId = (project: {
+  id: string;
+  administratorAccess?: { membershipRole: unknown } | undefined;
+}): string | undefined =>
+  project.administratorAccess?.membershipRole === null ? undefined : project.id;
+
+/** The owner entry or a verified named outside session may show the mode link.
+ * The server independently admits the project on entry. */
 export function ownerAuthoringAddress(
   ownerEntry: boolean,
   session: AccountSession | undefined,
   admittedProjectId: string | undefined,
 ): string | undefined {
   if (
-    !ownerEntry ||
     !session?.authenticated ||
     !session.registered ||
-    session.authoringAvailable !== true ||
+    (!(ownerEntry && session.authoringAvailable === true) &&
+      session.namedAuthoringAccess !== true) ||
     session.authoringGated !== false ||
     !admittedProjectId
   )

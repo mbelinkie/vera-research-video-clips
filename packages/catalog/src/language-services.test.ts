@@ -163,6 +163,43 @@ describe("language-service control plane", () => {
     );
   });
 
+  it.each([
+    ["amazon-transcribe", "transcription"],
+    ["amazon-translate", "translation"],
+  ] as const)("requires a positive price to enable %s", async (id, service) => {
+    const { admin, catalog } = await fixture();
+    const provider = descriptor(id, service);
+    const zero = { ...provider.pricing, amountMicros: 0 };
+    await catalog.synchronizeDeployedProviders([
+      { ...provider, pricing: zero },
+      { ...descriptor("fixture-free", service), pricing: zero },
+    ]);
+    const enable = (providerId: string, expectedVersion: number) =>
+      catalog.updateProviderState(admin, providerId, {
+        state: "enabled",
+        expectedVersion,
+        idempotencyKey: randomUUID(),
+      });
+    await enable("fixture-free", 1);
+    await expect(enable(id, 1)).rejects.toThrow(/price/iu);
+    expect((await catalog.listEnabledProviders()).map((p) => p.id)).toEqual([
+      "fixture-free",
+    ]);
+    const configure = (pricing: typeof zero, expectedVersion: number) =>
+      catalog.updateProviderConfiguration(admin, id, {
+        pricing,
+        expectedVersion,
+        reason: "Synthetic pricing fixture",
+        idempotencyKey: randomUUID(),
+      });
+    await configure(provider.pricing, 1);
+    await enable(id, 2);
+    await expect(configure(zero, 3)).rejects.toThrow(/price/iu);
+    expect(await catalog.listEnabledProviders()).toContainEqual(
+      expect.objectContaining({ id, pricing: provider.pricing }),
+    );
+  });
+
   it("prepares explicit project consent without issuing grants or spending", async () => {
     const { admin, catalog, database, user } = await fixture();
     const projectId = randomUUID();

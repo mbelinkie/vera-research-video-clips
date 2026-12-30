@@ -228,6 +228,7 @@ import {
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
 import {
+  memberProjectId,
   ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
@@ -3619,7 +3620,7 @@ function App() {
           ownerEntry,
           session,
           !explicitFixture && !signInPaused && projectRequestCurrent()
-            ? activeProject.id
+            ? memberProjectId(activeProject)
             : undefined,
         )}
         projectSwitcher={{

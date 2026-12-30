@@ -8,23 +8,40 @@ const loopbackHost = (host: string | undefined) =>
 const loopbackPeer = (address: string | undefined) =>
   ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address ?? "");
 
+type AuthoringPolicy = {
+  throughTunnel: boolean;
+  sessions: { macOnly: boolean };
+  people?: readonly string[];
+};
+
 /**
- * There is one switch (Q6, #287): `throughTunnel`. While it is off, only a
- * person at the Mac itself may use Authoring. Without configuration nobody may.
+ * The old tunnel switch and local exceptions stay intact. The only additional
+ * exception is a verified catalog actor on the configured list (#1191).
+ * Without Authoring configuration nobody may enter.
  */
 export const isAuthoringGated = (
-  authoring:
-    { throughTunnel: boolean; sessions: { macOnly: boolean } } | undefined,
+  authoring: AuthoringPolicy | undefined,
   request: FastifyRequest,
+  verifiedUserId?: string,
 ): boolean =>
   !authoring ||
   (!authoring.throughTunnel &&
     !authoring.sessions.macOnly &&
+    !(
+      verifiedUserId !== undefined && authoring.people?.includes(verifiedUserId)
+    ) &&
     (!loopbackPeer(request.raw.socket.remoteAddress) ||
       !loopbackHost(request.headers.host) ||
       Object.keys(request.headers).some((name) =>
         proxyHeaderPattern.test(name),
       )));
+
+/** Only this branch needs a full session lookup to decide the named exception. */
+export const needsNamedAuthoringSession = (
+  authoring: AuthoringPolicy | undefined,
+  request: FastifyRequest,
+): boolean =>
+  Boolean(authoring?.people?.length) && isAuthoringGated(authoring, request);
 
 const authoringPage =
   /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/authoring(?:\?|$)/u;

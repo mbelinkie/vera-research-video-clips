@@ -57,7 +57,7 @@ it("adds enrollment without rewriting historical requests or weakening terminal 
       return result;
     };
     const before = await snapshot();
-    await db.exec(await migration("0129_project_enrollment"));
+    await db.exec(await migration("0133_project_enrollment"));
     expect(await snapshot()).toEqual(before);
     expect(
       (await db.query("SELECT policy,version FROM project_enrollment_policy"))
