@@ -73,6 +73,8 @@ import {
   type Rect,
 } from "./still-crop-geometry.ts";
 
+import { StillCropHandles } from "./still-crop-handles.tsx";
+
 type StillsWorkspaceProps = {
   hidden?: boolean;
   authorization: string;
@@ -1047,6 +1049,26 @@ function StillWorkspaceSession({
       active.targetId === gestureTargetId &&
       active.projectId === projectId
     );
+  }
+
+  function resizeCropWithKeys(corner: Corner, delta: Point) {
+    if (formBusy || cropGesture.current || !cropPreviewUrl || !cropBounds)
+      return;
+    const image = cropImageRef.current;
+    const raster = image && rasterBounds(image);
+    const minimum =
+      raster &&
+      image &&
+      minimumPointerCrop(
+        { width: image.naturalWidth, height: image.naturalHeight },
+        raster,
+      );
+    if (!minimum) return;
+    setCrop(
+      (current) =>
+        resizedCropByDelta(current, corner, delta, minimum) ?? current,
+    );
+    setFormError(undefined);
   }
 
   function handleCropPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -2262,7 +2284,6 @@ function StillWorkspaceSession({
                             <div
                               ref={cropSurfaceRef}
                               className="stills-crop-surface"
-                              aria-hidden="true"
                               style={{
                                 left: cropBounds.left,
                                 top: cropBounds.top,
@@ -2297,15 +2318,10 @@ function StillWorkspaceSession({
                                   height: `${crop.height * 100}%`,
                                 }}
                               >
-                                {(["nw", "ne", "sw", "se"] as const).map(
-                                  (corner) => (
-                                    <span
-                                      className="stills-crop-handle"
-                                      data-crop-corner={corner}
-                                      key={corner}
-                                    />
-                                  ),
-                                )}
+                                <StillCropHandles
+                                  disabled={formBusy}
+                                  onResize={resizeCropWithKeys}
+                                />
                               </div>
                             </div>
                           ) : null}
