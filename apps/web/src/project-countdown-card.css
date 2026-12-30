@@ -1,0 +1,165 @@
+/* The approved r7 countdown card, in the Project settings panel. */
+.countdown-settings h4 {
+  margin: 0;
+  font:
+    700 12.5px/1.3 Inter,
+    sans-serif;
+}
+.ps-dialog .countdown-settings p {
+  margin: 0;
+  color: #9aa1ab;
+  font-size: 11.5px;
+}
+.countdown-settings [data-wot-set],
+.countdown-settings [data-wot-thumb] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.countdown-settings [data-wot-folder] {
+  overflow-wrap: anywhere;
+}
+.countdown-settings [data-wot-facts] {
+  font:
+    500 11.5px/1.4 ui-monospace,
+    Menlo,
+    monospace;
+  color: #9aa1ab;
+}
+.countdown-preview-grid {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: start;
+}
+.countdown-settings [data-wot-still] {
+  width: 96px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid #3a4048;
+  border-radius: 4px;
+  background: conic-gradient(
+      #3a4048 25%,
+      #2f353e 0 50%,
+      #3a4048 0 75%,
+      #2f353e 0
+    )
+    0 0 / 8px 8px;
+}
+.countdown-settings [data-wot-still] img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.countdown-settings [data-wot-cap],
+.countdown-preview-grid > span {
+  grid-column: 1 / -1;
+  color: #9aa1ab;
+  font-size: 11.5px;
+}
+.countdown-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.countdown-settings button,
+.ps-dialog .countdown-settings input[type="number"] {
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid #3a4048;
+  background: #1c2028;
+  border-radius: 6px;
+  color: #e7e4dd;
+  padding: 0 10px;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+.ps-dialog .countdown-settings input[type="number"] {
+  width: 60px;
+  padding: 0 6px;
+  font-family: ui-monospace, Menlo, monospace;
+}
+.countdown-settings button {
+  cursor: pointer;
+}
+.countdown-settings button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.countdown-settings [data-wot-ref],
+.countdown-settings [data-wot-confirm],
+.countdown-settings [data-wot-warn] {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.countdown-settings [data-wot-ref] {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+  color: #f6d4d4;
+}
+.countdown-settings [data-wot-warn] {
+  border-color: #7a6334;
+  background: #262117;
+  color: #f0d39b;
+}
+.countdown-settings [data-wot-confirm] {
+  background: #12151a;
+}
+.countdown-settings [data-wot-ok] {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+  color: #f6d4d4;
+}
+.ps-dialog .countdown-settings [hidden] {
+  display: none;
+}
+.countdown-settings [data-wot-set] {
+  gap: 8px;
+}
+.countdown-settings [data-wot-folder],
+.countdown-settings [data-wot-thumb] > strong {
+  font:
+    600 12.5px/1.3 Inter,
+    sans-serif;
+}
+.countdown-settings [data-wot-thumb] > strong {
+  font-size: 12px;
+  color: #c3c8d0;
+}
+.countdown-settings > p,
+.countdown-settings [data-wot-set] > p,
+.countdown-settings [data-wot-thumb] > p {
+  font:
+    400 11.5px/1.45 Inter,
+    sans-serif;
+  text-wrap: pretty;
+}
+.ps-dialog .countdown-settings > [data-wot-none] {
+  font:
+    500 12px/1.45 Inter,
+    sans-serif;
+  color: #c3c8d0;
+}
+.countdown-settings > [role="status"] {
+  font:
+    500 11.5px/1.4 Inter,
+    sans-serif;
+  color: #c3c8d0;
+  text-wrap: pretty;
+}
+/* The empty live region stays for screen readers without taking a grid row. */
+.countdown-settings > [role="status"]:empty {
+  position: absolute;
+}
+/* Research owns the outer card; the shared row provides its contents. */
+.ps-card[data-sub="wot"] .countdown-settings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}

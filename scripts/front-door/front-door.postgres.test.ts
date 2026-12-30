@@ -3,7 +3,7 @@
 // checkout; the ordinary suites cover the same rules with a stand-in.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
@@ -211,6 +211,69 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+    }
+  }, 90_000);
+
+  it("RS1232 chooses a countdown in Research and reads the same saved setting in both modes", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const folderRoot = await mkdtemp(
+      join(tmpdir(), "vera-countdown-research-"),
+    );
+    const folder = join(folderRoot, "synthetic-countdown");
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      await mkdir(folder);
+      stack.next.who = "owner";
+      const page = await context.newPage();
+      await page.goto(`${stack.origin}/p/${project}/research`);
+      const png = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 16;
+        canvas.height = 9;
+        canvas.getContext("2d")!.fillRect(0, 0, 1, 1);
+        return canvas.toDataURL("image/png").split(",")[1]!;
+      });
+      for (const n of [1, 2])
+        await writeFile(
+          join(folder, `frame_${n}.png`),
+          Buffer.from(png, "base64"),
+        );
+      const openResearchCard = async () => {
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-nav="video"]').click();
+        return page.locator('[data-sub="wot"]');
+      };
+      const row = await openResearchCard();
+      await row.locator("[data-wot-choose]").waitFor({ state: "visible" });
+      await row.locator('input[type="file"]').setInputFiles(folder);
+      await expect
+        .poll(() => row.locator("[data-wot-folder]").textContent(), {
+          timeout: 20_000,
+        })
+        .toBe("synthetic-countdown");
+      await expect
+        .poll(() => row.locator('[data-ps-saved="wot"]').textContent())
+        .toBe("Saved.");
+      await page.reload();
+      const reopened = await openResearchCard();
+      await expect
+        .poll(() => reopened.locator("[data-wot-folder]").textContent())
+        .toBe("synthetic-countdown");
+      await page.goto(`${stack.origin}/p/${project}/authoring`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator("[data-gear]").click();
+      await page.locator('[data-set-nav="video"]').click();
+      await expect
+        .poll(() =>
+          page.locator('[data-sub="wot"] [data-wot-folder]').textContent(),
+        )
+        .toBe("synthetic-countdown");
+    } finally {
+      await context.close();
+      await rm(folderRoot, { recursive: true, force: true });
     }
   }, 90_000);
 
