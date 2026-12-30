@@ -397,3 +397,75 @@ it("loads thumbnail sources independently of batched text sources on a mixed pag
     await panel.unmount();
   }
 });
+
+it("remembers a rejected ids query and polls individual sources independently on an older API", async () => {
+  vi.useFakeTimers();
+  const third = first.slice(0, -1) + "5";
+  const ids = [first, second, third];
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path.includes("?ids=")) return Response.json({}, { status: 400 });
+    const id = path.split("/").at(-1)!;
+    return id === second
+      ? Response.json({}, { status: 403 })
+      : Response.json(source(id, "Saved PDF"));
+  });
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    for (const id of [first, third])
+      expect(publish).toHaveBeenCalledWith(id, {
+        data: source(id, "Saved PDF"),
+        loaded: true,
+      });
+    expect(publish).toHaveBeenCalledWith(second, {
+      refused: true,
+      error: expect.any(String),
+    });
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    reader.setIds([...ids, first.slice(0, -1) + "6"]);
+    await settle();
+    expect(
+      request.mock.calls.filter(([path]) => path.includes("?ids=")),
+    ).toHaveLength(1);
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith(first)),
+    ).toHaveLength(2);
+    expect(request).toHaveBeenCalledTimes(8);
+  } finally {
+    reader.stop();
+  }
+});
+
+it("does not fan out a refused batch", async () => {
+  vi.useFakeTimers();
+  const ids = [first, second, first.slice(0, -1) + "5"];
+  const request = vi.fn<ResearchRequest>(async () =>
+    Response.json({}, { status: 403 }),
+  );
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    expect(request).toHaveBeenCalledTimes(1);
+    for (const id of ids)
+      expect(publish).toHaveBeenCalledWith(id, {
+        refused: true,
+        error: expect.any(String),
+      });
+  } finally {
+    reader.stop();
+  }
+});

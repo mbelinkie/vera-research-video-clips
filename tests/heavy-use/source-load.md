@@ -24,3 +24,23 @@ does not identify the other participant in either cycle.
 No connection timed out. Publish proximity showed no measurable penalty.
 The December 28 failure remains unexplained, as do the seven failed browser
 actions. Keep the worker, pool limits and measurement unchanged.
+
+## Matching 60-minute comparison
+
+Use the same GitHub PostgreSQL workload with two people, three tabs each
+and continuous 30,000-word timing jobs. The first
+[follow-up run](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52636715309)
+started before the retry and older-API corrections. Record the revision
+with each result. A one-minute embedded run cannot fill the last column.
+
+| Measure                             | Before (52597348760)        | Expected change                                   | After (60 min) |
+| ----------------------------------- | --------------------------- | ------------------------------------------------- | -------------- |
+| HTTP 500s                           | 2, both deadlocks in opened | 0 with consistent lock order                      | Pending        |
+| Opens over 5 s                      | 111 of 1,239                | 0                                                 | Pending        |
+| Worst source open                   | 6.4 s                       | At most 5 s                                       | Pending        |
+| Open p95, first to last ten minutes | 4.75 to 5.62 s              | Lower late in the hour                            | Pending        |
+| Individual source GETs per round    | 33.6 to 37.8                | Fewer for text rows, thumbnails still independent | Pending        |
+| Item GETs per round                 | 8.4 to 18.7                 | Less growth from reloading previous clip pages    | Pending        |
+| Median time to log a clip           | 2.95 to 6.29 s              | Less growth as clips accumulate                   | Pending        |
+| Transcript GET p95                  | 745 ms                      | Lower with one fewer validation pass              | Pending        |
+| Failed page actions                 | 7                           | Check each failure separately                     | Pending        |
