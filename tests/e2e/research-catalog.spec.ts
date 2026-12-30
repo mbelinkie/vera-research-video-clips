@@ -6810,6 +6810,127 @@ for (const viewport of [
   });
 }
 
+async function editOfflineNote(page: Page, hosted: boolean) {
+  const { items } = await research(
+    page,
+    hosted
+      ? {
+          attribution: { browserSession: true, roster: async () => [] },
+        }
+      : {},
+  );
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(1217),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "An unfinished thought", speaker: "Witness" },
+    notes: "Original note",
+  });
+  items.push(quote);
+  const open = page.getByRole("button", {
+    name: "Fixture offline",
+    exact: true,
+  });
+  const edit = page.getByRole("button", {
+    name: "Edit quoted person",
+    exact: true,
+  });
+  const note = page.getByRole("textbox", { name: "Quote note", exact: true });
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Unfinished note");
+  return { open, edit, note, quote, items };
+}
+
+for (const action of ["reload", "tab close"] as const) {
+  test(`#1217 warns on ${action} and keeps the note when I stay`, async ({
+    page,
+  }, info) => {
+    const { note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const dialogs: string[] = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.type());
+      await dialog.dismiss();
+    });
+    if (action === "reload") {
+      await page.reload().catch((error) => {
+        if (!String(error).includes("ERR_ABORTED")) throw error;
+      });
+    } else {
+      await page.close({ runBeforeUnload: true });
+    }
+    await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+    await expect(note).toHaveValue("Unfinished note");
+  });
+}
+
+test("#1217 Back to Sources keeps a note until saved, then reload is quiet", async ({
+  page,
+}, info) => {
+  const hosted = info.project.name === "chromium-attribution";
+  const { open, note, edit } = await editOfflineNote(page, hosted);
+  if (hosted)
+    await expect(page.getByText("Synced", { exact: true })).toBeHidden();
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.accept();
+  });
+  await page.reload();
+  expect(dialogs).toEqual([]);
+  if (!hosted) {
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  }
+  await edit.click();
+  await expect(note).toHaveValue("Unfinished note");
+});
+
+test("#1217 a newer quote requires review before saving a returning draft", async ({
+  page,
+}, info) => {
+  const { open, note, items, quote } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  items[items.indexOf(quote)] = LibraryItemSchema.parse({
+    ...quote,
+    version: 2,
+    notes: "Another member's note",
+  });
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Reload latest quote" }).click();
+  await expect(
+    page.getByText("Another member's note", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Discard my draft and reload" })
+    .click();
+  await expect(note).toHaveValue("Another member's note");
+});
+
 test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
   page,
 }) => {

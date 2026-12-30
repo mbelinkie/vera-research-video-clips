@@ -45,6 +45,27 @@ describe("project expiry draft registry", () => {
     expect(fresh.snapshot().size).toBe(0);
   });
 
+  it("keeps named edits with their anchors only when navigating inside the same registry", () => {
+    const project = new ProjectDraftRegistry();
+    const otherProject = new ProjectDraftRegistry();
+    const otherPerson = new ProjectDraftRegistry();
+    const close = project.bind("editor:1", { page: 3 });
+    expect(project.hasUnsaved()).toBe(false);
+    const release = project.bind("note:1", "private", "Quote note");
+    expect(project.hasUnsaved()).toBe(true);
+    project.retainForNavigation();
+    close();
+    release();
+    expect(project.hasUnsaved()).toBe(true);
+    expect(project.peek("editor:1")?.value).toEqual({ page: 3 });
+    expect(project.peek("note:1")?.value).toBe("private");
+    expect(project.peek("note:2")).toBeUndefined();
+    expect(otherProject.peek("note:1")).toBeUndefined();
+    expect(otherPerson.peek("note:1")).toBeUndefined();
+    project.consume("note:1");
+    expect(project.hasUnsaved()).toBe(false);
+  });
+
   it("restores an actual intake owner's typed address without making a request", async () => {
     const request = vi.fn(async () => new Response(null, { status: 500 }));
     const registry = new ProjectDraftRegistry();

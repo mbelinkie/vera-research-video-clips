@@ -70,6 +70,10 @@ export const namedChecks = Object.freeze([
     // The config's grep remains the selection authority.
     expected: [
       ...expected(attributionProject, catalogFile, [
+        "#1217 warns on reload and keeps the note when I stay",
+        "#1217 warns on tab close and keeps the note when I stay",
+        "#1217 Back to Sources keeps a note until saved, then reload is quiet",
+        "#1217 a newer quote requires review before saving a returning draft",
         "Sources creator attribution and scoped roster at 1280x800",
         "Sources creator attribution and scoped roster at 1024x768",
         "notices a newly arrived source and dates it today for a signed-in member",

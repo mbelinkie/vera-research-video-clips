@@ -113,6 +113,10 @@ const contracts = [
     project: "chromium-attribution",
     file: "research-catalog.spec.ts",
     names: [
+      ["#1217 warns on reload and keeps the note when I stay"],
+      ["#1217 warns on tab close and keeps the note when I stay"],
+      ["#1217 Back to Sources keeps a note until saved, then reload is quiet"],
+      ["#1217 a newer quote requires review before saving a returning draft"],
       ["Sources creator attribution and scoped roster at 1280x800"],
       ["Sources creator attribution and scoped roster at 1024x768"],
       [
@@ -204,7 +208,7 @@ test("the four immutable descriptors retain exactly 1/4/18/24 identities", () =>
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 24],
+    [1, 4, 18, 28],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
