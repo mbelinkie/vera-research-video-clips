@@ -129,6 +129,8 @@ export type BrowserAuthOptions = {
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
   publicClientKey?: PublicClientKey | undefined;
+  /** Exact configured Cognito subject that can create the first Producer profile. */
+  producerSubject?: string;
   /** New sign-ins per verified legacy Access identity. */
   signInLimit?: RollingLimit;
 };
@@ -223,13 +225,16 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     now,
   );
   const publicAdmitted = new WeakSet<FastifyRequest>();
-  // The public VERA listener uses recorded catalog admission. Legacy Access
-  // continues to provide its own gate for the first profile save.
-  const requireAdmission = Boolean(options.publicClientKey);
-  const subjectAllowed = (admission: {
-    disabled: boolean;
-    recorded: boolean;
-  }) => !admission.disabled && (!requireAdmission || admission.recorded);
+  // The Producer needs a first hosted sign-in before there is a catalog row.
+  // Everyone else on the public listener needs recorded catalog admission.
+  const requiresRecordedAdmission = (subject: string) =>
+    Boolean(options.publicClientKey && subject !== options.producerSubject);
+  const subjectAllowed = (
+    subject: string,
+    admission: { disabled: boolean; recorded: boolean },
+  ) =>
+    !admission.disabled &&
+    (admission.recorded || !requiresRecordedAdmission(subject));
   function refuseLogin(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -292,7 +297,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
         if (
           session.revoked ||
-          !subjectAllowed(admission) ||
+          !subjectAllowed(session.subject, admission) ||
           session.admissionGeneration !== admission.generation
         ) {
           sessions.invalidateSubject(
@@ -486,7 +491,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         displayName,
         session.memberEmail,
         session.admissionGeneration,
-        { requireAdmission },
+        { requireAdmission: requiresRecordedAdmission(session.subject) },
       );
     },
     routes(
@@ -605,7 +610,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             tokens.subject,
           );
           if (
-            !subjectAllowed(admission) ||
+            !subjectAllowed(tokens.subject, admission) ||
             pending.admissionClock === undefined ||
             admission.generation > pending.admissionClock
           )
@@ -631,7 +636,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             );
             if (
               session.revoked ||
-              !subjectAllowed(current) ||
+              !subjectAllowed(session.subject, current) ||
               current.generation !== session.admissionGeneration
             )
               throw invalidCallback();

@@ -120,6 +120,7 @@ async function setup(
     : undefined;
   const auth = createBrowserAuth({
     publicClientKey: publicNetwork,
+    ...(accountCreator ? { producerSubject: identitySubject("alice") } : {}),
     publicOrigin: origin,
     trustedProxyPeers: ["127.0.0.1"],
     catalog,
@@ -241,6 +242,7 @@ async function setup(
       headers: { cookie: `${bindingName}=${binding}` },
     });
     expect(completed.statusCode).toBe(303);
+    expect(completed.headers.location).toBe("/");
     const session = completed.cookies.find(
       (cookie) => cookie.name === SESSION_COOKIE,
     )!;
@@ -560,6 +562,36 @@ describe("browser BFF and catalog authorization", () => {
       (await post(alice, `/projects/${project.id}/members/by-email`, request))
         .statusCode,
     ).toBe(201);
+  });
+
+  it("lets the configured Producer save their first profile in public mode", async () => {
+    const { db, login, inject } = await setup(
+      undefined,
+      false,
+      undefined,
+      true,
+      true,
+    );
+    expect((await db.query("SELECT id FROM users")).rows).toEqual([]);
+    const producer = await login("alice");
+    expect(producer.state).toMatchObject({ registered: false, user: null });
+    expect((await db.query("SELECT id FROM users")).rows).toEqual([]);
+    const saved = await inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: {
+        cookie: producer.cookie,
+        origin,
+        "x-vera-csrf": producer.csrf,
+      },
+      payload: { displayName: "Producer" },
+    });
+    expect(saved.statusCode).toBe(200);
+    const { id } = saved.json<{ id: string }>();
+    expect((await login("alice")).state).toMatchObject({
+      registered: true,
+      user: { id },
+    });
   });
 
   it("#307 a public People-panel invitee completes their recorded profile", async () => {

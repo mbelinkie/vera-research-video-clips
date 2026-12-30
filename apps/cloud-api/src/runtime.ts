@@ -372,12 +372,25 @@ async function startCloudApiRuntime(
     config.pilotPublicAuthMode === "vera"
       ? publicClientKey(config.trustedProxyPeers)
       : undefined;
+  const peopleProducerSubject = pilot
+    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+    : undefined;
+  /** The VERA Administrator: one configured account, never a project role. */
+  const administratorSubject =
+    peopleProducerSubject &&
+    config.cognitoIssuer &&
+    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+      ? peopleProducerSubject
+      : undefined;
   const browserAuth =
     config.cloudAuthMode === "browser"
       ? createBrowserAuth({
           publicOrigin: config.browserPublicOrigin!,
           trustedProxyPeers: config.trustedProxyPeers,
           publicClientKey: publicNetwork,
+          ...(administratorSubject
+            ? { producerSubject: administratorSubject }
+            : {}),
           provider: createCognitoProvider({
             issuer: config.cognitoIssuer!,
             domain: config.cognitoDomain!,
@@ -438,16 +451,6 @@ async function startCloudApiRuntime(
         client: sqs,
       })
     : undefined;
-  const peopleProducerSubject = pilot
-    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
-    : undefined;
-  /** The VERA Administrator: one configured account, never a project role. */
-  const administratorSubject =
-    peopleProducerSubject &&
-    config.cognitoIssuer &&
-    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
-      ? peopleProducerSubject
-      : undefined;
   const releaseVideoProvider = config.youtubeApiKey
     ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
     : undefined;
