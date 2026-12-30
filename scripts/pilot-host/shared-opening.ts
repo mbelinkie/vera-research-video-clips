@@ -203,6 +203,9 @@ export async function activateShared(
     const gate = new SharedAdmissionGate(shared.gateRoot);
     await activateSharedCatalog({
       gate,
+      authoringHome: ctx.authoringHome,
+      backupDestination: ctx.settings.destination,
+      retainedPicturesRoot: input.pictures,
       operation: own,
       deployment: opening.deployment,
       database: opening.database,
