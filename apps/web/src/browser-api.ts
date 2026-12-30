@@ -103,12 +103,16 @@ export async function openingAttempt<T>(
   parent: AbortSignal,
   retry: boolean,
 ): Promise<T> {
-  // Bound the transport in active time, independent of page timers (which
-  // can advance while a fetch is suspended). Baseline worst response was 1.6 s.
-  const deadline = AbortSignal.timeout(2_000);
-  const signal = AbortSignal.any([parent, deadline]);
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([parent, deadline.signal]);
   const attempt: OpeningAttempt = { retry };
   openingAttempts.set(signal, attempt);
+  // The slowest server response in the hour-long baseline was 1.6 s.
+  const timer = setTimeout(() => {
+    deadline.abort(
+      new DOMException("Research request timed out.", "TimeoutError"),
+    );
+  }, 2_000);
   try {
     return await Promise.race([
       load(signal),
@@ -119,9 +123,11 @@ export async function openingAttempt<T>(
       }),
     ]);
   } catch (error) {
-    if (!parent.aborted && retry && deadline.aborted) attempt.unavailable?.();
+    if (!parent.aborted && retry && deadline.signal.aborted)
+      attempt.unavailable?.();
     throw error;
   } finally {
+    clearTimeout(timer);
     openingAttempts.delete(signal);
   }
 }

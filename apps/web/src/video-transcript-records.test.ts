@@ -1,4 +1,3 @@
-import { fakeOpeningClock } from "./test-support/opening-clock.ts";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1198,7 +1197,6 @@ it("recovers a transient initial transcript failure on the next second without w
 
 it("bounds a stalled publication body and ignores it when it finally arrives", async () => {
   vi.useFakeTimers();
-  const clock = fakeOpeningClock();
   const stalled = deferred<unknown>();
   const response = Response.json({});
   vi.spyOn(response, "json").mockReturnValue(stalled.promise);
@@ -1220,7 +1218,6 @@ it("bounds a stalled publication body and ignores it when it finally arrives", a
     expectReady(hook.current.load, published, ["Recovered", "words"]);
   } finally {
     await cleanup?.();
-    clock.mockRestore();
     vi.useRealTimers();
   }
 });
