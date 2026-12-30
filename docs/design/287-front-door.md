@@ -345,13 +345,16 @@ The script reads the service's path literals and patterns, including its raw
 API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
-examples in `addresses.test.ts`. The snapshot was generated from Authoring main
-at `7fdf6ed3a`. Review additions against the address table before updating
+examples in `addresses.test.ts`. The snapshot was verified against Authoring main
+at `656b0e04`. Review additions against the address table before updating
 the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
-and removal against that checkout.
+and removal against that checkout. GitHub's Research and Authoring together
+workflow runs this comparison before merging.
 `shared-host.postgres.test.ts` exercises a lost GitHub reply and checks report
 readiness before and after restarting Authoring. Run it with the companion
-Authoring changes for submission IDs and the signed readiness probe.
+Authoring changes in Script to Timeline #2509 for submission IDs and the
+token-free readiness flag. An older running Authoring process reports
+`setup unknown` in Research's status.
 
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both

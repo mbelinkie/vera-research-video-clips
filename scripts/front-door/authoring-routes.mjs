@@ -218,6 +218,8 @@ const { INTER_FACES } = await tsImport(
   import.meta.url,
 );
 const candidates = new Set([
+  "/next",
+  "/next/",
   ...readdirSync(next, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => `/next/${encodeURIComponent(entry.name)}`),
@@ -229,7 +231,7 @@ for (const path of candidates) {
     new Request(`http://127.0.0.1${path}`),
     directory,
   );
-  if (response?.ok) inventory.add(path);
-  else if (path !== "/next/") inventory.delete(path);
+  if (response?.ok || response?.status === 308) inventory.add(path);
+  else inventory.delete(path);
 }
 process.stdout.write(JSON.stringify([...inventory].sort(), null, 2) + "\n");

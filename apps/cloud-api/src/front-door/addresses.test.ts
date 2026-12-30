@@ -274,6 +274,8 @@ it.skipIf(!checkout)(
         changes.filter((message) => message.startsWith("New in Authoring:")),
       ).toEqual(["New in Authoring: /next/review-probe.js"]);
       expect(changes).toContain("Missing from Authoring: /next/app.js");
+      expect(changes).toContain("Missing from Authoring: /next/");
+      expect(changes).not.toContain("Missing from Authoring: /next");
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
