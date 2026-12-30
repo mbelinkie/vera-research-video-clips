@@ -689,21 +689,34 @@ export async function startSyntheticMac(
       });
       const closed = new Promise<number>((done) =>
         socket.on("close", (code: number) => {
-          client.detached();
+          // A detached client retains its Yjs presence timer for reconnects.
+          // This editor uses one socket for its entire lifetime.
+          client.destroy();
           done(code);
         }),
       );
-      await new Promise<void>((done, fail) => {
-        socket.on("open", done);
-        socket.on("error", fail);
-      });
-      client.attach({
-        send: (bytes: Uint8Array) => {
-          if (socket.readyState === 1) socket.send(bytes);
-        },
-        close: () => socket.close(),
-      });
-      await client.whenSynced();
+      try {
+        await new Promise<void>((done, fail) => {
+          socket.on("open", done);
+          socket.on("error", fail);
+        });
+        client.attach({
+          send: (bytes: Uint8Array) => {
+            if (socket.readyState === 1) socket.send(bytes);
+          },
+          close: () => socket.close(),
+        });
+        await Promise.race([
+          client.whenSynced(),
+          closed.then((code) => {
+            throw new Error(`Synthetic editor closed before syncing (${code})`);
+          }),
+        ]);
+      } catch (error) {
+        socket.terminate();
+        await closed;
+        throw error;
+      }
       return {
         closed,
         close: () => socket.close(),
