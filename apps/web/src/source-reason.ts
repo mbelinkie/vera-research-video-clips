@@ -114,7 +114,11 @@ export function verifyAddedWebPage(
   return source;
 }
 
-export type PendingSourceReason = { draft: string; error: string };
+export type PendingSourceReason = {
+  draft: string;
+  error: string;
+  reasonVersion?: number | undefined;
+};
 
 /** Only called after explicit Add and a verified, exact source receipt.
  * An existing different note is never overwritten as part of adding a source. */
@@ -162,6 +166,7 @@ export type ReasonHeadState = {
 };
 
 type Snapshot = ReasonHeadState & {
+  reasonVersion: number | undefined;
   confirmed?: SourceReasonResponse | undefined;
   busy: boolean;
   error: string;
@@ -186,6 +191,7 @@ export class SourceReasonController {
     this.state = {
       open: Boolean(pending),
       editing: Boolean(pending),
+      reasonVersion: pending?.reasonVersion,
       draft: pending?.draft ?? "",
       over: false,
       busy: false,
@@ -223,9 +229,18 @@ export class SourceReasonController {
         op.signal,
       );
       if (this.operation !== op || op.signal.aborted) return;
+      // Only an explicit Reload shared note advances a returning stale draft.
+      const stale =
+        this.state.editing &&
+        !this.state.needsReload &&
+        this.state.reasonVersion !== undefined &&
+        this.state.reasonVersion !== confirmed.reasonVersion;
       this.set({
         confirmed,
-        needsReload: false,
+        reasonVersion: stale
+          ? this.state.reasonVersion
+          : confirmed.reasonVersion,
+        needsReload: stale,
         ...(this.state.editing
           ? {
               error: this.state.needsReload
@@ -339,6 +354,7 @@ export class SourceReasonController {
       if (this.operation !== op || op.signal.aborted) return;
       this.set({
         confirmed: receipt,
+        reasonVersion: receipt.reasonVersion,
         editing: false,
         open: !!receipt.reason,
         draft: receipt.reason?.text ?? "",
@@ -414,6 +430,7 @@ export function useSourceReason(
         key,
         {
           draft: state.draft,
+          reasonVersion: state.reasonVersion,
           error: "Review the current shared note before saving your draft.",
         },
         "Source reason",

@@ -197,8 +197,9 @@ export function PdfCaptureForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const key = `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`;
   const [fields, setFields] = useExpiryField<Record<string, string>>(
-    `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`,
+    key,
     {},
     true,
     mode === "typed" ? "Typed quote" : "Still metadata",
@@ -222,7 +223,9 @@ export function PdfCaptureForm({
   }
   const [more, setMore] = useState(Boolean(fields.topics || fields.notes));
   const write = useRef<AbortController | undefined>(undefined);
-  const attempt = useRef<{ body: string; key: string } | undefined>(undefined);
+  const [attempt, setAttempt] = useExpiryField<
+    { body: string; key: string } | undefined
+  >(key + ":attempt", undefined);
   useLayoutEffect(
     () => () => write.current?.abort(),
     [request, source.id, source.version, digest, page, mode],
@@ -252,15 +255,16 @@ export function PdfCaptureForm({
         : { crop: box, title, ...(credit ? { credit } : {}), topics };
     const body = { ...metadata, page, documentSha256: digest };
     const serialized = JSON.stringify(body);
-    if (attempt.current?.body !== serialized)
-      attempt.current = { body: serialized, key: crypto.randomUUID() };
+    const idempotencyKey =
+      attempt?.body === serialized ? attempt.key : crypto.randomUUID();
     const parsed = (
       mode === "typed" ? PdfTypedQuoteRequestSchema : PdfCropRequestSchema
-    ).safeParse({ ...body, idempotencyKey: attempt.current.key });
+    ).safeParse({ ...body, idempotencyKey });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the fields.");
       return;
     }
+    setAttempt({ body: serialized, key: idempotencyKey });
     const controller = new AbortController();
     write.current = controller;
     setBusy(true);
