@@ -7,12 +7,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { buildHelpHosting } from "./build-help-hosting.ts";
+import { helpStaticHost } from "../tests/help/static-host.ts";
 
 const samples = fileURLToPath(
   new URL("../tests/fixtures/help/", import.meta.url),
@@ -177,6 +179,36 @@ it("rebuilds approved text and removes an article withdrawn to placeholder", asy
   );
   expect(await buildHelpHosting(address, site, "", source)).toBe(18);
   expect(await files()).not.toContain("log-clip/index.html");
+  const server = helpStaticHost(site);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const path of [
+      "/log-clip",
+      "/log-clip/",
+      "/log-clip/index.html",
+      "/unapproved/",
+      "/write-scene/",
+      "/_headers",
+    ]) {
+      const response = await fetch(base + path, { redirect: "manual" });
+      expect(response.status, path).toBe(404);
+      expect(response.headers.get("x-robots-tag")).toBe(
+        "noindex, nofollow, noarchive",
+      );
+      expect(await response.text()).toContain("<h1>Not found</h1>");
+    }
+    for (const path of ["/add-source", "/add-source/index.html"]) {
+      const response = await fetch(base + path, { redirect: "manual" });
+      expect(response.status, path).toBe(308);
+      expect(response.headers.get("location")).toBe("/add-source/");
+    }
+    const article = await fetch(base + "/add-source/");
+    expect(article.status).toBe(200);
+    expect(await article.text()).toContain("Sample page: add a source");
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
   expect(await readFile(join(site, "help.js"), "utf8")).not.toContain(
     "New fixture heading",
   );

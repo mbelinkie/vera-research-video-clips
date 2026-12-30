@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { createServer, type Server } from "node:http";
-import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { picture, sizes } from "./app.ts";
+import { helpStaticHost } from "./static-host.ts";
 
 let folder: string;
 let server: Server;
@@ -22,28 +22,13 @@ test.beforeAll(async () => {
     "tests/help/build-web.ts",
     site,
   ]);
-  const types: Record<string, string> = {
-    html: "text/html",
-    js: "text/javascript",
-    css: "text/css",
-  };
-  // Any plain file host will do: no VERA is running here.
-  server = createServer((request, response) => {
-    let path = new URL(request.url!, "http://x").pathname;
-    if (path.endsWith("/")) path += "index.html";
-    try {
-      const body = readFileSync(join(site, normalize(path)));
-      response.setHeader("content-type", types[path.split(".").pop()!] ?? "");
-      response.end(body);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
+  // Simulated static host: no VERA or provider connection.
+  server = helpStaticHost(site);
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 test.afterAll(async () => {
-  server.close();
+  if (server) await new Promise<void>((done) => server.close(() => done()));
   await rm(folder, { recursive: true, force: true });
 });
 
@@ -74,7 +59,7 @@ for (const { width, height } of sizes)
       .getByRole("navigation")
       .getByRole("link", { name: "Sample page: save a clip" })
       .click();
-    await expect(page).toHaveURL(`${address}/log-clip/index.html`);
+    await expect(page).toHaveURL(`${address}/log-clip/`);
     await expect(
       page.getByRole("heading", { name: "Sample page: save a clip" }),
     ).toBeVisible();
@@ -107,11 +92,19 @@ for (const { width, height } of sizes)
       await search.fill(word);
       await expect(page.getByText(`Nothing found for “${word}”`)).toBeVisible();
     }
+    await search.fill("keywords,");
+    await expect(
+      page.getByRole("link", { name: /^Sample feature: keywords/ }),
+    ).toBeVisible();
     await search.fill("keywords");
     await page.getByRole("link", { name: /^Sample feature: keywords/ }).click();
     await expect(page).toHaveURL(
-      /handy-research\/index\.html#help-sample-feature-keywords$/u,
+      /handy-research\/#help-sample-feature-keywords$/u,
     );
+    await expect(
+      page.locator("#help-sample-feature-keywords"),
+    ).toBeInViewport();
+    await page.reload();
     await expect(
       page.locator("#help-sample-feature-keywords"),
     ).toBeInViewport();
@@ -134,4 +127,78 @@ test("a web page reads without its script, and on a phone", async ({
   await expect(page.getByRole("button", { name: "Copy link" })).toBeHidden();
   await expect(page.getByRole("searchbox")).toBeHidden();
   await context.close();
+});
+
+test("standalone static host redirects directories and serves headers and real 404s", async ({
+  request,
+  browser,
+}) => {
+  for (const [path, location] of [
+    ["/index.html", "/"],
+    ["/log-clip", "/log-clip/"],
+    ["/log-clip/index.html?from=test", "/log-clip/?from=test"],
+  ] as const) {
+    const response = await request.get(address + path, { maxRedirects: 0 });
+    expect(response.status()).toBe(308);
+    expect(response.headers().location).toBe(location);
+  }
+  for (const [path, type] of [
+    ["/", "text/html"],
+    ["/log-clip/", "text/html"],
+    ["/help.js", "text/javascript"],
+    ["/help.css", "text/css"],
+  ] as const) {
+    const response = await request.get(address + path);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toBe(type);
+    expect(response.headers()["x-robots-tag"]).toBe(
+      "noindex, nofollow, noarchive",
+    );
+    expect(response.headers()["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    expect(response.headers()["content-security-policy"]).toContain(
+      "frame-ancestors 'none'",
+    );
+    expect(response.headers()["set-cookie"]).toBeUndefined();
+    expect(await response.text()).not.toMatch(
+      /PLACEHOLDER must never show|Sample Authoring|Test words only Authoring people see|This is test text about a scene/u,
+    );
+  }
+  for (const path of [
+    "/not-a-page/",
+    "/unapproved/",
+    "/unapproved/index.html",
+    "/write-scene/",
+    "/write-scene/index.html",
+    "/_headers",
+    "/pages/log-clip.md",
+  ]) {
+    const response = await request.get(address + path, { maxRedirects: 0 });
+    expect(response.status()).toBe(404);
+    expect(response.headers()["x-robots-tag"]).toBe(
+      "noindex, nofollow, noarchive",
+    );
+    const body = await response.text();
+    expect(body).toContain("<h1>Not found</h1>");
+    expect(body).toContain(
+      'name="robots" content="noindex, nofollow, noarchive"',
+    );
+    expect(body).not.toMatch(
+      /Sample page|PLACEHOLDER must never show|Sample Authoring/u,
+    );
+  }
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`${address}/log-clip/index.html`);
+    await expect(page).toHaveURL(`${address}/log-clip/`);
+    await expect(
+      page.getByRole("heading", { name: "Sample page: save a clip" }),
+    ).toBeVisible();
+    await expect(page.getByRole("searchbox")).toBeVisible();
+    expect(await context.cookies()).toEqual([]);
+  } finally {
+    await context.close();
+  }
 });
