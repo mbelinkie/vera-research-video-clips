@@ -8,7 +8,7 @@ import {
   PdfPreparationPanel,
   pdfPreparationPoll,
 } from "./pdf-preparation-panel.tsx";
-import { pdfImportRefusal } from "./add-source-intake.ts";
+import { pdfImportRefusal, readPdfRefusal } from "./add-source-intake.ts";
 import { ResearchRequestError } from "./research-library-data.ts";
 import { sourceRowData } from "./source-row-data.ts";
 import {
@@ -129,4 +129,18 @@ it("offers specific safe next steps for the five PDF refusal classes", () => {
   expect(
     pdfImportRefusal(new ResearchRequestError(403, "Forbidden")),
   ).toBeUndefined();
+  // The card splits each into what is wrong and what to do.
+  expect(
+    readPdfRefusal(
+      "This PDF is password-protected. Remove the password and add it again.",
+    ),
+  ).toEqual({
+    title: "This PDF is password-protected",
+    advice: "Remove the password and add it again.",
+    notPdf: false,
+  });
+  expect(readPdfRefusal("This is not a PDF. Edit the link.")?.notPdf).toBe(
+    true,
+  );
+  expect(readPdfRefusal("The page could not be added.")).toBeUndefined();
 });

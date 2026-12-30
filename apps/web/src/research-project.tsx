@@ -1267,6 +1267,23 @@ export function ResearchProject({
                 />
               )}
             </>
+          ) : source?.kind === "pdf" ? (
+            <>
+              <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
+                {sourceTitle(source)}
+              </h2>
+              <FramedSourceHead
+                key={source.id}
+                request={request}
+                projectId={projectId}
+                source={source}
+                canWrite={canWrite}
+                pending={undefined}
+                onBack={onCloseSource}
+                onSaved={bump}
+                onResolved={() => {}}
+              />
+            </>
           ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
@@ -1765,6 +1782,8 @@ export function ResearchProject({
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (
               <div className="research-detail">
+                {/* A PDF's own head has the approved layout, without this. */}
+                {source.kind === "pdf" && textSizeControl}
                 <CitationEditor
                   key={source.id}
                   request={request}
@@ -1811,11 +1830,17 @@ function FramedSourceHead({
     onSaved,
     onResolved,
   );
+  const pageCount =
+    "pageCount" in source.details ? source.details.pageCount : undefined;
   return (
     <VideoSourceHead
       title={sourceTitle(source)}
       kindLine={
-        source.kind === "youtube" ? undefined : sourceKinds[source.kind]
+        source.kind === "youtube"
+          ? undefined
+          : pageCount
+            ? `${sourceKinds[source.kind]} · ${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`
+            : sourceKinds[source.kind]
       }
       durationMs={
         "durationMs" in source.details ? source.details.durationMs : undefined

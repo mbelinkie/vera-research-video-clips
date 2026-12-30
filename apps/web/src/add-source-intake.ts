@@ -154,11 +154,16 @@ export async function addWebPage(
 
 const pdfTooLarge = "This PDF is too large. VERA takes PDFs up to 20 MB.";
 
-/** The refusals another file can put right. */
-export const needsAnotherPdf = (error: string) =>
-  /^(?:This PDF is too large|Too many pages|This PDF is password-protected|This PDF can’t be opened)\./u.test(
-    error,
-  );
+/** A PDF refusal as its card shows it: what is wrong, then what to do. */
+export function readPdfRefusal(error: string) {
+  const [, title, advice] =
+    /^(This PDF is too large|Too many pages|This PDF is password-protected|This PDF can’t be opened|This is not a PDF)\. (.+)$/su.exec(
+      error,
+    ) ?? [];
+  return title && advice
+    ? { title, advice, notPdf: title === "This is not a PDF" }
+    : undefined;
+}
 
 /** Translate only known bounded importer refusals, not arbitrary parser output. */
 export function pdfImportRefusal(error: unknown): string | undefined {

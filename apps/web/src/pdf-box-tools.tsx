@@ -225,7 +225,12 @@ export function PdfCaptureForm({
             notes: get("notes"),
             topics,
           }
-        : { crop: box, title, ...(credit ? { credit } : {}), topics };
+        : {
+            crop: box,
+            ...(title ? { title } : {}),
+            ...(credit ? { credit } : {}),
+            topics,
+          };
     const body = { ...metadata, page, documentSha256: digest };
     const serialized = JSON.stringify(body);
     if (attempt.current?.body !== serialized)
@@ -258,7 +263,11 @@ export function PdfCaptureForm({
         if (!matchesTypedPdfReceipt(item, page, text))
           throw new Error("The saved quote does not match this PDF page.");
       } else {
-        if (item.kind !== "still" || item.content.title !== title || !box)
+        if (
+          item.kind !== "still" ||
+          (item.content.title ?? "") !== title ||
+          !box
+        )
           throw new Error("The saved still does not match this PDF page.");
         const manifest = await readResearch(
           request,
@@ -312,12 +321,16 @@ export function PdfCaptureForm({
               />
             )}
             <label>
-              Caption
-              <input name="caption" required maxLength={500} />
+              <span className="pdf-rail-field-heading">
+                Caption <small>· optional</small>
+              </span>
+              <input name="caption" aria-label="Caption" maxLength={500} />
             </label>
             <label>
-              Credit
-              <input name="credit" maxLength={2000} />
+              <span className="pdf-rail-field-heading">
+                Credit <small>· optional</small>
+              </span>
+              <input name="credit" aria-label="Credit" maxLength={2000} />
             </label>
           </>
         ) : (
