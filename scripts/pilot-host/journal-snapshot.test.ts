@@ -10,6 +10,7 @@ import {
   rm,
   truncate,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -147,6 +148,30 @@ describe("two journal folders on one disk", () => {
 });
 
 describe("writing the copy", () => {
+  it("queues the initial revision during opening, before the broker starts", async () => {
+    const openingPaths = {
+      ...paths,
+      primary: join(root, "opening-primary"),
+      independent: join(root, "opening-second"),
+    };
+    for (const path of [openingPaths.primary, openingPaths.independent])
+      await mkdir(path, { mode: 0o700 });
+    await initializeAuthorityJournal(openingPaths, randomBytes(32), 1_000, {
+      queueInitialSnapshot: true,
+    });
+    const outbox = join(openingPaths.independent, "outbox");
+    const files = await readdir(outbox).catch(() => []);
+    expect(files).toEqual([expect.stringContaining("-00000001-")]);
+    const copy = join(outbox, files[0]!);
+    const original = await readFile(copy);
+    expect(await copies()).toEqual([]);
+
+    (await new AuthorityJournal(openingPaths).startSnapshots(idle))();
+    expect(await readdir(outbox)).toEqual(files);
+    expect(await readFile(copy)).toEqual(original);
+    expect(await copies()).toEqual([]);
+  });
+
   it("copies the opening, every change and every verified backup, each once", async () => {
     expect(await start()).toHaveLength(1);
     // Starting the broker again changes nothing.
@@ -438,6 +463,17 @@ describe("what status says", () => {
       Date.now() + later,
     );
   const hours = 3_600_000;
+
+  it("counts the time a copy waited locally before publication", async () => {
+    (await journal.startSnapshots(idle))();
+    const [file] = await queued();
+    const captured = new Date(Date.now() - 30 * hours);
+    await utimes(join(paths.independent, "outbox", file!), captured, captured);
+    await settled();
+    const waiting = await status(() => false);
+    expect(waiting.line).toContain("WAITING to upload for 30 h");
+    expect(waiting.problems).toEqual([expect.stringContaining("waited 30 h")]);
+  });
 
   it("tells a copy that is uploaded, waiting, unknown or not made", async () => {
     const none = await status(() => true, hours);

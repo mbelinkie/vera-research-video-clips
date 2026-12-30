@@ -1,4 +1,5 @@
 // #287: what `status` adds in shared mode. It only reads.
+import { join } from "node:path";
 import {
   launchdJob,
   ownerStillRunning,
@@ -7,7 +8,7 @@ import {
 } from "./operations.ts";
 import type { HostSettings } from "./operations.ts";
 import type { SharedSettings } from "./shared-config.ts";
-import { snapshotStatus } from "./journal-snapshot.ts";
+import { snapshotStatus, uploadedToICloud } from "./journal-snapshot.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { authoringAnswer, describeBackups } from "./shared-host.ts";
 import { gateProblem, versionProblems } from "./shared-start.ts";
@@ -106,6 +107,15 @@ export async function addSharedStatus(
       : undefined;
   problems.push(...(snapshot?.problems ?? []));
   const backups = await describeBackups(home).catch(tell);
+  const recentBackups = backups?.slice(0, 5) ?? [];
+  const backupUploads =
+    shared.journalSnapshot && recentBackups.length
+      ? await uploadedToICloud(
+          recentBackups.map(({ operation }) =>
+            join(settings.destination, `vera-shared-${operation}.verabk`),
+          ),
+        )
+      : undefined;
   // First: these explain most of what the ordinary checks then report.
   status.problems.unshift(...problems);
   status.shared = {
@@ -130,8 +140,19 @@ export async function addSharedStatus(
     `Releases open together: Research ${record?.releases.research ?? "none"}, Authoring ${record?.releases.authoring ?? "none"}`,
     ...(snapshot ? [snapshot.line] : []),
     "Backups of both that can be restored (newest first):",
-    ...(backups?.length
-      ? backups.slice(0, 5).map((b) => `  ${b.operation}  ${b.at}  ${b.kind}`)
+    ...(recentBackups.length
+      ? recentBackups.map((b, index) => {
+          const line = `  ${b.operation}  ${b.at}  ${b.kind}`;
+          if (!backupUploads) return line;
+          const uploaded = backupUploads[index];
+          const state =
+            uploaded === undefined
+              ? "upload unknown"
+              : uploaded
+                ? "uploaded"
+                : "WAITING to upload";
+          return `${line}  ${state}`;
+        })
       : ["  none yet"]),
   ];
 }

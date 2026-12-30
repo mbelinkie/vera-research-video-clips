@@ -250,8 +250,10 @@ test data, its own PostgreSQL server, backup key and iCloud Drive folder. Nothin
 
 1. Set the setting, open the shared catalog, and add a second person and a second project.
    Save the backup key where you would really keep it.
-2. Run `backup`. Then remove the person and delete the project. Wait until `status` says the
-   journal copy is uploaded.
+2. Run `backup`. Wait until `status` shows that verified backup as uploaded and the latest
+   journal copy, which vouches for it, as uploaded with no changes still to copy. Then remove
+   the person and delete the project. Wait for `status` to show that the new journal copy is
+   uploaded with no changes still to copy.
 3. Pretend the Mac is gone: stop everything, and use none of its folders again. Best is another
    Mac. Otherwise make a new pilot home, new empty folders and a new, empty PostgreSQL server.
 4. Download the backup and every `vera-journal-…` file from iCloud.com into a new folder. Take
@@ -261,9 +263,10 @@ test data, its own PostgreSQL server, backup key and iCloud Drive folder. Nothin
    cannot get in; the deleted project is closed; `status` shows a new journal copy.
 7. Check that it refuses, and names the file: with the newest copy cut short, with a file
    called `… 2.verabk`, and with no `vera-journal-…` file at all.
-8. Do steps 1 to 5 again, but turn Wi-Fi off after the backup is uploaded and before removing
-   the person and deleting the project. The look must say that later decisions are unknown and
-   ask about the person. It cannot know about the deletion: answer `nobody` for that project.
+8. Do steps 1 to 5 again, but turn Wi-Fi off only after `status` confirms both baseline files
+   are uploaded, as in step 2. Remove the person and delete the project while offline, then
+   continue to step 3. The look must say that later decisions are unknown and ask about the
+   person. It cannot know about the deletion: answer `nobody` for that project.
 9. Write down how long uploads took and what step 8 lost. Matthew accepts that, or the switch
    waits.
 
