@@ -1672,6 +1672,24 @@ it("discovers an exact PDF revision digest through the private Authoring listene
       (await get(`${digestPath}?${hash}`, outsiderAuthorization)).statusCode,
     ).toBe(403);
     expect((await get(`${digestPath}?${hash}`, "")).statusCode).toBe(401);
+    // The public listener uses the catalog authorization directly; the
+    // private listener also has its independent admission boundary.
+    expect(
+      (
+        await cloud.inject({
+          url: `${digestPath}?${hash}`,
+          headers: auth(outsider),
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await cloud.inject({
+          url: `${digestPath}?${hash}`,
+          headers: auth(viewer),
+        })
+      ).json(),
+    ).toEqual({ manifestDigest });
     expect((await get(digestPath)).statusCode).toBe(400);
     for (const url of [
       `${digestPath}?revisionHash=sha256:${"0".repeat(64)}`,

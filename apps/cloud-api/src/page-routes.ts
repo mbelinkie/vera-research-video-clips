@@ -188,12 +188,13 @@ export function registerPageRoutes(
     root + "/pages/:pageId/revisions/:revision/pdf-representation/digest",
     async (request, reply) => {
       const { projectId, pageId, revision } = Revision.parse(request.params);
+      const actor = await authenticate(request);
       const { revisionHash } = z
         .strictObject({ revisionHash: Digest })
         .parse(request.query);
       reply.header("cache-control", "private, no-store");
       return lib.getPagePdfRepresentationDigest(
-        await authenticate(request),
+        actor,
         projectId,
         pageId,
         revision,
