@@ -252,6 +252,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.signin-welcome",
       "research.account.signin-returning",
       "research.account.signin-failed",
+      "research.account.signin-session-expired",
       "research.account.signin-unavailable",
       "research.account.onb-no-project",
       "research.account.members-owner",
