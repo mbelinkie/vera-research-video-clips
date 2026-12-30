@@ -15339,7 +15339,8 @@ export class SharedProjectCatalog {
       const videoIds = command.items.map((item) => item.videoId).sort();
       // Workers lock jobs before publishing a transcript or language evidence.
       // Keep bulk triage in that order, with a stable order within each set.
-      const linkedJobs = `SELECT j.id, j.state
+      const cancelable = "j.state IN ('queued', 'claimed', 'processing')";
+      const linkedJobs = `SELECT j.id, j.state, ${cancelable} AS cancelable
          FROM jobs j
          WHERE j.kind = 'transcription'
            AND j.id IN (
@@ -15351,12 +15352,20 @@ export class SharedProjectCatalog {
                AND item.job_id IS NOT NULL
            )
          ORDER BY j.id`;
-      // A resubmission restoring a flag can already hold project_videos.
-      // Let its batch item reference this job while we wait for that row.
-      const jobs = await this.database.query<DbRow>(
-        `${linkedJobs} FOR NO KEY UPDATE OF j`,
-        [projectId, videoIds],
+      // A resubmission can hold project_videos while locking a finished job
+      // or a kept original. Only lock jobs we can cancel, and let new batch
+      // items reference them. Restore still checks every linked request.
+      const before = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      const locked = await this.database.query<DbRow>(
+        `SELECT j.id FROM jobs j
+         WHERE j.id = ANY($1::uuid[]) AND ${cancelable}
+         ORDER BY j.id FOR NO KEY UPDATE OF j`,
+        [before.rows.map((row) => row.id)],
       );
+      const lockedIds = new Set(locked.rows.map((row) => row.id));
       const current = await this.database.query<DbRow>(
         `SELECT pv.*, dismissed.handle AS dismissed_handle,
                 dismissed.display_name AS dismissed_display_name
@@ -15393,13 +15402,17 @@ export class SharedProjectCatalog {
 
       // A batch may have been submitted or retried while we waited for the
       // videos. Never cancel a detached job or lock a new one out of order.
-      const linked = await this.database.query<DbRow>(linkedJobs, [
+      const jobs = await this.database.query<DbRow>(linkedJobs, [
         projectId,
         videoIds,
       ]);
       if (
-        linked.rows.length !== jobs.rows.length ||
-        linked.rows.some((row, index) => row.id !== jobs.rows[index]?.id)
+        jobs.rows.length !== before.rows.length ||
+        jobs.rows.some(
+          (row, index) =>
+            row.id !== before.rows[index]?.id ||
+            (row.cancelable && !lockedIds.has(row.id)),
+        )
       ) {
         throw new CatalogConflictError(
           "The video's transcription jobs changed; reload before trying again.",
