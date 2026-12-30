@@ -8278,8 +8278,13 @@ for (const viewport of [
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
       await expect(
-        page.getByText(webPageExtractionMessages.blocked),
+        page.getByText(
+          /^This address or page could not be accessed publicly\.( Nothing was logged from it\.)?$/,
+        ),
       ).toBeVisible();
+      await expect(
+        page.getByText(webPageExtractionMessages.blocked),
+      ).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
@@ -8349,8 +8354,17 @@ for (const viewport of [
             ),
           ).toBe(false);
           await expect(
-            page.getByText(webPageExtractionMessages.blocked),
+            reader
+              ? page.getByText(
+                  /^This address or page could not be accessed publicly\.( Nothing was logged from it\.)?$/,
+                )
+              : page.getByText(webPageExtractionMessages.blocked),
           ).toBeVisible();
+          if (reader) {
+            await expect(
+              page.getByText(webPageExtractionMessages.blocked),
+            ).toHaveCount(0);
+          }
           expect(pageErrors).toEqual([]);
           expect(sent).toEqual([]);
           expect(writes).toEqual([]);
