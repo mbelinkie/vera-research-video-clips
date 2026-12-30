@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -34,7 +34,9 @@ import {
 let base: string;
 let scratch: Awaited<ReturnType<typeof createScratch>>;
 beforeEach(async () => {
-  base = await mkdtemp(join(await realpath(tmpdir()), "mac-check-test-"));
+  // The nested stand-in socket needs a short path on macOS.
+  const temp = await realpath(process.platform === "darwin" ? "/tmp" : tmpdir());
+  base = await mkdtemp(join(temp, "mac-check-test-"));
   scratch = await createScratch(join(base, "check"), "a".repeat(16));
 });
 afterEach(async () => {
@@ -64,6 +66,7 @@ vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return { ...fs, mkdir: vi.fn(fs.mkdir), rm: vi.fn(fs.rm) };
 });
+vi.mock("node:child_process", { spy: true });
 
 it("recovers scratch interrupted before its ownership was fully published", async () => {
   const location = join(base, "second");
@@ -138,18 +141,25 @@ it("publishes a complete lock in one step and lets cleanup take over a dead runn
   expect(await readFile(path, "utf8")).toBe("");
 });
 
-it("refuses an occupied pilot port without stopping its listener", async () => {
-  const live = createServer();
-  await new Promise<void>((done) => live.listen(0, "127.0.0.1", done));
-  try {
+it.each(["127.0.0.1", "0.0.0.0"])(
+  "refuses an occupied pilot port on %s and releases both probes",
+  async (host) => {
+    const live = createServer();
+    await new Promise<void>((done) => live.listen(0, host, done));
     const address = live.address();
-    if (!address || typeof address === "string") throw new Error("No port");
-    await expect(checkPorts([address.port])).rejects.toThrow(/port.*in use/iu);
-    expect(live.listening).toBe(true);
-  } finally {
-    live.close();
-  }
-});
+    try {
+      if (!address || typeof address === "string") throw new Error("No port");
+      await expect(checkPorts([address.port])).rejects.toThrow(
+        /port.*in use/iu,
+      );
+      expect(live.listening).toBe(true);
+    } finally {
+      await new Promise<void>((done) => live.close(() => done()));
+    }
+    await expect(checkPorts([address.port])).resolves.toBeUndefined();
+    await expect(checkPorts([address.port])).resolves.toBeUndefined();
+  },
+);
 
 it("never forwards live labels, foreign domains, paths or process targets", async () => {
   const run = vi.fn(async () => ({ stdout: "" }));
@@ -288,6 +298,55 @@ it("keeps the live job in the same stand-in running when the check removes its j
   }
 });
 
+it.each([true, false])(
+  "only shuts down an empty stand-in in a rehearsal folder (owned: %s)",
+  async (owned) => {
+    const uid = userInfo().uid;
+    const domain = `gui/${uid}`;
+    const reservation = join(base, `vmc-${uid}`);
+    const rehearsal = await createScratch(reservation, "36343da886c64d93");
+    const folder = join(
+      owned ? rehearsal.root : reservation + "-abcdef",
+      "launchd",
+    );
+    await mkdir(folder, { recursive: true });
+    const fake = fileURLToPath(new URL("./fake-launchd.mjs", import.meta.url));
+    const daemon = spawn(process.execPath, [fake, folder, "serve"], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const exited = once(daemon, "exit");
+    const raw = (...args: string[]) =>
+      promisify(execFile)(process.execPath, [fake, folder, ...args]);
+    try {
+      await once(daemon.stdout, "data");
+      if (owned) {
+        const label = rehearsal.label("api");
+        const plist = rehearsal.plist("api");
+        await rehearsal.writePlist(
+          "api",
+          `<dict><key>Label</key><string>${label}</string></dict>`,
+        );
+        await raw("bootstrap", domain, plist);
+        await expect(raw("shutdown")).rejects.toThrow(
+          "Refusing to stop a stand-in with loaded jobs",
+        );
+        await raw("bootout", `${domain}/${label}`);
+        await raw("shutdown");
+        expect(await exited).toEqual([0, null]);
+      } else {
+        await expect(raw("shutdown")).rejects.toThrow(
+          "Refusing to stop a stand-in outside a Mac check folder",
+        );
+        await raw("print-disabled", domain);
+      }
+    } finally {
+      if (daemon.exitCode === null && daemon.signalCode === null)
+        daemon.kill("SIGTERM");
+      await exited;
+    }
+  },
+);
+
 it("picks the newest complete PostgreSQL installation, including Postgres.app style versions", async () => {
   const locations = [];
   for (const [name, version] of [
@@ -329,4 +388,31 @@ it("refuses a pid file pointing to a process it did not start", async () => {
   expect(() => stopOwnedPostgres(scratch.root, scratch.root)).toThrow(
     "not this PostgreSQL cluster",
   );
+});
+
+it.each([
+  ["macOS", "     "],
+  ["Linux", " "],
+])("stops the owned PostgreSQL process with %s ps spacing", async (_, gap) => {
+  const data = join(scratch.root, "data");
+  const postgres = join(scratch.root, "postgres");
+  const date = "Tue Dec 29 20:00:00 2026";
+  const started = Date.parse(date + " GMT") / 1_000;
+  await mkdir(data);
+  await symlink("/bin/true", postgres);
+  await writeFile(join(data, "postmaster.pid"), `123\n${data}\n${started}\n`);
+  const exec = vi.mocked(execFileSync);
+  exec
+    .mockReturnValueOnce(`${date}${gap}${postgres} -D ${data} -p 27176\n`)
+    .mockReturnValueOnce("");
+  try {
+    stopOwnedPostgres(scratch.root, scratch.root);
+    expect(exec).toHaveBeenLastCalledWith(
+      join(scratch.root, "pg_ctl"),
+      ["-w", "-D", data, "-m", "immediate", "stop"],
+      expect.objectContaining({ cwd: scratch.root }),
+    );
+  } finally {
+    exec.mockReset();
+  }
 });

@@ -296,24 +296,26 @@ export function checkEnvironment() {
 }
 
 export async function checkPorts(ports: readonly number[]) {
-  const servers: Server[] = [];
-  try {
-    for (const port of ports) {
-      const server = createServer();
-      await new Promise<void>((done, fail) => {
-        server.once("error", fail);
-        server.listen({ port, host: "0.0.0.0", exclusive: true }, done);
-      }).catch(() => {
-        throw refusal(`port ${port} is in use or unavailable`);
-      });
-      servers.push(server);
+  for (const host of ["0.0.0.0", "127.0.0.1"]) {
+    const servers: Server[] = [];
+    try {
+      for (const port of ports) {
+        const server = createServer();
+        await new Promise<void>((done, fail) => {
+          server.once("error", fail);
+          server.listen({ port, host, exclusive: true }, done);
+        }).catch(() => {
+          throw refusal(`port ${port} is in use or unavailable on ${host}`);
+        });
+        servers.push(server);
+      }
+    } finally {
+      await Promise.all(
+        servers.map(
+          (server) => new Promise<void>((done) => server.close(() => done())),
+        ),
+      );
     }
-  } finally {
-    await Promise.all(
-      servers.map(
-        (server) => new Promise<void>((done) => server.close(() => done())),
-      ),
-    );
   }
 }
 
