@@ -44,7 +44,10 @@ import {
   type AdmissionIdentity,
   type SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
-import { sharedReleaseDigests } from "./shared-backup-inventory.ts";
+import {
+  authoringPicturesRoot,
+  sharedReleaseDigests,
+} from "./shared-backup-inventory.ts";
 import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
 import { sharedJobs, type OwnedJob } from "./shared-maintenance-coordinator.ts";
 import { readClosedInventory } from "./shared-promotion.ts";
@@ -468,8 +471,9 @@ export async function startRehearsal() {
         "pictures",
         "assets",
       ].map(async (name) => {
-        const path = join(root, name);
-        await mkdir(path, { mode: 0o700 });
+        const path =
+          name === "pictures" ? authoringPicturesRoot(root) : join(root, name);
+        await mkdir(path, { recursive: name === "pictures", mode: 0o700 });
         return [name, path];
       }),
     ),
@@ -652,6 +656,9 @@ export async function startRehearsal() {
 
   const { identity, journal } = await activateSharedCatalog({
     gate,
+    authoringHome: root,
+    backupDestination: settings.destination,
+    retainedPicturesRoot: dirs.pictures,
     deployment,
     operation: randomUUID(),
     database,
