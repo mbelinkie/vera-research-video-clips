@@ -46,7 +46,7 @@ Don't switch it on for everyone until #905 is done.
 - A screen that still doesn't match gets one more round: VERA goes back to the last screen it checked, lets the page rest, and tries again, with the same checks.
 - The window says the tab is free once the photographs are done. How long each stage took goes to the save window's own console, as numbers only.
 - A page longer than VERA saves has no **Try again**, because another try would get the same part. The top of it is saved like a whole page.
-- A sign-in or payment box is left alone. Only what is above or around it is saved.
+- A sign-in or payment box that stops the page from scrolling is left alone. Only what is above or around it is saved. A banner or pop-up you can scroll past is left out of the picture, and put back afterwards.
 - A page that scrolls inside a panel gives its first screen only. Words inside embedded frames, form fields and pictures aren't recorded. List numbers and text that a style sheet adds aren't either.
 - `page-agent.js` runs in the page and puts it back when the save window lets go, for any reason.
 
