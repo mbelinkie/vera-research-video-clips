@@ -473,6 +473,15 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(unchangedSources)).toEqual(ids(sourcePage));
   expect(unchangedSources.every((entry) => !entry.row)).toBe(true);
 
+  expect(
+    await lib.sourceChanges(
+      owner,
+      a.id,
+      { ...sourceQuery, ids: [recent.id] },
+      known(sourcePage),
+    ),
+  ).toEqual(unchangedSources.filter((entry) => entry.id === recent.id));
+
   const itemQuery = ItemListQuerySchema.parse({});
   const itemPage = await lib.itemChanges(owner, a.id, itemQuery, []);
   expect(itemPage.map((entry) => entry.row)).toEqual(await items());
