@@ -35,7 +35,9 @@ let base: string;
 let scratch: Awaited<ReturnType<typeof createScratch>>;
 beforeEach(async () => {
   // The nested stand-in socket needs a short path on macOS.
-  const temp = await realpath(process.platform === "darwin" ? "/tmp" : tmpdir());
+  const temp = await realpath(
+    process.platform === "darwin" ? "/tmp" : tmpdir(),
+  );
   base = await mkdtemp(join(temp, "mac-check-test-"));
   scratch = await createScratch(join(base, "check"), "a".repeat(16));
 });
