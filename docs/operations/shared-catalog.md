@@ -6,12 +6,23 @@ been run on the Producer's Mac, and nothing here turns it on. One setting will:
 `PILOT_SHARED_CATALOG=on`.
 
 Research's credential listener for Authoring (#2055) is off when
-`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
-`127.0.0.1` on its own port and uses the existing `front-door.secret`.
-Authoring's private Research origin is configured separately. Leave this off until
-Authoring sends a distinct `issuedAt` for each credential exchange
-(script-to-timeline #2055): Research refuses a repeated proof, so two reads
-started in the same millisecond would otherwise lose one.
+`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. That one setting turns on both
+sides: Research binds the listener to `127.0.0.1` on its own port, using the existing
+`front-door.secret`, and the host tells Authoring where it is. Authoring then also
+needs its media places in `shared.env`, or shared mode refuses to start and names
+what is missing:
+
+| Setting                         | Meaning                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `SHARED_RESEARCH_PYTHON`        | The Python program with Authoring's locked packages                         |
+| `SHARED_RESEARCH_MEDIA_ROOT`    | The folder that holds Authoring's verified copies of clips                  |
+| `SHARED_RESEARCH_PREPARED_ROOT` | Optional. Prepared build inputs, in one folder per project, named by its ID |
+
+Finished cuts are read from the folder Research writes them to (`CLIP_EXPORT_DIR`).
+Without `AUTHORING_RESEARCH_PORT` these three are ignored. None of them is a
+credential: Authoring proves which person is asking, for each read. A credential
+lasts 30 seconds, and stops at once when the person leaves a project it was given
+for, even if they are invited back.
 
 Through this listener, any member can read, but only someone who can edit the
 project can start a clip cut. Two cuts run at once; a third is told to try again
@@ -172,7 +183,7 @@ the cutover (#287, #288), with the Producer present.
 
 ### Settings for the switch
 
-`shared.env` beside `pilot.env` (0600) holds the nine places listed in
+`shared.env` beside `pilot.env` (0600) holds the nine required places listed in
 [section 13.1 of the design](../design/287-front-door.md). Also make, each 0700:
 `shared/gate` and `shared/run` in the pilot home, the secrets folder, both journal
 folders, the assets folder and the countdown folder. The secrets folder holds

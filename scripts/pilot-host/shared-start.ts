@@ -234,6 +234,7 @@ export async function authoringCommand(
   );
   await access(script, constants.R_OK);
   const intake = await intakeTokenFile(settings);
+  const research = settings.authoringResearch;
   return {
     cwd: root,
     args: ["--import", "tsx", script],
@@ -257,6 +258,16 @@ export async function authoringCommand(
       VERA_STT_SHARED_ADMISSION_ROOT: settings.gateRoot,
       VERA_STT_SHARED_IDENTITY: JSON.stringify(record.identity),
       VERA_STT_SHARED_PENDING_FILE: pendingReleasePath(record.roots.research),
+      // Off by default. Authoring proves who is asking, and holds no credential.
+      ...(research && {
+        VERA_STT_SHARED_RESEARCH_ORIGIN: `http://127.0.0.1:${research.port}`,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: research.mediaRoot,
+        VERA_STT_SHARED_RESEARCH_PYTHON: research.python,
+        VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: research.exportRoot,
+        ...(research.preparedRoot && {
+          VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: research.preparedRoot,
+        }),
+      }),
     },
   };
 }

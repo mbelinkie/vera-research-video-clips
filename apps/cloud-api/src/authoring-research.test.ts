@@ -420,6 +420,42 @@ describe("private Research access for Authoring", () => {
     }
   });
 
+  it("keeps an old bearer refused after its person is removed from one project and invited back", async () => {
+    const { id: shared } = await catalog.createProject(bob, { name: "Shared" });
+    const join = () =>
+      database.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'editor')",
+        [shared, alice.userId],
+      );
+    await join();
+    const authorization = await mint();
+    const get = (path: string, bearer = authorization) =>
+      fetch(origin + path, { headers: { authorization: bearer } }).then(
+        ({ status }) => status,
+      );
+    const members = `/api/projects/${shared}/members`;
+    expect(await get(members)).toBe(200);
+    await database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [shared, alice.userId],
+    );
+    expect(await get(members)).toBe(403);
+    await join();
+    expect(await get(members)).toBe(403);
+    expect(await get("/api/projects")).toBe(403);
+    // Another project of theirs did not change, and a new bearer reads both.
+    expect(await get(`/api/projects/${aliceProject}/members`)).toBe(200);
+    const renewed = await mint();
+    expect(await get(members, renewed)).toBe(200);
+    // A project joined later is not one the bearer was given for.
+    const { id: later } = await catalog.createProject(alice, { name: "Later" });
+    expect(await get(`/api/projects/${later}/members`, renewed)).toBe(403);
+    expect(await get("/api/projects", renewed)).toBe(200);
+    await database.query("DELETE FROM projects WHERE id=ANY($1::uuid[])", [
+      [shared, later],
+    ]);
+  });
+
   it("limits the listener to the client's reads and one exact-clip POST", async () => {
     const authorization = await mint();
     const project = `/api/projects/${aliceProject}`;
