@@ -3,6 +3,7 @@ import type { LibrarySource } from "@research-video/contracts";
 import {
   getResearchSource,
   listSources,
+  ResearchRequestError,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -38,6 +39,7 @@ export function startLibrarySourceReads(
   env: Parameters<typeof startResearchRead>[4],
 ) {
   const readers = new Map<string, ReturnType<typeof startResearchRead>>();
+  let supportsIds = true;
   const states = new Map<string, SourceRead>();
   function update(id: string, state: SourceRead) {
     states.set(id, state);
@@ -81,7 +83,22 @@ export function startLibrarySourceReads(
               failed(id, new ResearchScopeError("Library source not found."));
           }
         },
-        (error) => group.forEach((id) => failed(id, error)),
+        (error) => {
+          // Pre-batch APIs reject the sole query parameter, ids. Replace
+          // only this live group, keeping independent thumbnail reads intact.
+          if (
+            group.length > 1 &&
+            error instanceof ResearchRequestError &&
+            error.status === 400
+          ) {
+            supportsIds = false;
+            readers.get(key)?.stop();
+            readers.delete(key);
+            for (const id of group) start(id, [id]);
+            return;
+          }
+          group.forEach((id) => failed(id, error));
+        },
         env,
       ),
     );
@@ -97,7 +114,7 @@ export function startLibrarySourceReads(
     const distinct = [...wanted].sort();
     const batch = distinct.filter((id) => !independent.includes(id));
     const groups =
-      batch.length > 2
+      supportsIds && batch.length > 2
         ? [
             batch,
             ...distinct
