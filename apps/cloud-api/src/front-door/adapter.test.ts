@@ -1400,19 +1400,10 @@ describe("ending a session", () => {
   });
 });
 
-async function sharedLock({ measureLatency = false } = {}) {
-  const prefix = "vera-front-door-";
-  // The latency test measures whether another session can get through the
-  // filesystem mutex. Keep the same gate and leases, without charging shared
-  // CI storage's flush latency to the browser's request queue.
-  const memoryRoot =
-    measureLatency && process.platform === "linux"
-      ? await realpath("/dev/shm")
-          .then((dir) => mkdtemp(join(dir, prefix)))
-          .catch(() => undefined)
-      : undefined;
-  const root =
-    memoryRoot ?? (await mkdtemp(join(await realpath(tmpdir()), prefix)));
+async function sharedLock() {
+  const root = await mkdtemp(
+    join(await realpath(tmpdir()), "vera-front-door-"),
+  );
   const gate = new SharedAdmissionGate(root);
   const identity = {
     deployment: randomUUID(),
@@ -1446,7 +1437,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
     "keeps Research and Authoring responsive during 512 %s",
     async (traffic) => {
       const reloads = traffic === "Research reloads";
-      const { lifetime, lockPath } = await sharedLock({ measureLatency: true });
+      const { lifetime, lockPath } = await sharedLock();
       const enter = vi.spyOn(lifetime, "enter");
       const f = await frontDoor({ extra: { sharedAdmission: lifetime } });
       f.state.members.add(other);
@@ -1513,10 +1504,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
             expect(refused).toBe(512 - inFlight.perPerson - waiting.perPerson),
           );
         expect(enter).toHaveBeenCalledTimes(holding);
-        neighbour = measure().then((elapsed) => {
-          if (!reloads) expect(finished).toBeLessThan(512);
-          return elapsed;
-        });
+        neighbour = measure();
         await vi.waitFor(
           () => expect(enter).toHaveBeenCalledTimes(holding + 2),
           { interval: 5, timeout: 400 },

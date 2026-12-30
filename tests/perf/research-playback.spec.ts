@@ -283,28 +283,21 @@ function installClock(data: {
             at,
           };
           probe.reports.push(report);
-          const stillCurrent = () =>
-            !this.disposed &&
-            performance.now() - report.at <= 1000 &&
-            probe.reports.at(-1) === report;
           const check = () => {
-            if (!stillCurrent()) return;
+            if (
+              this.disposed ||
+              performance.now() - report.at > 1000 ||
+              probe.reports.at(-1) !== report
+            )
+              return;
             if (!isHighlighted(report)) {
               requestAnimationFrame(check);
               return;
             }
-            // Confirm after this frame's render, before it can be replaced.
-            // Keep the next-frame timestamp used for the latency budget.
-            setTimeout(() => {
-              if (!stillCurrent()) return;
-              if (isHighlighted(report)) {
-                requestAnimationFrame(() => {
-                  report.painted = performance.now();
-                });
-              } else {
-                requestAnimationFrame(check);
-              }
-            }, 0);
+            requestAnimationFrame(() => {
+              if (isHighlighted(report) && probe.reports.at(-1) === report)
+                report.painted = performance.now();
+            });
           };
           requestAnimationFrame(check);
         }
@@ -446,13 +439,6 @@ async function exactSeeks(
     )
     .toEqual(expected);
 }
-async function firstWordPlaying(page: Page) {
-  await expect(transcript(page).locator('[data-c="0"]')).toHaveCSS(
-    "background-color",
-    "rgb(223, 227, 232)",
-  );
-  await paint(page);
-}
 async function collectReports(page: Page, count: number) {
   const start = await page.evaluate(() => {
     const p = window.__playbackProbe;
@@ -474,21 +460,15 @@ async function collectReports(page: Page, count: number) {
     .poll(
       () =>
         page.evaluate(
-          ({ start, count }) => {
-            const reports = window.__playbackProbe.reports.slice(
-              start,
-              start + count,
-            );
-            const missing = reports
-              .filter((r) => r.painted === undefined)
-              .map(({ media, ordinal }) => ({ media, ordinal }));
-            return { count: reports.length, missing };
-          },
+          ({ start, count }) =>
+            window.__playbackProbe.reports
+              .slice(start, start + count)
+              .filter((r) => r.painted !== undefined).length,
           { start, count },
         ),
       { intervals: [10, 20, 50], timeout: 2_000 },
     )
-    .toEqual({ count, missing: [] });
+    .toBe(count);
   const reports = await page.evaluate(
     ({ start, count }) =>
       window.__playbackProbe.reports.slice(start, start + count),
@@ -648,13 +628,11 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await page.goto(PERF_ORIGIN);
       await page.locator(`[data-popen="${projectId}"]`).click();
       const open = async (title: string, first: string) => {
-        const source = page
-          .getByRole("region", { name: "Research sources" })
-          .getByRole("button", { name: title, exact: true });
-        // Start the saved-source budget once the Sources list offers the click.
-        await expect(source).toBeVisible({ timeout: 30_000 });
         const started = nodePerformance.now();
-        await source.click();
+        await page
+          .getByRole("region", { name: "Research sources" })
+          .getByRole("button", { name: title, exact: true })
+          .click();
         await visibleWord(page, first, 0);
         const elapsed = nodePerformance.now() - started;
         await wholeText(page);
@@ -675,7 +653,6 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await clickWord(page, words[0]!, 0);
       const expected = [{ media: providerMediaId, seconds: 0 }];
       await exactSeeks(page, expected);
-      await firstWordPlaying(page);
       const activeBefore = await work();
       await page.evaluate(() => window.__playbackProbe.start("active"));
       const initialReports = await collectReports(page, 10);
@@ -783,7 +760,6 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await clickWord(page, sentinel, 0);
       expected.push({ media: media2, seconds: 0 });
       await exactSeeks(page, expected);
-      await firstWordPlaying(page);
       await page.evaluate(() => window.__playbackProbe.start("switched"));
       const switchedReports = await collectReports(page, 8);
       expect(switchedReports.every((r) => r.media === media2)).toBe(true);

@@ -6,12 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  chromium,
-  expect as expectBrowser,
-  type Browser,
-  type Page,
-} from "@playwright/test";
+import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { busyPerson, openPage } from "./busy-person.ts";
 import { liveEdit, passed } from "./live-edit.ts";
@@ -315,15 +310,8 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await ownerPage.locator("[data-archived-link]").click();
       await ownerPage.locator(`[data-restore="${id}"]`).click();
       const restored = ownerPage.locator(`[data-popen="${id}"]`);
-      // The card can appear before Home has fetched its saved opening mode.
-      await expectBrowser(restored).toHaveAttribute(
-        "href",
-        `/p/${id}/authoring`,
-        { timeout: 30_000 },
-      );
       await restored.click();
       await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
-      await ownerPage.locator('#next-frame[data-state="ready"]').waitFor();
       await ownerPage.goto(`${stack.origin}/p/${id}/research`);
       await ownerPage
         .locator(".research-frame-header")
