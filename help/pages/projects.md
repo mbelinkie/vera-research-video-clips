@@ -22,6 +22,11 @@ to add the person to, pick a role for each, and select **Approve**. The person
 gets an email with a link to choose a password. **Decline** sends nothing. Only
 the account owner sees these requests.
 
+You may be able to open Research but see that Authoring is not available yet.
+Away from the Mac running VERA, the administrator can make Authoring available
+to selected accounts. This is separate from your project role: you can still
+only open projects you belong to, and your role still decides what you can edit.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 
@@ -77,6 +82,10 @@ this project. Choose **Off** to turn a service off, or choose who may start it.
 Other project members can read the settings but cannot change them. A service
 without a configured provider cannot start jobs here; narration provider setup
 is managed by Authoring. Changing a setting does not start a job.
+
+Turning transcription **Off** stops queued jobs and retries from starting new
+paid transcriptions. If the provider already has a job, VERA can still collect
+its result. The project may still be charged for that work.
 
 If another Producer changed the setting first, VERA shows their current
 setting and your attempted change. Choose **Keep current** or **Apply again**

@@ -3,6 +3,43 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "./index.ts";
 
 describe("configuration", () => {
+  it("validates the entire named Authoring list and counts distinct account IDs", () => {
+    const a = "123e4567-e89b-42d3-a456-426614174000";
+    const b = "123e4567-e89b-42d3-a456-426614174001";
+    for (const value of [undefined, "", "  "])
+      expect(loadConfig({ AUTHORING_PEOPLE: value }).authoringPeople).toEqual(
+        [],
+      );
+    expect(
+      loadConfig({ AUTHORING_PEOPLE: ` ${a.toUpperCase()}, ${b},${a} ` })
+        .authoringPeople,
+    ).toEqual([a, b]);
+    for (const value of [
+      "foo@example.com",
+      `${a},bad`,
+      `${a},`,
+      `,${a}`,
+      ",",
+      "00000000-0000-4000-0000-000000000001",
+    ]) {
+      for (const throughTunnel of ["false", "true"]) {
+        const read = () =>
+          loadConfig({
+            AUTHORING_PEOPLE: value,
+            AUTHORING_THROUGH_TUNNEL: throughTunnel,
+          });
+        expect(read).toThrow(
+          "AUTHORING_PEOPLE must contain only VERA account UUIDs",
+        );
+        try {
+          read();
+        } catch (error) {
+          expect(String(error)).not.toContain(value);
+        }
+      }
+    }
+  });
+
   it("uses loopback-only local defaults", () => {
     const config = loadConfig({ NODE_ENV: "test" });
 

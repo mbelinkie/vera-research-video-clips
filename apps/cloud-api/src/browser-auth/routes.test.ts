@@ -157,11 +157,20 @@ async function setup(
     sessionIdleMs: 1_800_000,
     sessionAbsoluteMs: 28_800_000,
   });
-  function makeGateway() {
+  function makeGateway(people?: readonly string[]) {
     const app = createCloudApi({
       catalog,
       authenticate: (request) => auth.authenticate(request),
       browserAuth: auth,
+      ...(people && {
+        authoring: {
+          port: 1,
+          secret: randomBytes(32).toString("base64url"),
+          throughTunnel: false,
+          sessions: auth.frontDoor,
+          people,
+        },
+      }),
       publicClientKey: publicNetwork,
       ...(smallWriteLimit
         ? {
@@ -270,6 +279,91 @@ async function setup(
     },
   };
 }
+
+it("1191 projects the registered account rather than a subject or claimed identity, and retains API mutation checks", async () => {
+  const { login, inject, makeGateway } = await setup();
+  const alice = await login("alice");
+  const bob = await login("bob");
+  const headers = (who: typeof alice) => ({
+    cookie: who.cookie,
+    origin,
+    "x-vera-csrf": who.csrf,
+  });
+  const register = async (who: typeof alice, displayName: string) => {
+    const result = await inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: headers(who),
+      payload: { displayName },
+    });
+    expect(result.statusCode).toBe(200);
+    return result.json<{ id: string }>().id;
+  };
+  const aliceId = await register(alice, "Alice");
+  await register(bob, "Bob");
+  const named = makeGateway([aliceId]).inject;
+  const session = (who: typeof alice) =>
+    named({
+      method: "GET",
+      url: "/cloud-api/api/session",
+      headers: { ...headers(who), "x-user-id": aliceId },
+    });
+  expect((await session(alice)).json()).toMatchObject({
+    authoringGated: false,
+    namedAuthoringAccess: true,
+    user: { id: aliceId },
+  });
+  const other = await session(bob);
+  expect(other.json()).toMatchObject({ authoringGated: true });
+  expect(other.json()).not.toHaveProperty("namedAuthoringAccess");
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: headers(alice),
+      })
+    ).json(),
+  ).not.toHaveProperty("namedAuthoringAccess");
+  expect(other.body).not.toContain(aliceId);
+  const report = (h: Record<string, string>) =>
+    named({
+      method: "POST",
+      url: "/cloud-api/api/problem-reports",
+      headers: h,
+      payload: {},
+    });
+  for (const h of [
+    { origin, "x-vera-csrf": "x" },
+    { ...headers(bob), "x-user-id": aliceId },
+  ]) {
+    const refused = await report(h);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.code).toBe("authoring_not_available");
+  }
+  for (const h of [
+    { ...headers(alice), "x-vera-csrf": "x" },
+    { ...headers(alice), origin: "https://other.example" },
+    { ...headers(alice), host: "other.example" },
+  ]) {
+    const refused = await report(h);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.code).not.toBe("authoring_not_available");
+  }
+  const logout = await named({
+    method: "POST",
+    url: "/cloud-api/auth/logout",
+    headers: headers(alice),
+  });
+  expect(logout.statusCode).toBe(200);
+  expect((await session(alice)).json()).toMatchObject({
+    authenticated: false,
+    registered: false,
+  });
+  expect((await report(headers(alice))).json().error.code).toBe(
+    "authoring_not_available",
+  );
+});
 
 it("disables by-reference registration and Relink in the pilot while rejecting bearer credentials", async () => {
   const { login, inject } = await setup();

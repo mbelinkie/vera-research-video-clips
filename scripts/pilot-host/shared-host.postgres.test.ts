@@ -60,14 +60,26 @@ run("both services from their own LaunchAgents", () => {
           status,
         );
       }
-    // The public listener, with the tunnel switch off, never serves Authoring.
-    const { status } = await mac.ask(
+    // With the tunnel switch off, page links go to Research and API calls are refused.
+    const publicHost = { host: "research.example.test" };
+    const gatedPage = await mac.ask(
       mac.ports.api,
       "GET",
       `/p/${mac.projectId}/authoring`,
-      { host: "research.example.test" },
+      publicHost,
     );
-    expect([401, 403]).toContain(status);
+    expect(gatedPage.status).toBe(303);
+    expect(gatedPage.headers.location).toBe(`/p/${mac.projectId}/research`);
+    const gatedDocument = await mac.ask(
+      mac.ports.api,
+      "GET",
+      `/authoring/projects/${mac.projectId}/document`,
+      publicHost,
+    );
+    expect(gatedDocument.status).toBe(403);
+    expect(JSON.parse(gatedDocument.text)).toMatchObject({
+      error: { code: "authoring_not_available" },
+    });
   });
 
   it("lets the owner revoke a pairing it offered", async () => {
