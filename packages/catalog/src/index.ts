@@ -5778,8 +5778,6 @@ export class SharedProjectCatalog {
              title = EXCLUDED.title,
              channel = EXCLUDED.channel,
              source_language = COALESCE(EXCLUDED.source_language, videos.source_language),
-             source_provider = EXCLUDED.source_provider,
-             provider_media_id = EXCLUDED.provider_media_id,
              updated_at = EXCLUDED.updated_at
          RETURNING id`,
         [
@@ -12250,11 +12248,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const locked = await this.database.query<DbRow>(
         "SELECT source_captions_version FROM projects WHERE id=$1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!locked.rows[0]) throw new CatalogNotFoundError("Project not found.");
       const replay = await this.database.query<DbRow>(
         "SELECT setting, request_sha256, response_json FROM project_settings_commands WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3",
@@ -13479,11 +13477,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     try {
       return await this.transaction(async () => {
-        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         const replay = await this.loadProjectKeywordCommandReplay(
@@ -13606,11 +13604,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13668,11 +13666,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query(
         "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -13781,12 +13779,12 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     let attemptedKeywordId: string | undefined;
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects
          WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -14043,11 +14041,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "write");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "write");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -14125,11 +14123,11 @@ export class SharedProjectCatalog {
       .digest("hex");
     const now = this.now().toISOString();
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -14262,11 +14260,11 @@ export class SharedProjectCatalog {
     const attemptedPhrases = new Set<string>();
     try {
       return await this.transaction(async () => {
-        await this.authorizeLocked(actor, projectId, "manage_project");
         const project = await this.database.query<DbRow>(
           "SELECT keyword_set_version, state FROM projects WHERE id = $1 FOR UPDATE",
           [projectId],
         );
+        await this.authorizeLocked(actor, projectId, "manage_project");
         if (!project.rows[0])
           throw new CatalogNotFoundError("Project not found.");
         requireActiveState(project.rows[0]);
@@ -14565,11 +14563,11 @@ export class SharedProjectCatalog {
     const now = this.now().toISOString();
     let attemptedPhrase: string | undefined;
     return this.transaction(async () => {
-      await this.authorizeLocked(actor, projectId, "manage_project");
       const project = await this.database.query<DbRow>(
         `SELECT keyword_set_version FROM projects WHERE id = $1 FOR UPDATE`,
         [projectId],
       );
+      await this.authorizeLocked(actor, projectId, "manage_project");
       if (!project.rows[0])
         throw new CatalogNotFoundError("Project not found.");
       const replay = await this.loadProjectKeywordCommandReplay(
@@ -16238,6 +16236,35 @@ export class SharedProjectCatalog {
       }
 
       const videoIds = command.items.map((item) => item.videoId).sort();
+      // Workers lock jobs before publishing a transcript or language evidence.
+      // Keep bulk triage in that order, with a stable order within each set.
+      const cancelable = "j.state IN ('queued', 'claimed', 'processing')";
+      const linkedJobs = `SELECT j.id, j.state, ${cancelable} AS cancelable
+         FROM jobs j
+         WHERE j.kind = 'transcription'
+           AND j.id IN (
+             SELECT item.job_id
+             FROM transcription_batch_items item
+             JOIN transcription_batches batch ON batch.id = item.batch_id
+             WHERE batch.project_id = $1
+               AND item.catalog_video_id = ANY($2::uuid[])
+               AND item.job_id IS NOT NULL
+           )
+         ORDER BY j.id`;
+      // A resubmission can hold project_videos while locking a finished job
+      // or a kept original. Only lock jobs we can cancel, and let new batch
+      // items reference them. Restore still checks every linked request.
+      const before = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      const locked = await this.database.query<DbRow>(
+        `SELECT j.id FROM jobs j
+         WHERE j.id = ANY($1::uuid[]) AND ${cancelable}
+         ORDER BY j.id FOR NO KEY UPDATE OF j`,
+        [before.rows.map((row) => row.id)],
+      );
+      const lockedIds = new Set(locked.rows.map((row) => row.id));
       const current = await this.database.query<DbRow>(
         `SELECT pv.*, dismissed.handle AS dismissed_handle,
                 dismissed.display_name AS dismissed_display_name
@@ -16270,6 +16297,25 @@ export class SharedProjectCatalog {
             `A project video is already ${command.action === "dismiss" ? "dismissed" : "active"}.`,
           );
         }
+      }
+
+      // A batch may have been submitted or retried while we waited for the
+      // videos. Never cancel a detached job or lock a new one out of order.
+      const jobs = await this.database.query<DbRow>(linkedJobs, [
+        projectId,
+        videoIds,
+      ]);
+      if (
+        jobs.rows.length !== before.rows.length ||
+        jobs.rows.some(
+          (row, index) =>
+            row.id !== before.rows[index]?.id ||
+            (row.cancelable && !lockedIds.has(row.id)),
+        )
+      ) {
+        throw new CatalogConflictError(
+          "The video's transcription jobs changed; reload before trying again.",
+        );
       }
 
       const updatedRows: DbRow[] = [];
@@ -16320,22 +16366,6 @@ export class SharedProjectCatalog {
       let queuedJobsCanceled = 0;
       let activeJobsRequested = 0;
       let requestsRevoked = 0;
-      const jobs = await this.database.query<DbRow>(
-        `SELECT j.id, j.state
-         FROM jobs j
-         WHERE j.kind = 'transcription'
-           AND j.id IN (
-             SELECT item.job_id
-             FROM transcription_batch_items item
-             JOIN transcription_batches batch ON batch.id = item.batch_id
-             WHERE batch.project_id = $1
-               AND item.catalog_video_id = ANY($2::uuid[])
-               AND item.job_id IS NOT NULL
-           )
-         ORDER BY j.id
-         FOR UPDATE OF j`,
-        [projectId, videoIds],
-      );
       for (const job of jobs.rows) {
         const activeDependency = Boolean(
           (
@@ -17894,6 +17924,24 @@ export class SharedProjectCatalog {
     return "requested";
   }
 
+  // Heartbeat and completion lock the job before its items. Check the
+  // link again after locking the item in case it changed while we waited.
+  private async lockBatchItemJob(
+    projectId: string,
+    batchId: string,
+    itemId: string,
+  ) {
+    const job = await this.database.query<DbRow>(
+      `SELECT j.id, j.state FROM jobs j
+       JOIN transcription_batch_items bi ON bi.job_id = j.id
+       JOIN transcription_batches b ON b.id = bi.batch_id
+       WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
+       FOR UPDATE OF j`,
+      [itemId, batchId, projectId],
+    );
+    return job.rows[0];
+  }
+
   async cancelTranscriptionBatchItem(
     actor: AuthenticatedActor,
     projectId: string,
@@ -17926,6 +17974,7 @@ export class SharedProjectCatalog {
         );
       }
 
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*
          FROM transcription_batch_items bi
@@ -17937,6 +17986,12 @@ export class SharedProjectCatalog {
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+
+      if (item.job_id !== (job?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before canceling.",
+        );
+      }
 
       let outcome: "canceled" | "canceling" | "already_canceled";
       let jobCancellationRequested = false;
@@ -18095,17 +18150,30 @@ export class SharedProjectCatalog {
         );
       }
 
+      // Batch controls take the batch before jobs. Allow concurrent item
+      // cancellation receipts to reference it while we wait for their job.
+      await this.database.query(
+        `SELECT id FROM transcription_batches
+         WHERE id = $1 AND project_id = $2 FOR NO KEY UPDATE`,
+        [batchId, projectId],
+      );
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*, b.archived_at
          FROM transcription_batch_items bi
          JOIN transcription_batches b ON b.id = bi.batch_id
          WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
-         FOR UPDATE OF bi, b`,
+         FOR UPDATE OF bi`,
         [itemId, batchId, projectId],
       );
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+      if (item.job_id !== (job?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before retrying.",
+        );
+      }
       if (item.archived_at !== null) {
         throw new CatalogConflictError(
           "Archived transcription batches cannot be retried.",
@@ -18130,11 +18198,7 @@ export class SharedProjectCatalog {
             "Only retryable failed transcription items can be retried.",
           );
         }
-        const job = await this.database.query<DbRow>(
-          "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",
-          [item.job_id],
-        );
-        if (String(job.rows[0]?.state) !== "failed") {
+        if (String(job?.state) !== "failed") {
           throw new CatalogConflictError(
             "The transcription job is no longer failed; reload it before retrying.",
           );
@@ -18322,11 +18386,13 @@ export class SharedProjectCatalog {
         await requireRevivedHoldFits(this.database, projectId, this.now, {
           batchId,
         });
+      // A single-item cancellation may need a foreign-key reference to
+      // this batch while we wait for its job.
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches
          WHERE id = $1 AND project_id = $2
-         FOR UPDATE`,
+         FOR NO KEY UPDATE`,
         [batchId, projectId],
       );
       const batch = result.rows[0];
@@ -18351,6 +18417,28 @@ export class SharedProjectCatalog {
       ) {
         throw new CatalogConflictError(
           "Canceled batch dispatch cannot be paused or resumed.",
+        );
+      }
+
+      // Batches can share jobs. Lock them in the same order as triage
+      // before changing any items. The updates recheck eligibility below.
+      if (
+        command.action === "cancel_all" ||
+        command.action === "cancel_unstarted"
+      ) {
+        await this.database.query(
+          `SELECT j.id FROM jobs j
+           WHERE j.id IN (
+             SELECT job_id FROM transcription_batch_items
+             WHERE batch_id = $1 AND state = ANY($2::text[])
+           )
+           ORDER BY j.id FOR UPDATE OF j`,
+          [
+            batchId,
+            command.action === "cancel_all"
+              ? [...cancelableTranscriptionItemStates]
+              : ["queued"],
+          ],
         );
       }
 
@@ -18834,9 +18922,7 @@ export class SharedProjectCatalog {
     return this.transaction(async () => {
       await this.lockPilotScheduler();
       const producerId = await this.requirePilotQueueProducer(subject);
-      // Use the same job-first order as worker heartbeat/finalize. Existing
-      // public item cancellation can lock the item first; NOWAIT on items
-      // rolls this entire command back rather than deadlocking that writer.
+      // Use the same job-first order as worker heartbeat and item cancellation.
       const selected = await this.database.query<DbRow>(
         `SELECT j.id, j.project_id, j.state, j.attempt, a.generation
          FROM jobs j JOIN projects p ON p.id=j.project_id
@@ -22673,13 +22759,22 @@ export class SharedProjectCatalog {
     )
       throw stale();
 
+    // Re-adding a video locks the registry row before restoring a project
+    // flag. Keep the key available for concurrent transcript imports here
+    // and in the clip upsert, which only updates non-identity columns.
+    const video = await this.database.query<DbRow>(
+      `SELECT v.id FROM videos v
+       JOIN project_videos pv ON pv.video_id = v.id
+       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
+         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF v`,
+      [projectId, input.video.youtubeVideoId],
+    );
+    if (!video.rows[0]) throw stale();
     // Both base activation and derived publication serialize on this pointer.
     const locked = await this.database.query<DbRow>(
-      `SELECT pv.active_transcript_version_id FROM project_videos pv
-       JOIN videos v ON v.id = pv.video_id
-       WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
-         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF pv`,
-      [projectId, input.video.youtubeVideoId],
+      `SELECT active_transcript_version_id FROM project_videos
+       WHERE project_id = $1 AND video_id = $2 FOR NO KEY UPDATE`,
+      [projectId, video.rows[0].id],
     );
     const active = locked.rows[0]?.active_transcript_version_id;
     if (active !== pin.transcriptVersionId) throw stale();
