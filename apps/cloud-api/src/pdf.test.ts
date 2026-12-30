@@ -1661,7 +1661,7 @@ it("discovers an exact PDF revision digest through the private Authoring listene
       });
     const result = await get(`${digestPath}?${hash}`);
     expect(result.statusCode, result.body).toBe(200);
-    expect(result.headers["cache-control"]).toBe("private, no-store");
+    expect(result.headers["cache-control"]).toBe("no-store");
     expect(result.json()).toEqual({ manifestDigest });
     const representation = await get(
       `${root}/pdf-representation?${hash}&manifestDigest=${result.json().manifestDigest}`,
@@ -1682,14 +1682,13 @@ it("discovers an exact PDF revision digest through the private Authoring listene
         })
       ).statusCode,
     ).toBe(403);
-    expect(
-      (
-        await cloud.inject({
-          url: `${digestPath}?${hash}`,
-          headers: auth(viewer),
-        })
-      ).json(),
-    ).toEqual({ manifestDigest });
+    const publicRead = await cloud.inject({
+      url: `${digestPath}?${hash}`,
+      headers: auth(viewer),
+    });
+    expect(publicRead.statusCode, publicRead.body).toBe(200);
+    expect(publicRead.headers["cache-control"]).toBe("private, no-store");
+    expect(publicRead.json()).toEqual({ manifestDigest });
     expect((await get(digestPath)).statusCode).toBe(400);
     for (const url of [
       `${digestPath}?revisionHash=sha256:${"0".repeat(64)}`,
