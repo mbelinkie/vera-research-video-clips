@@ -140,6 +140,39 @@ describe("AwsTranslationProvider", () => {
     expect(sender).toHaveBeenCalledTimes(pieces.length);
   });
 
+  it("aborts sibling requests and waits for them without buying more pieces or segments", async () => {
+    const calls: string[] = [];
+    let stopped = false;
+    let siblingSignal: AbortSignal | undefined;
+    const provider = new AwsTranslationProvider({
+      region: "us-east-1",
+      concurrency: 2,
+      sender: async ({ Text }, signal) => {
+        calls.push(Text!);
+        if (Text === "fallo") throw new Error("first failure");
+        siblingSignal = signal;
+        // Even a sender that finishes after cancellation must be drained.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        stopped = true;
+        return { TranslatedText: "done" };
+      },
+    });
+    await expect(
+      provider.translate({
+        sourceLanguage: "es",
+        targetLanguage: "en",
+        segments: [
+          { id: "1", text: "fallo" },
+          { id: "2", text: "a".repeat(10_000) },
+          { id: "3", text: "siguiente" },
+        ],
+      }),
+    ).rejects.toThrow("first failure");
+    expect(stopped).toBe(true);
+    expect(siblingSignal?.aborted).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
   it("supports cooperative cancellation", async () => {
     const controller = new AbortController();
     controller.abort(new Error("lease lost"));

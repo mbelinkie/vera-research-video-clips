@@ -1,0 +1,189 @@
+name: Research and Authoring together
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 5 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/both-apps.yml
+      - apps/cloud-api/src/app.ts
+      - apps/cloud-api/src/main.ts
+      - apps/cloud-api/src/authoring*.ts
+      - apps/cloud-api/src/browser-auth/**
+      - apps/cloud-api/src/front-door/**
+      - apps/cloud-api/src/pilot-operations.ts
+      - apps/cloud-api/src/runtime.ts
+      - apps/cloud-api/src/shared-http-admission.ts
+      - apps/cloud-api/src/shared-main.ts
+      - apps/cloud-api/src/usage-control.ts
+      - apps/cloud-api/src/usage-limits.ts
+      - apps/web/src/hosted-main.tsx
+      - apps/web/src/project-address*.ts
+      - packages/db-cloud/**
+      - scripts/front-door/**
+      - scripts/pilot-host/**
+      - package.json
+      - package-lock.json
+      - vitest.config.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: both-apps-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  integration:
+    name: Both apps (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [19, 16]
+    defaults:
+      run:
+        shell: bash
+        working-directory: research
+    env:
+      VERA_AUTHORING_CHECKOUT: ${{ github.workspace }}/authoring
+      POSTGRES_MAJOR: ${{ matrix.postgres }}
+    steps:
+      # Siblings so the shared-host fixture can copy each checkout separately.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: research
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mbelinkie/vera-script-to-timeline
+          ref: main
+          path: authoring
+          persist-credentials: false
+      - name: Drop the Microsoft apt source
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+      - name: Install PostgreSQL 19 from PGDG
+        if: matrix.postgres == 19
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg /etc/postgresql-common/createcluster.d
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' \
+            | sudo tee /etc/apt/sources.list.d/vera-pgdg.list
+          # The test fixture starts and stops its own clusters.
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/vera.conf
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-19
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install Research and its locked Chromium
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: authoring/.nvmrc
+          package-manager-cache: false
+      - name: Install Authoring
+        working-directory: authoring
+        run: npm ci
+      - name: Verify the two checkouts and selected PostgreSQL
+        id: preflight
+        run: |
+          test -f "$VERA_AUTHORING_CHECKOUT/packages/project-service-host/src/serve.ts"
+          test -d "$VERA_AUTHORING_CHECKOUT/node_modules"
+          echo "Research $(git rev-parse HEAD)"
+          echo "Authoring $(git -C "$VERA_AUTHORING_CHECKOUT" rev-parse HEAD)"
+          # Run on Authoring's Node. The shared-host fixture uses that same binary for both services.
+          node --import tsx --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { join } from 'node:path';
+          import { serverBinaryFolder } from './scripts/pilot-host/disposable-postgres.ts';
+          import { canRunStack } from './scripts/front-door/stack.ts';
+          import { hostNodeIsNewEnough } from './scripts/pilot-host/testing/shared-mac.ts';
+
+          const bin = serverBinaryFolder();
+          const expected = `/usr/lib/postgresql/${process.env.POSTGRES_MAJOR}/bin`;
+          if (bin !== expected) throw new Error(`Expected PostgreSQL at ${expected}, found ${bin}`);
+          console.log(execFileSync(join(bin, 'initdb'), ['--version'], { encoding: 'utf8' }).trim());
+          if (!canRunStack || !hostNodeIsNewEnough) {
+            throw new Error('Both apps need an Authoring checkout, Node 24 or newer, and /dev/shm on a second device');
+          }
+          NODE
+      - name: Run the two-app integration suites
+        run: |
+          tests=(
+            apps/cloud-api/src/authoring-research.test.ts
+            scripts/front-door/front-door.postgres.test.ts
+            scripts/pilot-host/shared-account-removal.postgres.test.ts
+            scripts/pilot-host/shared-closure.postgres.test.ts
+            scripts/pilot-host/shared-host-faults.postgres.test.ts
+            scripts/pilot-host/shared-host-update.postgres.test.ts
+            scripts/pilot-host/shared-host.postgres.test.ts
+            scripts/pilot-host/shared-lost-closure.postgres.test.ts
+            scripts/pilot-host/shared-lost-faults.postgres.test.ts
+            scripts/pilot-host/shared-lost.postgres.test.ts
+            scripts/pilot-host/shared-opening.postgres.test.ts
+            scripts/pilot-host/shared-release.postgres.test.ts
+          )
+          report="$RUNNER_TEMP/both-apps-tests.json"
+          # npm scripts put Research's local Node 22 ahead of the shared Node 24.
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 --reporter=default --reporter=json \
+            --outputFile.json="$report" "${tests[@]}"
+          if ! jq -e --argjson files "${#tests[@]}" '
+            (.testResults | length) == $files and
+            all(.testResults[]; (.assertionResults | length) > 0) and
+            all(.testResults[].assertionResults[]; .status == "passed")
+          ' "$report" >/dev/null; then
+            echo '::error::Every selected test file must report results, and every test must pass without skipping.'
+            exit 1
+          fi
+      - name: Run the ten-minute live-edit rehearsal
+        id: live-edit
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' }}
+        timeout-minutes: 15
+        # Same entry point as npm run front-door:live-edit, on the shared Node.
+        run: node --import tsx scripts/front-door/live-edit.ts | tee "$RUNNER_TEMP/both-apps-live-edit.log"
+      - name: Summarize both-app results
+        if: ${{ always() }}
+        env:
+          LIVE_EDIT_OUTCOME: ${{ steps.live-edit.outcome }}
+        run: |
+          {
+            printf '## Research and Authoring · PostgreSQL %s\n\n' "$POSTGRES_MAJOR"
+            report="$RUNNER_TEMP/both-apps-tests.json"
+            if [[ -s "$report" ]]; then
+              jq -r --arg root "$PWD/" '
+                "Vitest: \(.numPassedTests + .numFailedTests) run, \(.numPassedTests) passed, \(.numTotalTests - .numPassedTests - .numFailedTests) skipped, \(.numFailedTests) failed.",
+                "", "```text",
+                (.testResults[] |
+                  (.name | ltrimstr($root)),
+                  (select(.status == "failed" and .message != "") | "  Suite error: \(.message)"),
+                  (.assertionResults[] | "  \(.status)  \(.title)")),
+                "```"
+              ' "$report"
+            else
+              echo 'No Vitest report was produced. See the setup and test step logs.'
+            fi
+
+            printf '\n### Ten-minute live edit (%s)\n\n' "$LIVE_EDIT_OUTCOME"
+            log="$RUNNER_TEMP/both-apps-live-edit.log"
+            if [[ -s "$log" ]] && grep -qx '}' "$log"; then
+              sed -n '/^{/,/^}/p' "$log" | jq -r '
+                "- Edits made: \(.edits)",
+                "- Edits lost: \(.missing | length)",
+                "- Edits repeated: \(.repeated | length)",
+                "- Slowest measured arrival: \(.slowestMs) ms",
+                "- Elapsed: \(.seconds) seconds",
+                "- Both editors matched: \(.sameText)",
+                "- Saved text matched: \(.savedMatches)",
+                "- Connections closed early: \(.closedEarly | map(select(. != null)) | length)"
+              '
+            else
+              echo 'No final live-edit measurements were produced. See the rehearsal step log.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
