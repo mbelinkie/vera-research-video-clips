@@ -22,3 +22,7 @@ Highlight the words on a web page and open the VERA toolbar menu. Choose
 a project, add any topics or a note, then choose **Log quote** to save the
 quote and its page without opening another window. If the toolbar icon shows
 an exclamation mark, reopen the menu to see what happened and try again.
+
+If you used the **Save page** shortcut while the words were highlighted, you
+can reopen the menu and add a note or topics. Choose **Log quote** to attach
+them to the quote, or close the menu to add them to the saved page.

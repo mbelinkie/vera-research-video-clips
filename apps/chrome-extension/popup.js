@@ -33,6 +33,7 @@ let topics = [],
 let annotationGeneration = 0;
 const drafts = new Map();
 let activeDraftProject = "";
+let pageDraftPort;
 function saveState() {
   const save = tabState?.save;
   if (!save || save.projectId !== project.value) return null;
@@ -54,6 +55,11 @@ function saveState() {
 function canAnnotate() {
   const save = saveState();
   return save?.state === "saved" && save.annotate;
+}
+function canLogQuoteAfterPageSave() {
+  return (
+    tabState?.kind === "quote" && canAnnotate() && saveState().kind === "page"
+  );
 }
 function currentFields() {
   return { topics: [...selected], notes: by("toolbar-note").value };
@@ -159,22 +165,63 @@ function resetFields() {
   activeDraftProject = project.value;
   const saved = saveState();
   const draft =
-    saved?.state === "saved" && saved.annotate
-      ? saved
-      : drafts.get(project.value);
+    drafts.get(project.value) ?? (canAnnotate() ? saved : undefined);
   selected = [...(draft?.topics ?? [])];
   by("toolbar-note").value = draft?.notes ?? "";
+  by("annotation-hint").textContent = canLogQuoteAfterPageSave()
+    ? "Close the menu to add these details to the saved page."
+    : "Added as you pick or type.";
   topics = [];
   panelMode = "";
   by("toolbar-topic-search").value = "";
   renderTopics();
   void refreshTopics();
 }
+function pageDraftChannel() {
+  if (pageDraftPort) return pageDraftPort;
+  const port = chrome.runtime.connect({ name: "vera.capture.page-draft" });
+  pageDraftPort = port;
+  // Port traffic keeps the worker alive while the menu holds a decision.
+  const heartbeat = setInterval(
+    () => port.postMessage({ type: "ping" }),
+    20_000,
+  );
+  port.onDisconnect.addListener(() => {
+    clearInterval(heartbeat);
+    pageDraftPort = undefined;
+  });
+  return port;
+}
+function logQuoteWithPageDraft(message) {
+  const port = pageDraftChannel();
+  return new Promise((resolve, reject) => {
+    const disconnected = () =>
+      reject(new Error("Reopen the menu to try again."));
+    const receive = (response) => {
+      port.onDisconnect.removeListener(disconnected);
+      port.onMessage.removeListener(receive);
+      resolve(response);
+    };
+    port.onDisconnect.addListener(disconnected);
+    port.onMessage.addListener(receive);
+    port.postMessage({ ...message, type: "quote", saveId: saveState().id });
+  });
+}
 async function annotate() {
   if (!canAnnotate()) return;
   const generation = ++annotationGeneration;
   const save = saveState();
   const fields = currentFields();
+  if (canLogQuoteAfterPageSave()) {
+    pageDraftChannel().postMessage({
+      type: "draft",
+      saveId: save.id,
+      tabId: tabState.tabId,
+      urlDigest: tabState.urlDigest,
+      ...fields,
+    });
+    return;
+  }
   // The menu reads the save once. Keep what was added since, or coming back
   // from another project would restore, and then send, the older note.
   Object.assign(save, fields);
@@ -317,11 +364,7 @@ function renderActions() {
         blocksNewSave &&
         isWeb() &&
         // The page is saved; its highlighted words are not logged yet.
-        !(
-          button.dataset.kind === "quote" &&
-          save.kind === "page" &&
-          canAnnotate()
-        ),
+        !(button.dataset.kind === "quote" && canLogQuoteAfterPageSave()),
       ) ||
       Boolean(
         (sourceLookupPending || savedSource) &&
@@ -398,12 +441,13 @@ const windowId = chrome.windows.getCurrent().then(
 const buttons = [...document.querySelectorAll("button[data-kind]")];
 void (async () => {
   try {
+    const menuWindowId = await windowId;
     const result = await chrome.runtime.sendMessage({
       type: "vera.capture.toolbar-state",
-      windowId: await windowId,
+      windowId: menuWindowId,
     });
     if (!result?.ok) throw new Error("The current tab could not be read.");
-    tabState = result;
+    tabState = { ...result, windowId: menuWindowId };
     document.body?.classList.toggle("web-toolbar", isWeb());
     if (result.url)
       document.querySelector("#source-host").textContent = new URL(
@@ -539,18 +583,10 @@ for (const button of buttons) {
     try {
       if (!paired || !writable.some((entry) => entry.id === project.value))
         throw new Error("Choose a project.");
-      const current = await connection();
-      if (
-        !current ||
-        current.origin !== paired.origin ||
-        current.key !== paired.key
-      )
-        throw new Error("The connection changed. Reopen the menu.");
-      await rememberProject(paired, project.value);
-      const response = await chrome.runtime.sendMessage({
+      const request = {
         type: "vera.capture.start",
         kind: button.dataset.kind,
-        windowId: await windowId,
+        windowId: tabState.windowId,
         ...(isWeb()
           ? {
               tabId: tabState.tabId,
@@ -559,11 +595,23 @@ for (const button of buttons) {
               selection: tabState.selection,
               projectId: project.value,
               ...currentFields(),
-              // That note is already on the saved page.
-              ...(canAnnotate() ? { notes: "" } : {}),
             }
           : {}),
-      });
+      };
+      let response;
+      if (button.dataset.kind === "quote" && canLogQuoteAfterPageSave()) {
+        response = await logQuoteWithPageDraft(request);
+      } else {
+        const current = await connection();
+        if (
+          !current ||
+          current.origin !== paired.origin ||
+          current.key !== paired.key
+        )
+          throw new Error("The connection changed. Reopen the menu.");
+        await rememberProject(paired, request.projectId ?? project.value);
+        response = await chrome.runtime.sendMessage(request);
+      }
       if (!response?.ok)
         throw new Error(response?.error || "The capture could not be prepared");
       if (isWeb()) window.close();

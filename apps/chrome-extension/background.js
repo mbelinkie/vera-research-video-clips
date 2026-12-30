@@ -1671,6 +1671,44 @@ async function sampleYouTube(requestIdValue, sender) {
   return result;
 }
 
+// A shortcut-saved page and a new quote can share the same menu. Keep the
+// fields until the menu closes or chooses the quote, in port message order.
+chromeApi().runtime.onConnect?.addListener((port) => {
+  if (
+    port.name !== "vera.capture.page-draft" ||
+    port.sender?.url !== chromeApi().runtime.getURL("popup.html")
+  )
+    return;
+
+  let draft;
+  port.onMessage.addListener((message) => {
+    if (message.type === "draft") draft = message;
+    if (message.type !== "quote") return;
+    draft = undefined;
+    void (async () => {
+      const tab = { id: message.tabId, urlDigest: message.urlDigest };
+      const binding = await captureBinding(await connection());
+      const page = await toolbarSaves.owned(message.saveId, tab, binding);
+      if (page.kind !== "page" || page.projectId !== message.projectId)
+        throw new Error("The saved page changed. Reopen the menu.");
+      return acceptMenuSave("quote", message);
+    })()
+      .then(
+        (id) => port.postMessage({ ok: true, requestId: id }),
+        (error) => port.postMessage({ ok: false, error: statusError(error) }),
+      )
+      .catch(() => {}); // The accepted save can outlive the menu.
+  });
+  port.onDisconnect.addListener(() => {
+    if (!draft) return;
+    void (async () => {
+      const binding = await captureBinding(await connection());
+      const tab = { id: draft.tabId, urlDigest: draft.urlDigest };
+      await toolbarSaves.annotate(draft.saveId, tab, binding, draft);
+    })().catch(() => {});
+  });
+});
+
 chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return undefined;
   if (message.type === "vera.capture.toolbar-state") {

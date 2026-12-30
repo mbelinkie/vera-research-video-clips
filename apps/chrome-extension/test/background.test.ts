@@ -152,6 +152,7 @@ function createFixture(
       onInstalled: event(),
       onStartup: event(),
       onMessage: runtimeOnMessage,
+      onConnect: event(),
     },
     tabs: {
       query: vi.fn(async (query: { active?: boolean; windowId?: number }) => {
@@ -347,6 +348,10 @@ async function loadWorker(chrome: any) {
             missingPictures: ["top", "passage"].filter((role) => !body[role]),
           }),
         );
+      }
+      if (url.endsWith("/annotation")) {
+        const body = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ notes: body.note.value }));
       }
       throw new Error("Unexpected test gateway: " + url);
     }),
@@ -1565,3 +1570,103 @@ it("remembers which words were highlighted when a shortcut saves the page", asyn
   );
   expect(state.save.highlighted).toBe(state.selection);
 });
+
+it.each([
+  { action: "close", pageNote: "", note: "Why I saved it" },
+  { action: "quote", pageNote: "", note: "Why these words matter" },
+  {
+    action: "quote",
+    pageNote: "Existing page note",
+    note: "A separate quote note",
+  },
+  { action: "quote", pageNote: "Existing page note", note: "" },
+])(
+  "routes the note after a shortcut page save when the menu action is $action (page note: '$pageNote', draft: '$note')",
+  async ({ action, pageNote, note }) => {
+    const fixture = createFixture({ toolbarSelection: "Selected words" });
+    await loadWorker(fixture.chrome);
+    connectWeb(fixture);
+    fixture.chrome.commands.onCommand.dispatch("save-page");
+    expect(await webUpload(fixture)).toMatchObject({ kind: "page" });
+    const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+    const state = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.toolbar-state", windowId: 1 },
+      sender,
+    );
+    expect(state.save.highlighted).toBe(state.selection);
+    const saveId = state.save.id;
+    if (pageNote) {
+      expect(
+        await runtimeMessage(
+          fixture,
+          {
+            type: "vera.capture.annotation",
+            saveId,
+            windowId: 1,
+            notes: pageNote,
+          },
+          sender,
+        ),
+      ).toMatchObject({ ok: true });
+      await vi.waitFor(() =>
+        expect(fakeStores.jobs.get(saveId).confirmedNote).toBe(pageNote),
+      );
+    }
+    vi.mocked(fetch).mockClear();
+    const port = {
+      name: "vera.capture.page-draft",
+      sender,
+      onMessage: event(),
+      onDisconnect: event(),
+      postMessage: vi.fn(),
+    };
+    fixture.chrome.runtime.onConnect.dispatch(port);
+    const fields = {
+      saveId,
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      notes: note,
+      topics: ["History"],
+    };
+    port.onMessage.dispatch({ ...fields, type: "draft" });
+    if (action === "close") {
+      port.onDisconnect.dispatch();
+      await vi.waitFor(() =>
+        expect(fakeStores.jobs.get(saveId)).toMatchObject({
+          notes: note,
+          confirmedNote: note,
+          topics: ["History"],
+        }),
+      );
+      expect(fixture.chrome.__uploads).toHaveLength(1);
+    } else {
+      port.onMessage.dispatch({
+        ...fields,
+        type: "quote",
+        projectId: webProject,
+        url: state.url,
+        selection: state.selection,
+      });
+      await vi.waitFor(() =>
+        expect(port.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ ok: true }),
+        ),
+      );
+      port.onDisconnect.dispatch();
+      const [{ requestId }] = port.postMessage.mock.calls[0]!;
+      await webUpload(fixture, { requestId });
+      const quote = fixture.chrome.__uploads.find(
+        (entry: { kind: string }) => entry.kind === "quote",
+      );
+      expect(quote).toMatchObject({ kind: "quote", topics: ["History"] });
+      expect(quote.notes ?? "").toBe(note);
+      expect(fakeStores.jobs.get(saveId).notes).toBe(pageNote);
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([url]) => String(url).endsWith("/annotation")),
+      ).toBe(false);
+    }
+  },
+);

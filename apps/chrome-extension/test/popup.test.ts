@@ -124,6 +124,23 @@ it.each([
     },
   },
   {
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "highlighted-page-with-note",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Selected words",
+      notes: "Existing page note",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
     // Other words: a new quote, not the page saved before.
     kind: "quote",
     actions: ["quote"],
@@ -275,6 +292,9 @@ it.each([
               ? lookupPromise
               : { sourceId: null, quoteCount: 0 },
     );
+    const postMessage = vi.fn();
+    const reply = { addListener: vi.fn(), removeListener: vi.fn() };
+    const close = vi.fn();
     runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
       connection: async () => ({
         origin: "https://vera.example",
@@ -286,6 +306,8 @@ it.each([
       rememberedProject: async () => "",
       rememberProject: async () => {},
       Option: class {},
+      window: { close },
+      setInterval: vi.fn(),
       URL,
       URLSearchParams,
       document: {
@@ -294,7 +316,14 @@ it.each([
         createElement: createNode,
       },
       chrome: {
-        runtime: { sendMessage },
+        runtime: {
+          sendMessage,
+          connect: () => ({
+            postMessage,
+            onMessage: reply,
+            onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+          }),
+        },
         windows: { getCurrent: async () => ({ id: 7 }) },
         commands: {
           getAll: async () => [
@@ -441,20 +470,53 @@ it.each([
         }),
       );
     }
-    if (save?.id === "highlighted-save") {
+    if (
+      save?.id === "highlighted-save" ||
+      save?.id === "highlighted-page-with-note"
+    ) {
       expect(node("#annotation-hint").hidden).toBe(false);
       expect(node("#web-save-fields").hidden).toBe(false);
-      node("#toolbar-note").value = "About the page";
-      node("#toolbar-note").oninput!();
-      await vi.waitFor(() =>
-        expect(sendMessage).toHaveBeenLastCalledWith({
-          type: "vera.capture.annotation",
-          saveId: "highlighted-save",
-          windowId: 7,
-          topics: [],
-          notes: "About the page",
+      const note = node("#toolbar-note");
+      const originalNote = save.notes;
+      note.value = "Why these words matter";
+      note.oninput!();
+      await Promise.resolve();
+      expect(sendMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "vera.capture.annotation" }),
+      );
+      expect(postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "draft",
+          saveId: save.id,
+          notes: note.value,
         }),
       );
+      expect(save.notes).toBe(originalNote);
+
+      if (save.id === "highlighted-page-with-note") {
+        node("#project").value = "another-project";
+        await node("#project").onchange!();
+        node("#project").value = projectId;
+        await node("#project").onchange!();
+        expect(note.value).toBe("Why these words matter");
+        const quote = buttons.find(
+          (button) => button.dataset.kind === "quote",
+        )!;
+        const clicked = quote.addEventListener.mock.calls[0]![1]();
+        await vi.waitFor(() =>
+          expect(postMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              type: "quote",
+              projectId,
+              notes: "Why these words matter",
+            }),
+          ),
+        );
+        reply.addListener.mock.calls[0]![0]({ ok: true });
+        await clicked;
+        expect(close).toHaveBeenCalledOnce();
+        expect(save.notes).toBe(originalNote);
+      }
     }
     if (save?.id === "earlier-save") {
       expect(node("#annotation-hint").hidden).toBe(true);
