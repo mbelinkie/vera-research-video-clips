@@ -357,7 +357,11 @@ export function ProjectPaidServiceCards({
           narration already made stay available.
         </span>
         <div className="ps-row" role="radiogroup" aria-label="Monthly limit">
-          <label className="ps-choice">
+          {/* Keeps a typed amount from saving on the way to "No limit". */}
+          <label
+            className="ps-choice"
+            onMouseDown={(event) => event.preventDefault()}
+          >
             <input
               type="radio"
               name="ps-limit"
@@ -410,6 +414,9 @@ export function ProjectPaidServiceCards({
                 setSaved(undefined);
                 setAmount(event.currentTarget.value);
               }}
+              onBlur={() => {
+                if (!limitRefusal) saveTypedLimit();
+              }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return;
                 event.preventDefault();
@@ -419,27 +426,6 @@ export function ProjectPaidServiceCards({
             <span className="ps-note">a month</span>
           </span>
         </div>
-        {amount !== undefined && !limitRefusal && (
-          <div className="ps-actions">
-            <button
-              type="button"
-              className="ps-btn ps-btn-gold"
-              onClick={saveTypedLimit}
-            >
-              Save limit
-            </button>
-            <button
-              type="button"
-              className="ps-btn"
-              onClick={() => {
-                setAmount(undefined);
-                setLimitError(undefined);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        )}
         {limitError && (
           <div role="alert" className="ps-failed">
             <span>{limitError}</span>

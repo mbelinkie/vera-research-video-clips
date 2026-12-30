@@ -355,6 +355,14 @@ export function ProjectAuthoringSettingCards({
                 Authoring.
               </span>
             )}
+            {pace && (
+              <span className="ps-note">
+                Pace in use:{" "}
+                {measured
+                  ? `${pace.measured!.wordsPerMinute} wpm · measured from footage`
+                  : `${pace.manualWordsPerMinute} wpm · manual`}
+              </span>
+            )}
           </div>
         );
       }
@@ -450,24 +458,44 @@ export function ProjectAuthoringSettingCards({
         const current = value(card.setting);
         // Each card's label takes its own setting's value.
         const label = card.label as (value: unknown) => string;
+        const title =
+          id === "bars" ? (
+            <label className="ps-choice">
+              <input
+                type="checkbox"
+                checked={current === true}
+                disabled={!!refusal}
+                aria-description={refusal}
+                onChange={(event) => save("bars", event.currentTarget.checked)}
+              />
+              <span className="ps-title">{card.title}</span>
+            </label>
+          ) : (
+            <span className="ps-title">{card.title}</span>
+          );
+        const canReset =
+          here &&
+          producer &&
+          id !== "pace" &&
+          current !== undefined &&
+          !sameValue(current, authoringDefaults[card.setting]);
         return (
           <section key={id} className="ps-card" data-sub={id} tabIndex={-1}>
-            {id === "bars" ? (
-              <label className="ps-choice">
-                <input
-                  type="checkbox"
-                  checked={current === true}
+            <div className="ps-card-head">
+              {title}
+              {canReset && (
+                <button
+                  type="button"
+                  className="ps-btn"
+                  aria-label={`Reset ${card.title.toLowerCase()} to default`}
                   disabled={!!refusal}
                   aria-description={refusal}
-                  onChange={(event) =>
-                    save("bars", event.currentTarget.checked)
-                  }
-                />
-                <span className="ps-title">{card.title}</span>
-              </label>
-            ) : (
-              <span className="ps-title">{card.title}</span>
-            )}
+                  onClick={() => save(id, null)}
+                >
+                  Reset to default
+                </button>
+              )}
+            </div>
             {controls(id)}
             <span className="ps-note">{card.note}</span>
             {busy && !settings && id === ids[0] && (

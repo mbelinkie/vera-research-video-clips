@@ -15439,6 +15439,132 @@ async function create735Fixture(
   return { actors, owner, project, before, base, open, reload };
 }
 
+test("735 the Research gear saves the five Authoring settings per project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [first, other] = await Promise.all(
+      ["First", "Other"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, accessListPath, "POST", {
+            name: `Authoring ${name} ${randomUUID()}`,
+          }),
+        ),
+      ),
+    );
+    // Authoring is its own app and is not run here. Everything on the Research
+    // side is real; the session says Authoring is beside it, and this stands in
+    // for its settings address.
+    await page.route("**/cloud-api/api/session", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...(await response.json()),
+          namedAuthoringAccess: true,
+          authoringGated: false,
+        },
+      });
+    });
+    const measured = {
+      wordsPerMinute: 171,
+      spokenWords: 90,
+      durationMs: 31_579,
+    };
+    const stored = new Map<string, Record<string, unknown>>([
+      [
+        first!.id,
+        {
+          narrationPace: {
+            source: "manual",
+            manualWordsPerMinute: 150,
+            measured,
+          },
+        },
+      ],
+      [other!.id, {}],
+    ]);
+    let revision = 0;
+    await page.route("**/authoring/projects/*/settings", async (route) => {
+      const request = route.request();
+      const projectId = new URL(request.url()).pathname.split("/").at(-2)!;
+      const settings = stored.get(projectId)!;
+      if (request.method() === "PATCH") {
+        const { setting, value } = request.postDataJSON() as {
+          setting: string;
+          value: unknown;
+        };
+        if (value === null) delete settings[setting];
+        else settings[setting] = value;
+        revision += 1;
+      }
+      await route.fulfill({
+        json: { projectId, settingsRevision: revision, settings },
+      });
+    });
+    const panel = page.locator("#tl-settings");
+    const pace = panel.locator('[data-sub="pace"]');
+    const still = panel.locator('[data-sub="still"]');
+    const motion = panel.locator('[data-sub="motion"]');
+    const background = panel.locator('[data-sub="bg"]');
+    const bars = panel.locator('[data-sub="bars"]');
+    const length = still.getByLabel("Still length in seconds");
+    const open = async (id: string) => {
+      await openProjectInUi(page, id);
+      await openMembers(page);
+      await panel.locator('[data-set-nav="script"]').click();
+    };
+    const close = () => panel.locator("[data-set-close]").click();
+
+    await page.goto("/");
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await pace.getByRole("radio", { name: "Calculate from footage" }).click();
+    await expect(pace).toContainText(
+      "Pace in use: 171 wpm · measured from footage",
+    );
+    await panel.locator('[data-set-nav="video"]').click();
+    await length.fill("4.5");
+    await length.press("Enter");
+    await expect(still.getByRole("status")).toContainText("4.5 seconds");
+    await motion.getByRole("radio", { name: "None" }).click();
+    await expect(motion.getByRole("status")).toContainText("None");
+    await background.getByRole("radio", { name: "Solid color" }).click();
+    await expect(background.getByRole("status")).toContainText("Solid color");
+    await bars.getByRole("checkbox").click();
+    await expect(bars.getByRole("status")).toContainText("On");
+    await close();
+
+    await open(other!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("3");
+    await expect(bars.getByRole("checkbox")).not.toBeChecked();
+    await close();
+
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 171 wpm");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("4.5");
+    await expect(motion.getByRole("radio", { name: "None" })).toBeChecked();
+    await expect(
+      background.getByRole("radio", { name: "Solid color" }),
+    ).toBeChecked();
+    await expect(bars.getByRole("checkbox")).toBeChecked();
+    await still
+      .getByRole("button", { name: "Reset still length to default" })
+      .click();
+    await expect(length).toHaveValue("3");
+    expect(stored.get(first!.id)).not.toHaveProperty(
+      "visualOnlyStillDurationMs",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -15557,9 +15683,20 @@ for (const viewport of [
             );
             await limit.getByRole("radio", { name: "Limit to" }).check();
             await limitAmount.fill(dollars);
-            await limit.getByRole("button", { name: "Save limit" }).click();
-            await expect(limit.getByRole("status")).toContainText(
-              `$${dollars} a month`,
+            // Leaving the section saves what was typed. The delay is a
+            // person's click: the field saves as the button goes down.
+            const limitSaved = page.waitForResponse(
+              (response) =>
+                response.url().endsWith("/paid-service-limit") &&
+                response.request().method() === "PUT",
+            );
+            await panel
+              .locator('[data-set-nav="general"]')
+              .click({ delay: 200 });
+            expect((await limitSaved).status()).toBe(200);
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limit).toContainText(
+              `The monthly limit is $${dollars} a month.`,
             );
 
             await panel.locator('[data-set-sub="transcripts"]').click();

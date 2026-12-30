@@ -406,6 +406,11 @@ describe("monthly limit", () => {
   const type = (text: string) => act(async () => panel!.type(amount(), text));
   const press = (name: string) =>
     act(async () => panel!.click(panel!.button(name)));
+  // React's onBlur listens for focusout.
+  const leave = () =>
+    act(async () => {
+      amount().dispatchEvent(new window.Event("focusout", { bubbles: true }));
+    });
   function serve(limitMicros: number | null = null, canEdit = true) {
     const monthlyLimit = {
       limitMicros,
@@ -449,15 +454,13 @@ describe("monthly limit", () => {
     await choose(1);
     expect(requests).toEqual([]);
     await type("12.50");
-    await press("Save limit");
+    await leave();
     expect(requests).toEqual([{ limitMicros: 12_500_000, expectedVersion: 3 }]);
     expect(card().textContent).toContain("Saved · $12.50 a month");
     expect(amount().value).toBe("12.50");
     await type("ten");
-    await press("Save limit");
+    await leave();
     expect(card().textContent).toContain("Enter an amount in dollars");
-    await press("Cancel");
-    expect(amount().value).toBe("12.50");
     await choose(0);
     expect(monthlyLimit).toMatchObject({ limitMicros: null, version: 5 });
     expect(card().textContent).toContain("Saved · No limit");
@@ -468,7 +471,7 @@ describe("monthly limit", () => {
     panel = await renderPanel(render());
     Object.assign(monthlyLimit, { limitMicros: 5_000_000, version: 4 });
     await type("30");
-    await press("Save limit");
+    await leave();
     expect(card().textContent).toContain(
       "Current: $5.00 a month. Your change: $30.00 a month.",
     );
@@ -500,7 +503,7 @@ describe("monthly limit", () => {
       return read(path, init);
     });
     await type("25");
-    await press("Save limit");
+    await leave();
     expect(card().textContent).toContain("Could not confirm the change.");
     expect(card().textContent).not.toContain("Saved");
     await press("Retry read");

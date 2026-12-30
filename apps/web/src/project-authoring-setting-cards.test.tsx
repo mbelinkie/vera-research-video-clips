@@ -165,6 +165,9 @@ it("saves a manual pace, keeps a measured one, and refuses numbers out of range"
   });
   panel = await renderPanel(render(["pace"]));
   expect(input("pace", "Calculate from footage").checked).toBe(true);
+  expect(card("pace").textContent).toContain(
+    "Pace in use: 171 wpm · measured from footage",
+  );
   await choose(input("pace", "Manual pace"));
   expect(card("pace").textContent).toContain("Saved · 150 words per minute");
   const wpm = "Manual narration pace, words per minute";
@@ -181,6 +184,34 @@ it("saves a manual pace, keeps a measured one, and refuses numbers out of range"
   expect(card("pace").textContent).toContain(
     "171 words per minute, from footage",
   );
+});
+
+it("resets each video setting to its default, for Producers only", async () => {
+  const stored = {
+    visualOnlyStillDurationMs: 4500,
+    imageMotionDefault: { mode: "none" },
+    imageBackground: { mode: "blurred_copy" },
+    hideEncodedBars: true,
+  };
+  const server = authoring(stored);
+  const reset = (id: string) =>
+    card(id).querySelector<HTMLButtonElement>('[aria-label^="Reset "]');
+  panel = await renderPanel(render(video, "editor"));
+  for (const id of video) expect(reset(id)).toBeNull();
+  await panel.unmount();
+  vi.stubGlobal("fetch", server.fetch);
+  panel = await renderPanel(render());
+  for (const id of video) {
+    await press(reset(id)!);
+    expect(reset(id)).toBeNull();
+  }
+  expect(server.history.at(-1)).toEqual({});
+  expect(server.patches.map((patch) => patch.value)).toEqual([
+    null,
+    null,
+    null,
+    null,
+  ]);
 });
 
 it("says where to choose a speech sample when none was measured", async () => {
