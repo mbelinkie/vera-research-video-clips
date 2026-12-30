@@ -95,7 +95,9 @@ after `restore-lost`. The same `backup.key` opens it. Each copy is first queued 
 journal folder (`outbox`), so none is lost by a crash. The journal broker then sends the queue,
 oldest first, to `PILOT_BACKUP_DESTINATION`, from a process of its own that is stopped after two
 minutes and tried again every minute. Neither a change, a backup nor a start waits for iCloud.
-While the broker is stopped, copies stay queued.
+While the broker is stopped, copies stay queued. `restore-lost` alone makes one try itself, of at
+most 30 seconds, because on a new Mac the broker may not run yet. A copy that could not even be
+queued (a full disk) is not made again once a later one succeeds, which holds everything it had.
 
 `PILOT_BACKUP_DESTINATION` must then be a folder in iCloud Drive. The first opening and
 `restore-lost` refuse if macOS does not sync it, or if `backup.key` does not work. They cannot
@@ -137,8 +139,9 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
    If the journal was on the lost disk (`SHARED_JOURNAL_SAME_DISK=on`), first put every
    `vera-shared-…` and `vera-journal-…` file from iCloud Drive in one folder, let them all
    finish downloading, and use `--journal-snapshot` instead. It uses the newest copy or
-   refuses. It never falls back to an older one: it names a file that is damaged, unfinished or
-   conflicting, and moving that file away is your decision. With neither, use `--journal-lost`. A new server first asks for the four
+   refuses. It never falls back to an older one: it names a file that is damaged or
+   conflicting, and moving that file away is your decision. Only a `.partial` file, which the lost
+   Mac never finished, is passed over with a warning: a newer change is then missing. With neither, use `--journal-lost`. A new server first asks for the four
    passwords. This stops both services and opens nothing.
 6. Check what it prints: when the backup was taken, newer backups, projects and people.
    Without the journal it cannot say which other backup is newer: look at each. Nor can it
@@ -152,6 +155,8 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
    or `--shut-out` for every account it lists. **Shutting someone out cannot be undone yet.**
 9. If it says that nothing was started or a schedule is not loaded, as on a new Mac, run
    `npm run pilot -- install --load`.
+   If it says that the new journal was **not copied** to the backup folder, never restore from the
+   old `vera-journal-…` files again, and wait until `status` says the new copy is uploaded.
 10. Take a backup at once. Invite everyone else again.
 
 Without the journal, membership numbers restart at a random place in a range of 500 million,

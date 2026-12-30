@@ -211,7 +211,6 @@ describe("writing the copy", () => {
     await start();
     const partial = join(folder, `${await newest()}.${randomUUID()}.partial`);
     await writeFile(partial, "half");
-    await expect(open()).rejects.toThrow(".partial");
     journal = new AuthorityJournal(paths);
     // The worker's first run fails, and is made again though nothing is queued.
     let runs = 0;
@@ -252,6 +251,17 @@ describe("writing the copy", () => {
   });
 });
 
+it("makes one bounded try for a restore, and says whether it worked", async () => {
+  const hangs = (signal: AbortSignal) =>
+    new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("too slow"))),
+    );
+  expect(await journal.publishOnce(hangs, 20)).toBe(false);
+  expect(await copies()).toHaveLength(0);
+  expect(await journal.publishOnce(() => settled())).toBe(true);
+  expect(await copies()).toHaveLength(1);
+});
+
 it("opens only onto a folder that iCloud syncs, with a working key", async () => {
   const cloud = join(root, "Library/Mobile Documents/com~apple~CloudDocs");
   const inside = join(cloud, "Backups");
@@ -268,7 +278,11 @@ it("opens only onto a folder that iCloud syncs, with a working key", async () =>
       assertSnapshotReady({ folder: inside, keyFile }, local),
     ).rejects.toThrow("is not a folder that iCloud Drive syncs now");
     await symlink(folder, join(cloud, "link"));
-    for (const other of [folder, join(cloud, "link"), join(cloud, "missing")])
+    await writeFile(join(cloud, "file"), "");
+    for (const other of [
+      folder,
+      ...["link", "missing", "file"].map((name) => join(cloud, name)),
+    ])
       await expect(
         assertSnapshotReady({ folder: other, keyFile }, synced),
       ).rejects.toThrow("is not a folder that iCloud Drive syncs now");
@@ -345,7 +359,9 @@ describe("reading the copy after the Mac is lost", () => {
   });
 
   it.each([
-    (name: string) => name + ".partial",
+    // Another installation's, which has no complete copy that could be read.
+    (name: string) =>
+      `${name.replace(/^vera-journal-.{36}/u, `vera-journal-${randomUUID()}`)}.${randomUUID()}.partial`,
     (name: string) => name.replace(".verabk", " 2.verabk"),
     (name: string) => `.${name}.icloud`,
   ])(
@@ -357,6 +373,14 @@ describe("reading the copy after the Mac is lost", () => {
       await expect(open()).rejects.toThrow(name);
     },
   );
+
+  it("names an upload the lost Mac never finished, and uses the newest complete copy", async () => {
+    await start();
+    const file = await newest();
+    const partial = `${file.replace("-00000001-", "-00000002-")}.${randomUUID()}.partial`;
+    await writeFile(join(folder, partial), "half");
+    expect((await open()).from).toMatchObject({ file, unfinished: [partial] });
+  });
 
   it("refuses two histories that do not continue each other", async () => {
     await start();

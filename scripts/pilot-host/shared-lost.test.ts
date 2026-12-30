@@ -101,6 +101,7 @@ describe("who may be named Owner after a lost catalog", () => {
     old.journal.snapshot = {
       file: "vera-journal-x.verabk",
       madeAt: "2026-12-24T00:00:00.000Z",
+      unfinished: ["vera-journal-y.verabk.partial"],
     };
     const owners = { [shared]: ann, [personal]: "nobody" };
     // Not Cat, whom it knows to be shut out, nor Ann, who is named.
@@ -115,6 +116,7 @@ describe("who may be named Owner after a lost catalog", () => {
     const text = formatLostReport(old);
     expect(text).toContain("made 2026-12-24T00:00:00.000Z");
     expect(text).toContain("is UNKNOWN");
+    expect(text).toContain("WARNING: vera-journal-y.verabk.partial");
   });
 
   it("never gives a private project to somebody else", () => {

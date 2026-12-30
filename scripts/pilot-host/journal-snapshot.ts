@@ -50,6 +50,10 @@ const bundleName = new RegExp(
   `^vera-journal-(${uuid})-(\\d{8})-([0-9a-f]{16})\\.verabk$`,
   "u",
 );
+const partialName = new RegExp(
+  `^vera-journal-(${uuid})-\\d{8}-[0-9a-f]{16}\\.verabk\\.${uuid}\\.partial$`,
+  "u",
+);
 const stageName = new RegExp(`^maintenance-${uuid}\\.json$`, "u");
 const required = ["anchor.json", "journal.ndjson", "key"];
 const belongs = (name: string) =>
@@ -223,7 +227,7 @@ export async function publishQueued(
 
 type PublishRun = (signal: AbortSignal) => Promise<unknown>;
 /** A folder in iCloud Drive can hang, so another process touches it. */
-const publishElsewhere =
+export const publishElsewhere =
   (independent: string, folder: string, deployment: string): PublishRun =>
   (signal) => {
     const script = fileURLToPath(
@@ -315,6 +319,7 @@ export async function assertSnapshotReady(
   ]);
   if (
     !isInICloudDrive(real, home) ||
+    !(await lstat(real)).isDirectory() ||
     // macOS knows no upload state for a folder that iCloud does not sync.
     (uploaded && (await uploaded([real]))[0] === undefined)
   )
@@ -394,21 +399,33 @@ function continues(earlier: Files, later: Files): boolean {
  * Unpacks the newest copy of one installation's journal into a new private folder
  * `into`, for `readSurvivingJournal`, which checks its signatures. Every copy in
  * the folder has to open and agree: one that does not is named, and an older one
- * is never used in its place.
+ * is never used in its place. Only a `.partial` is passed over, and reported: the
+ * lost Mac cannot finish it, and whoever restores is asked about everything anyway.
  */
 export async function openSnapshot(
   folder: string,
   keyFile: string,
   deployment: string,
   into: string,
-): Promise<{ file: string; madeAt: string }> {
+): Promise<{ file: string; madeAt: string; unfinished: string[] }> {
   const { found, strays } = await snapshotsIn(folder);
+  // From an installation with no complete copy here it could be the one that
+  // replaced this one, and nothing else would say so.
+  const known = new Set(found.map((s) => s.deployment));
+  const unfinished = strays.filter((name) => {
+    const from = partialName.exec(name)?.[1];
+    return from !== undefined && (from === deployment || known.has(from));
+  });
+  const unusable = strays.filter((name) => !unfinished.includes(name));
   const refuse = (names: string[], why: string) =>
     new Error(
       `Nothing older was used. ${names.join(", ")}: ${why} Let iCloud finish downloading and look again. Only if a file stays unusable, move it out of the folder: what it alone recorded is then lost.`,
     );
-  if (strays.length)
-    throw refuse(strays, "unfinished, not downloaded, or a conflicting copy.");
+  if (unusable.length)
+    throw refuse(
+      unusable,
+      "unfinished, not downloaded, or a conflicting copy.",
+    );
   const own = found.filter((s) => s.deployment === deployment);
   if (!own.length)
     throw new Error(
@@ -482,5 +499,5 @@ export async function openSnapshot(
   }
   const changed = new Date(bundle.changedAt);
   await utimes(join(into, "journal.ndjson"), changed, changed);
-  return { file: snapshot.file, madeAt: bundle.at };
+  return { file: snapshot.file, madeAt: bundle.at, unfinished };
 }

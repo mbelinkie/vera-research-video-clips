@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
 import {
   captureJournal,
+  publishElsewhere,
   queueSnapshot,
   snapshotFailed,
   startPublisher,
@@ -432,6 +433,8 @@ export class AuthorityJournal {
 
   // The local journal is the authority. A copy that fails never fails the
   // change it follows: it is reported, tried again, and `status` shows its age.
+  // A capture that failed is not made again once a later one succeeds: every
+  // copy holds the whole history, so only its own number is skipped.
   // Everything here is on the local disk; only the publisher touches iCloud.
   private queue(capture: () => Promise<JournalCapture>): Promise<void> {
     const { snapshot, independent, deployment } = this.paths;
@@ -486,6 +489,27 @@ export class AuthorityJournal {
       clearInterval(timer);
       publisher.stop();
     };
+  }
+
+  /** One try, for a restore that may end with no broker running. False if the
+   * copy did not get into the folder in time. Never while a broker runs. */
+  async publishOnce(
+    run?: ReturnType<typeof publishElsewhere>,
+    limitMs = 30_000,
+  ): Promise<boolean> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return true;
+    await this.captureIdle();
+    if (this.uncaptured) return false;
+    try {
+      await (run ?? publishElsewhere(independent, snapshot.folder, deployment))(
+        AbortSignal.timeout(limitMs),
+      );
+      return true;
+    } catch (error) {
+      snapshotFailed(error);
+      return false;
+    }
   }
 
   private async key() {

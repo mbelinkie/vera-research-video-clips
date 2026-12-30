@@ -1444,6 +1444,10 @@ export function formatLostReport(report: LostReport): string {
     ...(journal !== "lost" && journal.snapshot
       ? [
           `It was read from the iCloud snapshot ${journal.snapshot.file}, made ${journal.snapshot.madeAt}. Anything decided after that is UNKNOWN: removals and deleted projects may be missing. Use --keep or --shut-out for every account, and =nobody for every project you are not sure still exists.`,
+          ...journal.snapshot.unfinished.map(
+            (name) =>
+              `WARNING: ${name} never finished. It was not used. If it belongs to the lost Mac, a newer change was being copied and is missing here.`,
+          ),
         ]
       : []),
     ...later.map(

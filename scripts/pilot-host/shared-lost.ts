@@ -99,7 +99,7 @@ import {
   provisionSharedRoles,
 } from "./shared-provisioning.ts";
 import type { ReleasePair } from "./shared-release.ts";
-import { journalPathsOf, versionProblems } from "./shared-start.ts";
+import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
   beginOperation,
@@ -154,7 +154,7 @@ export type LostReport = {
         changedAt: string;
         later: LaterChange[];
         /** #1238: read from iCloud Drive. More may have happened after it. */
-        snapshot?: { file: string; madeAt: string };
+        snapshot?: { file: string; madeAt: string; unfinished: string[] };
       }
     | "lost";
   /** Removed or shut out since, but not in this copy: block them at sign-in. */
@@ -664,7 +664,14 @@ async function finish(
     recursive: true,
     force: true,
   });
+  // Its follows.json says that the old installation's snapshots are used up, and
+  // on a new Mac no broker may run yet. Before the services: only one may publish.
+  const copied = await journalOf(ctx.shared, fence.deployment).publishOnce();
   const problems = await startServices(ctx, record);
+  if (!copied)
+    problems.push(
+      "The new journal was NOT copied to the backup folder yet, so the old journal snapshots there still look usable. Never restore from them again. Start the services (`npm run pilot -- install --load`), and check with `status` that the journal copy is uploaded",
+    );
   await followRecord(ctx, record);
   // A new Mac has neither consent nor schedules, and silence would look like
   // success with both services stopped and no backup tonight.
@@ -965,6 +972,10 @@ async function prepareTarget(
         `${folder} is not empty. Point SHARED_JOURNAL_PRIMARY and SHARED_JOURNAL_SECOND at two new, empty folders, and leave the old ones as they are.`,
       );
   if (shared.journalSnapshot) await assertSnapshotReady(shared.journalSnapshot);
+  else if (input.journal === "snapshot")
+    throw new Error(
+      "Set SHARED_JOURNAL_SAME_DISK=on in shared.env first, also with two disks. Otherwise nothing in iCloud Drive would say that this snapshot was used.",
+    );
   const staged = await input.releasesFor(manifest.releases);
   const pair = {
     releases: manifest.releases,
