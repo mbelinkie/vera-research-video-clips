@@ -51,6 +51,7 @@ import {
   type PilotJob,
 } from "../../scripts/pilot-host/launchd.ts";
 import {
+  BackupNotPossible,
   clearStaleBackupGate,
   collectStatus,
   ownerStillRunning,
@@ -791,6 +792,15 @@ describe("launchd jobs", () => {
     await writeFile(file, "export const macCheckLaunchctlProtocol = 1;\n");
     expect(await backsUpLive(release)).toBe(false);
     expect(await backsUpLive(process.cwd())).toBe(true);
+    // #1239: a release from between the two closes both services for a shared
+    // backup, so with the shared catalog it stays nightly.
+    await writeFile(file, "export const liveBackupProtocol = 1;\n");
+    expect(await backsUpLive(release)).toBe(true);
+    expect(await backsUpLive(release, true)).toBe(false);
+    expect(await backsUpLive(process.cwd(), true)).toBe(true);
+    expect(
+      renderPlist("backup", { ...settings, shared: true, liveBackup: false }),
+    ).toContain("<dict><key>Hour</key><integer>3</integer>");
     expect(renderPlist("backup", { ...settings, liveBackup: false })).toContain(
       "<dict><key>Hour</key><integer>3</integer><key>Minute</key>",
     );
@@ -819,12 +829,10 @@ describe("launchd jobs", () => {
     expect(backup).toContain("<key>LowPriorityIO</key><true/>");
     expect(backup).not.toContain("KeepAlive");
     expect(backup).not.toContain("Disabled");
-    // #1237: every hour, except while the backup closes both shared services.
+    // #1237, #1239: every hour, with the shared catalog too.
     expect(backup).toContain("<dict><key>Minute</key><integer>15</integer>");
     expect(backup).not.toContain("<key>Hour</key>");
-    expect(renderPlist("backup", { ...settings, shared: true })).toContain(
-      "<key>Hour</key><integer>3</integer>",
-    );
+    expect(renderPlist("backup", { ...settings, shared: true })).toBe(backup);
     expect(renderPlist("drill", settings)).toContain(
       "<key>Weekday</key><integer>0</integer>",
     );
@@ -1040,24 +1048,39 @@ describe("backup retry", () => {
     }
   });
 
-  it("warns about an hourly backup after 3 hours, a nightly shared one after 36", async () => {
+  it("warns about an hourly backup after 3 hours", async () => {
     const settings = await prepareBackup();
     const state = join(settings.home, "state");
     await mkdir(state, { recursive: true, mode: 0o700 });
     await writeState(join(state, "backup.json"), {
       lastSuccess: { at: "2026-12-04T04:15:00Z" },
     });
-    const stale = async (shared: boolean) =>
-      (
-        await collectStatus(
-          { ...settings, ...(shared && { sharedCatalog: true }) },
-          now,
-          async () => ({ loaded: false, running: false }),
-          async () => undefined,
-        )
-      ).problems.filter((line) => line.startsWith("Last good backup"));
-    expect(await stale(false)).toEqual(["Last good backup is 4 hours old"]);
-    expect(await stale(true)).toEqual([]);
+    const { problems } = await collectStatus(
+      settings,
+      now,
+      async () => ({ loaded: false, running: false }),
+      async () => undefined,
+    );
+    expect(
+      problems.filter((line) => line.startsWith("Last good backup")),
+    ).toEqual(["Last good backup is 4 hours old"]);
+  });
+
+  it("does not wait to try again when someone has to act first", async () => {
+    const settings = await prepareBackup();
+    const waitForRetry = vi.fn(async () => {});
+    const take = vi.fn(async (): Promise<never> => {
+      throw new BackupNotPossible("The shared catalog is not open.");
+    });
+    await expect(
+      runBackup(settings, now, {
+        take,
+        waitForRetry,
+        sendNotification: async () => {},
+      }),
+    ).rejects.toThrow("not open");
+    expect(take).toHaveBeenCalledOnce();
+    expect(waitForRetry).not.toHaveBeenCalled();
   });
 
   it("records only a verified success when the second attempt recovers", async () => {

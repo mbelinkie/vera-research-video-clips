@@ -37,7 +37,7 @@ run("when something is wrong", () => {
         const { problems, shared } = JSON.parse(output) as Record<string, any>;
         expect(
           (problems as string[]).filter(
-            (p) => !/off-device|successful|backup FAILED/u.test(p),
+            (p) => !/off-device|successful|(?:backup|drill) FAILED/u.test(p),
           ),
         ).toEqual([]);
         expect(shared.authoringAnswers).toBe("ok");
@@ -171,7 +171,7 @@ run("when something is wrong", () => {
     await healthy();
   });
 
-  it("still backs up both when Authoring keeps crashing, and says it is down", async () => {
+  it("still backs up and drills both when Authoring keeps crashing, and says it is down", async () => {
     await chmod(mac.at("secrets", "authoring.password"), 0o640);
     process.kill(await mac.pid("authoring"), "SIGKILL");
     await vi.waitFor(
@@ -190,7 +190,9 @@ run("when something is wrong", () => {
       503,
     );
     await mac.writeStartTimeout(8_000);
-    const { code, output } = await mac.pilot("backup");
+    const live = await mac.pilot("backup");
+    expect(live.code, live.output).toBe(0);
+    const { code, output } = await mac.pilot("drill");
     expect(output).toContain("of Research and Authoring verified");
     expect(output).toContain("Authoring is not answering Research");
     expect(code).toBe(1);
@@ -217,7 +219,7 @@ run("when something is wrong", () => {
     );
     await once(stray.stdout, "data");
     try {
-      const { code, output } = await mac.pilot("backup");
+      const { code, output } = await mac.pilot("drill");
       expect(code).toBe(1);
       expect(output).toContain(
         `Authoring is still running outside launchd (pid ${stray.pid}). Nothing was closed.`,
@@ -229,15 +231,15 @@ run("when something is wrong", () => {
     }
     expect((await mac.pilot("shared-recover")).code).toBe(0);
     await healthy();
-    // The dead lease it left is retired by the next backup.
-    expect((await mac.pilot("backup")).code).toBe(0);
+    // The dead lease it left is retired by the next drill.
+    expect((await mac.pilot("drill")).code).toBe(0);
   });
 
   it.each(["before the copy", "during the copy"])(
     "comes back from a power cut %s, after a login that reloads everything",
     async (moment) => {
       const { epoch } = await fenceOf(mac);
-      const host = await mac.pilotProcess("backup");
+      const host = await mac.pilotProcess("drill");
       const marker =
         moment === "before the copy"
           ? async () => (await fenceOf(mac)).mode === "closed"
@@ -258,7 +260,7 @@ run("when something is wrong", () => {
       );
       const status = await mac.pilot("status");
       expect(status.output).toContain(
-        "A shared backup stopped part-way. Run `npm run pilot -- shared-recover`.",
+        "A shared drill stopped part-way. Run `npm run pilot -- shared-recover`.",
       );
       expect((await mac.pilot("backup")).output).toContain("stopped part-way");
       const { code, output } = await mac.pilot("shared-recover");
@@ -338,7 +340,7 @@ run("when something is wrong", () => {
   it("finishes an opening that was not written down, and refuses one it does not know", async () => {
     const path = join(mac.home, "state/shared-release.json");
     const before = await readFile(path, "utf8");
-    expect((await mac.pilot("backup")).code).toBe(0);
+    expect((await mac.pilot("drill")).code).toBe(0);
     await mac.pilot("stop");
     await writeFile(path, before);
     const record = JSON.parse(before) as { operation: string };

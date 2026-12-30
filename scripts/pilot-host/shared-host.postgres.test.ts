@@ -103,7 +103,7 @@ run("both services from their own LaunchAgents", () => {
     }
   });
 
-  it("backs up both while someone types, and loses nothing that was accepted", async () => {
+  it("closes both for a drill while someone types, and loses nothing that was accepted", async () => {
     const me = await mac.signIn();
     const editor = await me.edit();
     let typed = "";
@@ -119,7 +119,7 @@ run("both services from their own LaunchAgents", () => {
     await writeFile(join(mac.home, "state/sign-ins.enc"), "saved sign-ins", {
       mode: 0o600,
     });
-    const running = mac.pilot("backup");
+    const running = mac.pilot("drill");
     // The service ends the connection itself, before anything is copied.
     await editor.closed;
     clearInterval(typing);

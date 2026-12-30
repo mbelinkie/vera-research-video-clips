@@ -19,17 +19,52 @@ project can start a clip cut. Two cuts run at once; a third is told to try again
 waiting for it has gone or the service closes. The port must differ from every
 other one, `PILOT_OWNER_PORT` included, or Research refuses to start and says why.
 
-## What each operation promises
+## The hourly backup (#1239)
+
+Every hour at quarter past, one encrypted backup of both services and their files
+is made **while people keep saving**. Nothing closes and nobody is signed out. It is
+`sharedLiveBackup`, and `backup` runs the same thing by hand.
+
+- **One moment.** Research and Authoring are in one PostgreSQL database, so one snapshot
+  holds both. The dump and the list of files come from that snapshot. Stored files
+  never change, and Authoring keeps a picture on disk before a script can mention it.
+  So files copied a little later are still the right ones.
+- **The journal** is not in the database. It has to be the same before and after the
+  snapshot, and until the backup is recorded. If a member, a role or a project changes
+  meanwhile, that backup is thrown away and tried once more after 3 minutes. The change
+  itself goes through. The backup never takes the journal's writer lock.
+- **Something deleted during the copy** also makes that backup fail and try again.
+- **Edits typed in the last seconds** may not be in the script's history yet. They are in
+  the backup, and Authoring finishes them when it starts after a restore. All pictures
+  Authoring holds are copied, because such an edit may be the only thing naming one.
+- **Cut off** (a crash, a power cut): nothing was closed, so there is nothing to recover.
+  It was never listed, and the next backup removes what it left. Good backups are
+  untouched.
+- **Updates and restores** wait up to 2 minutes for a running backup. A backup and a drill
+  wait up to 10 minutes for each other. `start`, `stop`, `connect` and `disconnect` do not
+  wait.
+
+Retention and space are as in [the hosting guide](mac-pilot-hosting.md#backups): about 70
+files. `status` warns when the newest is older than 3 hours. The **weekly drill** still
+closes both services, because its throwaway copy needs the shared logins switched off.
+A release from before this change also closes both for a backup, so it stays nightly.
+
+With `SHARED_JOURNAL_SAME_DISK=on`, the journal broker makes the journal copy for a backup
+within about 10 seconds. If the Mac is lost in those seconds, `restore-lost
+--journal-snapshot` names the newest backup as one the journal has never seen. Move that
+one file out of the folder, and restore the backup from an hour earlier.
+
+## What each of the other operations promises
 
 All four stop and drain both services first, under one fence. They live in
 `scripts/pilot-host/shared-release.ts`.
 
-| Operation                | Ends with                                                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runSharedNightlyBackup` | One encrypted backup of both services and their files; the same database reopened, row for row unchanged. `{ drill: true }` also test-restores. |
-| `runSharedUpdate`        | Migrations run on a verified copy, and the copy opened. If anything fails, the untouched original reopens with its previous releases.           |
-| `runSharedRestore`       | An earlier backup opened, after every later removal is applied and every old session, pairing and agent credential is outdated.                 |
-| `reopenSharedOriginal`   | The way out of an interrupted operation: the database that was running, opened again.                                                           |
+| Operation                | Ends with                                                                                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runSharedNightlyBackup` | Only for the weekly drill. One encrypted backup of both services and their files; the same database reopened, row for row unchanged. `{ drill: true }` also test-restores. |
+| `runSharedUpdate`        | Migrations run on a verified copy, and the copy opened. If anything fails, the untouched original reopens with its previous releases.                                      |
+| `runSharedRestore`       | An earlier backup opened, after every later removal is applied and every old session, pairing and agent credential is outdated.                                            |
+| `reopenSharedOriginal`   | The way out of an interrupted operation: the database that was running, opened again.                                                                                      |
 
 If a step cannot be proved, both services stay closed. That is deliberate.
 
@@ -75,8 +110,9 @@ All are `npm run pilot -- <command>`, and need `PILOT_SHARED_CATALOG=on`.
 | `shared-activate DATABASE PICTURES`        | The first opening, at the cutover                                                                             |
 | `start`, `stop`, `install`, `check`        | As before, for both services and the broker                                                                   |
 
-Both services are closed while a backup runs. People stay signed in afterwards, except
-in the Mac-only launcher, which is opened again. A restore signs everyone out: it deletes
+Both services are closed while a drill, an update or a restore runs, not while a backup
+does. People stay signed in after a drill or an update, except in the Mac-only launcher,
+which is opened again. A restore signs everyone out: it deletes
 `state/sign-ins.enc`.
 
 Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
@@ -311,7 +347,8 @@ in Research and in a separate Script to Timeline checkout first.
    a three-second drain. The kill check observes that child's exit and the
    front door's return. The restore check saves a synthetic edit after the
    backup, reads it back, then verifies that restore recovers the backed-up
-   history. The timing check measures when both synthetic listeners are down.
+   history. The timing check requires both synthetic listeners to stay
+   up during a backup, and measures when they are down during a drill.
 
 3. For the update, prepare two release folders. Use a Research release that
    supports rehearsal launchctl protocol 1, with dependencies and built
@@ -328,9 +365,9 @@ in Research and in a separate Script to Timeline checkout first.
    ```
 
 4. With the Producer ready to restart the Mac, run the first command and wait
-   for `before-restart PASSED`. The backup stays paused inside its dump, with
+   for `before-restart PASSED`. The drill stays paused inside its dump, with
    the synthetic PostgreSQL cluster running and the journal image mounted.
-   Restart the Mac to interrupt that backup, then log back in as the same user
+   Restart the Mac to interrupt that drill, then log back in as the same user
    and return to the same Research checkout. The second command remounts the
    image, reloads the rehearsal jobs, runs `shared-recover`, and checks that
    both apps reopen at the recorded backup fence.
@@ -371,7 +408,7 @@ the stand-in.
 needs only this repository.
 
 `shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-snapshot.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
-`shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
+`shared-live-backup.postgres.test.ts`, `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
 LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24. The
 three `shared-host` files also run in the PostgreSQL verifier job:

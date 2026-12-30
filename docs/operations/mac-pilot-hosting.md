@@ -677,9 +677,9 @@ acceptance or an uptime promise.
 
 Every hour at quarter past, with reduced CPU/disk priority. If the Mac slept
 through it, launchd runs one backup on wake; after a restart the next one is at
-the next quarter past. With the shared catalog on, the backup closes both
-services while it runs, so it stays nightly at `PILOT_BACKUP_HOUR` (default
-3 am).
+the next quarter past. With the shared catalog on it is the same, for both
+services in one backup: see
+[shared-catalog.md](shared-catalog.md#the-hourly-backup-1239).
 
 1. A PostgreSQL dump plus the exact transcript object versions and a
    checksummed manifest, copied **while people keep saving**: the dump and the
@@ -711,8 +711,7 @@ the newest off-device backup, restores it into a brand-new
 (dump checksum, every pinned object hash, table counts and digests), then
 deletes both. The drill reports the number of Library audio files verified,
 and `status` retains that number in the last successful drill record.
-`status` flags a backup older than 3 h (36 h with the shared catalog) or a drill
-older than 8 days.
+`status` flags a backup older than 3 h or a drill older than 8 days.
 
 **Space:** about 70 files are kept, so allow 70 times the newest backup's size in
 the destination (9.4 MB each on December 29, 2026: about 0.7 GB). Each hourly

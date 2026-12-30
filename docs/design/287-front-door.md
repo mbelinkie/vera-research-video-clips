@@ -535,8 +535,8 @@ any proxy or Cloudflare header.
 
 ### 13.8 Limits accepted here
 
-- The nightly backup now stops both services for its duration. Today it only pauses
-  saving. Hosted sign-ins survive it (#850); the Mac-only launcher is opened again.
+- The weekly drill, updates and restores stop both services for their duration. The
+  hourly backup does not (#1239). Hosted sign-ins survive it (#850); the Mac-only launcher is opened again.
 - A restore or an undo deletes the saved sign-ins while Research is stopped. They are
   newer than the restored catalog, and "everyone signs in again" must stay true.
 - Countdown clips are not in the backup (#1256 does not collect them; one may be

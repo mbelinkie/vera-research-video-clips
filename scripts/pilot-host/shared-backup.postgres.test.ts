@@ -324,6 +324,76 @@ it.skipIf(!hasPostgres)(
         await candidatePool.end();
         await pool.query(`DROP DATABASE "${candidateName}"`);
       }
+      // #1239: the same copy while both services run and people keep saving.
+      const runtime = [
+        "vera_catalog_runtime",
+        "vera_authoring_runtime",
+        "vera_authority_journal_broker",
+      ];
+      const attempt = (name: string, during: () => Promise<unknown>) =>
+        backupSharedPilot({
+          ...input,
+          destination: join(root, name),
+          live: async (snapshotId) => {
+            expect(snapshotId).toMatch(/^[0-9A-F-]+$/u);
+            await during();
+          },
+        });
+      const nothing = async () => undefined;
+      await expect(attempt("live-closed", nothing)).rejects.toThrow();
+      await pool.query(
+        `GRANT CONNECT ON DATABASE "${identity.databaseName}" TO ${runtime.join(",")}`,
+      );
+      for (const name of runtime.slice(1))
+        await pool.query(`ALTER ROLE ${name} LOGIN`);
+      await expect(attempt("live-half-open", nothing)).rejects.toThrow();
+      await pool.query(`ALTER ROLE ${runtime[0]} LOGIN`);
+      await expect(
+        backupSharedPilot({ ...input, destination: join(root, "not-closed") }),
+      ).rejects.toThrow();
+      // Another connection saves after the snapshot, and takes a number.
+      const other = new Pool({ connectionString: url, max: 1 });
+      try {
+        const live = await attempt("live", () =>
+          other.query(
+            "INSERT INTO stt_authoring.history(document_json) VALUES ('{}')",
+          ),
+        );
+        // Recorded as closed, so a restore compares it like any other backup.
+        expect(live.manifest.roleAclDigest).toBe(manifest.roleAclDigest);
+        expect(live.manifest.schemaDigest).toBe(manifest.schemaDigest);
+        expect(live.manifest.inventory.data.tables).toEqual(
+          manifest.inventory.data.tables,
+        );
+        const [sequence] = live.manifest.inventory.data.sequenceStates;
+        expect(sequence!.state).toEqual([{ last_value: "3", is_called: true }]);
+        const restored = execFileSync(
+          "pg_restore",
+          ["--data-only", "--file=-", join(root, "live", "catalog.dump")],
+          { encoding: "utf8" },
+        );
+        expect(restored).toContain("history_id_seq', 3, true)");
+        // A file deleted after the snapshot: this backup fails.
+        await expect(
+          attempt("live-deleted", () =>
+            store.deleteVersion(stored.key, stored.versionId),
+          ),
+        ).rejects.toThrow();
+        await store.restoreVerifiedVersion({
+          key: stored.key,
+          versionId: stored.versionId,
+          bytes,
+          sha256: stored.sha256,
+          contentType: "text/plain",
+        });
+      } finally {
+        await other.end();
+      }
+      for (const name of runtime)
+        await pool.query(`ALTER ROLE ${name} NOLOGIN`);
+      await pool.query(
+        `REVOKE CONNECT ON DATABASE "${identity.databaseName}" FROM ${runtime.join(",")}`,
+      );
       const archived = pins[0]!;
       await rm(
         join(

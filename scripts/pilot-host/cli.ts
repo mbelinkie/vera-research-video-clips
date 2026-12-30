@@ -130,7 +130,8 @@ import {
 import {
   assertPasswordsAreChecked,
   recoverShared,
-  sharedBackup,
+  sharedDrill,
+  sharedLiveBackup,
   sharedRestore,
   sharedUpdate,
   undoSharedUpdate,
@@ -934,7 +935,7 @@ export async function sharedContext(
 
 /** Always computed from what is open, so a rollback just writes them again. */
 async function writeSharedPlists(
-  launchd: Omit<LaunchdSettings, "repoRoot">,
+  launchd: Omit<LaunchdSettings, "repoRoot" | "liveBackup">,
   record: SharedRecord,
 ) {
   if (checkEnvironment()) {
@@ -947,10 +948,12 @@ async function writeSharedPlists(
         "Mac check refused: LaunchAgents directory resolves outside scratch",
       );
   }
+  const repoRoot = record.roots.research;
+  const liveBackup = await backsUpLive(repoRoot, true);
   for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
     await writeAtomicFile(
       plistPath(job),
-      renderPlist(job, { ...launchd, repoRoot: record.roots.research }),
+      renderPlist(job, { ...launchd, repoRoot, liveBackup }),
       0o644,
     );
 }
@@ -1020,12 +1023,16 @@ async function sharedBackupCommand(
   let problems: string[] = [];
   let result;
   try {
-    // One attempt: a failure has already put both services back, or says that
-    // it could not, and a second drain would only hide the first reason.
+    // One attempt at a drill: a failure has already put both services back, or
+    // says that it could not, and a second drain would only hide the first
+    // reason. A backup closes nothing, so it is tried again like any other.
     result = await runBackup(loaded.settings, new Date(), {
-      retry: false,
+      retry: !drill,
+      // Both start at the same minute once a week, or together on wake.
+      waitForLockMs: 10 * 60_000,
       take: async () => {
-        const taken = await sharedBackup(context, { drill });
+        if (!drill) return sharedLiveBackup(context);
+        const taken = await sharedDrill(context);
         ({ problems } = taken);
         return taken;
       },
@@ -1146,6 +1153,7 @@ async function installShared(context: SharedLoaded, flags: Set<string>) {
     const launchd = {
       ...(await launchdSettings(context, node)),
       repoRoot: record.roots.research,
+      liveBackup: await backsUpLive(record.roots.research, true),
     };
     for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
       process.stdout.write(
@@ -1969,7 +1977,11 @@ export async function main(argv: string[]): Promise<number> {
     case "stop": {
       const loaded = await loadEnv();
       const { env, settings } = loaded;
-      if (isShared(loaded) && (await readOperation(settings.home))) {
+      const operation = isShared(loaded)
+        ? await readOperation(settings.home)
+        : undefined;
+      // A backup beside the running services neither minds nor follows this.
+      if (isShared(loaded) && operation && !operation.live) {
         if (command === "start" || command === "connect")
           await assertNoSharedOperation(settings.home);
         else await closeDuringOperation(loaded, command);

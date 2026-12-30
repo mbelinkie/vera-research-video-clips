@@ -32,7 +32,9 @@ export async function addSharedStatus(
     return undefined;
   };
   const record = await readRecord(home).catch(tell);
-  const operation = await readOperation(home).catch(tell);
+  const found = await readOperation(home).catch(tell);
+  // A backup beside the running services changes nothing that is told here.
+  const operation = found?.live ? undefined : found;
   const fence = await new SharedAdmissionGate(shared.gateRoot)
     .current()
     .catch(tell);
