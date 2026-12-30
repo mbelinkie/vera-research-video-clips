@@ -50,7 +50,9 @@ describe("scanned page recognition", () => {
       recognizedPdfWords(tsv.replace("\t10\t20", "\t-1\t20"), 100, 100),
     ).toThrow();
     expect(() => recognizedPdfWords(tsv, 0, 100)).toThrow();
-    expect(() => recognizedPdfWords("x".repeat(4_000_001), 100, 100)).toThrow();
+    expect(() => recognizedPdfWords("x".repeat(4_000_001), 100, 100)).toThrow(
+      "Invalid recognized page.",
+    );
   });
   it("adds only image-only pages to Find and keyword matches, keeping native pages and misses", () => {
     const words = recognizedPdfWords(tsv, 100, 100);
