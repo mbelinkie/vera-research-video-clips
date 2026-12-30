@@ -186,8 +186,9 @@ export function AccountRegistrationPage() {
 export function ChooseRegistrationPasswordPage() {
   const enabled = useAccountRegistrationEnabled();
   const [token] = useState(() => location.hash.slice(1));
+  const [retryMessage, setRetryMessage] = useState("");
   const [state, setState] = useState<
-    "form" | "sending" | "done" | "expired" | "failed"
+    "form" | "sending" | "done" | "expired" | "failed" | "limited"
   >(/^[A-Za-z0-9_-]{43}$/u.test(token) ? "form" : "expired");
   useEffect(() => {
     if (location.hash)
@@ -208,9 +209,20 @@ export function ChooseRegistrationPasswordPage() {
           body: JSON.stringify({ token, password: fields.get("password") }),
         },
       );
-      setState(
-        response.ok ? "done" : response.status === 410 ? "expired" : "failed",
-      );
+      if (response.status === 429) {
+        const seconds = Number(response.headers.get("Retry-After"));
+        const minutes = Math.ceil(seconds / 60);
+        setRetryMessage(
+          Number.isFinite(minutes) && minutes > 0
+            ? `Wait ${minutes} ${minutes === 1 ? "minute" : "minutes"}, then try again.`
+            : "Wait a few minutes, then try again.",
+        );
+        setState("limited");
+      } else {
+        setState(
+          response.ok ? "done" : response.status === 410 ? "expired" : "failed",
+        );
+      }
     } catch {
       setState("failed");
     }
@@ -267,6 +279,11 @@ export function ChooseRegistrationPasswordPage() {
         >
           {state === "sending" ? "Saving…" : "Save password"}
         </button>
+        {state === "limited" && (
+          <p role="alert" className="registration-problem">
+            Too many attempts. {retryMessage}
+          </p>
+        )}
         {state === "failed" && (
           <p role="alert" className="registration-problem">
             Your password wasn’t saved. Check that it follows the rule above,

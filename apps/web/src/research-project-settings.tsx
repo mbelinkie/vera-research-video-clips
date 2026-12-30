@@ -55,6 +55,8 @@ export type ProjectSettingsSource = Readonly<{
   selfUserId: string;
   veraAdministrator?: boolean;
   discordContact?: boolean | undefined;
+  /** This person can open the project in Authoring at this same address. */
+  authoringSettings?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
   /** Nobody changes an archived project, so each person sees a Viewer's panel. */

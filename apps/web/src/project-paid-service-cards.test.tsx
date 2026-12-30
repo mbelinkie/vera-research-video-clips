@@ -7,7 +7,7 @@ import {
   type ProjectPaidServices,
   type ProjectRole,
 } from "@research-video/contracts";
-import { ProjectPaidServiceCards } from "./project-paid-service-cards.tsx";
+import { ProjectPaidServiceSettings } from "./project-paid-service-cards.tsx";
 import { savePaidService } from "./project-paid-service-settings.ts";
 import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 
@@ -72,8 +72,15 @@ afterEach(async () => {
   panel = undefined;
   vi.unstubAllGlobals();
 });
-const render = (id = project, role: ProjectRole = "owner") => (
-  <ProjectPaidServiceCards key={id + role} source={source(id)} role={role} />
+const render = (id = project, role: ProjectRole = "owner", visible = true) => (
+  <ProjectPaidServiceSettings
+    key={id + role}
+    source={source(id)}
+    role={role}
+    visible={visible}
+  >
+    {(cards) => cards}
+  </ProjectPaidServiceSettings>
 );
 const ids = ["svc-asr", "svc-mt", "svc-tts"] as const;
 function select(id: string) {
@@ -386,6 +393,169 @@ describe("project paid service policies", () => {
         guard === "closed-scope" ? "Settings closed" : "cannot be changed",
       );
       expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("monthly limit", () => {
+  const card = () => panel!.find('[data-sub="limit"]');
+  const amount = () =>
+    card().querySelector<HTMLInputElement>(
+      '[aria-label="Monthly limit in dollars"]',
+    )!;
+  const radio = (index: number) =>
+    card().querySelectorAll<HTMLInputElement>('input[type="radio"]')[index]!;
+  const choose = (index: number) =>
+    act(async () => {
+      radio(index).checked = true;
+      panel!.click(radio(index));
+    });
+  const type = (text: string) => act(async () => panel!.type(amount(), text));
+  const press = (name: string) =>
+    act(async () => panel!.click(panel!.button(name)));
+  // React's onBlur listens for focusout.
+  const leave = () =>
+    act(async () => {
+      amount().dispatchEvent(new window.Event("focusout", { bubbles: true }));
+    });
+  function serve(limitMicros: number | null = null, canEdit = true) {
+    const monthlyLimit = {
+      limitMicros,
+      currency: "USD" as const,
+      version: 3,
+      canEdit,
+    };
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      if (init.method === "GET")
+        return Response.json({ ...fixture(canEdit), monthlyLimit });
+      expect(path).toBe(
+        `/cloud-api/api/projects/${project}/paid-service-limit`,
+      );
+      const request = JSON.parse(String(init.body));
+      requests.push(request);
+      if (request.expectedVersion !== monthlyLimit.version)
+        return Response.json(
+          {
+            error: {
+              code: "version_conflict",
+              message: "Stale.",
+              retryable: false,
+            },
+          },
+          { status: 409 },
+        );
+      monthlyLimit.limitMicros = request.limitMicros;
+      monthlyLimit.version++;
+      return Response.json(monthlyLimit);
+    });
+    return { monthlyLimit, requests };
+  }
+
+  it("sets, changes and removes the limit to the exact amount typed", async () => {
+    const { monthlyLimit, requests } = serve();
+    panel = await renderPanel(render());
+    expect(radio(0).checked).toBe(true);
+    expect(card().textContent).toContain("No monthly limit is set.");
+    expect(amount().disabled).toBe(true);
+    await choose(1);
+    expect(requests).toEqual([]);
+    await type("12.50");
+    await leave();
+    expect(requests).toEqual([{ limitMicros: 12_500_000, expectedVersion: 3 }]);
+    expect(card().textContent).toContain("Saved · $12.50 a month");
+    expect(amount().value).toBe("12.50");
+    await type("ten");
+    await leave();
+    expect(card().textContent).toContain("Enter an amount in dollars");
+    await choose(0);
+    expect(monthlyLimit).toMatchObject({ limitMicros: null, version: 5 });
+    expect(card().textContent).toContain("Saved · No limit");
+  });
+
+  it("shows another Producer's newer limit and changes it only when asked", async () => {
+    const { monthlyLimit } = serve(20_000_000);
+    panel = await renderPanel(render());
+    Object.assign(monthlyLimit, { limitMicros: 5_000_000, version: 4 });
+    await type("30");
+    await leave();
+    expect(card().textContent).toContain(
+      "Current: $5.00 a month. Your change: $30.00 a month.",
+    );
+    expect(monthlyLimit.limitMicros).toBe(5_000_000);
+    expect(select("svc-tts").disabled).toBe(true);
+    await press("Apply again");
+    expect(monthlyLimit).toMatchObject({ limitMicros: 30_000_000, version: 5 });
+  });
+
+  it("shows an Editor the limit without letting them change it", async () => {
+    const { requests } = serve(20_000_000, false);
+    panel = await renderPanel(render(project, "editor"));
+    expect(amount().value).toBe("20.00");
+    for (const input of card().querySelectorAll("input")) {
+      expect(input.disabled).toBe(true);
+      expect(input.getAttribute("aria-description")).toBe(
+        "Only Producers can change project settings.",
+      );
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("asks for a fresh read when a save is not confirmed", async () => {
+    serve(20_000_000);
+    panel = await renderPanel(render());
+    const read = globalThis.fetch;
+    const pending = deferredResponse();
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      if (init.method === "PUT") return pending.promise;
+      return read(path, init);
+    });
+    await type("25");
+    await leave();
+    await panel.rerender(render(project, "owner", false));
+    await act(async () => pending.resolve(new Response(null, { status: 403 })));
+    await panel.rerender(render());
+    expect(card().textContent).toContain("Could not confirm the change.");
+    expect(card().textContent).not.toContain("Saved");
+    expect(amount().value).toBe("25");
+    await press("Retry read");
+    expect(amount().value).toBe("25");
+    expect(card().textContent).toContain(
+      "The monthly limit is $20.00 a month.",
+    );
+  });
+
+  it.each(["close", "switch projects"])(
+    "keeps the submitted limit write scoped to the original project on %s",
+    async (exit) => {
+      const { monthlyLimit } = serve(20_000_000);
+      const read = globalThis.fetch;
+      const pending = deferredResponse();
+      const fetch = vi.fn(async (path: string, init: RequestInit) => {
+        if (path === base(other)) {
+          expect(init.method).toBe("GET");
+          return Response.json({
+            ...fixture(),
+            monthlyLimit: { ...monthlyLimit, limitMicros: 5_000_000 },
+          });
+        }
+        if (init.method === "PUT") await pending.promise;
+        init.signal?.throwIfAborted();
+        return read(path, init);
+      });
+      vi.stubGlobal("fetch", fetch);
+      panel = await renderPanel(render());
+      await type("25");
+      await leave();
+      expect(fetch.mock.calls[1]?.[0]).toBe(
+        `/cloud-api/api/projects/${project}/paid-service-limit`,
+      );
+      await panel.rerender(exit === "close" ? <></> : render(other));
+      await act(async () => pending.resolve(new Response()));
+      expect(monthlyLimit.limitMicros).toBe(25_000_000);
+      if (exit === "switch projects") expect(amount().value).toBe("5.00");
+      await panel.rerender(render());
+      expect(amount().value).toBe("25.00");
     },
   );
 });

@@ -40,6 +40,7 @@ export class WholePage {
     },
   );
   result: unknown;
+  picturesComing: boolean;
   capture(): Promise<void>;
   attach(save: {
     origin: string;

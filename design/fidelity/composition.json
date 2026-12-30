@@ -588,38 +588,14 @@
       ]
     },
     {
-      "id": "settings.limit",
-      "area": "settings",
-      "control": "Project settings: Monthly limit",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"limit\", \"Monthly limit\""
-        }
-      ]
-    },
-    {
       "id": "settings.presenter",
       "area": "settings",
       "control": "Project settings: Presenter image",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1234",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"presenter\", \"Presenter image\""
-        }
-      ]
-    },
-    {
-      "id": "settings.pace",
-      "area": "settings",
-      "control": "Project settings: Narration pace",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"pace\", \"Narration pace\""
         }
       ]
     },
@@ -639,7 +615,7 @@
       "id": "settings.fmt",
       "area": "settings",
       "control": "Project settings: Video format",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -651,7 +627,7 @@
       "id": "settings.voice",
       "area": "settings",
       "control": "Project settings: Narrator voice",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -663,7 +639,7 @@
       "id": "settings.trlist",
       "area": "settings",
       "control": "Project settings: Transitions",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -675,7 +651,7 @@
       "id": "settings.trans",
       "area": "settings",
       "control": "Project settings: Default transitions",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -687,7 +663,7 @@
       "id": "settings.tpl",
       "area": "settings",
       "control": "Project settings: Graphics templates",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -704,54 +680,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"tplfile\", \"Add a template from a file\""
-        }
-      ]
-    },
-    {
-      "id": "settings.still",
-      "area": "settings",
-      "control": "Project settings: Still length",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"still\", \"Still length\""
-        }
-      ]
-    },
-    {
-      "id": "settings.motion",
-      "area": "settings",
-      "control": "Project settings: Image motion",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"motion\", \"Image motion\""
-        }
-      ]
-    },
-    {
-      "id": "settings.bg",
-      "area": "settings",
-      "control": "Project settings: Background behind images",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"bg\", \"Background behind images\""
-        }
-      ]
-    },
-    {
-      "id": "settings.bars",
-      "area": "settings",
-      "control": "Project settings: Hide black bars in footage",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"bars\", \"Hide black bars in footage\""
         }
       ]
     },
@@ -783,7 +711,7 @@
       "id": "settings.drive",
       "area": "settings",
       "control": "Project settings: Drive uploads",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2253",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -795,7 +723,7 @@
       "id": "settings.presets",
       "area": "settings",
       "control": "Project settings: Render presets",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1319",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
