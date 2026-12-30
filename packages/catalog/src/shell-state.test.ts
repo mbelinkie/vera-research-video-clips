@@ -310,7 +310,8 @@ test("306 forward migration preserves legacy duplicate rows and rename replay", 
       "0126_source_keyword_text_hits",
       "0127_account_registration_requests",
       "0128_youtube_comments",
-      "0129_extension_page_notes",
+      "0129_provider_reservation_pricing",
+      "0130_extension_page_notes",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(database)).toEqual([]);

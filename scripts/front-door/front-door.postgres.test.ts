@@ -147,7 +147,17 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         `/authoring/projects/${stack.projectId}/collaboration`,
       );
 
-      await page.goto(research);
+      // Home uses the last mode recorded through the browser's Cloud API URL (#306).
+      const [opened] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() ===
+              `${stack.origin}/cloud-api/api/projects/${stack.projectId}/opened` &&
+            response.request().method() === "POST",
+        ),
+        page.goto(research),
+      ]);
+      expect(opened.status()).toBe(204);
       await page
         .getByText("Front door")
         .filter({ visible: true })
@@ -274,10 +284,6 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await page.goto(`${stack.origin}/p/${id}/authoring`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
     };
-    const general = async (page: Page) => {
-      await page.locator("[data-gear]").click();
-      await page.locator('[data-set-nav="general"]').click();
-    };
     const left = async (page: Page, kind: string) => {
       await page
         .locator(`[data-project-left="${kind}"]`)
@@ -294,7 +300,8 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     await authoring(editorPage);
     try {
       // Archived in Authoring. The editor was in Authoring too.
-      await general(ownerPage);
+      await ownerPage.locator("[data-gear]").click();
+      await ownerPage.locator('[data-set-nav="general"]').click();
       await ownerPage.locator('[data-closure-open="archive"]').click();
       await ownerPage.locator("[data-closure-confirm]:enabled").click();
       await left(ownerPage, "archived");
@@ -302,15 +309,24 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       // Restored from the list, and open for work again in both modes.
       await ownerPage.locator("[data-archived-link]").click();
       await ownerPage.locator(`[data-restore="${id}"]`).click();
-      await ownerPage.locator(`[data-popen="${id}"]`).click();
-      await ownerPage.waitForURL(`${stack.origin}/p/${id}/research`);
+      const restored = ownerPage.locator(`[data-popen="${id}"]`);
+      await restored.click();
+      await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
+      await ownerPage.goto(`${stack.origin}/p/${id}/research`);
+      await ownerPage
+        .locator(".research-frame-header")
+        .getByRole("heading", { name, exact: true })
+        .waitFor();
       await authoring(editorPage);
-      // Deleted in Research, while the editor is in Authoring.
-      await general(ownerPage);
+      // Research moved Delete to the project's menu on Home (#980).
+      await ownerPage.locator("[data-vera-home]").click();
+      await ownerPage.waitForURL(`${stack.origin}/`);
+      await ownerPage.locator(`[data-release-menu-trigger="${id}"]`).click();
       await ownerPage.locator('[data-closure-open="delete"]').click();
       await ownerPage.locator("[data-closure-name]").fill(name);
       await ownerPage.locator("[data-closure-confirm]:enabled").click();
-      await left(ownerPage, "deleted");
+      await ownerPage.getByText(`${name} was deleted for everyone.`).waitFor();
+      await restored.waitFor({ state: "detached" });
       await left(editorPage, "gone");
       for (const who of [owner, editor])
         for (const path of [
@@ -357,3 +373,54 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     expect(page.headers.get("location")).toBe(`/p/${stack.projectId}/research`);
   }, 30_000);
 });
+
+// Separate stack: the legacy fixture above stays local/local, with no list.
+describe.skipIf(!canRunStack)(
+  "named Editor through both real services (#1191)",
+  () => {
+    let stack: Stack;
+    beforeAll(async () => {
+      stack = await startStack(undefined, undefined, { namedEditor: true });
+    }, 120_000);
+    afterAll(async () => {
+      await stack?.stop();
+    }, 60_000);
+
+    it("admits only the named outside Editor while the local Owner loses no edit", async () => {
+      const owner = await stack.signIn("owner");
+      const editor = await stack.signIn("editor");
+      expect(owner.transport).toBe("local");
+      expect(editor.transport).toBe("outside");
+      expect(editor.userId).not.toBe(owner.userId);
+      expect(stack.authoringPeople).toEqual([editor.userId]);
+      expect(Object.isFrozen(stack.authoringPeople)).toBe(true);
+      const base = `/authoring/projects/${stack.projectId}`;
+      expect((await stack.call(owner, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      expect((await stack.call(editor, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      const outsideOwner = { ...owner, transport: "outside" as const };
+      expect(
+        (await stack.call(outsideOwner, "GET", base + "/access")).status,
+      ).toBe(403);
+      expect(
+        (
+          await stack.call(
+            { ...outsideOwner, cookie: "" },
+            "GET",
+            base + "/access",
+          )
+        ).status,
+      ).toBe(403);
+      // Ticket obtained locally, then the identical outside marker on the upgrade.
+      await expect(
+        stack.edit(owner, stack.projectId, "outside"),
+      ).rejects.toThrow(/403/u);
+      const result = await liveEdit(stack, 12);
+      expect(result, JSON.stringify(result)).toSatisfy(passed);
+      expect(result.edits).toBeGreaterThan(50);
+    }, 60_000);
+  },
+);

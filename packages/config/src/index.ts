@@ -22,6 +22,20 @@ const PilotInvitedTranscriptionSchema = z
 
 const MillisecondsSchema = z.coerce.number().int().min(1).max(60_000);
 
+const AuthoringPeopleSchema = z
+  .array(z.uuid())
+  .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]);
+
+/** Server-only startup configuration. Never include the supplied IDs in errors. */
+export function parseAuthoringPeople(value: string | undefined): string[] {
+  const result = AuthoringPeopleSchema.safeParse(
+    value?.trim() ? value.split(",").map((id) => id.trim()) : [],
+  );
+  if (!result.success)
+    throw new Error("AUTHORING_PEOPLE must contain only VERA account UUIDs");
+  return result.data;
+}
+
 export const AppConfigSchema = z
   .object({
     nodeEnv: z.enum(["development", "test", "production"]),
@@ -85,6 +99,8 @@ export const AppConfigSchema = z
       .optional(),
     /** Q6: Authoring addresses through the tunnel stay refused until milestone 5. */
     authoringThroughTunnel: z.boolean(),
+    /** #1191: named catalog accounts admitted from outside the Mac. */
+    authoringPeople: AuthoringPeopleSchema.default([]),
     publicApiOrigin: z.url().optional(),
     cloudDatabaseMode: z.enum(["pglite", "postgres"]),
     databaseUrl: z.string().trim().min(1).optional(),
@@ -790,6 +806,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",
+    authoringPeople: parseAuthoringPeople(env.AUTHORING_PEOPLE),
     publicApiOrigin: env.PUBLIC_API_ORIGIN,
     cloudDatabaseMode: env.CLOUD_DATABASE_MODE ?? "pglite",
     databaseUrl: env.DATABASE_URL,

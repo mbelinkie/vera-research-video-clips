@@ -600,7 +600,7 @@ describe("project Library API", () => {
     ]);
     expect(itemsAfter.every(({ hidden }) => hidden === false)).toBe(true);
     expect(await snapshot()).toEqual(before);
-    // 0129 must not invent a note for a page saved before notes existed.
+    // 0130 must not invent a note for a page saved before notes existed.
     const { rows: pageNotes } = await database.query<{
       page_note: string | null;
     }>("SELECT page_note FROM extension_captures");
