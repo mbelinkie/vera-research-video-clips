@@ -3049,6 +3049,51 @@ test("538 unregistered profile can sign out without creating a profile", async (
   }
 });
 
+test("1205 Home opens approval email problems while account requests are off", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await context.route("**/cloud-api/auth/registration-capability", (route) =>
+      route.fulfill({ json: { enabled: false, reviewEnabled: true } }),
+    );
+    await context.route("**/cloud-api/api/account-requests", (route) =>
+      route.fulfill({
+        json: {
+          requests: [
+            {
+              id: randomUUID(),
+              displayName: "Example Applicant",
+              email: "applicant@example.test",
+              note: "",
+              createdAt: "2026-12-28T14:15:00Z",
+              state: "approved",
+              approval: { projects: [], canStartProjects: true },
+              approvalMailProblem: "unconfirmed",
+            },
+          ],
+          projects: [],
+        },
+      }),
+    );
+    const page = await signIn(context, "alice");
+    await expect(
+      page.getByText("There’s a problem with an approval email."),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "Check with the person you approved." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Approve", exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("HTTPS BFF supports two independent invited actors, CSRF and signout without browser tokens", async ({
   browser,
 }) => {

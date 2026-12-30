@@ -165,9 +165,10 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0127_account_registration_requests",
         "0128_youtube_comments",
         "0129_provider_reservation_pricing",
-        "0130_extension_page_notes",
+        "0130_registration_mail_attempts",
+        "0131_extension_page_notes",
       ]);
-      // 0130 gives every capture an empty note. Nothing else may differ.
+      // 0131 gives every capture an empty note. Nothing else may differ.
       expect(await rows()).toEqual(
         before.map((row) => ({
           ...row,

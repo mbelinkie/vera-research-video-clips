@@ -12,7 +12,11 @@ import {
   cognitoRegistrationAdmission,
   cognitoRegistrationPassword,
 } from "./registration-admission.ts";
-import { deliverRegistrationMail } from "./registration-mail.ts";
+import {
+  deliverRegistrationMail,
+  RegistrationMailFailure,
+  type RegistrationMail,
+} from "./registration-mail.ts";
 
 // The real routes, catalog, migrations and Cognito adapters, over a stand-in
 // user pool and outbox. No provider or mail service is contacted.
@@ -139,7 +143,11 @@ async function waiting() {
 }
 const requestFor = async (email: string) =>
   (await waiting()).find((request) => request.email === email)!;
-async function deliver() {
+async function deliver(
+  mail: RegistrationMail = {
+    send: async (message) => void outbox.push(message),
+  },
+) {
   outbox.length = 0;
   await deliverRegistrationMail(
     catalog.accountRegistrationRequests,
@@ -147,7 +155,7 @@ async function deliver() {
     "matthew@example.test",
     "Matthew",
     site,
-    { send: async (message) => void outbox.push(message) },
+    mail,
   );
   return outbox;
 }
@@ -327,4 +335,103 @@ it("keeps line breaks out of names, which become email subjects", async () => {
     displayName: "Alex\r\nBcc: everyone@example.test",
   });
   expect(response.statusCode).not.toBe(202);
+});
+
+it("keeps approval failures visible, increases the delay, and sends one delivered copy", async () => {
+  const email = "retry@example.test";
+  await ask(email);
+  const { id } = await requestFor(email);
+  expect(
+    (await post(`/api/account-requests/${id}/approve`, choices)).statusCode,
+  ).toBe(200);
+  const attemptIds: string[] = [];
+  const mail: RegistrationMail = {
+    async send(message) {
+      if (message.subject !== "Your VERA account is ready") {
+        outbox.push(message);
+        return;
+      }
+      attemptIds.push(message.id);
+      if (attemptIds.length <= 2) throw new RegistrationMailFailure(true);
+      outbox.push(message);
+    },
+  };
+  expect((await deliver(mail)).map(({ subject }) => subject)).toEqual(
+    expect.arrayContaining([
+      "Your VERA account request",
+      "Alex Rivera is asking for a VERA account",
+    ]),
+  );
+  expect(attemptIds).toHaveLength(1);
+  expect(await requestFor(email)).toMatchObject({
+    approvalMailProblem: "retrying",
+  });
+  now += 29_999;
+  expect(await deliver(mail)).toEqual([]);
+  expect(attemptIds).toHaveLength(1);
+  now++;
+  expect(await deliver(mail)).toEqual([]);
+  expect(attemptIds).toHaveLength(2);
+  now += 59_999;
+  expect(await deliver(mail)).toEqual([]);
+  expect(attemptIds).toHaveLength(2);
+  now++;
+  const [approved] = await deliver(mail);
+  expect(approved).toMatchObject({
+    to: email,
+    subject: "Your VERA account is ready",
+  });
+  expect(attemptIds).toHaveLength(3);
+  expect(new Set(attemptIds).size).toBe(1);
+  expect(await requestFor(email)).toBeUndefined();
+  expect(await deliver(mail)).toEqual([]);
+  expect(attemptIds).toHaveLength(3);
+});
+
+it("holds an approval durably before send and preserves its link if the process loses the receipt", async () => {
+  const email = "interrupted@example.test";
+  await ask(email);
+  const { id } = await requestFor(email);
+  await deliver();
+  expect(
+    (await post(`/api/account-requests/${id}/approve`, choices)).statusCode,
+  ).toBe(200);
+  const requests = catalog.accountRegistrationRequests;
+  const pending = (await requests.pendingMail(owner)).find(
+    (mail) => mail.request_id === id,
+  )!;
+  let accept!: (token: string) => void;
+  let stop!: (error: Error) => void;
+  const accepted = new Promise<string>((resolve) => {
+    accept = resolve;
+  });
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    stop = reject;
+  });
+  const first = expect(
+    requests.deliverMail(owner, pending, async (token) => {
+      accept(token!);
+      return interrupted;
+    }),
+  ).rejects.toThrow("simulated process loss");
+  const token = await accepted;
+  // A second worker can even hold the stale due row read by the first worker.
+  await requests.deliverMail(owner, pending, async () => {
+    throw new Error("The claimed row must never send again.");
+  });
+  stop(new Error("simulated process loss"));
+  await first;
+  now += 61_000;
+  expect(await requestFor(email)).toMatchObject({
+    approvalMailProblem: "unconfirmed",
+  });
+  expect(await deliver()).toEqual([]);
+  expect(
+    (
+      await post("/auth/choose-registration-password", {
+        token,
+        password: randomUUID(),
+      })
+    ).statusCode,
+  ).toBe(204);
 });
