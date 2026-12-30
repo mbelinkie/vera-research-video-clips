@@ -68,7 +68,9 @@ it("adds topic associations without changing historical sources, moments or Libr
       "0125_capture_topics",
       "0126_source_keyword_text_hits",
       "0127_account_registration_requests",
-      "0128_library_import_attribution",
+      "0128_youtube_comments",
+      "0129_provider_reservation_pricing",
+      "0130_library_import_attribution",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(

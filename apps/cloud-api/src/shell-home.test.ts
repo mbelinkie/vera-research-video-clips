@@ -1,5 +1,7 @@
 // The data behind home and the shared header (#306), on the real routes with a
 // real catalog and real sign-in sessions.
+import { asCloudDatabase } from "@research-video/db-cloud";
+import { YouTubeComments } from "./youtube-comments.ts";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -49,12 +51,15 @@ type Answer = {
 async function setup(
   options: {
     authoring?: "through tunnel" | "Mac only";
+    namedPerson?: string;
     origin?: string;
     authoringStatus?: number;
     writesPaused?: boolean;
     /** What Authoring says about last changes; nothing leaves it an older one. */
     report?: (answer: import("node:http").ServerResponse) => unknown;
     limits?: Partial<WriteLimits>;
+    /** Whether this VERA has a YouTube key, or not even the service. */
+    youtubeComments?: "with key" | "without key";
   } = {},
 ) {
   // Every change gets its own later moment.
@@ -124,6 +129,13 @@ async function setup(
   const administrator = "cognito:issuer#administrator";
   const home = await realpath(await mkdtemp(join(tmpdir(), "vera-306-home-")));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const namedActor = options.namedPerson
+    ? {
+        userId: randomUUID(),
+        externalSubject: `cognito:issuer#${options.namedPerson}`,
+      }
+    : undefined;
+  if (namedActor) await catalog.registerUser(namedActor, options.namedPerson!);
   const app = createCloudApi({
     catalog,
     browserAuth: auth,
@@ -134,12 +146,23 @@ async function setup(
       : {}),
     authenticate: (request) => auth.authenticate(request),
     plannedDowntime: new PlannedDowntime(home, administrator, () => now),
+    ...(options.youtubeComments
+      ? {
+          youtubeComments: new YouTubeComments(
+            asCloudDatabase(database),
+            options.youtubeComments === "with key"
+              ? async () => ({ comments: [] })
+              : undefined,
+          ),
+        }
+      : {}),
     ...(options.authoring
       ? {
           authoring: {
             port: (authoring.address() as AddressInfo).port,
             secret,
             throughTunnel: options.authoring === "through tunnel",
+            ...(namedActor && { people: [namedActor.userId] }),
             sessions: auth.frontDoor,
           },
         }
@@ -580,6 +603,22 @@ it("306 does not call a mode used when its page did not open", async () => {
   );
 });
 
+it.each([
+  ["with key", true],
+  ["without key", undefined],
+  [undefined, undefined],
+] as const)(
+  "981 a session offers YouTube comments only where they are checked (%s)",
+  async (youtubeComments, offered) => {
+    const f = await setup(youtubeComments ? { youtubeComments } : {});
+    const alex = await f.person("alex");
+    expect(
+      (await f.get(alex, "/api/session")).json<{ youtubeComments?: boolean }>()
+        .youtubeComments,
+    ).toBe(offered);
+  },
+);
+
 it("306 tells a gated person that Authoring is closed, and opens their projects in Research", async () => {
   const f = await setup({
     authoring: "Mac only",
@@ -900,4 +939,58 @@ it("306 holds a running place while Authoring's page opens, and gives it back af
   expect((await page(eve, missing)).headers.location).toBe(
     `/p/${missing}/research`,
   );
+});
+
+it("1191 projects the same named-only gate in home, session and the direct page", async () => {
+  const f = await setup({
+    authoring: "Mac only",
+    namedPerson: "alex",
+    report: (answer) => answer.end(JSON.stringify({ projects: [] })),
+  });
+  const [alex, eve] = [await f.person("alex"), await f.person("eve")];
+  const project = await f.catalog.createProject(alex.actor, { name: "Shared" });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    project.id,
+    eve.actor.userId,
+    "editor",
+  );
+  const privateProject = await f.catalog.createProject(eve.actor, {
+    name: "Private",
+  });
+  const page = `/p/${project.id}/authoring`;
+  expect((await f.get(alex, page)).statusCode).toBe(200);
+  expect((await f.get(alex, "/api/session")).json()).toMatchObject({
+    authoringGated: false,
+  });
+  const allowed = await f.homeOf(alex);
+  expect(allowed.authoringGated).toBe(false);
+  expect(f.row(allowed, project.id).opensIn).toBe("authoring");
+  expect(f.asked).toHaveLength(1);
+  const before = f.served.length;
+  const denied = await f.get(eve, "/api/session");
+  expect(denied.json()).toMatchObject({ authoringGated: true });
+  expect(denied.body).not.toContain(alex.actor.userId);
+  expect((await f.homeOf(eve)).authoringGated).toBe(true);
+  for (const id of [project.id, randomUUID()]) {
+    const target = `/p/${id}/authoring`;
+    const reply = await f.get(eve, target, { "x-user-id": alex.actor.userId });
+    expect([reply.statusCode, reply.headers.location]).toEqual([
+      303,
+      `/p/${id}/research`,
+    ]);
+    const anonymous = await f.app.inject({
+      url: target,
+      headers: { host: eve.headers.host },
+    });
+    expect([anonymous.statusCode, anonymous.headers.location]).toEqual([
+      303,
+      `/p/${id}/research`,
+    ]);
+  }
+  expect(
+    (await f.get(alex, `/p/${privateProject.id}/authoring`)).headers.location,
+  ).toBe(`/p/${privateProject.id}/research`);
+  expect(f.served).toHaveLength(before);
 });

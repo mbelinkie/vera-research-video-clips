@@ -39,3 +39,14 @@ export const settings735Codes = {
   viewer: "settings735viewer",
   invitee: "settings735invitee",
 } as const;
+
+// The roster mutation journey is isolated from the settings inventory so
+// both viewport pairs retain their own real invitation rate-limit budget.
+export const settings735RosterCodes = {
+  owner: "settings735rosterowner",
+  administrator: "settings735rosterproducer",
+  editor: "settings735rostereditor",
+  researcher: "settings735rosterresearcher",
+  viewer: "settings735rosterviewer",
+  invitee: "settings735rosterinvitee",
+} as const;

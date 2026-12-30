@@ -834,8 +834,8 @@
     },
     {
       "id": "vera-account-menu",
-      "design": "tl1104-shell-r2",
-      "file": "TL1104 VERA shell r2.dc.html",
+      "design": "tl1104-shell-r2-research-1170",
+      "file": "TL1104 VERA shell r2 - Research 1170 account menu.dc.html",
       "start": "<div role=\"menu\" aria-label=\"Account\" data-pop=\"acct\"",
       "component": "LiftedVeraAccountMenu"
     },

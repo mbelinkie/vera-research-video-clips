@@ -1,3 +1,5 @@
+import { YouTubeCommentPreferencesSchema } from "@research-video/contracts";
+import type { YouTubeComments } from "./youtube-comments.ts";
 import {
   budgetedYouTubeSearch,
   type SearchBudget,
@@ -228,6 +230,7 @@ import {
   StartLoggedExportExecutionRequestSchema,
   HeartbeatLoggedExportExecutionRequestSchema,
   RevokeExportWorkerRequestSchema,
+  type ActiveTranscriptBundle,
   type AuthenticatedActor,
   type BatchOptions,
   type BatchPreflightItem,
@@ -281,11 +284,17 @@ import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
-import { isAuthoringGated, researchInstead } from "./front-door/gate.ts";
+import {
+  isAuthoringGated,
+  needsNamedAuthoringSession,
+  researchInstead,
+} from "./front-door/gate.ts";
 import { askLastChanges } from "./front-door/last-changes.ts";
 import {
+  authoringNotAvailable,
   authoringPlaces,
   isAuthoringPageFile,
+  isAuthoringProblemReport,
   isSharedSignOut,
   sharedSignOut,
   isLiveConnection,
@@ -333,7 +342,12 @@ export interface CloudApiDependencies {
   /** Absent, no Authoring address exists (#287). */
   authoring?: Omit<
     AuthoringFrontDoorOptions,
-    "catalog" | "writesPaused" | "usage" | "opened" | "sharedSignOut"
+    | "catalog"
+    | "writesPaused"
+    | "usage"
+    | "opened"
+    | "sharedSignOut"
+    | "sharedAdmission"
   >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
@@ -377,6 +391,7 @@ export interface CloudApiDependencies {
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
   youtubeSearchBudget?: SearchBudget;
   releaseVideoProvider?: ReleaseVideoProvider;
+  youtubeComments?: YouTubeComments;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -576,7 +591,7 @@ export function createCloudApi(
     dependencies?.browserAuth &&
     (dependencies.authoring || dependencies.sharedAdmission)
       ? authoringPlaces(usage, frontDoor, {
-          authoring: Boolean(dependencies.authoring),
+          authoring: dependencies.authoring,
           shared: Boolean(dependencies.sharedAdmission),
           publicClientKey: dependencies.publicClientKey,
         })
@@ -596,7 +611,9 @@ export function createCloudApi(
       (request) =>
         isResearchPageFile(request) ||
         isSharedSignOut(request) ||
-        (Boolean(dependencies.authoring) && isAuthoringPageFile(request)),
+        (Boolean(dependencies.authoring) &&
+          isAuthoringPageFile(request) &&
+          !needsNamedAuthoringSession(dependencies.authoring, request)),
     );
   const serverErrors = new WeakMap<
     FastifyRequest,
@@ -708,13 +725,33 @@ export function createCloudApi(
       return payload;
     });
   }
-  const authoringGated = (request: FastifyRequest) =>
-    isAuthoringGated(dependencies?.authoring, request);
+  const authoringGated = (request: FastifyRequest, verifiedUserId?: string) =>
+    isAuthoringGated(dependencies?.authoring, request, verifiedUserId);
   browserAuth?.routes(
     app,
     dependencies.plannedDowntime,
     authoringGated,
     researchSessions && signOut,
+    dependencies.youtubeComments?.available === true,
+    dependencies.authoring?.people?.length
+      ? async (request) => {
+          // The report route is both an Authoring address and an /api mutation.
+          // Refuse outsiders before the generic browser mutation check can give
+          // a different authentication response or charge a denied person's quota.
+          // Allowed requests still take every original Origin/CSRF and usage check.
+          if (
+            !isAuthoringProblemReport(request) ||
+            !needsNamedAuthoringSession(dependencies.authoring, request)
+          )
+            return;
+          const session = await dependencies.authoring?.sessions.find(request);
+          if (authoringGated(request, session?.actor.userId))
+            throw authoringNotAvailable();
+        }
+      : undefined,
+    (request, verifiedUserId) =>
+      needsNamedAuthoringSession(dependencies.authoring, request) &&
+      !authoringGated(request, verifiedUserId),
   );
 
   if (dependencies.localArtifacts) {
@@ -891,6 +928,13 @@ export function createCloudApi(
         request.method === "GET" && authoringGated(request)
           ? researchInstead(request.url)
           : undefined;
+      if (
+        instead &&
+        needsNamedAuthoringSession(dependencies.authoring, request)
+      ) {
+        const session = await dependencies.authoring?.sessions.find(request);
+        if (!authoringGated(request, session?.actor.userId)) return;
+      }
       if (instead)
         return reply
           .header("cache-control", "no-store")
@@ -901,6 +945,9 @@ export function createCloudApi(
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
       ...(signOut && { sharedSignOut: signOut }),
+      ...(dependencies.sharedAdmission && {
+        sharedAdmission: dependencies.sharedAdmission,
+      }),
       catalog,
       opened: (actor, { projectId, admissionEpoch }) =>
         catalog.recordOwnObservedShellMode(actor, projectId, {
@@ -1596,6 +1643,45 @@ export function createCloudApi(
     },
   );
 
+  if (dependencies.youtubeComments) {
+    const comments = dependencies.youtubeComments;
+    app.get("/api/session/youtube-comments", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return comments.preference(user.id);
+    });
+    app.patch("/api/session/youtube-comments", async (request) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      const { enabled } = YouTubeCommentPreferencesSchema.strict().parse(
+        request.body,
+      );
+      return comments.setPreference(user.id, enabled);
+    });
+    app.post("/api/session/youtube-comments/claim", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return { card: await comments.claim(user.id) };
+    });
+    app.post(
+      "/api/session/youtube-comments/present",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        const { reservationId } = z
+          .strictObject({ reservationId: z.uuid() })
+          .parse(request.body);
+        reply.header("cache-control", "no-store");
+        return { card: await comments.present(user.id, reservationId) };
+      },
+    );
+    app.post(
+      "/api/session/youtube-comments/guidance",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        reply.header("cache-control", "no-store");
+        return { show: await comments.claimGuidance(user.id) };
+      },
+    );
+  }
   // The authenticated actor always keeps the real canonical subject on the
   // server. The historical profile wire field is not an authentication proof;
   // do not expose a standalone Discord snowflake to the browser.
@@ -1704,7 +1790,7 @@ export function createCloudApi(
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const actor = await authenticate(request);
-    const gated = authoringGated(request);
+    const gated = authoringGated(request, actor.userId);
     const { authoring } = dependencies;
     return catalog.getOwnHomeState(
       actor,
@@ -2290,6 +2376,14 @@ export function createCloudApi(
   app.get("/api/projects/:projectId/my-membership", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     return catalog.getOwnProjectAccess(await authenticate(request), projectId);
+  });
+
+  app.get("/api/projects/:projectId/research-access", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getResearchProjectAccess(
+      await authenticate(request),
+      projectId,
+    );
   });
 
   app.post("/api/projects/:projectId/members", async (request, reply) => {
@@ -3486,11 +3580,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/clips/:clipId", async (request) => {
     const { projectId, clipId } = ProjectClipParamsSchema.parse(request.params);
-    return catalog.getClipCandidate(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    // Timing first: if it settles in between, the clip read is the newer one.
+    const wordTiming = await catalog.getClipWordTiming(
+      actor,
       projectId,
       clipId,
     );
+    const clip = await catalog.getClipCandidate(actor, projectId, clipId);
+    return wordTiming ? { ...clip, wordTiming } : clip;
   });
 
   app.get(
@@ -4165,10 +4263,13 @@ export function createCloudApi(
   app.post(
     "/api/transcription-jobs/word-timing/claim",
     async (request, reply) => {
-      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const { leaseSeconds, savedBefore } = ClaimWordTimingRequestSchema.parse(
+        request.body,
+      );
       const claimed = await catalog.claimWordTimingJob(
         await authenticate(request),
         leaseSeconds,
+        ...(savedBefore ? [new Date(savedBefore)] : []),
       );
       return claimed === undefined
         ? reply.status(204).send()
@@ -4556,7 +4657,6 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
-        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
       {
         jobId,
@@ -4682,6 +4782,26 @@ export function createCloudApi(
     ),
   );
 
+  const withArtifactUrls = (
+    projectId: string,
+    videoId: string,
+    bundle: ActiveTranscriptBundle,
+  ) => {
+    if (!dependencies?.publicApiOrigin) return bundle;
+    const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
+    return {
+      ...bundle,
+      downloads: bundle.downloads.map((artifact) =>
+        artifact.downloadUrl.startsWith("memory-download:")
+          ? {
+              ...artifact,
+              downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
+            }
+          : artifact,
+      ),
+    };
+  };
+
   app.get(
     "/api/projects/:projectId/videos/:videoId/transcripts/active",
     async (request, reply) => {
@@ -4689,24 +4809,36 @@ export function createCloudApi(
       const { projectId, videoId } = ProjectVideoParamsSchema.parse(
         request.params,
       );
-      const bundle = await catalog.getActiveTranscript(
-        await authenticate(request),
+      return withArtifactUrls(
         projectId,
         videoId,
-      );
-      if (!dependencies?.publicApiOrigin) return bundle;
-      const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
-      return {
-        ...bundle,
-        downloads: bundle.downloads.map((artifact) =>
-          artifact.downloadUrl.startsWith("memory-download:")
-            ? {
-                ...artifact,
-                downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
-              }
-            : artifact,
+        await catalog.getActiveTranscript(
+          await authenticate(request),
+          projectId,
+          videoId,
         ),
-      };
+      );
+    },
+  );
+
+  // A clip whose words were timed overnight has its own transcript version.
+  app.get(
+    "/api/projects/:projectId/clips/:clipId/transcript",
+    async (request, reply) => {
+      if (browserAuth) reply.header("cache-control", "no-store");
+      const { projectId, clipId } = z
+        .object({ projectId: z.uuid(), clipId: z.uuid() })
+        .parse(request.params);
+      const bundle = await catalog.getClipTranscript(
+        await authenticate(request),
+        projectId,
+        clipId,
+      );
+      return withArtifactUrls(
+        projectId,
+        bundle.manifest.catalogVideoId,
+        bundle,
+      );
     },
   );
 
@@ -4747,20 +4879,6 @@ export function createCloudApi(
           projectId,
           youtubeVideoId,
         ),
-      );
-    },
-  );
-
-  app.get(
-    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
-    async (request, reply) => {
-      reply.header("cache-control", "no-store");
-      const { projectId, youtubeVideoId } =
-        PublishedTranscriptParamsSchema.parse(request.params);
-      return catalog.getTranscriptWordTimingStatus(
-        await authenticate(request),
-        projectId,
-        youtubeVideoId,
       );
     },
   );

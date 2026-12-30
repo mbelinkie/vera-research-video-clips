@@ -17,7 +17,13 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "contextMenus",
+    "scripting",
+    "storage"
+  ],
   "commands": {
     "log-quote": {
       "suggested_key": {

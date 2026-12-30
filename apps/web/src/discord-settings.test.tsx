@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useEffect } from "react";
 import { expect, it, vi } from "vitest";
 import {
   DiscordSettings,
@@ -186,6 +186,63 @@ it("1129 shows only the current own email and omits an unavailable address", asy
     expect(row()).toBeUndefined();
     expect(panel.host.textContent).toContain("standalone.discord");
     expect(panel.host.textContent).not.toContain("@example.test");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+it("981 gives YouTube comments its own line after Reading, read only when chosen", async () => {
+  const source: DiscordSettingsSource = {
+    scopeKey: "account",
+    methods: { emailPassword: true, discordUsername: null },
+    connect: vi.fn(async () => {}),
+  };
+  const pending = () => new Promise<never>(() => {});
+  const reading = {
+    scopeKey: "account",
+    client: {
+      readLanguage: pending,
+      saveLanguage: pending,
+      listProviders: pending,
+      readPreference: pending,
+      saveProvider: pending,
+      clearProvider: pending,
+    },
+  };
+  const mounted = vi.fn();
+  function Switch() {
+    useEffect(() => mounted(), []);
+    return <input type="checkbox" role="switch" />;
+  }
+  const settings = (withSource: boolean) => (
+    <DiscordSettings
+      source={withSource ? source : undefined}
+      reading={reading}
+      name="Alice"
+      personalSettings={<Switch />}
+      onClose={() => {}}
+    />
+  );
+  const panel = await renderPanel(settings(true));
+  const current = () =>
+    panel.host.querySelector('nav [aria-current="page"]')?.textContent;
+  try {
+    expect(
+      [...panel.host.querySelectorAll("nav button")].map(
+        (button) => button.textContent,
+      ),
+    ).toEqual(["You", "Reading", "YouTube comments"]);
+    expect(current()).toBe("You");
+    expect(panel.host.querySelector('[role="switch"]')).toBeNull();
+    expect(mounted).not.toHaveBeenCalled();
+    await act(async () => panel.click(panel.button("YouTube comments")));
+    expect(current()).toBe("YouTube comments");
+    expect(panel.host.querySelector('[role="switch"]')).not.toBeNull();
+    await act(async () => panel.click(panel.button("Reading")));
+    expect(panel.host.querySelector('[role="switch"]')).toBeNull();
+    // Losing the sign-in section keeps the person where they are.
+    await panel.rerender(settings(false));
+    expect(current()).toBe("Reading");
   } finally {
     await panel.unmount();
   }

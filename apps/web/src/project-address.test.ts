@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BrowserSessionSchema } from "./account-state.ts";
 import {
+  memberProjectId,
   ownerAuthoringAddress,
   libraryAddress,
   libraryInAddress,
@@ -151,4 +152,66 @@ it("preserves an exact Library intent across sign-in, without accepting an alter
   ).toBeUndefined();
   expect(() => libraryAddress({ ...intent, itemId: "//evil" })).toThrow();
   expect(() => libraryAddress({ ...intent, projectId: "//evil" })).toThrow();
+});
+
+it("1191 enables the header only for a verified named outside session with an admitted project", () => {
+  const session = {
+    authenticated: true,
+    registered: true,
+    user: { id: "editor", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    namedAuthoringAccess: true,
+  };
+  const named = BrowserSessionSchema.parse(session);
+  expect(ownerAuthoringAddress(false, named, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  expect(ownerAuthoringAddress(false, named, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(false, named, "//outside.invalid/"),
+  ).toBeUndefined();
+  for (const authoringGated of [true, undefined])
+    expect(
+      ownerAuthoringAddress(
+        false,
+        BrowserSessionSchema.parse({ ...session, authoringGated }),
+        project,
+      ),
+    ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      false,
+      BrowserSessionSchema.parse({
+        ...session,
+        namedAuthoringAccess: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+});
+
+it("1191 offers a listed Administrator no Authoring link in a project they haven't joined", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "administrator", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    authoringAvailable: true,
+    namedAuthoringAccess: true,
+  });
+  for (const ownerEntry of [false, true]) {
+    const offered = (administratorAccess?: { membershipRole: unknown }) =>
+      ownerAuthoringAddress(
+        ownerEntry,
+        session,
+        memberProjectId({ id: project, administratorAccess }),
+      );
+    expect(offered({ membershipRole: null })).toBeUndefined();
+    expect(offered({ membershipRole: "editor" })).toBe(
+      `/p/${project}/authoring`,
+    );
+    expect(offered()).toBe(`/p/${project}/authoring`);
+  }
 });

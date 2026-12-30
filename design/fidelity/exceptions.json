@@ -330,7 +330,7 @@
               },
               {
                 "x": 15,
-                "y": 92,
+                "y": 127,
                 "width": 207,
                 "height": 13
               }
@@ -522,13 +522,13 @@
               },
               {
                 "x": 0,
-                "y": 113,
+                "y": 148,
                 "width": 8,
                 "height": 8
               },
               {
                 "x": 292,
-                "y": 113,
+                "y": 148,
                 "width": 8,
                 "height": 8
               }
@@ -574,21 +574,6 @@
               }
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "account-menu-downtime",
-      "difference": "The account menu has no “Planned downtime notice…” item for admins.",
-      "reason": "The existing planned-downtime control stays below the header for admins for now (pinned in tests/e2e/browser-auth.spec.ts).",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
-      },
-      "applies": [
-        {
-          "region": "research.frame.account-menu",
-          "difference": "The design's admin menu has a “Planned downtime notice…” item; the app's menu does not, so the menu is compared with the design's non-admin menu (state research-viewer)."
         }
       ]
     },

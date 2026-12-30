@@ -177,3 +177,89 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  {
+    label: "names VERA's Administrator to a member",
+    administratorId: inviteeId,
+    line: "Robin Hale can open every project, including this one, and do anything its owner can.",
+  },
+  {
+    label: "speaks to the Administrator as you",
+    administratorId: selfUserId,
+    line: "You can open every project, including this one, and do anything its owner can.",
+  },
+  {
+    label: "says nothing when VERA has no Administrator",
+    administratorId: undefined,
+    line: undefined,
+  },
+  {
+    label: "still shows Members when that read fails",
+    administratorId: undefined,
+    line: undefined,
+    fail: true,
+  },
+])("$label", async ({ administratorId, line, fail }) => {
+  const base = "/cloud-api/api/projects/" + projectId;
+  const self = administratorId === selfUserId;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === base + "/members") return Response.json(roster);
+      if (url === base + "/invitations?names=1&inviteeNames=1")
+        return Response.json([]);
+      if (url === base + "/research-access" && !fail)
+        return Response.json({
+          kind: self ? "vera-administrator" : "member",
+          userId: selfUserId,
+          effectiveRole: "owner",
+          membership: {
+            projectId,
+            userId: selfUserId,
+            role: "owner",
+            version: 1,
+            createdAt: at,
+            updatedAt: at,
+            admissionEpoch: 1,
+          },
+          project: {
+            id: projectId,
+            name: "Synthetic project",
+            version: 1,
+            state: "active",
+          },
+          ...(administratorId && {
+            veraAdministrator: {
+              userId: administratorId,
+              displayName: "Robin Hale",
+            },
+          }),
+        });
+      return Response.json({}, { status: 503 });
+    }),
+  );
+  const panel = await renderPanel(
+    <ResearchProjectSettings
+      projectId={projectId}
+      projectName="Synthetic project"
+      selfUserId={selfUserId}
+      veraAdministrator={self}
+      openToJoin={false}
+      auth={{ authorization: "Bearer synthetic" }}
+      onClose={vi.fn()}
+    />,
+  );
+  try {
+    // The count above the list never changes, and nobody is added to the list.
+    expect(panel.find("[data-mem-summary]").textContent).toBe(
+      "Only you so far. Invite someone by email.",
+    );
+    expect(panel.host.querySelectorAll("[data-mem-row]")).toHaveLength(1);
+    const box = panel.host.querySelector("[data-vera-administrator]");
+    if (line) expect(box?.textContent).toBe("VERA’s administrator" + line);
+    else expect(box).toBeNull();
+  } finally {
+    await panel.unmount();
+  }
+});

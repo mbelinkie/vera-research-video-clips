@@ -23,8 +23,8 @@ export function createCloudSpeechToTextResolver(options: {
     providerId: string,
     configuration: { region: string; protectedCredentialReference?: string },
   ) => SpeechToTextProvider;
-  /** What the given job paid for and saved. */
-  savedResult: (jobId: string) => Promise<NormalizedTranscript | undefined>;
+  /** Saved transcript by job ID or the provider result ID recorded at settlement. */
+  savedResult: (key: string) => Promise<NormalizedTranscript | undefined>;
 }) {
   return async (
     providerId: string,
@@ -36,6 +36,7 @@ export function createCloudSpeechToTextResolver(options: {
       attempt: number;
       policy: TranscriptionExecutionPolicy;
       audioSeconds?: number;
+      audio?: { videoId: string; inputPath: string; language: string };
     },
   ): Promise<(SpeechToTextProvider & { alreadyPaid?: true }) | undefined> => {
     const { database, operations } = options;
@@ -57,13 +58,12 @@ export function createCloudSpeechToTextResolver(options: {
       protected_credential_reference?: string;
       duration_ms?: string | number | null;
       operation_state?: string | null;
+      reused_result_id?: string | null;
     }>(
       `SELECT configuration.region,
               configuration.protected_credential_reference,
               item.duration_ms,
-              (SELECT earlier.state FROM cloud_provider_operations earlier
-               WHERE earlier.id = job.id
-                 AND earlier.grant_id = launch_grant.id) AS operation_state
+              earlier.state AS operation_state, earlier.reused_result_id
        FROM language_service_providers provider
        LEFT JOIN language_service_provider_server_configurations configuration
          ON configuration.provider_id = provider.id
@@ -75,6 +75,8 @@ export function createCloudSpeechToTextResolver(options: {
          ON batch.id::text = job.payload->>'batchId' AND batch.project_id = job.project_id
         AND batch.transcription_grant_id = launch_grant.id AND batch.created_by = launch_grant.account_id
         AND (launch_grant.project_id = batch.project_id OR launch_grant.project_id IS NULL)
+       LEFT JOIN cloud_provider_operations earlier
+         ON earlier.id = job.id AND earlier.grant_id = launch_grant.id
        LEFT JOIN transcription_batch_items item
          ON item.job_id = job.id AND item.batch_id = batch.id
        WHERE provider.id = $1 AND provider.service = 'transcription'
@@ -88,7 +90,7 @@ export function createCloudSpeechToTextResolver(options: {
     // charged or recorded again.
     const payers =
       row.operation_state === "succeeded"
-        ? [context.operationId]
+        ? [row.reused_result_id ?? context.operationId]
         : row.operation_state
           ? []
           : await earlierPayers(database, context.operationId, providerId);
@@ -116,7 +118,6 @@ export function createCloudSpeechToTextResolver(options: {
         context.audioSeconds ?? durationSeconds(Number(row.duration_ms)),
       quantityMeasured: context.audioSeconds !== undefined,
     };
-    await operations.checkProviderOperation(startOperation);
     let adapter;
     try {
       adapter = options.resolveProvider(providerId, {
@@ -130,8 +131,45 @@ export function createCloudSpeechToTextResolver(options: {
     } catch {
       return undefined;
     }
-    if (context.start) await operations.beginProviderOperation(startOperation);
-    return adapter;
+    const active =
+      row.operation_state &&
+      ["staging", "submitted", "running"].includes(row.operation_state);
+    // Capability is checked before the audio is available to identify a
+    // legacy operation. This pass cannot authorize or dispatch a Start.
+    if (active && adapter.recoveryFor && !context.start) {
+      await operations.checkProviderOperation({
+        ...startOperation,
+        recoveryOnly: true,
+      });
+      return {
+        transcribe: async () => {
+          throw new PaidServiceDeniedError();
+        },
+        ...(adapter.checkLanguageSupport
+          ? { checkLanguageSupport: adapter.checkLanguageSupport.bind(adapter) }
+          : {}),
+      };
+    }
+    const recover = active
+      ? await adapter.recoveryFor?.(context.operationId, context.audio)
+      : undefined;
+    const admission = { ...startOperation, recoveryOnly: Boolean(recover) };
+    await operations.checkProviderOperation(admission);
+    if (context.start) await operations.beginProviderOperation(admission);
+    if (!context.start && !recover) return adapter;
+    return {
+      transcribe:
+        recover ??
+        ((input) =>
+          adapter.transcribe({
+            ...input,
+            beforeStart: () =>
+              operations.checkProviderOperation(startOperation),
+          })),
+      ...(adapter.checkLanguageSupport
+        ? { checkLanguageSupport: adapter.checkLanguageSupport.bind(adapter) }
+        : {}),
+    };
   };
 }
 
@@ -150,7 +188,7 @@ async function earlierPayers(
     AND ${other}.kind = 'transcription' AND ${other}.id <> job.id
     AND ${other}.payload->>'catalogVideoId' = job.payload->>'catalogVideoId'`;
   const { rows } = await database.query<{ id: string }>(
-    `SELECT earlier.id
+    `SELECT COALESCE(operation.reused_result_id, earlier.id::text) AS id
      FROM jobs job
      JOIN jobs earlier ON ${sameVideo("earlier")}
       AND earlier.created_at <= job.created_at
