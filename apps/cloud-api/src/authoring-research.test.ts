@@ -447,6 +447,7 @@ describe("private Research access for Authoring", () => {
       `${project}/sources/${id}/page`,
       revision,
       revision + "/raster",
+      revision + "/pdf-representation/digest",
       revision + "/pdf-representation",
       revision + `/pdf-representation/artifacts/${id}`,
       `${project}/saved-pages/${id}`,

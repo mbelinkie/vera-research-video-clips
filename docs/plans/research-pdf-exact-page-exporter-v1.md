@@ -28,6 +28,12 @@ selection revisions.
 
 The negotiated routes beneath that exact revision are:
 
+- GET `/pdf-representation/digest?revisionHash=...` returns
+  `{ "manifestDigest": "sha256:..." }` for a qualified exact PDF revision,
+  or `{ "manifestDigest": null }` for an existing exact ordinary Page.
+  Authoring may call this read-only route without the manifest digest; an
+  unknown or mismatched revision is refused. The canonical Page response
+  remains unchanged.
 - GET `/pdf-representation?revisionHash=...&manifestDigest=...`
 - GET `/pdf-representation/artifacts/{pdfArtifactId}?revisionHash=...&manifestDigest=...`
 
