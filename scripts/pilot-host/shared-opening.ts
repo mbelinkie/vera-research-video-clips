@@ -42,7 +42,8 @@ import {
   type ReleaseDigests,
   type ReleasePair,
 } from "./shared-release.ts";
-import { journalOf, versionProblems } from "./shared-start.ts";
+import { assertSnapshotReady } from "./journal-snapshot.ts";
+import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
   beginOperation,
@@ -122,6 +123,8 @@ async function assertMayOpen(ctx: SharedHostContext) {
       throw new Error(
         `Nothing was opened: ${folder} has to be empty before the first opening.`,
       );
+  if (ctx.shared.journalSnapshot)
+    await assertSnapshotReady(ctx.shared.journalSnapshot);
 }
 
 /** Only the cutover runs it. */
@@ -213,13 +216,10 @@ export async function activateShared(
       journal: {
         initialize: async (ceiling) => {
           await initializeAuthorityJournal(
-            {
-              primary: shared.journalPrimary,
-              independent: shared.journalSecond,
-              deployment: opening.deployment,
-            },
+            journalPathsOf(shared, opening.deployment),
             input.journalKey,
             ceiling,
+            { queueInitialSnapshot: true },
           );
           return journalOf(shared, opening.deployment);
         },
