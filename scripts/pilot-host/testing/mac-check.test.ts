@@ -82,7 +82,7 @@ it("refuses a staged Research release whose launchctl uses the live labels", asy
     /ENOENT/u,
   );
   await expect(requireRehearsalResearch(staged)).rejects.toThrow(
-    "lacks rehearsal launchctl protocol 1",
+    "lacks rehearsal launchctl protocol 2",
   );
   await writeFile(
     join(staged, launchd),
@@ -194,6 +194,80 @@ it("refuses a slow stop that returns success without the original child's drain 
   ).rejects.toThrow("did not record a fresh drain completion");
   expect(pilot.mock.calls).toEqual([["stop"]]);
 });
+
+it.each([false, true])(
+  "requires the original Research child to finish the delayed drain (killed: %s)",
+  async (killed) => {
+    const probe = new URL("./mac-check-drain.ts", import.meta.url);
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+      import { drainProbe } from ${JSON.stringify(probe.href)};
+      const probe = drainProbe(${JSON.stringify(base)});
+      process.once("SIGTERM", async () => {
+        await probe.delay();
+        const [finish, complete] = Promise.withResolvers();
+        process.once("message", complete);
+        process.send("delayed");
+        await finish;
+        probe.complete();
+        process.disconnect();
+      });
+      process.send("ready");
+    `,
+      ],
+      { stdio: ["ignore", "inherit", "inherit", "ipc"] },
+    );
+    const exited = once(child, "exit");
+    const pilot = vi.fn(async (verb: string) => {
+      if (verb === "stop") {
+        const delayed = once(child, "message");
+        child.kill("SIGTERM");
+        expect(await delayed).toEqual(["delayed"]);
+        if (killed) child.kill("SIGKILL");
+        else child.send("finish");
+        expect(await exited).toEqual(killed ? [null, "SIGKILL"] : [0, null]);
+      }
+      return { code: 0, output: verb };
+    });
+    try {
+      expect(await once(child, "message")).toEqual(["ready"]);
+      const result = stopCheck(
+        {
+          at,
+          pilot,
+          projectId: "test",
+          signIn: async () => ({
+            call: vi.fn(async () => ({ status: 200, headers: {}, text: "" })),
+            history: vi.fn(async () => ["synthetic"]),
+            document: vi.fn(),
+            edit: vi.fn(),
+          }),
+        },
+        child.pid!,
+      );
+      if (killed) {
+        await expect(result).rejects.toThrow(
+          "did not record a fresh drain completion",
+        );
+        expect(pilot.mock.calls).toEqual([["stop"]]);
+      } else {
+        await expect(result).resolves.toContain("both apps came back");
+        expect(pilot.mock.calls).toEqual([["stop"], ["start"]]);
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+      await exited;
+    }
+  },
+  10_000,
+);
 
 it.each([true, false])(
   "requires restore to remove the saved synthetic edit with restore=%s",

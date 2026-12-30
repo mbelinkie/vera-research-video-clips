@@ -231,19 +231,20 @@ in Research and in a separate Script to Timeline checkout first.
 
    The install check runs `install --dry-run` then `plutil -lint` on all
    seven plists. The launchd check reads `print` and `print-disabled`. The
-   stop check waits for the original Research child to record completion of
-   a three-second drain. The kill check observes that child's exit and the
+   stop check adds three seconds inside the Research drain and waits for the
+   original child to record successful shutdown on exit. The kill check observes that child's exit and the
    front door's return. The restore check saves a synthetic edit after the
    backup, reads it back, then verifies that restore recovers the backed-up
    history. The timing check measures when both synthetic listeners are down.
 
 3. For the update, prepare two release folders. Use a Research release that
-   supports rehearsal launchctl protocol 1, with dependencies and built
+   supports rehearsal launchctl protocol 2, with dependencies and built
    `dist/web`. Use Authoring with dependencies installed. Each folder needs a
    release manifest or Git HEAD. The command refuses older Research releases
    and stages independent copies without Git metadata or local Python
    environments. Links in each copy must resolve inside that release. The
-   rehearsal launcher guards launchctl calls across the update.
+   rehearsal launcher checks the identity and contents of each generated plist
+   before forwarding it to launchctl, including across the update.
 
    ```sh
    npm run pilot:mac-check -- --only update \
@@ -266,7 +267,9 @@ in Research and in a separate Script to Timeline checkout first.
    ```
 
 5. To discard a paused rehearsal or clean up after an interrupted run, use
-   the cleanup command from the same checkout and login.
+   the cleanup command from the same checkout and login. The ownership record
+   stays in place until scratch deletion finishes, so cleanup can be retried
+   if interrupted.
 
    ```sh
    npm run pilot:mac-check -- --clean

@@ -28,6 +28,7 @@ import {
   checkJobs,
   checkPorts,
   checkPortsList,
+  cleanScratch,
   checkRoot,
   createScratch,
   missingService,
@@ -38,6 +39,7 @@ import {
   withCheckLock,
   type CheckScratch,
 } from "./mac-check-safety.ts";
+import { drainDelayMs } from "./mac-check-drain.ts";
 import { requireRehearsalResearch } from "./mac-check-release.ts";
 import {
   checkSecondDevice,
@@ -74,7 +76,6 @@ const uid = userInfo().uid;
 const domain = `gui/${uid}`;
 const target = (scratch: CheckScratch, job: (typeof checkJobs)[number]) =>
   `${domain}/${scratch.label(job)}`;
-const delayMs = 3_000;
 const systemEnv = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" };
 const realLaunchctl = (args: string[]) =>
   run("/bin/launchctl", args, { env: systemEnv, timeout: 180_000 });
@@ -367,20 +368,6 @@ export async function finishCheck(
 async function prepareProbes(scratch: CheckScratch) {
   const { root } = scratch;
   await writeFile(
-    join(root, "drain.mjs"),
-    `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const request = ${JSON.stringify(join(root, "slow-drain"))};
-process.prependOnceListener("SIGTERM", () => {
-  if (!existsSync(request)) return;
-  const receipt = readFileSync(request, "utf8");
-  if (!receipt.startsWith(process.pid + "\\n")) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${delayMs});
-  writeFileSync(${JSON.stringify(join(root, "drain-finished"))}, receipt, { flag: "wx", mode: 0o600 });
-});
-`,
-    { flag: "wx", mode: 0o600 },
-  );
-  await writeFile(
     join(root, "pause-dump.mjs"),
     `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(join(root, "dump-paused"))}, String(process.pid), { mode: 0o600 });
@@ -429,10 +416,13 @@ async function platformOnly(location: string) {
   console.log(
     `Checking plist syntax, ps and the journal device at ${location}. Allow about 64 MiB.`,
   );
-  const scratch = await createScratch(location, randomBytes(8).toString("hex"));
-  const { root } = scratch;
   // The same scoped renderer as install --dry-run, without launching a service.
-  await withCheckLock(scratch, startTime, async () => {
+  await withCheckLock(location, startTime, async () => {
+    const scratch = await createScratch(
+      location,
+      randomBytes(8).toString("hex"),
+    );
+    const { root } = scratch;
     try {
       process.env.VERA_MAC_CHECK_TOKEN = scratch.token;
       process.env.HOME = root;
@@ -627,11 +617,11 @@ export async function stopCheck(mac: StopMac, child: number) {
     (await present(finished)) && (await readFile(finished, "utf8")) === receipt,
     "The original Research child did not record a fresh drain completion",
   );
-  assert(elapsed >= delayMs, "stop returned before the delayed drain");
+  assert(elapsed >= drainDelayMs, "stop returned before the delayed drain");
   await rm(request);
   await succeeded(mac, "start");
   await healthy(mac);
-  return `stop waited ${(elapsed / 1_000).toFixed(2)} s for Research child ${child} to complete a ${delayMs / 1_000} s injected drain; both apps came back.`;
+  return `stop waited ${(elapsed / 1_000).toFixed(2)} s for Research child ${child} to complete a ${drainDelayMs / 1_000} s injected drain; both apps came back.`;
 }
 
 type RestoreMac = Pick<
@@ -749,17 +739,17 @@ async function main(args: string[]) {
     return;
   }
   if (opts.mode === "clean") {
-    if (!(await present(location))) {
-      console.log("clean PASSED | No check scratch found");
-      return;
-    }
-    const scratch = openScratch(location);
-    console.log(`Removing owned check jobs and scratch at ${scratch.root}`);
-    await withCheckLock(scratch, startTime, async () => {
-      await stopScratch(scratch, false);
-      await scratch.remove();
+    await withCheckLock(location, startTime, async () => {
+      const removed = await cleanScratch(location, async (scratch) => {
+        console.log(`Removing owned check jobs and scratch at ${scratch.root}`);
+        await stopScratch(scratch, false);
+      });
+      console.log(
+        removed
+          ? "clean PASSED | The rehearsal scratch was removed"
+          : "clean PASSED | No check scratch found",
+      );
     });
-    console.log("clean PASSED | The rehearsal scratch was removed");
     return;
   }
   const resume = opts.mode === "after-restart";
@@ -848,9 +838,10 @@ async function main(args: string[]) {
       `PostgreSQL: ${postgresVersion} at ${bin}; password authentication required.`,
     );
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
-    const scratch = prior ?? (await createScratch(location, token));
-    const { root } = scratch;
-    await withCheckLock(scratch, startTime, async () => {
+    await withCheckLock(location, startTime, async () => {
+      const scratch = prior ?? (await createScratch(location, token));
+      scratch.verify();
+      const { root } = scratch;
       let disposition: ScratchDisposition = resume ? "preserve" : "remove";
       try {
         if (!resume) {

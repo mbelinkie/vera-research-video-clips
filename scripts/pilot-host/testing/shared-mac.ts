@@ -305,7 +305,6 @@ export async function startSyntheticMac(
       WORKER_EXECUTION_LOCATION: "local",
       DATA_DIR: at("data"),
       PILOT_DISK_PAUSE_BELOW_MB: "256",
-      ...(check && { NODE_OPTIONS: `--import=${at("drain.mjs")}` }),
     };
     const sharedEnv: Record<string, string> = {
       SHARED_PG_PORT: String(postgres.port),
