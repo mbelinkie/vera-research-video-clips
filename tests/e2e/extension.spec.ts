@@ -509,12 +509,15 @@ async function ensureProject(
     page.getByRole("button", { name: "Create project", exact: true }).click(),
   ]);
   expect(created.status()).toBe(201);
-  // The status belongs to the form and can disappear when it remounts.
-  await expect(
-    page
-      .getByLabel("Target project", { exact: true })
-      .locator("option:checked"),
-  ).toHaveText(name);
+  const project = record(await created.json());
+  expect(project).toMatchObject({
+    id: expect.stringMatching(UUID_PATTERN),
+    name,
+  });
+  // Only close the setup page once the extension's project list can find it.
+  expect(await cloudJson(context, origin, "/projects")).toContainEqual(
+    expect.objectContaining({ id: project.id, name }),
+  );
   await page.close();
 }
 
