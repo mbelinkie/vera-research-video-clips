@@ -35,11 +35,19 @@ test("viewer can preview but cannot tick or import; no other projects has its ow
   try {
     expect(document.querySelector("[data-tick]")).toBeNull();
     expect(document.body.textContent).toContain("You’re a Viewer here");
+    expect(document.body.textContent).toContain(
+      "A Producer can change your role in Project settings.",
+    );
     await act(async () =>
       panel.click(document.querySelector<HTMLElement>("[data-res-open]")!),
     );
     expect(document.body.textContent).toContain("Exact quotation 10");
     expect(document.body.textContent).toContain("Back to results");
+    expect(document.querySelector("[data-pv-close]")?.textContent).toBe(
+      "Close ✕",
+    );
+    expect(document.querySelector(".ri-kind-tag")?.textContent).toBe("Quote");
+    expect(document.querySelector(".ri-source-box")).not.toBeNull();
     const empty = vi.fn(async () =>
       Response.json(makePage([], { projects: [] })),
     );
@@ -49,6 +57,7 @@ test("viewer can preview but cannot tick or import; no other projects has its ow
     expect(document.body.textContent).toContain(
       "You aren’t a member of any other project",
     );
+    expect(document.querySelector(".ri-footer")).toBeNull();
   } finally {
     await panel.unmount();
   }
@@ -121,6 +130,7 @@ test("late read from previous actor cannot populate new dialog", async () => {
     expect(document.body.textContent).toContain(
       "You aren’t a member of any other project",
     );
+    expect(document.querySelector(".ri-footer")).toBeNull();
   } finally {
     await panel.unmount();
   }
@@ -149,7 +159,7 @@ test("already-here result stays in the dialog with truthful counts", async () =>
     await act(async () => panel.click(panel.button("Tick for import")));
     await act(async () => panel.click(panel.button("Import 1 item")));
     expect(document.body.textContent).toContain(
-      "All 1 items are already in this Library.",
+      "All 1 items are already in this Library. Someone imported them while you were choosing, so nothing new was added.",
     );
     expect(onImported).not.toHaveBeenCalled();
     expect(document.querySelector("dialog[open]")).not.toBeNull();
@@ -284,6 +294,9 @@ test("a pending write freezes inputs and duplicate clicks, and Check again can c
     ).toHaveLength(1);
     expect(document.querySelector("dialog")?.getAttribute("aria-busy")).toBe(
       "true",
+    );
+    expect(document.querySelector("[data-imp-busyline]")?.textContent).toBe(
+      "This takes a few seconds and can’t be stopped partway.",
     );
     expect(
       document.querySelector("[data-imp-q]")?.hasAttribute("disabled"),
@@ -475,11 +488,43 @@ test("a quiet refresh preserves an authorized selection until the response arriv
       />,
     );
     expect(document.querySelector("[data-imp-shown]")?.textContent).toContain(
-      "1 results",
+      "1 result in 1 project",
     );
     expect(panel.button("Import 1 item").hasAttribute("disabled")).toBe(false);
     await act(async () => refresh.resolve(Response.json(makePage())));
     expect(panel.button("Import 1 item").hasAttribute("disabled")).toBe(false);
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("r3 nothing-found state names the search and project and offers the reset", async () => {
+  const request = vi.fn(async () => Response.json(makePage([])));
+  const onFilters = vi.fn();
+  const panel = await renderPanel(
+    <ResearchImportDialog
+      {...base}
+      request={request}
+      onImported={vi.fn()}
+      filters={{
+        ...initialImportFilters,
+        q: "missing",
+        originProjectId: id(3),
+      }}
+      onFilters={onFilters}
+    />,
+  );
+  try {
+    const empty = panel.find("[data-imp-none]");
+    expect(empty.textContent).toContain(
+      "No items match “missing” in Other film",
+    );
+    expect(empty.textContent).toContain(
+      "Search looks at quote and transcript text, quoted people, source titles, topics and IDs in every project you’re a member of.",
+    );
+    expect(empty.querySelector("button")?.textContent).toBe("Show all results");
+    await act(async () => panel.click(empty.querySelector("button")!));
+    expect(onFilters).toHaveBeenCalledWith(initialImportFilters);
   } finally {
     await panel.unmount();
   }

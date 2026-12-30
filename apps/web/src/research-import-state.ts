@@ -83,7 +83,7 @@ export function reconcileTicks(prior: Ticks, page: DialogImportSearchPage) {
 
 export function receiptMessage(receipt: DialogImportReceipt) {
   if (receipt.already === receipt.items.length)
-    return `All ${receipt.already} items are already in this Library.`;
+    return `All ${receipt.already} items are already in this Library. Someone imported them while you were choosing, so nothing new was added.`;
   return [
     receipt.imported
       ? `${receipt.imported} imported`

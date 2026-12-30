@@ -67,7 +67,7 @@ test("zero imported is not always all already here", () => {
     id(77),
   );
   expect(receiptMessage(makeReceipt(body, "already"))).toBe(
-    "All 1 items are already in this Library.",
+    "All 1 items are already in this Library. Someone imported them while you were choosing, so nothing new was added.",
   );
   expect(receiptMessage(makeReceipt(body, "unavailable"))).toContain(
     "1 unavailable",

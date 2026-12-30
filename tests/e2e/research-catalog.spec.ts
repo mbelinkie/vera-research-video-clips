@@ -22475,6 +22475,13 @@ for (const viewport of [
       createdAt: now,
       updatedAt: now,
     });
+    const extraOriginItems = [id(7004), id(7005)].map((itemId, index) =>
+      LibraryItemSchema.parse({
+        ...originItem,
+        id: itemId,
+        content: { text: `Cross-project range item ${index + 1}` },
+      }),
+    );
     const copy = LibraryItemSchema.parse({
       ...originItem,
       id: id(7002),
@@ -22496,16 +22503,17 @@ for (const viewport of [
           projects: [origin],
           loggers: [{ id: userId, name: "Fixture Owner" }],
           hasMoreLoggers: false,
-          results: [
-            {
-              project: origin,
-              item: originItem,
-              source,
-              loggerName: "Fixture Owner",
-              canImport: true,
-              copyStatus: "new",
-            },
-          ],
+          results:
+            new URL(route.request().url()).searchParams.get("q") === "unmatched"
+              ? []
+              : [originItem, ...extraOriginItems].map((item) => ({
+                  project: origin,
+                  item,
+                  source,
+                  loggerName: "Fixture Owner",
+                  canImport: true,
+                  copyStatus: "new",
+                })),
           hasMore: false,
         },
       }),
@@ -22517,6 +22525,23 @@ for (const viewport of [
       expect(body.items).toEqual([
         { originProjectId: otherProjectId, itemId: originItem.id, version: 1 },
       ]);
+      if (posts === 1) {
+        await route.fulfill({
+          status: 400,
+          json: {
+            error: {
+              code: "invalid_request",
+              message: "Fixture refusal",
+              retryable: false,
+            },
+          },
+        });
+        return;
+      }
+      if (posts === 2) {
+        await route.abort("failed");
+        return;
+      }
       items.push(copy, decoy);
       await route.fulfill({
         json: {
@@ -22549,17 +22574,87 @@ for (const viewport of [
       .locator(LIBRARY_TAB)
       .click();
     const library = page.getByRole("region", { name: "Research library" });
-    await library
-      .getByRole("button", { name: "Import from other projects…", exact: true })
-      .click();
+    await page.route(prefix + "/imports/*", (route) =>
+      route.fulfill({ json: { status: "unknown" } }),
+    );
+    const entry = library.getByRole("button", {
+      name: "Import from other projects…",
+      exact: true,
+    });
+    await entry.focus();
+    await entry.press("Enter");
     const dialog = page.getByRole("dialog", {
       name: "Import from other projects",
     });
     await expect(
       dialog.getByText("Cross-project exact quotation"),
     ).toBeVisible();
-    await dialog.getByRole("checkbox", { name: /Tick for import/ }).check();
-    await dialog.getByRole("button", { name: "Import 1 item" }).click();
+    const search = dialog.locator("[data-imp-q]");
+    const close = dialog.locator("[data-imp-close]");
+    const cancel = dialog.locator("[data-imp-cancel]");
+    // Real keyboard events: modal wrap in both directions and Escape restores entry focus.
+    await expect(search).toBeFocused();
+    await close.focus();
+    await close.press("Shift+Tab");
+    await expect(cancel).toBeFocused();
+    await cancel.press("Tab");
+    await expect(close).toBeFocused();
+    await close.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    await entry.press("Enter");
+    await expect(dialog.locator("[data-imp-shown]")).toHaveText(
+      "3 results in 1 project",
+    );
+    const ticks = dialog.locator("[data-tick]");
+    await ticks.first().press("Space");
+    await ticks.last().press("Shift+Space");
+    for (let index = 0; index < 3; index++)
+      await expect(ticks.nth(index)).toBeChecked();
+    await dialog
+      .getByRole("button", { name: "Show ticked (3)" })
+      .press("Enter");
+    await expect(search).toBeDisabled();
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(search).toBeEnabled();
+    await expect(search).toBeFocused();
+    await search.fill("unmatched");
+    await expect(dialog.locator("[data-imp-none]")).toContainText(
+      "No items match “unmatched” in your other projects",
+    );
+    await dialog.locator("[data-imp-none] button").press("Enter");
+    await expect(search).toBeFocused();
+    await expect(ticks).toHaveCount(3);
+    // Undo the range, then import just the exact receipt item.
+    await ticks.last().press("Space");
+    await ticks.nth(1).press("Space");
+    await expect(ticks.first()).toBeChecked();
+    await expect(ticks.last()).not.toBeChecked();
+    const row = dialog.locator("[data-res-open]").first();
+    await row.press("Enter");
+    await expect(dialog.locator("[data-pv-title]")).toBeFocused();
+    await expect(dialog.locator(".ri-kind-tag")).toHaveText("Quote");
+    await expect(dialog.locator(".ri-source-box")).toBeVisible();
+    const previewClose = dialog.locator(
+      viewport.width === 1280 ? "[data-pv-close]" : "[data-pv-back]",
+    );
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
+    await expect(row).toBeFocused();
+    const go = dialog.locator("[data-imp-go]");
+    await go.press("Enter");
+    await expect(dialog.locator("[data-imp-banner]")).toContainText(
+      "Fixture refusal",
+    );
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    await expect(go).toHaveText("Check again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect(
       library.getByRole("button", { name: "Remove imported just now filter" }),
@@ -22571,7 +22666,7 @@ for (const viewport of [
     await expect(
       library.getByRole("status").filter({ hasText: "Imported 1 item" }),
     ).toBeVisible();
-    expect(posts).toBe(1);
+    expect(posts).toBe(3);
     await library
       .getByRole("button", { name: "Show all", exact: true })
       .click();

@@ -27,6 +27,7 @@ import {
   type Ticks,
 } from "./research-import-state.ts";
 import { wrapDialogTab } from "./dialog-focus.ts";
+import { addedDay, kindLabel, sourceRowData } from "./source-row-data.ts";
 import { useLibraryThumbnailVisibility } from "./library-thumbnail-visibility.ts";
 import {
   libraryRowText,
@@ -74,7 +75,50 @@ const sourceTitle = (r: ImportRow) =>
   r.source.bibliography.title?.value ??
   r.source.bibliography.url?.value ??
   r.source.sourceIdentity?.canonicalUrl ??
-  r.source.kind;
+  kindLabel(r.source);
+
+function RowThumbnail({ kind }: { kind: ImportRow["item"]["kind"] }) {
+  switch (kind) {
+    case "clip":
+      return (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="#8fb8d6">
+          <path d="M4 2.5v9l7-4.5z" />
+        </svg>
+      );
+    case "still":
+      return (
+        <svg
+          width="22"
+          height="18"
+          viewBox="0 0 22 18"
+          fill="none"
+          stroke="#7cc3ca"
+          strokeWidth="1.5"
+        >
+          <rect x="1" y="1" width="20" height="16" rx="2" />
+          <circle cx="7" cy="6.5" r="1.8" />
+          <path d="M2 15l6-6 4 4 3-3 5 5" />
+        </svg>
+      );
+    case "audio":
+      return (
+        <svg
+          width="30"
+          height="18"
+          viewBox="0 0 30 18"
+          fill="none"
+          stroke="#c3c8d0"
+          strokeWidth="2"
+          strokeLinecap="round"
+        >
+          <path d="M2 7v4M6 4v10M10 8v2M14 2v14M18 6v6M22 3v12M26 7v4" />
+        </svg>
+      );
+    case "quote":
+      return <span>“</span>;
+  }
+}
+
 const localSource = (r: ImportRow) =>
   "localFile" in r.source.details && !!r.source.details.localFile;
 const rowStatus = (r: ImportRow) =>
@@ -204,6 +248,10 @@ function ImportDialog({
   const thumbnailVisible = useLibraryThumbnailVisibility(listElement, true);
   const searchInput = useRef<HTMLInputElement>(null);
   const previewTitle = useRef<HTMLHeadingElement>(null);
+  const importButton = useRef<HTMLButtonElement>(null);
+  const focusSearch = useRef(false);
+  const focusImport = useRef(false);
+  const focusRow = useRef<string | undefined>(undefined);
   const anchor = useRef<string | undefined>(undefined);
   const active = useRef(false);
   const currentScope = useRef(scope);
@@ -240,7 +288,20 @@ function ImportDialog({
     ready && previewKey
       ? visible.find((r) => rowKey(r) === previewKey)
       : undefined;
+  const previewSource = preview
+    ? sourceRowData(preview.source, sourceTitle(preview), [])
+    : undefined;
   const summary = tickSummary(ticks, rows);
+  const resultProjectCount = new Set(visible.map((row) => row.project.id)).size;
+  const selectedProject = page?.projects.find(
+    (p) => p.id === filters.originProjectId,
+  );
+  const noProjects = ready && !page.projects.length;
+  const emptyText = showTicked
+    ? "Nothing is ticked"
+    : filters.q?.trim()
+      ? `No items match “${filters.q.trim()}” in ${selectedProject?.name ?? "your other projects"}`
+      : "No items match these filters";
   const importable = visible.filter((r) => eligible(r, currentRole));
   const allOn =
     importable.length > 0 && importable.every((r) => ticks.has(rowKey(r)));
@@ -254,6 +315,9 @@ function ImportDialog({
     currentPage.current = undefined;
     lastQuery.current = undefined;
     lastSearchText.current = undefined;
+    focusSearch.current = false;
+    focusImport.current = false;
+    focusRow.current = undefined;
     setPage(undefined);
     setRows([]);
     setTicks(new Map());
@@ -282,6 +346,59 @@ function ImportDialog({
   useEffect(() => {
     if (preview) previewTitle.current?.focus();
   }, [previewKey, !!preview]);
+
+  // Restore focus only after React has committed the enabled control.
+  useLayoutEffect(() => {
+    if (
+      focusSearch.current &&
+      searchInput.current &&
+      !searchInput.current.disabled
+    ) {
+      focusSearch.current = false;
+      searchInput.current.focus();
+    }
+    if (focusImport.current && !busy) {
+      const button = importButton.current;
+      if (button && !button.disabled) {
+        focusImport.current = false;
+        button.focus();
+      } else if (!loading) {
+        // Access or all ticks may have been removed. Never focus an inert button.
+        focusImport.current = false;
+        (searchInput.current && !searchInput.current.disabled
+          ? searchInput.current
+          : dialog.current?.querySelector<HTMLButtonElement>("[data-imp-close]")
+        )?.focus();
+      }
+    }
+    if (focusRow.current && !preview) {
+      const key = focusRow.current;
+      focusRow.current = undefined;
+      Array.from(
+        dialog.current?.querySelectorAll<HTMLButtonElement>(
+          "[data-res-open]",
+        ) ?? [],
+      )
+        .find((b) => b.dataset.resOpen === key)
+        ?.focus();
+    }
+  });
+
+  function resetResults() {
+    if (locked) return;
+    focusSearch.current = true;
+    onFilters(initialImportFilters);
+    setShowTicked(false);
+    setPreviewKey(undefined);
+    anchor.current = undefined;
+    // In the already-unfiltered empty state React may otherwise bail out.
+    setRevision((r) => r + 1);
+  }
+
+  function closePreview() {
+    focusRow.current = previewKey;
+    setPreviewKey(undefined);
+  }
 
   function applyMembership(next: DialogImportSearchPage, reconcile = true) {
     const before = currentPage.current;
@@ -550,6 +667,7 @@ function ImportDialog({
         : operation.current;
     if (!body) return;
     running.current = true;
+    focusImport.current = true;
     operation.current = body;
     readController.current?.abort();
     const controller = new AbortController();
@@ -616,6 +734,7 @@ function ImportDialog({
       operation.current = undefined;
       setTicks(new Map());
       if (receipt.imported > 0) {
+        focusImport.current = false;
         setPhase("result");
         onImported(receipt);
       } else {
@@ -817,7 +936,9 @@ function ImportDialog({
               <span data-imp-shown="1" role="status">
                 {loading && !showTicked
                   ? "Searching…"
-                  : `${visible.length} ${showTicked ? "ticked items" : "results"}`}
+                  : showTicked
+                    ? `${visible.length} ticked ${visible.length === 1 ? "item" : "items"}`
+                    : `${visible.length} ${visible.length === 1 ? "result" : "results"} in ${selectedProject?.name ?? `${resultProjectCount} ${resultProjectCount === 1 ? "project" : "projects"}`}`}
               </span>
               {ready && writable(currentRole) && !showTicked && (
                 <label>
@@ -864,11 +985,7 @@ function ImportDialog({
                   className="ri-link"
                   data-imp-clear="1"
                   disabled={locked}
-                  onClick={() => {
-                    onFilters(initialImportFilters);
-                    setShowTicked(false);
-                    searchInput.current?.focus();
-                  }}
+                  onClick={resetResults}
                 >
                   Show all results
                 </button>
@@ -916,10 +1033,24 @@ function ImportDialog({
             ref={setListElement}
           >
             {!visible.length && !loading && !searchError && (
-              <div className="ri-empty">
-                {showTicked
-                  ? "Nothing is ticked"
-                  : "No items match these filters"}
+              <div
+                className="ri-empty ri-no-results"
+                data-imp-none="1"
+                role="status"
+              >
+                <b>{emptyText}</b>
+                <p>
+                  Search looks at quote and transcript text, quoted people,
+                  source titles, topics and IDs in every project you’re a member
+                  of.
+                </p>
+                <button
+                  className="ri-primary"
+                  disabled={locked}
+                  onClick={resetResults}
+                >
+                  Show all results
+                </button>
               </div>
             )}
             {visible.map((row) => {
@@ -947,6 +1078,12 @@ function ImportDialog({
                           ? `ri-viewer-${row.project.id}`
                           : undefined
                       }
+                      onKeyDown={(e) => {
+                        if (e.key === " " && e.shiftKey) {
+                          e.preventDefault();
+                          if (!e.repeat) toggle(row, true);
+                        }
+                      }}
                       onChange={(e) =>
                         toggle(row, !!(e.nativeEvent as MouseEvent).shiftKey)
                       }
@@ -954,13 +1091,7 @@ function ImportDialog({
                   )}
                   <div aria-hidden="true" className="ri-kind">
                     <span className={`ri-thumb ri-${row.item.kind}`}>
-                      {row.item.kind === "quote"
-                        ? "“"
-                        : row.item.kind === "clip"
-                          ? "▶"
-                          : row.item.kind === "audio"
-                            ? "♪"
-                            : "▧"}
+                      <RowThumbnail kind={row.item.kind} />
                       {row.item.kind === "still" && !localSource(row) && (
                         <PreviewPicture
                           row={row}
@@ -998,7 +1129,7 @@ function ImportDialog({
                     </button>
                     <span className="ri-meta">
                       {row.project.name} · {row.loggerName} ·{" "}
-                      {row.item.createdAt.slice(0, 10)}
+                      {addedDay(row.item.createdAt)}
                     </span>
                     {rowStatus(row) && <span>{rowStatus(row)}</span>}
                   </div>
@@ -1014,25 +1145,27 @@ function ImportDialog({
           >
             <div className="ri-preview-head">
               <h3 data-pv-title="1" tabIndex={-1} ref={previewTitle}>
-                Preview · {libraryKindName[preview.item.kind]}
+                {preview.item.id}
               </h3>
+              <span className={`ri-kind-tag ri-tag-${preview.item.kind}`}>
+                {libraryKindName[preview.item.kind]}
+              </span>
               <button
+                className="ri-preview-back"
                 data-pv-back="1"
-                onClick={() => {
-                  const key = previewKey;
-                  setPreviewKey(undefined);
-                  queueMicrotask(() =>
-                    [
-                      ...(dialog.current?.querySelectorAll<HTMLButtonElement>(
-                        "[data-res-open]",
-                      ) ?? []),
-                    ]
-                      .find((b) => b.dataset.resOpen === key)
-                      ?.focus(),
-                  );
-                }}
+                disabled={locked}
+                onClick={closePreview}
               >
-                Back to results
+                ← Back to results
+              </button>
+              <button
+                className="ri-preview-close"
+                data-pv-close="1"
+                aria-label="Close preview"
+                disabled={locked}
+                onClick={closePreview}
+              >
+                Close ✕
               </button>
             </div>
             <p>In {preview.project.name}</p>
@@ -1044,13 +1177,15 @@ function ImportDialog({
             <p className={`ri-preview-text ri-text-${preview.item.kind}`}>
               {libraryRowText(preview.item)}
             </p>
+            {previewSource && (
+              <div className="ri-source-box">
+                <strong>
+                  {previewSource.title} <span>· {previewSource.kindLabel}</span>
+                </strong>
+                {previewSource.sub && <span>{previewSource.sub}</span>}
+              </div>
+            )}
             <dl>
-              <dt>Item ID</dt>
-              <dd>{preview.item.id}</dd>
-              <dt>Source</dt>
-              <dd>{sourceTitle(preview)}</dd>
-              <dt>Kind</dt>
-              <dd>{preview.source.kind}</dd>
               {(preview.item.kind === "clip" ||
                 preview.item.kind === "audio") && (
                 <>
@@ -1087,7 +1222,8 @@ function ImportDialog({
               <dd>{preview.item.notes || "None"}</dd>
               <dt>Logged by</dt>
               <dd>
-                {preview.loggerName} · {preview.item.createdAt.slice(0, 10)}
+                {preview.loggerName} · {addedDay(preview.item.createdAt)}{" "}
+                {new Date(preview.item.createdAt).getFullYear()}
               </dd>
             </dl>
             {rowStatus(preview) && <p>{rowStatus(preview)}</p>}
@@ -1108,70 +1244,79 @@ function ImportDialog({
           </aside>
         )}
       </div>
-      <footer className="ri-footer">
-        <div>
-          <span data-imp-count="1" role="status" aria-live="polite">
-            {phase === "importing"
-              ? `Importing ${operation.current?.items.length ?? summary.count} items into ${projectName}’s Library…`
-              : phase === "checking"
-                ? "Checking whether the import finished…"
-                : !writable(currentRole)
-                  ? "Search only."
-                  : summary.count
-                    ? `${summary.count} ticked${summary.outside && !showTicked ? ` (${summary.outside} not in these results)` : ""}${summary.over ? " · one import takes up to 500" : ""}`
-                    : "Nothing ticked yet. Tick items, or tick all results."}
-          </span>
-          {busy && <p>The import can’t be stopped partway.</p>}
-          {ready && !writable(currentRole) && (
-            <p>
-              You’re a Viewer here, so you can search and open items but not
-              import them. Importing needs Producer, Editor or Researcher in
-              both projects.
-            </p>
-          )}
-        </div>
-        <div className="ri-actions">
-          <button data-imp-cancel="1" disabled={busy} onClick={close}>
-            {writable(currentRole) ? "Cancel" : "Close"}
-          </button>
-          {((ready && writable(currentRole)) || frozen) && (
-            <>
-              {phase === "retry-unknown" && (
-                <button onClick={() => void actOnImport("check")}>
-                  Check again
+      {(!noProjects || locked) && (
+        <footer className="ri-footer">
+          <div>
+            <span data-imp-count="1" role="status" aria-live="polite">
+              {phase === "importing"
+                ? `Importing ${operation.current?.items.length ?? summary.count} items into ${projectName}’s Library…`
+                : phase === "checking"
+                  ? "Checking whether the import finished…"
+                  : !writable(currentRole)
+                    ? "Search only."
+                    : summary.count
+                      ? `${summary.count} ticked${summary.outside && !showTicked ? ` (${summary.outside} not in these results)` : ""}${summary.over ? " · one import takes up to 500" : ""}`
+                      : "Nothing ticked yet. Tick items, or tick all results."}
+            </span>
+            {busy && (
+              <p data-imp-busyline="1">
+                This takes a few seconds and can’t be stopped partway.
+              </p>
+            )}
+            {ready && !writable(currentRole) && (
+              <p>
+                You’re a Viewer here, so you can search and open items but not
+                import them. Importing needs Producer, Editor or Researcher in
+                both projects. A Producer can change your role in Project
+                settings.
+              </p>
+            )}
+          </div>
+          <div className="ri-actions">
+            <button data-imp-cancel="1" disabled={busy} onClick={close}>
+              {writable(currentRole) ? "Cancel" : "Close"}
+            </button>
+            {((ready && writable(currentRole)) || frozen) && (
+              <>
+                {phase === "retry-unknown" && (
+                  <button onClick={() => void actOnImport("check")}>
+                    Check again
+                  </button>
+                )}
+                <button
+                  className="ri-primary"
+                  data-imp-go="1"
+                  ref={importButton}
+                  disabled={
+                    busy ||
+                    (!frozen &&
+                      (!summary.canSubmit || loading || !!searchError))
+                  }
+                  onClick={() =>
+                    void actOnImport(
+                      phase === "unknown"
+                        ? "check"
+                        : phase === "retry-unknown"
+                          ? "retry"
+                          : "submit",
+                    )
+                  }
+                >
+                  {phase === "unknown"
+                    ? "Check again"
+                    : phase === "retry-unknown" || phase === "failed"
+                      ? "Try again"
+                      : summary.over
+                        ? `Untick ${summary.over} to import`
+                        : summary.count
+                          ? `Import ${summary.count} ${summary.count === 1 ? "item" : "items"}`
+                          : "Import items"}
                 </button>
-              )}
-              <button
-                className="ri-primary"
-                data-imp-go="1"
-                disabled={
-                  busy ||
-                  (!frozen && (!summary.canSubmit || loading || !!searchError))
-                }
-                onClick={() =>
-                  void actOnImport(
-                    phase === "unknown"
-                      ? "check"
-                      : phase === "retry-unknown"
-                        ? "retry"
-                        : "submit",
-                  )
-                }
-              >
-                {phase === "unknown"
-                  ? "Check again"
-                  : phase === "retry-unknown" || phase === "failed"
-                    ? "Try again"
-                    : summary.over
-                      ? `Untick ${summary.over} to import`
-                      : summary.count
-                        ? `Import ${summary.count} ${summary.count === 1 ? "item" : "items"}`
-                        : "Import items"}
-              </button>
-            </>
-          )}
-        </div>
-      </footer>
+              </>
+            )}
+          </div>
+        </footer>
+      )}
     </dialog>
   );
 }
