@@ -268,6 +268,7 @@ describe("private Research access for Authoring", () => {
       projectId,
       {
         kind: "pdf",
+        idempotencyKey: "publish-selected-pdf-fixture",
         bibliography: {
           title: { value: "Selected PDF fixture", state: "confirmed" },
         },
