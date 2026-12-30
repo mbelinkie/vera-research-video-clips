@@ -842,6 +842,7 @@ export function ResearchSettingsR7({
                       source.auth.authorization,
                       source.auth.csrfToken,
                       source.authoringAvailable,
+                      source.archived,
                       role,
                     ])}
                     source={source}

@@ -78,6 +78,14 @@ If another export is requested while you review, check the updated count and
 select **Change basis** again. Press Escape to cancel the draft and stay in
 Project settings.
 
+## Choose a Wall of Text countdown
+
+Open **Project settings**, then **Video**, and find **Wall of Text countdown**.
+A Producer can choose a folder of numbered transparent PNG frames. Once VERA
+confirms the save, the same countdown appears in Research and Authoring.
+You need access to Authoring to read or change this setting. Other project
+members can read it when Authoring is available, but cannot change it.
+
 ## Choose who can start paid jobs
 
 Open **Project settings**, then **Paid services**. Producers can choose who

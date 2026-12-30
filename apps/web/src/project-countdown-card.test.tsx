@@ -135,6 +135,41 @@ describe("Research countdown card bridge", () => {
     },
   );
 
+  it("does not send a write for an archived project", async () => {
+    const f = fixture();
+    const fetch = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    panel = await renderPanel(
+      <ProjectCountdownCard
+        source={{ ...source, archived: true }}
+        role="owner"
+      />,
+    );
+    expect(f.access.role).toBe("reader");
+    await expect(
+      f.access.request(root + "/settings", { method: "PATCH" }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not start a request after project access is lost", async () => {
+    const f = fixture();
+    const fetch = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    let current = true;
+    panel = await renderPanel(
+      <ProjectCountdownCard
+        source={{ ...source, isCurrent: () => current }}
+        role="owner"
+      />,
+    );
+    current = false;
+    await expect(f.access.request(root + "/settings")).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("does not load an Authoring asset before verified admission", async () => {
     fixture();
     panel = await renderPanel(
