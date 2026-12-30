@@ -230,6 +230,28 @@ Do not use an owner, existing collaborator, or account with other project
 grants. The automated tests use synthetic providers and do not establish
 live credentials, provider availability or real invitation delivery.
 
+## Account request email
+
+1. On the VERA Google account, use [2-Step Verification and create an app
+   password](https://support.google.com/accounts/answer/185833) for VERA.
+2. Add `VERA_SMTP_ADDRESS` and `VERA_SMTP_APP_PASSWORD` to the Mac’s private
+   mode-0600 `pilot.env`, one `KEY=VALUE` per line. Use the full Gmail
+   address and the generated app password. Research reads them at API
+   startup. Keep both values in that file.
+3. When the account owner is ready to check delivery, run
+   `npm run pilot -- test-email` on the Mac and enter their email address
+   at the hidden prompt. It submits one message from VERA. Check the inbox
+   and spam folder to confirm it arrived. This command works with registration off.
+
+Research uses the VERA Administrator’s verified sign-in address for new
+account request alerts. If SMTP refuses a message before accepting it,
+Research retries after 30 seconds, then doubles the delay up to an hour.
+If Research stops after recording the attempt, or loses the SMTP reply after
+transmitting the message, it holds that attempt to avoid a duplicate.
+An approval link that arrived still works for seven days. With email delivery
+configured, the owner can see approval delivery problems in **Review**, even
+while new account requests are turned off.
+
 ## Commands (`npm run pilot -- <command>`)
 
 With the shared catalog switched on (`PILOT_SHARED_CATALOG=on`, off today), several of

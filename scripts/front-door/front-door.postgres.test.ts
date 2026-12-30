@@ -310,8 +310,7 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await ownerPage.locator("[data-archived-link]").click();
       await ownerPage.locator(`[data-restore="${id}"]`).click();
       const restored = ownerPage.locator(`[data-popen="${id}"]`);
-      // Home links already work in Research while /api/home is pending
-      // (#1103). Wait for the restored project's saved mode before clicking.
+      // The row can appear before /api/home supplies the owner's last mode.
       await restored
         .and(ownerPage.locator(`[href="/p/${id}/authoring"]`))
         .click();
