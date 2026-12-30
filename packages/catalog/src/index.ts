@@ -5758,8 +5758,6 @@ export class SharedProjectCatalog {
              title = EXCLUDED.title,
              channel = EXCLUDED.channel,
              source_language = COALESCE(EXCLUDED.source_language, videos.source_language),
-             source_provider = EXCLUDED.source_provider,
-             provider_media_id = EXCLUDED.provider_media_id,
              updated_at = EXCLUDED.updated_at
          RETURNING id`,
         [
@@ -21850,12 +21848,13 @@ export class SharedProjectCatalog {
       throw stale();
 
     // Re-adding a video locks the registry row before restoring a project
-    // flag. Take that same lock before pinning the active publication.
+    // flag. Keep the key available for concurrent transcript imports here
+    // and in the clip upsert, which only updates non-identity columns.
     const video = await this.database.query<DbRow>(
       `SELECT v.id FROM videos v
        JOIN project_videos pv ON pv.video_id = v.id
        WHERE pv.project_id = $1 AND v.source_provider = 'youtube'
-         AND v.provider_media_id = $2 FOR UPDATE OF v`,
+         AND v.provider_media_id = $2 FOR NO KEY UPDATE OF v`,
       [projectId, input.video.youtubeVideoId],
     );
     if (!video.rows[0]) throw stale();

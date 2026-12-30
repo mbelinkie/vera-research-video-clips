@@ -156,6 +156,7 @@ describe.skipIf(!hasPostgres && !pgUrl)(
           items: [
             {
               ...video,
+              durationMs: 60000,
               inputIndex: 0,
               input: video.canonicalUrl,
               status: "ready",
@@ -496,17 +497,11 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       ).toBe(1);
     });
 
-    it("logs a hosted clip while re-adding a previously unflagged video", async () => {
+    async function publishedClip() {
       const fixture = await claimedBatch();
       const { projectId, item } = fixture;
       const { finalize, transcript } = await stageTranscript(fixture);
       const { transcriptVersionId } = await finalize();
-      await catalog.updateOwnProjectVideoFlag(
-        owner,
-        projectId,
-        item.catalogVideoId!,
-        { active: false, expectedVersion: 1 },
-      );
       const mark = { segmentId: transcript.segments[0]!.id };
       const selection = deriveTranscriptSelection({
         transcript,
@@ -519,21 +514,33 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         startMs: selection.transcriptStartMs,
         endMs: selection.transcriptEndMs,
       });
+      const log = () =>
+        other.createHostedClipCandidate(owner, projectId, {
+          transcriptVersionId,
+          clip: {
+            idempotencyKey: randomUUID(),
+            video,
+            selection,
+            languageEvidence,
+            notes: "",
+            tags: [],
+          },
+        });
+      return { projectId, item, selection, log, transcriptVersionId };
+    }
+
+    it("logs a hosted clip while re-adding a previously unflagged video", async () => {
+      const { projectId, item, selection, log } = await publishedClip();
+      await catalog.updateOwnProjectVideoFlag(
+        owner,
+        projectId,
+        item.catalogVideoId!,
+        { active: false, expectedVersion: 1 },
+      );
       const [added, clip] = await race(
         /INSERT INTO videos\b/,
         (db) => db.addVideo(owner, projectId, video),
-        () =>
-          other.createHostedClipCandidate(owner, projectId, {
-            transcriptVersionId,
-            clip: {
-              idempotencyKey: randomUUID(),
-              video,
-              selection,
-              languageEvidence,
-              notes: "",
-              tags: [],
-            },
-          }),
+        log,
       );
       expect(added.id).toBe(item.catalogVideoId);
       expect(clip.selection).toEqual(selection);
@@ -542,6 +549,101 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         limit: 25,
       });
       expect(list.items[0]!.ownFlag?.active).toBe(true);
+    });
+
+    it("logs from the existing publication as a corrected timed import finishes", async () => {
+      const { projectId, item, selection, log, transcriptVersionId } =
+        await publishedClip();
+      const videoId = item.catalogVideoId!;
+      const gate = await catalog.getProjectVideoLanguageGate(
+        owner,
+        projectId,
+        videoId,
+      );
+      const { decision } = await catalog.confirmProjectVideoLanguageDecision(
+        owner,
+        projectId,
+        videoId,
+        {
+          expectedDecisionVersion: gate.decision?.decisionVersion ?? 0,
+          idempotencyKey: randomUUID(),
+          resolvedLanguage: "es",
+          basis: "user_confirmation",
+        },
+      );
+      // The original publication remains active while the corrected source is staged.
+      const blocked = await left.query(
+        "UPDATE transcription_batch_items SET state = 'blocked' WHERE id = $1 RETURNING version",
+        [item.id],
+      );
+      function subtitle(text: string) {
+        const bytes = new TextEncoder().encode(
+          `1\n00:00:00,000 --> 00:00:01,000\n${text}\n`,
+        );
+        return {
+          bytes,
+          file: {
+            format: "srt" as const,
+            byteSize: bytes.byteLength,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        };
+      }
+      const files = { original: subtitle("Hola"), english: subtitle("Hello") };
+      const grant = await catalog.createManualTimedTranscriptImport(
+        owner,
+        projectId,
+        videoId,
+        {
+          idempotencyKey: randomUUID(),
+          languageDecisionId: decision.id,
+          expectedDecisionVersion: decision.decisionVersion,
+          batchItemId: item.id,
+          expectedBatchItemVersion: Number(blocked.rows[0]!.version),
+          original: files.original.file,
+          english: files.english.file,
+        },
+      );
+      async function upload(role: keyof typeof files) {
+        const { bytes, file } = files[role];
+        const stored = await store.put({
+          key: grant.targets.find((target) => target.role === role)!.objectKey,
+          bytes,
+          sha256: file.sha256,
+          contentType: "application/x-subrip",
+        });
+        return {
+          objectVersionId: stored.versionId,
+          sha256: stored.sha256,
+          byteSize: bytes.byteLength,
+        };
+      }
+      const command = {
+        idempotencyKey: randomUUID(),
+        original: await upload("original"),
+        english: await upload("english"),
+      };
+      const [corrected, clip] = await race(
+        /FOR UPDATE OF mi, pv/,
+        (db) =>
+          db.finalizeManualTimedTranscriptImport(
+            owner,
+            projectId,
+            videoId,
+            grant.importId,
+            command,
+          ),
+        log,
+      );
+      expect(corrected.state).toBe("finalized");
+      expect(clip.selection).toEqual(selection);
+      const active = await left.query(
+        "SELECT active_transcript_version_id FROM project_videos WHERE project_id = $1 AND video_id = $2",
+        [projectId, videoId],
+      );
+      expect(active.rows[0]!.active_transcript_version_id).toBe(
+        transcriptVersionId,
+      );
     });
 
     it.each([
