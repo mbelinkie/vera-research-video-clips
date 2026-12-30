@@ -185,6 +185,7 @@ export class ToolbarSaves {
       notes: job.notes,
       topics: job.topics,
       selection: job.selection,
+      highlighted: job.highlighted,
       quickSaved: Boolean(job.receipt),
       canKeepPart: Boolean(
         (job.receipt || job.quickQueued) &&
@@ -280,6 +281,7 @@ export class ToolbarSaves {
     fields,
     annotate,
     selection,
+    highlighted,
   }) {
     if (!isWebSave(kind) || !binding || !projectId)
       throw new Error("Choose a project.");
@@ -302,6 +304,7 @@ export class ToolbarSaves {
         projectName,
         ...saveFields(fields),
         selection,
+        highlighted,
         annotate,
         createdAt: await this.nextActivity(tab.id),
         state: "saving",

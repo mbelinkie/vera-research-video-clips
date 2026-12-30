@@ -37,11 +37,16 @@ function saveState() {
   const save = tabState?.save;
   if (!save || save.projectId !== project.value) return null;
   // A new selection is a new quote, not the last one saved on this page.
+  // A page saved by shortcut while these same words were highlighted is still
+  // the save this menu is about.
   if (
     save.state === "saved" &&
     tabState.kind === "quote" &&
-    (save.kind !== "quote" ||
-      (save.selection && save.selection !== tabState.selection))
+    (save.kind === "quote"
+      ? save.selection && save.selection !== tabState.selection
+      : !save.annotate ||
+        !save.highlighted ||
+        save.highlighted !== tabState.selection)
   )
     return null;
   return save;
@@ -169,12 +174,16 @@ async function annotate() {
   if (!canAnnotate()) return;
   const generation = ++annotationGeneration;
   const save = saveState();
+  const fields = currentFields();
+  // The menu reads the save once. Keep what was added since, or coming back
+  // from another project would restore, and then send, the older note.
+  Object.assign(save, fields);
   try {
     const response = await chrome.runtime.sendMessage({
       type: "vera.capture.annotation",
       saveId: save.id,
       windowId: await windowId,
-      ...currentFields(),
+      ...fields,
     });
     if (!response?.ok)
       throw new Error(response?.error || "Could not update the save.");
@@ -304,7 +313,16 @@ function renderActions() {
     button.hidden =
       !project.value ||
       !applicable.includes(button.dataset.kind) ||
-      Boolean(blocksNewSave && isWeb()) ||
+      Boolean(
+        blocksNewSave &&
+        isWeb() &&
+        // The page is saved; its highlighted words are not logged yet.
+        !(
+          button.dataset.kind === "quote" &&
+          save.kind === "page" &&
+          canAnnotate()
+        ),
+      ) ||
       Boolean(
         (sourceLookupPending || savedSource) &&
         ["page", "pdf"].includes(button.dataset.kind),
@@ -537,9 +555,12 @@ for (const button of buttons) {
           ? {
               tabId: tabState.tabId,
               urlDigest: tabState.urlDigest,
+              url: tabState.url,
               selection: tabState.selection,
               projectId: project.value,
               ...currentFields(),
+              // That note is already on the saved page.
+              ...(canAnnotate() ? { notes: "" } : {}),
             }
           : {}),
       });

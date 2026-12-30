@@ -1263,47 +1263,102 @@ async function toolbarTab(tab) {
   };
 }
 
-async function beginToolbarSave(kind, tab, message, annotate) {
+/** The words highlighted now, as the menu will read them. */
+async function highlightedWords(tabId) {
+  try {
+    const [main] = await chromeApi().scripting.executeScript({
+      target: { tabId },
+      injectImmediately: true,
+      func: () => ({
+        selection: window.getSelection()?.toString().trim().slice(0, 500) ?? "",
+      }),
+    });
+    return textField(main?.result?.selection, 500);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Save clicked in the menu. Chrome closes the menu, and the note with it, as
+ * soon as another tab is chosen. So the save is stored from what the menu
+ * already verified, before anything waits for VERA or the page. The worker
+ * then checks the account, tab and address, and a failure keeps the note. */
+async function acceptMenuSave(kind, message) {
   const connected = await connection();
   if (!connected) throw new Error("Connect the extension to VERA in Settings.");
+  const binding = await captureBinding(connected);
+  const chosen = (list) => list.find((entry) => entry.id === message.projectId);
+  const project =
+    chosen(
+      await captureProjects({ ...connected, offline: true }).catch(() => []),
+    ) ?? chosen(await captureProjects(await captureConnection(connected)));
+  if (!project) throw new Error("Choose a project in the VERA menu.");
+  const tab = await chromeApi()
+    .tabs.get(message.tabId)
+    .catch(() => null);
+  return acceptSave(
+    {
+      tab: {
+        id: message.tabId,
+        windowId: message.windowId ?? tab?.windowId,
+        urlDigest: message.urlDigest,
+        safeUrl: safePageUrl(message.url ?? "") ?? undefined,
+      },
+      binding,
+      kind,
+      projectId: project.id,
+      projectName: project.name,
+      fields: message,
+      annotate: false,
+      selection: message.selection,
+    },
+    connected,
+  );
+}
+
+/** A shortcut or right-click: saved at once, to the project used last. */
+async function beginToolbarSave(kind, tab) {
+  const connected = await connection();
+  if (!connected) throw new Error("Connect the extension to VERA in Settings.");
+  const highlighted =
+    kind === "page" ? await highlightedWords(tab.id) : undefined;
   const paired = await captureConnection(connected);
   const binding = await captureBinding(paired);
   const projects = await captureProjects(paired);
   const projectId =
-    message?.projectId ||
-    (annotate &&
-      ((await rememberedProject(paired, projects)) ||
-        (projects.length === 1 ? projects[0].id : "")));
+    (await rememberedProject(paired, projects)) ||
+    (projects.length === 1 ? projects[0].id : "");
   const project = projects.find((entry) => entry.id === projectId);
   if (!project) throw new Error("Choose a project in the VERA menu.");
   // Fetching projects may have taken time. Never capture the next tab or a
-  // newly navigated document under the old toolbar's intent.
+  // newly navigated document under the old shortcut's intent.
   const current = await activeTab(tab.id, true, tab.windowId);
-  if (
-    current.url !== tab.url ||
-    (message &&
-      (message.tabId !== tab.id ||
-        message.urlDigest !== (await exactUrlDigest(tab.url))))
-  )
+  if (current.url !== tab.url)
     throw new CaptureSafetyError("The capture page changed. Reopen the menu.");
   await boundToolbarConnection(binding);
-  const id = await toolbarSaves.start({
-    tab: await toolbarTab(tab),
-    binding,
-    kind,
-    projectId: project.id,
-    projectName: project.name,
-    fields: message,
-    annotate,
-    selection: message?.selection,
-  });
+  return acceptSave(
+    {
+      tab: await toolbarTab(tab),
+      binding,
+      kind,
+      projectId: project.id,
+      projectName: project.name,
+      annotate: true,
+      highlighted,
+    },
+    paired,
+  );
+}
+
+async function acceptSave(save, paired) {
+  const id = await toolbarSaves.start(save);
   // From here the save reports its own trouble. Drop the last capture's
   // failure, or every other page's menu keeps showing it.
   rememberStatus({ scope: "global", ok: true, message: "Save accepted." });
   await rememberFailedAction(undefined);
   // The save is already durable. A convenience preference failure must not
   // tell the user that the accepted job failed to start.
-  await rememberProject(paired, project.id).catch(() => {});
+  await rememberProject(paired, save.projectId).catch(() => {});
   return id;
 }
 
@@ -1369,7 +1424,7 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
       !(await isPdfTab(original)) &&
       !normalizeYouTubeUrl(original.url)
     ) {
-      const result = await beginToolbarSave(kind, original, undefined, true);
+      const result = await beginToolbarSave(kind, original);
       await rememberFailedAction(undefined);
       return result;
     }
@@ -1668,6 +1723,11 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
+      // Only for a page the menu itself read as an ordinary web page.
+      const read =
+        Number.isInteger(message.tabId) &&
+        /^[0-9a-f]{64}$/u.test(message.urlDigest);
+      if (isWebSave(kind) && read) return acceptMenuSave(kind, message);
       const tab = await activeTab(undefined, true, message.windowId);
       const selectedKind = kind ?? (await actionKindForTab(tab));
       if (
@@ -1675,8 +1735,13 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
         supportedPage(tab) &&
         !(await isPdfTab(tab)) &&
         !normalizeYouTubeUrl(tab.url)
-      )
-        return beginToolbarSave(selectedKind, tab, message, false);
+      ) {
+        if (!read)
+          throw new CaptureSafetyError(
+            "The capture page changed. Reopen the menu.",
+          );
+        return acceptMenuSave(selectedKind, message);
+      }
       return invokeCapture(selectedKind, tab.id, undefined, tab.title);
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),

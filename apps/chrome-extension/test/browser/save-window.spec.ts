@@ -45,7 +45,8 @@ async function openHelper({ context, id }: Lab, page: Page) {
 async function menu(
   lab: Lab,
   page: Page,
-  action: "page" | "quote" | "retry" | "keep" | "inspect" | "unfinished",
+  action:
+    "page" | "quote" | "retry" | "keep" | "inspect" | "unfinished" | "settings",
   expected?: string,
   note?: string,
 ) {
@@ -109,6 +110,15 @@ async function menu(
           popup.close();
           return true;
         }
+        if (action === "settings") {
+          const link = [...doc.querySelectorAll("a")].find(
+            (entry) => entry.textContent === "Settings",
+          );
+          if (!link || link.closest("[hidden]")) return false;
+          link.click();
+          popup.close();
+          return true;
+        }
         if (action === "unfinished") {
           // A save whose own tab is gone, found again in any page's menu.
           const row = [...doc.querySelectorAll("#recoverable-list li")].find(
@@ -152,9 +162,10 @@ async function menu(
       undefined,
       { polling: 100, timeout: 20_000 },
     );
-    expect(
-      context.pages().filter((candidate) => !existing.has(candidate)),
-    ).toEqual([]);
+    if (action !== "settings")
+      expect(
+        context.pages().filter((candidate) => !existing.has(candidate)),
+      ).toEqual([]);
     expect(
       context
         .pages()
@@ -1078,4 +1089,87 @@ test("a quote pushed below the saved part can be tried again", async ({
   expect(
     codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
   ).not.toContain("quote_below_capture");
+});
+
+test("saved again from the same page while it is being captured: the first save finishes, once", async () => {
+  // Hold the capture at its first screen until the test lets it go on.
+  const real = await openLab({
+    engine: false,
+    faults: [
+      [
+        "page-agent.js",
+        "const began = performance.now();",
+        `const root = document.documentElement;
+        root.dataset.capture ??= "waiting";
+        while (root.dataset.capture !== "go")
+          await new Promise((done) => setTimeout(done, 20));
+        const began = performance.now();`,
+      ],
+    ],
+  });
+  try {
+    await connect(real, true);
+    const page = await openPage(real.context, real.server.url("a-news"));
+    await page.evaluate(() => scrollTo(0, 900));
+    // Opened first: a tab opened during a capture would stop it.
+    const helper = await openHelper(real, page);
+    await press(real, page, "page");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-capture",
+      "waiting",
+    );
+    const first = await job(real);
+    expect(first.state).toBe("saving");
+    const second = await helper.evaluate(async () => {
+      const api = (window as any).chrome;
+      const { id: windowId } = await api.windows.getCurrent();
+      const tab = await api.runtime.sendMessage({
+        type: "vera.capture.toolbar-state",
+        windowId,
+      });
+      return api.runtime.sendMessage({
+        type: "vera.capture.start",
+        kind: "page",
+        windowId,
+        tabId: tab.tabId,
+        urlDigest: tab.urlDigest,
+        projectId: "11111111-1111-4111-8111-111111111111",
+      });
+    });
+    expect(second).toEqual({
+      ok: false,
+      error: "Finish or retry the previous save first.",
+    });
+    await page.evaluate(() => {
+      document.documentElement.dataset.capture = "go";
+    });
+    expect((await state(real, "saved")).id).toBe(first.id);
+    await helper.close();
+    expect(await jobs(real)).toHaveLength(1);
+    expect(captures(real)).toHaveLength(1);
+    expect(savedPages(real)).toHaveLength(1);
+    const { wrong, missing } = await judge(
+      accepted({ page: savedPages(real)[0]!.body as never, ms: 0 }),
+      await wordsOn(page),
+    );
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+    expect(await page.evaluate(() => scrollY)).toBe(900);
+  } finally {
+    await real.close();
+  }
+});
+
+test("Settings in the toolbar menu opens the connection page", async ({
+  real,
+}) => {
+  await connect(real);
+  const page = await openPage(real.context, real.server.url("zoom"));
+  const opened = real.context.waitForEvent("page", {
+    predicate: (candidate) => candidate.url().includes("options.html"),
+    timeout: 30_000,
+  });
+  await Promise.all([opened, menu(real, page, "settings")]);
+  const settings = await opened;
+  await expect(settings.locator("#heading")).toHaveText("Settings");
+  await expect(settings.locator("#account")).toHaveText("Synthetic account");
 });

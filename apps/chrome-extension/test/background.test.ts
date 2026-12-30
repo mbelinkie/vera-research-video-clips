@@ -1357,10 +1357,11 @@ it("reads and saves the tab in the toolbar menu's own window, not the last windo
     popup,
   );
   expect(start.ok).toBe(true);
+  // The save is stored first; the page is read right after.
+  await webUpload(fixture, start);
   expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
     { active: true, windowId: 42 },
   ]);
-  await webUpload(fixture, start);
 });
 
 it("names the right-click actions as the menu's buttons do", async () => {
@@ -1487,4 +1488,80 @@ it("warns on every tab when the saved page's own tab is gone, and again after Ch
     }),
   ).toEqual({ ok: true });
   expect(fakeStores.jobs.size).toBe(0);
+});
+
+it("keeps a menu save and its note when the reader switches tabs before VERA answers", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  connectWeb(fixture);
+  const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+  const state = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.toolbar-state" },
+    sender,
+  );
+  const started = runtimeMessage(
+    fixture,
+    {
+      type: "vera.capture.start",
+      kind: "page",
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      url: state.url,
+      projectId: webProject,
+      notes: "Why I need this",
+      topics: ["History"],
+    },
+    sender,
+  );
+  // Chrome closes the menu here, and what was typed in it is gone.
+  fixture.setActiveTab({ ...source, id: 8, url: "https://example.test/other" });
+  const { ok, requestId } = await started;
+  expect(ok).toBe(true);
+  await vi.waitFor(() =>
+    expect(fakeStores.jobs.get(requestId).state).toBe("failed"),
+  );
+  expect(fakeStores.jobs.get(requestId)).toMatchObject({
+    notes: "Why I need this",
+    topics: ["History"],
+    sourceUrl: "https://example.test/article?story=7",
+  });
+  expect(fixture.chrome.__uploads).toHaveLength(0);
+  expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  // Back on the page, Try again sends it once, note included.
+  fixture.setActiveTab(source);
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.retry", saveId: requestId },
+      sender,
+    ),
+  ).toMatchObject({ ok: true });
+  await vi.waitFor(
+    () => expect(fakeStores.jobs.get(requestId).state).toBe("saved"),
+    { timeout: 5000 },
+  );
+  expect(fixture.chrome.__uploads).toHaveLength(1);
+  expect(fixture.chrome.__uploads[0]).toMatchObject({
+    notes: "Why I need this",
+    topics: ["History"],
+  });
+});
+
+it("remembers which words were highlighted when a shortcut saves the page", async () => {
+  const fixture = createFixture({ toolbarSelection: "Exact words" });
+  await loadWorker(fixture.chrome);
+  connectWeb(fixture);
+  fixture.chrome.commands.onCommand.dispatch("save-page");
+  expect(await webUpload(fixture)).toMatchObject({ kind: "page" });
+  expect([...fakeStores.jobs.values()][0]).toMatchObject({
+    kind: "page",
+    highlighted: "Exact words",
+  });
+  const state = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.toolbar-state" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(state.save.highlighted).toBe(state.selection);
 });

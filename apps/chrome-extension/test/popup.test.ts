@@ -106,6 +106,42 @@ it.each([
     },
   },
   {
+    // Saved by shortcut while these same words were highlighted.
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "highlighted-save",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Selected words",
+      notes: "",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
+    // Other words: a new quote, not the page saved before.
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "earlier-save",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Different words",
+      notes: "Page note",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
     kind: "quote",
     actions: ["quote"],
     message: "",
@@ -177,6 +213,7 @@ it.each([
       focus: () => void;
       onclick?: () => unknown;
       oninput?: () => unknown;
+      onchange?: () => unknown;
     };
     const createNode = (): FakeNode => ({
       textContent: "",
@@ -380,6 +417,49 @@ it.each([
           notes: "Why I kept this",
         }),
       );
+      // Look at another project and come back: the added note is still there,
+      // and a topic picked now does not send the older, empty one.
+      node("#project").value = "another-project";
+      await node("#project").onchange!();
+      expect(node("#toolbar-note").value).toBe("");
+      node("#project").value = projectId;
+      await node("#project").onchange!();
+      expect(node("#toolbar-note").value).toBe("Why I kept this");
+      await vi.waitFor(() =>
+        expect(node("#toolbar-topics").children[0]?.textContent).toBe(
+          "History",
+        ),
+      );
+      node("#toolbar-topics").children[0]!.onclick!();
+      await vi.waitFor(() =>
+        expect(sendMessage).toHaveBeenLastCalledWith({
+          type: "vera.capture.annotation",
+          saveId: "shortcut-save",
+          windowId: 7,
+          topics: ["Science", "History"],
+          notes: "Why I kept this",
+        }),
+      );
+    }
+    if (save?.id === "highlighted-save") {
+      expect(node("#annotation-hint").hidden).toBe(false);
+      expect(node("#web-save-fields").hidden).toBe(false);
+      node("#toolbar-note").value = "About the page";
+      node("#toolbar-note").oninput!();
+      await vi.waitFor(() =>
+        expect(sendMessage).toHaveBeenLastCalledWith({
+          type: "vera.capture.annotation",
+          saveId: "highlighted-save",
+          windowId: 7,
+          topics: [],
+          notes: "About the page",
+        }),
+      );
+    }
+    if (save?.id === "earlier-save") {
+      expect(node("#annotation-hint").hidden).toBe(true);
+      expect(node("#web-save-status").hidden).toBe(true);
+      expect(node("#toolbar-note").value).toBe("");
     }
     if (save?.state === "queued") {
       expect(node("#web-save-fields").hidden).toBe(false);
