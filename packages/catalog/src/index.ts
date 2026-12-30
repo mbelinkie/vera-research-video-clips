@@ -4700,7 +4700,9 @@ export class SharedProjectCatalog {
         targetProjectId,
         input,
         now,
-        (id) => this.authorizeLocked(actor, id, "write"),
+        async (id) => {
+          await this.authorizeLocked(actor, id, "write");
+        },
         (id, clipId) => this.readClipCandidate(id, clipId),
         (id, videoId, versionId) =>
           this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
