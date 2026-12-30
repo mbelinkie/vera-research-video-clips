@@ -201,6 +201,7 @@ export async function activateShared(
     await activateSharedCatalog({
       gate,
       authoringHome: ctx.authoringHome,
+      backupDestination: ctx.settings.destination,
       retainedPicturesRoot: input.pictures,
       operation: own,
       deployment: opening.deployment,

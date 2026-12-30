@@ -113,6 +113,9 @@ const inside = (parent: string, child: string) => {
   );
 };
 
+export const overlapsBackupDestination = (root: string, destination: string) =>
+  inside(root, destination) || inside(destination, root);
+
 export function hostSettings(
   env: Record<string, string | undefined>,
 ): HostSettings {
@@ -161,10 +164,7 @@ export function hostSettings(
       "PILOT_BACKUP_KEY_FILE must not be inside the backup destination",
     );
   for (const local of [settings.objectRoot, settings.home])
-    if (
-      inside(local, settings.destination) ||
-      inside(settings.destination, local)
-    )
+    if (overlapsBackupDestination(local, settings.destination))
       throw new Error(
         "PILOT_BACKUP_DESTINATION must be separate from pilot data",
       );
@@ -548,8 +548,8 @@ export async function runSharedBackup(input: {
       s.keyFile,
       retainedPicturesRoot,
     ].every(isAbsolute) ||
-    [s.home, s.objectRoot, retainedPicturesRoot].some(
-      (root) => inside(root, s.destination) || inside(s.destination, root),
+    [s.home, s.objectRoot, retainedPicturesRoot].some((root) =>
+      overlapsBackupDestination(root, s.destination),
     ) ||
     inside(s.destination, s.keyFile)
   )
@@ -738,8 +738,8 @@ export async function runSharedHistoricalStage(input: {
       s.keyFile,
       input.retainedPicturesRoot,
     ].every(isAbsolute) ||
-    [s.home, s.objectRoot, input.retainedPicturesRoot].some(
-      (root) => inside(root, s.destination) || inside(s.destination, root),
+    [s.home, s.objectRoot, input.retainedPicturesRoot].some((root) =>
+      overlapsBackupDestination(root, s.destination),
     ) ||
     [s.objectRoot, input.retainedPicturesRoot].some(
       (root) =>

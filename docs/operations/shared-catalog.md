@@ -166,6 +166,7 @@ the cutover (#287, #288), with the Producer present.
    as the account that runs Authoring. Replace `DATABASE` with the catalog name.
    The pictures folder must already exist, be private (0700) and contain every
    saved picture. Use that folder even before the first picture is saved.
+   Keep backups in a separate folder. Neither folder can contain the other.
    The gate folder and both journal folders must be empty, and outside access
    off (`disconnect`). Only afterwards, when people may come in, run `connect`.
 

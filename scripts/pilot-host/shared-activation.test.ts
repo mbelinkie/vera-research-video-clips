@@ -20,10 +20,14 @@ async function emptyCatalog({ onTestFinished }: TestContext) {
   const initialize = vi.fn(async () => {
     throw new Error("reached journal initialization");
   });
-  const activate = (retainedPicturesRoot: string) =>
+  const activate = (
+    retainedPicturesRoot: string,
+    backupDestination = join(home, "backups"),
+  ) =>
     activateSharedCatalog({
       gate: new SharedAdmissionGate(join(home, "gate")),
       authoringHome: home,
+      backupDestination,
       retainedPicturesRoot,
       journal: { initialize },
       deployment: randomUUID(),
@@ -53,6 +57,23 @@ it("requires Authoring's picture root even with no pictures to verify", async (c
     /Nothing was opened.*pictures folder/u,
   );
   expect(initialize).not.toHaveBeenCalled();
+  await expect(activate(pictures)).rejects.toThrow(
+    "reached journal initialization",
+  );
+});
+
+it("refuses a backup destination overlapping the correct pictures folder", async (ctx) => {
+  const { pictures, initialize, activate } = await emptyCatalog(ctx);
+  for (const destination of [
+    pictures,
+    join(pictures, ".."),
+    join(pictures, "backups"),
+  ]) {
+    await expect(activate(pictures, destination)).rejects.toThrow(
+      /Nothing was opened.*pictures folder.*backup destination/u,
+    );
+    expect(initialize).not.toHaveBeenCalled();
+  }
   await expect(activate(pictures)).rejects.toThrow(
     "reached journal initialization",
   );

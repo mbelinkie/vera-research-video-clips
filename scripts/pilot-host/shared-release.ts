@@ -11,6 +11,7 @@ import {
 import type { AuthorityJournal } from "./authority-journal.ts";
 import type { ReconciliationInput } from "./authority-reconciliation.ts";
 import {
+  overlapsBackupDestination,
   runSharedBackup,
   runSharedHistoricalStage,
   type HostSettings,
@@ -578,6 +579,7 @@ export class SharedUpdateRolledBack extends Error {
 export async function activateSharedCatalog(input: {
   gate: SharedAdmissionGate;
   authoringHome: string;
+  backupDestination: string;
   retainedPicturesRoot: string;
   journal: { initialize(ceiling: number): Promise<AuthorityJournal> };
   deployment: string;
@@ -588,6 +590,15 @@ export async function activateSharedCatalog(input: {
   connectOperator(): Promise<DatabaseFenceConnection>;
   approved: ReleaseDigests;
 }): Promise<{ identity: AdmissionIdentity; journal: AuthorityJournal }> {
+  if (
+    overlapsBackupDestination(
+      input.retainedPicturesRoot,
+      input.backupDestination,
+    )
+  )
+    throw new Error(
+      "Nothing was opened. Keep the pictures folder and backup destination separate. Neither folder can be inside the other. Then run `shared-activate` again.",
+    );
   const db = await input.connectOperator();
   try {
     const { rows } = await db.query<{

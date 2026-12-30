@@ -253,6 +253,16 @@ describe
       ).rejects.toThrow(/Nothing was opened.*pictures folder/u);
       await isClosed(fixture, "empty wrong folder");
       expect(await fixture.everything()).toEqual(before);
+
+      // Even the right pictures folder is unsafe if backups go there too.
+      const { destination } = config.settings;
+      config.settings.destination = config.pictures;
+      await expect(activate(fixture)).rejects.toThrow(
+        /Nothing was opened.*pictures folder.*backup destination/u,
+      );
+      await isClosed(fixture, "pictures and backups together");
+      expect(await fixture.everything()).toEqual(before);
+      config.settings.destination = destination;
       await activate(fixture);
       await isOpen(fixture, "Authoring's pictures folder");
       expect((await readRecord(config.settings.home))?.pictures).toBe(

@@ -657,6 +657,7 @@ export async function startRehearsal() {
   const { identity, journal } = await activateSharedCatalog({
     gate,
     authoringHome: root,
+    backupDestination: settings.destination,
     retainedPicturesRoot: dirs.pictures,
     deployment,
     operation: randomUUID(),
