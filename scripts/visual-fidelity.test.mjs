@@ -2872,6 +2872,7 @@ test("632 and 1077 plain backdrop is limited to Members panels and the expiry no
   const find = (id) => map.regions.find((r) => r.id === id);
   const expiry = find("research.account.signin-session-expired");
   assert.equal(expiry.plainBackdrop, true);
+  assert.equal(expiry.status, "locked");
   assert.doesNotThrow(() => validateRegionMap(map, inputs.references));
   for (const mutate of [
     (r) => {

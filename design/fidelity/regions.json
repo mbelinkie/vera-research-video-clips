@@ -3972,7 +3972,7 @@
     {
       "id": "research.account.signin-session-expired",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4036,7 +4036,7 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. What still differs is 92 pixels at the notice's four rounded corners, where the page behind shows through. #1077 approves blanking only the page behind the notice on both sides, without masking its border or corners. Measure at both sizes before locking.",
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. The 92 corner pixels previously differed because the page behind shows through. #1077 approved blanking only the page behind the notice on both sides, without masking its border or corners; measured 0 changed pixels and 0 structural differences at both nominal sizes before locking.",
       "plainBackdrop": true
     },
     {

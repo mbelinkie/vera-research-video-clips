@@ -570,14 +570,13 @@ The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
 because the approved words name an Authoring script, its two sample edits, an
 email address the Research session does not carry, and "this browser" where the
 drafts live in one tab. The Producer approved those four lines on #903, and
-`session-expired-research-words` accepts exactly them. Expiry stays pending for
-one other reason: 92 pixels at the notice's four rounded corners, where the page
-behind shows through. The design draws a bare Authoring page there; the app draws
-the person's own Sources page, dimmed by the open Add a source window. For
-#1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
-notice alone. The existing wording exceptions remain unchanged. Measure
-both sizes before locking; report any residual differences rather than masking
-them. Welcome and returning were locked by #616;
+`session-expired-research-words` accepts exactly them. The remaining 92 pixels
+were at the notice's four rounded corners, where the page behind shows through.
+For #1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
+notice alone. With the page behind blanked on both sides, both nominal sizes
+measured 0 changed pixels and 0 structural differences, so expiry is locked.
+The existing wording exceptions remain unchanged; the notice, border and corners
+are still compared exactly. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 
