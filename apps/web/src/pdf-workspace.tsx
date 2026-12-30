@@ -49,6 +49,7 @@ import {
   type PdfZoom,
 } from "./pdf-reader-controls.tsx";
 import { usePdfSearch } from "./use-pdf-search.ts";
+import { usePdfOcr } from "./use-pdf-ocr.ts";
 import { keywordPhrasesFor } from "./project-keyword-phrases.ts";
 import { useProjectKeywordRead } from "./video-transcript-records.ts";
 import { matchesForPdfPage, mergePdfMatches } from "./pdf-reader-geometry.ts";
@@ -790,9 +791,25 @@ export function PdfWorkspace({
   const printed =
     labels?.pdf === pdf ? labels?.values?.[controlPage - 1] : undefined;
   const keywordRead = useProjectKeywordRead(request, projectId, !!pdf, refresh);
+  const skippedPages =
+    preparation?.pages
+      .filter((p) => p.state === "skipped")
+      .map((p) => p.page)
+      .join(",") ?? "";
+  const searchScope = JSON.stringify([
+    projectId,
+    sourceId,
+    source.version,
+    sha256,
+    canWrite,
+    skippedPages,
+  ]);
+  const ocr = usePdfOcr(pdf, searchScope);
+  const recognizing = ocr.status?.kind === "running";
+  const recognitionAllowed = !pending && !activeCapture && !recognizing;
   const search = usePdfSearch(
     pdf,
-    JSON.stringify([projectId, sourceId, source.version, sha256, canWrite]),
+    searchScope,
     query,
     keywordRead.error || keywordRead.refused
       ? { state: "error" }
@@ -806,10 +823,8 @@ export function PdfWorkspace({
             })),
           }
         : { state: "loading" },
-    preparation?.pages
-      .filter((p) => p.state === "skipped")
-      .map((p) => p.page)
-      .join(",") ?? "",
+    skippedPages,
+    ocr.pages,
   );
   const index =
     search.state?.state === "ready" ? search.state.index : undefined;
@@ -1296,7 +1311,7 @@ export function PdfWorkspace({
                 canWrite && (
                   <PdfPageTool
                     boxing={activeCapture?.mode === "box"}
-                    noText={allScanned}
+                    noText={allScanned && !ocr.pages.has(controlPage)}
                     canBox={mayCapture("box")}
                     buttonRef={captureButton}
                     onText={cancelCapture}
@@ -1395,13 +1410,40 @@ export function PdfWorkspace({
                 );
               }}
             />
-            {allScanned && (
+            {allScanned && !ocr.pages.has(controlPage) && (
               <PdfScanBanner
                 canWrite={canWrite}
                 canCapture={mayCapture("typed")}
                 onBox={() => beginCapture("box")}
                 onType={() => beginCapture("typed")}
+                canRecognize={recognitionAllowed}
+                onRecognize={() => {
+                  if (!recognitionAllowed) return;
+                  if (saved && previewPage) {
+                    setSaved(undefined);
+                    setPage(controlPage);
+                    setVisible([]);
+                  }
+                  void ocr.recognize(controlPage);
+                }}
               />
+            )}
+            {ocr.status?.kind === "running" && (
+              <p role="status" className="pdf-scan-note">
+                Recognizing text on page {ocr.status.page}… {ocr.status.percent}
+                %
+              </p>
+            )}
+            {ocr.status?.kind === "failed" && (
+              <p role="alert" className="pdf-scan-note">
+                Could not recognize text on page {ocr.status.page}. Try again or
+                type a quote.
+              </p>
+            )}
+            {ocr.status?.kind === "ready" && (
+              <p role="status" className="pdf-scan-note">
+                Recognized text on page {ocr.status.page}.
+              </p>
             )}
             {query.trim() &&
               index &&
@@ -1563,6 +1605,7 @@ export function PdfWorkspace({
                       page={number}
                       zoom={zoom}
                       indexedPage={index?.pages[number - 1]}
+                      recognized={ocr.pages.get(number)}
                       keywordTarget={
                         pdfHit?.page === number &&
                         pdfHit.documentSha256 === sha256
@@ -1582,33 +1625,48 @@ export function PdfWorkspace({
                       onFitZoom={reportFit}
                       navigationBlocked={Boolean(pending || activeCapture)}
                       scanActions={
-                        canWrite &&
-                        pdfCaptureAllowed(
-                          canWrite,
-                          sha256,
-                          preparation,
-                          number,
-                          "typed",
-                        ) ? (
-                          <span className="pdf-scan-actions">
+                        <span className="pdf-scan-actions">
+                          {(!allScanned || number !== controlPage) && (
                             <button
                               type="button"
-                              aria-label={`Type a quote on PDF page ${number}`}
-                              disabled={Boolean(pending || activeCapture)}
-                              onClick={() => beginCapture("typed", number)}
+                              aria-label={`Recognize text on PDF page ${number}`}
+                              disabled={!recognitionAllowed}
+                              onClick={() => {
+                                if (recognitionAllowed)
+                                  void ocr.recognize(number);
+                              }}
                             >
-                              Type a quote
+                              Recognize text
                             </button>
-                            <button
-                              type="button"
-                              aria-label={`Box a still on PDF page ${number}`}
-                              disabled={Boolean(pending || activeCapture)}
-                              onClick={() => beginCapture("box", number)}
-                            >
-                              Box a still
-                            </button>
-                          </span>
-                        ) : undefined
+                          )}
+                          {canWrite &&
+                            pdfCaptureAllowed(
+                              canWrite,
+                              sha256,
+                              preparation,
+                              number,
+                              "typed",
+                            ) && (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`Type a quote on PDF page ${number}`}
+                                  disabled={Boolean(pending || activeCapture)}
+                                  onClick={() => beginCapture("typed", number)}
+                                >
+                                  Type a quote
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Box a still on PDF page ${number}`}
+                                  disabled={Boolean(pending || activeCapture)}
+                                  onClick={() => beginCapture("box", number)}
+                                >
+                                  Box a still
+                                </button>
+                              </>
+                            )}
+                        </span>
                       }
                       boxTool={
                         activeCapture?.mode === "box" &&
@@ -1696,7 +1754,10 @@ export function PdfWorkspace({
                   new Set([
                     ...(index?.noTextPages ?? []),
                     ...(preparation?.pages
-                      .filter((p) => p.state === "ready-no-text")
+                      .filter(
+                        (p) =>
+                          p.state === "ready-no-text" && !ocr.pages.has(p.page),
+                      )
                       .map((p) => p.page) ?? []),
                   ]),
                 )}

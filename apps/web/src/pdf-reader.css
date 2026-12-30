@@ -200,6 +200,11 @@
   pointer-events: none;
   user-select: none;
 }
+.pdf-ocr-keyword {
+  position: absolute;
+  background: rgb(251 191 36 / 20%);
+  mix-blend-mode: multiply;
+}
 .pdf-search-ink > canvas {
   position: absolute;
   inset: 0;

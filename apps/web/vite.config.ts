@@ -158,6 +158,12 @@ export function webConfig(
       manifest: false,
       rolldownOptions: {
         output: {
+          assetFileNames: (asset) =>
+            asset.originalFileNames.some((name) =>
+              /(?:^|\/)tesseract\.js\/dist\/worker\.min\.js$/.test(name),
+            )
+              ? "assets/pdf-ocr-worker-[hash][extname]"
+              : "assets/[name]-[hash][extname]",
           codeSplitting: {
             groups: [
               {

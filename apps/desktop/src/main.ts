@@ -55,6 +55,7 @@ import {
   type SetupSelectionTarget,
 } from "@research-video/contracts";
 
+import { rendererContentSecurityPolicy } from "./renderer-csp.ts";
 import { DesktopAuthenticationBroker } from "./auth/broker.ts";
 import { DESKTOP_OAUTH_CALLBACK_URI } from "./auth/callback.ts";
 import { EncryptedRefreshTokenStore } from "./auth/refresh-token-store.ts";
@@ -528,8 +529,7 @@ async function serveTrustedRenderer(request: Request): Promise<Response> {
       status: 200,
       headers: {
         "content-type": contentType(extname(filePath)),
-        "content-security-policy":
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+        "content-security-policy": rendererContentSecurityPolicy(url.pathname),
         "x-content-type-options": "nosniff",
       },
     });
