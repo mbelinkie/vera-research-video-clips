@@ -1638,7 +1638,7 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
     true,
   );
   await db.query(
-    "INSERT INTO users (id,external_subject,handle,normalized_handle,profile_pending) VALUES ($1,$2,'alice','alice',true)",
+    "INSERT INTO users (id,external_subject,handle,normalized_handle,display_name,profile_pending) VALUES ($1,$2,'alice','alice','Invited member',true)",
     [randomUUID(), identitySubject("alice")],
   );
   const alice = await login("alice");
@@ -3709,7 +3709,7 @@ it("charges pre-profile writes to the verified account across browser sessions, 
   );
   for (const name of ["alice", "bob"] as const)
     await db.query(
-      "INSERT INTO users (id,external_subject,handle,normalized_handle,profile_pending) VALUES ($1,$2,$3,$3,true)",
+      "INSERT INTO users (id,external_subject,handle,normalized_handle,display_name,profile_pending) VALUES ($1,$2,$3,$3,'Invited member',true)",
       [randomUUID(), identitySubject(name), name],
     );
   const first = await login("alice");

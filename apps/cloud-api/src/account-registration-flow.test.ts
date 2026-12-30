@@ -488,6 +488,10 @@ it.each(["revise", "decline"] as const)(
       .get(email)!
       .UserAttributes.find(({ Name }) => Name === "sub")!.Value;
     await requests.reopen(owner, id, original.revision);
+    expect(await requestFor(email)).toMatchObject({
+      state: "approving",
+      approval: revised,
+    });
     await expect(
       catalog.finishAccountRegistration(
         owner,
