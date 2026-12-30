@@ -1561,7 +1561,14 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       } finally {
         releaseFlood();
         await unlock();
+        // A handler that never replies must not hold cleanup until Vitest's
+        // own timeout: drop the connections, so its requests fail instead.
+        const giveUp = setTimeout(
+          () => f.app.server.closeAllConnections(),
+          8_000,
+        );
         await Promise.allSettled([flood, neighbour]);
+        clearTimeout(giveUp);
       }
       const replies = await flood;
       if (reloads) expect(enter).toHaveBeenCalledTimes(3);
@@ -1571,7 +1578,7 @@ describe("Research request places with the maintenance lock (#1052)", () => {
       for (const reply of replies.filter((reply) => reply.status === 429))
         expect(reply.headers["retry-after"]).toBe("5");
     },
-    20_000,
+    30_000,
   );
 
   it("lets a Research save wait outside the lock while Authoring fills every place", async () => {
