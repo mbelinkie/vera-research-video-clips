@@ -205,15 +205,24 @@ describe("LaunchAgents", () => {
     }
     expect(PILOT_JOBS).not.toContain("broker");
   });
-  it("leave the other five as they were, except the API's time to stop", () => {
+  it("leave the other five as they were, except the API's time to stop and a nightly backup", () => {
     for (const job of PILOT_JOBS) {
       const now = renderPlist(job, launchd);
       const shared = renderPlist(job, { ...launchd, shared: true });
       expect(now).not.toContain("<integer>150</integer>");
+      const hourly = "<dict><key>Minute</key><integer>15</integer></dict>";
+      const nightly =
+        "<dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>15</integer></dict>";
+      if (job === "backup") {
+        expect(now).toContain(hourly);
+        expect(shared).toContain(nightly);
+      }
       expect(
-        shared.replace("<integer>150</integer>", "<integer>40</integer>"),
+        shared
+          .replace("<integer>150</integer>", "<integer>40</integer>")
+          .replace(job === "backup" ? nightly : hourly, hourly),
       ).toBe(now);
-      expect(shared === now).toBe(job !== "api");
+      expect(shared === now).toBe(job !== "api" && job !== "backup");
     }
   });
   it("need their own enable override", () => {

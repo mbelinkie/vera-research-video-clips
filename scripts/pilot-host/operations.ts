@@ -514,15 +514,24 @@ async function runBackupAttempt(
     const handle = await open(partial, "r+");
     await handle.sync();
     await handle.close();
-    // Never replaces an existing backup; the directory entry is synced
-    // before anything is pruned or success is recorded.
-    await publishNoReplace(partial, target);
-    // Re-read the off-device copy: hash and every authenticated record.
-    if ((await sha256File(target)) !== sha256)
-      throw new Error("Off-device copy does not match the encrypted backup");
-    await decryptFile(target, key);
+    try {
+      // Re-read the off-device copy, hash and every authenticated record,
+      // before it gets a backup name that retention and the drill go by.
+      if ((await sha256File(partial)) !== sha256)
+        throw new Error("Off-device copy does not match the encrypted backup");
+      await decryptFile(partial, key);
+      // Never replaces an existing backup; the directory entry is synced
+      // before anything is pruned or success is recorded.
+      await publishNoReplace(partial, target);
+    } catch (error) {
+      await rm(partial, { force: true });
+      throw error;
+    }
     const bytes = (await stat(target)).size;
-    const pruned = await pruneDestination(s, now);
+    // The newest backup a drill restored outlives any retention bucket.
+    const proven = (await readState<RunState>(stateFile(s, "drill")))
+      ?.lastSuccess?.backup;
+    const pruned = await pruneDestination(s, now, [name, proven]);
     return { name, bytes, sha256, pruned };
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -927,9 +936,15 @@ export async function runSharedHistoricalStage(input: {
   });
 }
 
-async function pruneDestination(s: HostSettings, now: Date): Promise<string[]> {
+async function pruneDestination(
+  s: HostSettings,
+  now: Date,
+  keep: readonly unknown[],
+): Promise<string[]> {
   const names = await readdir(s.destination);
-  const doomed = backupsToPrune(names, now);
+  const doomed = backupsToPrune(names, now).filter(
+    (name) => !keep.includes(name),
+  );
   for (const name of doomed)
     await rm(join(s.destination, name), { force: true });
   // Interrupted copies from earlier runs (only our own exact names).

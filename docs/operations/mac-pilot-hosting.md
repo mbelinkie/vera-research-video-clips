@@ -715,7 +715,10 @@ the destination (9.4 MB each on December 29, 2026: about 0.7 GB). Each hourly
 upload is a full copy, about 0.23 GB a day at that size.
 
 An install made before hourly backups keeps its old schedule until `update` or
-`install` is run from a checkout that has this change.
+`install --load` is run from a checkout that has this change (`install` without
+`--load` only rewrites the files). The drill's newest restored backup is never
+pruned. Check the schedule with
+`launchctl print gui/$(id -u)/com.vera-research.pilot.backup`.
 
 ### The backup key (Producer action)
 

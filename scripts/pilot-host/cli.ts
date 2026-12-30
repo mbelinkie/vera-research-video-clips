@@ -47,6 +47,7 @@ import {
   PILOT_JOBS,
   SHARED_JOBS,
   labelFor,
+  reloadSchedules,
   renderPlist,
   type PilotJob,
   type LaunchdSettings,
@@ -1064,7 +1065,7 @@ async function install(flags: Set<string>) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
       if (context.settings.transcriptionEnabled)
         await enableAccessJob(accessLaunchd, "worker");
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await reloadSchedules(accessLaunchd);
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
   });
@@ -1100,7 +1101,7 @@ async function installShared(context: SharedLoaded, flags: Set<string>) {
     if (flags.has("--load")) {
       await changeAccess(settings.home, accessLaunchd, "start");
       await enableSharedServices(context);
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await reloadSchedules(accessLaunchd);
     }
   });
 }

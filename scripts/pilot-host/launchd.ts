@@ -47,6 +47,17 @@ export function hasDisabledOverride(output: string, job: ServiceJob): boolean {
   return output.split(/\r?\n/u).some((line) => off.includes(line.trim()));
 }
 
+/** `load` leaves a loaded job alone, so a rewritten schedule needs both. */
+export async function reloadSchedules(control: {
+  unload(job: PilotJob): Promise<unknown>;
+  load(job: PilotJob): Promise<unknown>;
+}) {
+  for (const job of ["backup", "drill"] as const) {
+    await control.unload(job);
+    await control.load(job);
+  }
+}
+
 export type LaunchdSettings = {
   nodePath: string;
   repoRoot: string;

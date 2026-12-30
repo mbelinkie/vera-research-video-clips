@@ -501,9 +501,7 @@ export async function backupPilot(
       },
     );
     const store = new LocalTranscriptObjectStore(objectRoot);
-    const references = await resolveReferences(snapshot.references, store);
     const objects = new Map<string, ObjectEntry>();
-    const heads: BackupManifest["visibleHeads"] = [];
     const copy = async (
       key: string,
       versionId: string,
@@ -539,13 +537,11 @@ export async function backupPilot(
         file,
       });
     };
-    for (const ref of references)
-      await copy(ref.object_key, ref.object_version_id, ref);
-    for (const key of new Set(references.map((ref) => ref.object_key))) {
-      const current = await store.get(key);
-      if (current) await copy(key, current.versionId);
-      heads.push({ key, versionId: current?.versionId ?? null });
-    }
+    const { references, heads } = await copyReferencedObjects(
+      snapshot.references,
+      store,
+      copy,
+    );
     const manifest: BackupManifest = {
       format: currentFormat,
       completed: true,
@@ -1113,12 +1109,39 @@ export async function verifySharedPilotCandidate(input: SharedCandidateInput) {
   });
 }
 
+/** Copies every referenced version, then each key's visible head. */
+export async function copyReferencedObjects(
+  catalog: CatalogObjectReference[],
+  store: LocalTranscriptObjectStore,
+  copy: (
+    key: string,
+    versionId: string,
+    ref?: PilotObjectReference,
+  ) => Promise<void>,
+) {
+  const contentHeads = new Map<string, StoredObjectMetadata>();
+  const references = await resolveReferences(catalog, store, contentHeads);
+  for (const ref of references)
+    await copy(ref.object_key, ref.object_version_id, ref);
+  const heads: BackupManifest["visibleHeads"] = [];
+  for (const key of new Set(references.map((ref) => ref.object_key))) {
+    // A content-addressed reference was resolved from the head, and a live
+    // save of the same bytes may have moved it since. Restore rechecks that
+    // the head is the version in the inventory, so keep that one (#1237).
+    const versionId =
+      contentHeads.get(key)?.versionId ?? (await store.get(key))?.versionId;
+    if (versionId) await copy(key, versionId);
+    heads.push({ key, versionId: versionId ?? null });
+  }
+  return { references, heads };
+}
+
 async function resolveReferences(
   references: CatalogObjectReference[],
   store: LocalTranscriptObjectStore,
+  heads = new Map<string, StoredObjectMetadata>(),
 ): Promise<PilotObjectReference[]> {
   const resolved: PilotObjectReference[] = [];
-  const heads = new Map<string, StoredObjectMetadata>();
   for (const ref of references) {
     if (ref.object_version_id !== null) {
       resolved.push(ref);

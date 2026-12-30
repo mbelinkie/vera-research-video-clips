@@ -27,6 +27,7 @@ import {
   encryptFile,
   readKeyFile,
 } from "../../scripts/pilot-host/backup-crypto.ts";
+import * as backupCrypto from "../../scripts/pilot-host/backup-crypto.ts";
 import {
   parseEnvFile,
   readPrivateEnvFile,
@@ -43,6 +44,7 @@ import {
 import {
   labelFor,
   PILOT_JOBS,
+  reloadSchedules,
   renderPlist,
   type PilotJob,
 } from "../../scripts/pilot-host/launchd.ts";
@@ -753,6 +755,20 @@ describe("launchd jobs", () => {
       "<key>Weekday</key><integer>0</integer>",
     );
   });
+  it("replaces an already loaded backup schedule with the new one", async () => {
+    // As launchd: loading a loaded job keeps the schedule it already has.
+    const loaded = new Map<PilotJob, string>([["backup", "nightly"]]);
+    await reloadSchedules({
+      unload: async (job) => loaded.delete(job),
+      load: async (job) => {
+        if (!loaded.has(job)) loaded.set(job, "hourly");
+      },
+    });
+    expect([...loaded]).toEqual([
+      ["backup", "hourly"],
+      ["drill", "hourly"],
+    ]);
+  });
   it("rejects relative paths and line breaks", () => {
     expect(() =>
       renderPlist("api", { ...settings, repoRoot: "relative" }),
@@ -983,6 +999,61 @@ describe("backup retry", () => {
           pruned: 0,
         },
       });
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
+  const emptySnapshot = () =>
+    vi
+      .spyOn(pilotData, "backupPilot")
+      .mockImplementation(async (_url, _root, staging) => {
+        await mkdir(staging);
+        await writeFile(join(staging, "manifest.json"), "{}");
+        return { objects: 0, tables: 0 };
+      });
+
+  it("leaves no backup name behind when the destination copy fails its check", async () => {
+    const settings = await prepareBackup();
+    const good = backupName(new Date("2026-12-04T07:15:00Z"));
+    await writeFile(join(settings.destination, good), "earlier backup");
+    const snapshot = emptySnapshot();
+    const check = vi
+      .spyOn(backupCrypto, "decryptFile")
+      .mockRejectedValue(new Error("Backup is truncated"));
+    try {
+      await expect(
+        runBackup(settings, now, {
+          retry: false,
+          sendNotification: async () => {},
+        }),
+      ).rejects.toThrow("Backup is truncated");
+      expect(await readdir(settings.destination)).toEqual([good]);
+    } finally {
+      check.mockRestore();
+      snapshot.mockRestore();
+    }
+  });
+
+  it("never prunes the backup the last drill restored", async () => {
+    const settings = await prepareBackup();
+    const proven = backupName(new Date("2026-12-04T01:00:00Z"));
+    const newer = Array.from({ length: 30 }, (_, minute) =>
+      backupName(new Date(Date.UTC(2026, 11, 4, 2, minute))),
+    );
+    for (const name of [proven, ...newer])
+      await writeFile(join(settings.destination, name), "backup");
+    const state = join(settings.home, "state");
+    await mkdir(state, { recursive: true, mode: 0o700 });
+    await writeState(join(state, "drill.json"), {
+      lastSuccess: { at: "2026-12-04T01:05:00Z", backup: proven },
+    });
+    const snapshot = emptySnapshot();
+    try {
+      const { pruned } = await runBackup(settings, now);
+      expect(pruned.length).toBeGreaterThan(0);
+      expect(pruned).not.toContain(proven);
+      expect(await readdir(settings.destination)).toContain(proven);
     } finally {
       snapshot.mockRestore();
     }
