@@ -154,6 +154,12 @@ run("both services from their own LaunchAgents", () => {
       status: 502,
       text: expect.stringContaining("problem_report_not_sent"),
     });
+    // The first retry only looks up the report while the create is settling.
+    // GitHub's first listing after the lost reply does not show the issue yet.
+    expect(await report(me, submissionId)).toMatchObject({
+      status: 502,
+      text: expect.stringContaining("problem_report_not_sent"),
+    });
     expect(await report(me, submissionId)).toMatchObject({
       status: 201,
       text: '{"status":"sent"}',

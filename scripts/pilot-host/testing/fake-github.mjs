@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 export function keepReports(file) {
   const real = globalThis.fetch;
+  let listingHasNotCaughtUp = false;
   globalThis.fetch = async (input, init) => {
     const url = String(input?.url ?? input);
     const target = new URL(url);
@@ -22,6 +23,10 @@ export function keepReports(file) {
     if (init.method === "GET") {
       if (target.search !== "?state=all&per_page=100&page=1")
         throw new Error("Unexpected synthetic GitHub issue listing");
+      if (listingHasNotCaughtUp) {
+        listingHasNotCaughtUp = false;
+        return Response.json([]);
+      }
       return Response.json(
         filed
           ? readFileSync(file, "utf8")
@@ -46,7 +51,10 @@ export function keepReports(file) {
       }) + "\n",
       { mode: 0o600 },
     );
-    if (!filed) throw new Error("Synthetic GitHub lost the reply after filing");
+    if (!filed) {
+      listingHasNotCaughtUp = true;
+      throw new Error("Synthetic GitHub lost the reply after filing");
+    }
     return new Response("{}", { status: 201 });
   };
 }
