@@ -1474,7 +1474,10 @@ export class LanguageServiceControlPlane {
             cleanup_state, created_at, updated_at, project_id, hold_micros,
             call_expires_at, pricing_snapshot)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13, $14)
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (id) DO UPDATE SET hold_micros = EXCLUDED.hold_micros
+         WHERE EXCLUDED.hold_micros IS NOT NULL
+           AND (cloud_provider_operations.hold_micros IS NULL
+                OR cloud_provider_operations.hold_micros < EXCLUDED.hold_micros)`,
         [
           input.operationId,
           input.providerId,

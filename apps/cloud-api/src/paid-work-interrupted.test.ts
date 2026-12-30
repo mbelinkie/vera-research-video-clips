@@ -763,6 +763,28 @@ it.each(["running", "staged", "different audio", "missing"] as const)(
   },
 );
 
+it("raises a replacement worker's hold before uploading longer audio", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const duration = (seconds: number) =>
+    db.query(
+      "UPDATE transcription_batch_items SET duration_ms=$1 WHERE job_id=$2",
+      [seconds * 1_000, item.jobId],
+    );
+  await duration(30);
+  await stopAfterReservation(item);
+  expect(await held()).toBe(300);
+  await duration(60);
+  const fake = fakeTranscribe();
+  let atUpload;
+  fake.put.mockImplementationOnce(async () => {
+    atUpload = await held();
+  });
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(atUpload).toBe(transcriptionMicros);
+  expect(await held()).toBe(0);
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+});
+
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
   const fake = fakeTranscribe();
   const source = await newSource("en");
