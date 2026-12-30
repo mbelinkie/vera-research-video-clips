@@ -325,8 +325,8 @@ test("a picture that never arrives is waited for once", async ({ lab }) => {
 test("a picture that is only slow is worth another try", async ({ lab }) => {
   const outcome = await lab.capture(await lab.open("a-slow-lead"));
   expect(codes(accepted(outcome))).toEqual([
-    "pictures_loading",
     "page_longer_than_capture",
+    "pictures_loading",
   ]);
   expect(outcome.coming).toBe(true);
 });
