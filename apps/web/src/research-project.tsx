@@ -876,8 +876,7 @@ export function ResearchProject({
 
   // A video's or PDF's head replaces the loading heading, and focus would go
   // with it: put it back on that source's own (visually hidden) heading.
-  const headId =
-    framed?.id ?? (source?.kind === "pdf" ? source.id : undefined);
+  const headId = framed?.id ?? (source?.kind === "pdf" ? source.id : undefined);
   useEffect(() => {
     if (headId && document.activeElement === document.body)
       sourceHeading.current?.focus();
@@ -1783,18 +1782,21 @@ export function ResearchProject({
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (
               <div className="research-detail">
-                {/* A PDF's own head has the approved layout, without this. */}
+                <div>
+                  <CitationEditor
+                    key={source.id}
+                    request={request}
+                    source={source}
+                    canWrite={canWrite}
+                    onSourceChange={sourceChanged}
+                  />
+                  {source.kind !== "audio" && (
+                    <p>Open Library to see logged items from this source.</p>
+                  )}
+                </div>
+                {/* A PDF's own head has the approved layout, without this. It
+                    shares the citation's row instead (#812). */}
                 {source.kind === "pdf" && textSizeControl}
-                <CitationEditor
-                  key={source.id}
-                  request={request}
-                  source={source}
-                  canWrite={canWrite}
-                  onSourceChange={sourceChanged}
-                />
-                {source.kind !== "audio" && (
-                  <p>Open Library to see logged items from this source.</p>
-                )}
               </div>
             )}
         </section>

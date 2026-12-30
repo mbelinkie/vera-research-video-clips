@@ -2848,6 +2848,23 @@ fieldset.cloud-translation-consent label {
   padding: 4px 8px;
 }
 
+/* A PDF has no toolbar for it, so it shares its citation's row (#812). */
+.research-detail:has(> .research-text-size) {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+}
+
+.research-detail:has(> .research-text-size) > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Level with the first field, below that field's name. */
+.research-detail > .research-text-size {
+  margin-block-start: 40px;
+}
+
 .research-search {
   flex: 1 1 220px;
   min-width: 0;

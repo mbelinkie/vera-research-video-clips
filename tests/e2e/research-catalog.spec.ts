@@ -4427,12 +4427,19 @@ for (const desktop of [false, true]) {
         await back.click();
         continue;
       }
-      // A video's and a web page's own head replaces the plain heading.
+      // A video's, a web page's and a PDF's own head replaces the plain
+      // heading. The PDF's shows its title too, so that one gets long.
       if (!["A fixture video", "A fixture article"].includes(title))
-        await page.locator(".research-source-heading h2").evaluate((node) => {
-          node.textContent =
-            "A long title that needs more than one line ".repeat(4);
-        });
+        await page
+          .locator(
+            title === "Fixture pdf"
+              ? ".video-source-frame [data-f='srctitle']"
+              : ".research-source-heading h2",
+          )
+          .evaluate((node) => {
+            node.textContent =
+              "A long title that needs more than one line ".repeat(4);
+          });
       await check(
         title,
         title === "A fixture article"
