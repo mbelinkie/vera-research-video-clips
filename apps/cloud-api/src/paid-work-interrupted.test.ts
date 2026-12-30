@@ -228,6 +228,7 @@ const work = (
   options: {
     freeTranslator?: false;
     recognizer?: SpeechToTextProvider;
+    audio?: string;
     fetcher?: typeof fetch;
     /** Runs in place of the paid transcription, until it settles. */
     duringTranscription?: (signal: AbortSignal) => Promise<unknown>;
@@ -290,7 +291,7 @@ const work = (
       media: {
         acquireAuthorizedSource: async (videoId, scratch) => {
           const scratchPath = join(scratch, "audio.flac");
-          await writeFile(scratchPath, "fixture audio");
+          await writeFile(scratchPath, options.audio ?? "fixture audio");
           return {
             videoId,
             scratchPath,
@@ -725,6 +726,42 @@ it("recovers a reused result when the settlement reply is lost", async () => {
   expect(await charged(second, "transcription")).toEqual([]);
   expect(await held()).toBe(0);
 });
+
+it.each(["running", "staged", "different audio", "missing"] as const)(
+  "recovers only an exact legacy operation after Off (%s)",
+  async (stage) => {
+    const fake = fakeTranscribe();
+    const item = await start(await newSource("en"), ["transcription"]);
+    fake.get.mockResolvedValueOnce({ status: "running" });
+    await expect(work(fake)).resolves.toBe("failed");
+    await db.query(
+      "UPDATE amazon_transcribe_operations SET work_id=NULL, state=$2 WHERE work_id=$1",
+      [
+        item.jobId,
+        stage === "running" || stage === "different audio"
+          ? "running"
+          : "staged",
+      ],
+    );
+    await retry(item);
+    await setPolicy("transcription", "off");
+    if (stage === "missing")
+      fake.get.mockRejectedValueOnce({ name: "NotFoundException" });
+    const recover = stage === "running" || stage === "staged";
+    const outcome = await work({
+      ...fake,
+      ...(stage === "different audio" ? { audio: "changed audio" } : {}),
+    });
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(fake.put).toHaveBeenCalledTimes(1);
+    expect(outcome).toBe(recover ? "processed" : "failed");
+    expect(await charged(item, "transcription")).toEqual(
+      recover ? [transcriptionMicros] : [],
+    );
+    if (recover)
+      expect(await savedResults.savedResult(item.jobId!)).toBeDefined();
+  },
+);
 
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
   const fake = fakeTranscribe();

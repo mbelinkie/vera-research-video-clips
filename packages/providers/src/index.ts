@@ -420,6 +420,7 @@ export interface SpeechToTextProvider {
   /** A bound recovery that can only finish work the provider already has. */
   recoveryFor?(
     workId: string,
+    audio?: { videoId: string; inputPath: string; language?: string },
   ): Promise<SpeechToTextProvider["transcribe"] | undefined>;
   transcribe(input: {
     videoId: string;

@@ -36,6 +36,7 @@ export function createCloudSpeechToTextResolver(options: {
       attempt: number;
       policy: TranscriptionExecutionPolicy;
       audioSeconds?: number;
+      audio?: { videoId: string; inputPath: string; language: string };
     },
   ): Promise<(SpeechToTextProvider & { alreadyPaid?: true }) | undefined> => {
     const { database, operations } = options;
@@ -130,11 +131,28 @@ export function createCloudSpeechToTextResolver(options: {
     } catch {
       return undefined;
     }
-    const recover =
+    const active =
       row.operation_state &&
-      ["staging", "submitted", "running"].includes(row.operation_state)
-        ? await adapter.recoveryFor?.(context.operationId)
-        : undefined;
+      ["staging", "submitted", "running"].includes(row.operation_state);
+    // Capability is checked before the audio is available to identify a
+    // legacy operation. This pass cannot authorize or dispatch a Start.
+    if (active && adapter.recoveryFor && !context.start) {
+      await operations.checkProviderOperation({
+        ...startOperation,
+        recoveryOnly: true,
+      });
+      return {
+        transcribe: async () => {
+          throw new PaidServiceDeniedError();
+        },
+        ...(adapter.checkLanguageSupport
+          ? { checkLanguageSupport: adapter.checkLanguageSupport.bind(adapter) }
+          : {}),
+      };
+    }
+    const recover = active
+      ? await adapter.recoveryFor?.(context.operationId, context.audio)
+      : undefined;
     const admission = { ...startOperation, recoveryOnly: Boolean(recover) };
     await operations.checkProviderOperation(admission);
     if (context.start) await operations.beginProviderOperation(admission);

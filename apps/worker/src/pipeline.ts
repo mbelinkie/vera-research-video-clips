@@ -131,6 +131,7 @@ export type TranscriptPipelineOptions = {
       policy: TranscriptionExecutionPolicy;
       /** Measured from the acquired audio; absent when unreadable. */
       audioSeconds?: number;
+      audio?: { videoId: string; inputPath: string; language: string };
     },
   ) => PaidSpeechToText | undefined | Promise<PaidSpeechToText | undefined>;
   finishCloudSpeechToText?: (input: {
@@ -964,6 +965,7 @@ async function resolveSourceTranscript(
       payload,
       true,
       audioSeconds,
+      transcriptionInput,
     );
     startedCloud =
       policy?.execution === "cloud" && !selectedSpeechToText.alreadyPaid;
@@ -1081,6 +1083,7 @@ async function speechToTextForPolicy(
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   start: boolean,
   audioSeconds?: number,
+  audio?: { videoId: string; inputPath: string; language: string },
 ): Promise<PaidSpeechToText> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
@@ -1107,6 +1110,7 @@ async function speechToTextForPolicy(
     operationId: claimed.job.id,
     attempt: claimed.lease.attempt,
     policy,
+    ...(audio ? { audio } : {}),
     ...(audioSeconds !== undefined ? { audioSeconds } : {}),
   });
   if (!provider) {

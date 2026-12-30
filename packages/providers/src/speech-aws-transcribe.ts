@@ -77,6 +77,10 @@ export interface AwsTranscribeOperationStore {
   ): Promise<Readonly<{ operation: AwsTranscribeOperation; created: boolean }>>;
   save(operation: AwsTranscribeOperation): Promise<void>;
   findForWork?(workId: string): Promise<AwsTranscribeOperation | undefined>;
+  claimLegacy?(
+    id: string,
+    workId: string,
+  ): Promise<AwsTranscribeOperation | undefined>;
 }
 
 export interface AwsTranscribeOperationDatabase {
@@ -156,6 +160,17 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
     return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
   }
 
+  async claimLegacy(id: string, workId: string) {
+    const { rows } = await this.#database.query(
+      `UPDATE amazon_transcribe_operations SET work_id = $2
+       WHERE id = $1 AND work_id IS NULL AND state IN
+         ('staged', 'running', 'completed_pending_cleanup', 'succeeded')
+       RETURNING *`,
+      [id, workId],
+    );
+    return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
+  }
+
   /** The transcript this exact VERA job already paid for, if it was saved. */
   async savedResult(workId: string): Promise<NormalizedTranscript | undefined> {
     const saved = await this.#database.query(
@@ -190,6 +205,21 @@ export class InMemoryAwsTranscribeOperationStore implements AwsTranscribeOperati
     )
       return;
     this.#operations.set(operation.id, operation);
+  }
+
+  async claimLegacy(id: string, workId: string) {
+    const stored = this.#operations.get(id);
+    if (
+      !stored ||
+      stored.workId ||
+      !["staged", "running", "completed_pending_cleanup", "succeeded"].includes(
+        stored.state,
+      )
+    )
+      return undefined;
+    const linked = { ...stored, workId };
+    this.#operations.set(id, linked);
+    return linked;
   }
 
   async findForWork(workId: string) {
@@ -367,8 +397,15 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
 
   async recoveryFor(
     workId: string,
+    audio?: Parameters<typeof prepareInput>[0],
   ): Promise<SpeechToTextProvider["transcribe"] | undefined> {
-    const stored = await this.#store.findForWork?.(workId);
+    let stored = await this.#store.findForWork?.(workId);
+    if (!stored && audio && this.#store.claimLegacy) {
+      // Before work IDs, the key covered the video, audio bytes, format
+      // and language. Never guess from a video or a language alone.
+      const id = operationIdentity(await prepareInput(audio));
+      stored = await this.#store.claimLegacy(id, workId);
+    }
     if (!stored || stored.state === "created") return undefined;
     // The worker may have died on either side of Start. A status read is
     // safe even after Off. An inconclusive read never authorizes another Start.
