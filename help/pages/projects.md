@@ -22,6 +22,11 @@ to add the person to, pick a role for each, and select **Approve**. The person
 gets an email with a link to choose a password. **Decline** sends nothing. Only
 the account owner sees these requests.
 
+You may be able to open Research but see that Authoring is not available yet.
+Away from the Mac running VERA, the administrator can make Authoring available
+to selected accounts. This is separate from your project role: you can still
+only open projects you belong to, and your role still decides what you can edit.
+
 If your projects didn’t load, select **Try again**. **New project** is
 available once the list loads.
 

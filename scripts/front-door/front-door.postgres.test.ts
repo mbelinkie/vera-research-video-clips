@@ -373,3 +373,54 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     expect(page.headers.get("location")).toBe(`/p/${stack.projectId}/research`);
   }, 30_000);
 });
+
+// Separate stack: the legacy fixture above stays local/local, with no list.
+describe.skipIf(!canRunStack)(
+  "named Editor through both real services (#1191)",
+  () => {
+    let stack: Stack;
+    beforeAll(async () => {
+      stack = await startStack(undefined, undefined, { namedEditor: true });
+    }, 120_000);
+    afterAll(async () => {
+      await stack?.stop();
+    }, 60_000);
+
+    it("admits only the named outside Editor while the local Owner loses no edit", async () => {
+      const owner = await stack.signIn("owner");
+      const editor = await stack.signIn("editor");
+      expect(owner.transport).toBe("local");
+      expect(editor.transport).toBe("outside");
+      expect(editor.userId).not.toBe(owner.userId);
+      expect(stack.authoringPeople).toEqual([editor.userId]);
+      expect(Object.isFrozen(stack.authoringPeople)).toBe(true);
+      const base = `/authoring/projects/${stack.projectId}`;
+      expect((await stack.call(owner, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      expect((await stack.call(editor, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      const outsideOwner = { ...owner, transport: "outside" as const };
+      expect(
+        (await stack.call(outsideOwner, "GET", base + "/access")).status,
+      ).toBe(403);
+      expect(
+        (
+          await stack.call(
+            { ...outsideOwner, cookie: "" },
+            "GET",
+            base + "/access",
+          )
+        ).status,
+      ).toBe(403);
+      // Ticket obtained locally, then the identical outside marker on the upgrade.
+      await expect(
+        stack.edit(owner, stack.projectId, "outside"),
+      ).rejects.toThrow(/403/u);
+      const result = await liveEdit(stack, 12);
+      expect(result, JSON.stringify(result)).toSatisfy(passed);
+      expect(result.edits).toBeGreaterThan(50);
+    }, 60_000);
+  },
+);

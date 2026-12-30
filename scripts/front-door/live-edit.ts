@@ -1,6 +1,7 @@
 // Two people edit one script live through the front door (#287).
 //   npm run front-door:live-edit                 ten minutes
 //   npm run front-door:live-edit -- --seconds 30
+//   npm run front-door:live-edit -- --named-editor --seconds 30
 // Needs PostgreSQL 16 server programs, /dev/shm, and VERA_AUTHORING_CHECKOUT set to
 // a Script to Timeline checkout. Everything it touches is synthetic and removed afterwards.
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,6 +11,7 @@ import { startStack, type Stack } from "./stack.ts";
 export type LiveEditResult = {
   seconds: number;
   edits: number;
+  editsByPerson: number[];
   missing: string[];
   repeated: string[];
   sameText: boolean;
@@ -26,6 +28,7 @@ export async function liveEdit(
   const signedIn = [await stack.signIn("owner"), await stack.signIn("editor")];
   const editors = await Promise.all(signedIn.map((who) => stack.edit(who)));
   const typed: string[] = [];
+  const editsByPerson = [0, 0];
   let slowestMs = 0;
   const started = Date.now();
   const until = started + seconds * 1_000;
@@ -34,6 +37,7 @@ export async function liveEdit(
       const word = `<${person}.${n}>`;
       editor.type(word);
       typed.push(word);
+      editsByPerson[person]!++;
       // Bursts and pauses, as people type: both sometimes write at once.
       await delay(n % 25 === 0 ? 900 : 60 + ((n * 37 + person * 11) % 140));
     }
@@ -67,17 +71,26 @@ export async function liveEdit(
     await delay(50);
   const closedEarly = editors.map((editor) => editor.closedWith());
   const texts = editors.map((editor) => editor.text());
-  const saved = await stack.savedText(signedIn[0]!);
+  // Saved while both are still connected, not only once someone leaves.
+  const savedLive = await stack.savedText(signedIn[0]!);
   for (const editor of editors) editor.close();
   await Promise.all(editors.map((editor) => editor.closed));
-  const count = (word: string) => saved.split(word).length - 1;
+  // And again after both writers disconnect, through each person's own path.
+  const [saved, savedByEditor] = await Promise.all([
+    stack.savedText(signedIn[0]!),
+    stack.savedText(signedIn[1]!),
+  ]);
+  const count = (word: string) => savedLive.split(word).length - 1;
   return {
     seconds: Math.round((Date.now() - started) / 1_000),
     edits: typed.length,
+    editsByPerson,
     missing: typed.filter((word) => count(word) === 0),
     repeated: typed.filter((word) => count(word) > 1),
     sameText: texts[0] === texts[1],
-    savedMatches: texts[0] === saved,
+    savedMatches: [savedLive, saved, savedByEditor].every(
+      (text) => text === texts[0],
+    ),
     closedEarly,
     slowestMs,
   };
@@ -85,6 +98,8 @@ export async function liveEdit(
 
 export const passed = (result: LiveEditResult) =>
   result.edits > 0 &&
+  result.editsByPerson.length === 2 &&
+  result.editsByPerson.every((count) => count > 0) &&
   result.missing.length === 0 &&
   result.repeated.length === 0 &&
   result.sameText &&
@@ -95,7 +110,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf("--seconds");
   const seconds = at < 0 ? 600 : Number(process.argv[at + 1]);
   if (!(seconds > 0)) throw new Error("--seconds needs a positive number.");
-  const stack = await startStack();
+  const stack = await startStack(undefined, undefined, {
+    namedEditor: process.argv.includes("--named-editor"),
+  });
   try {
     const result = await liveEdit(stack, seconds, (line) => console.log(line));
     console.log(JSON.stringify(result, null, 2));
