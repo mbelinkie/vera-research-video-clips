@@ -20,10 +20,8 @@ import {
   canRehearse,
   startRehearsal,
 } from "../pilot-host/shared-rehearsal-fixture.ts";
-import type {
-  AuthoringResearchSettings,
-  SharedSettings,
-} from "../pilot-host/shared-config.ts";
+import type { AuthoringResearchSettings } from "../pilot-host/shared-authoring-research.ts";
+import type { SharedSettings } from "../pilot-host/shared-config.ts";
 import { authoringCommand } from "../pilot-host/shared-start.ts";
 import type { SharedRecord } from "../pilot-host/shared-state.ts";
 

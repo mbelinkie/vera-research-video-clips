@@ -6,10 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../packages/config/src/index.ts";
-import {
-  authoringResearchSettings,
-  type SharedSettings,
-} from "./shared-config.ts";
+import { authoringResearchSettings } from "./shared-authoring-research.ts";
+import type { SharedSettings } from "./shared-config.ts";
 import { authoringCommand } from "./shared-start.ts";
 import type { SharedRecord } from "./shared-state.ts";
 
