@@ -62,8 +62,9 @@ try {
       "packages/catalog/src/paid-service-policy.test.ts",
       "packages/catalog/src/paid-service-limit.test.ts",
       "packages/catalog/src/rights-basis.postgres.integration.test.ts",
+      "packages/catalog/src/project-authority.postgres.integration.test.ts",
       "-t",
-      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL|monthly spend on independent PostgreSQL|rights basis on independent PostgreSQL",
+      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL|monthly spend on independent PostgreSQL|rights basis on independent PostgreSQL|Administrator writes on independent PostgreSQL",
     ],
     env,
     [
@@ -98,6 +99,11 @@ try {
       {
         file: "packages/catalog/src/rights-basis.postgres.integration.test.ts",
         title: "lets exactly one of two Producers confirm and change the basis",
+      },
+      {
+        file: "packages/catalog/src/project-authority.postgres.integration.test.ts",
+        title:
+          "lets the Administrator change one project from two windows at once",
       },
     ],
   );

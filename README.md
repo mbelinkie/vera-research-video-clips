@@ -147,21 +147,20 @@ Set `VERA_WORD_TIMING_PYTHON` to the Python executable in that environment.
 Configure `VERA_TOOLS_PYTHON` for Silero VAD, `VERA_MFA_COMMAND` for the MFA
 Python runtime, and `VERA_MFA_ROOT_DIR` for its installed models.
 
-On a newly processed source the local worker publishes the English transcript
-first and then measures its word times as a separate job, so captions stay
-readable while timing runs or if it fails. It gives up after three attempts.
-Recognizer output in German, French, or Swedish is aligned before it is
-translated, when the matching model is installed. Spoken words without a measured interval appear with a
-dotted underline and use cue bounds when selected as a clip endpoint.
-Translation keeps cue timing. Previously saved transcripts retain their timing.
+Captions are never timed as a whole. The worker times only the words of logged
+clips, at 4 am local time, one video at a time, and trims each clip to its
+measured words; an edge someone set by hand stays. It pauses between videos
+when memory is short or the computer is busy, and catches up a missed night
+only while the computer is idle. A clip whose words cannot be measured after
+three attempts keeps its caption times and stays usable. Only clips from English
+captions are timed, not translations.
 
 If the worker reports unconfirmed aligner shutdown, the job audio is kept
 under its private data directory in `jobs/transcription-scratch`. Confirm the
 job's aligner has stopped before removing that scratch or retrying the job.
 The local `.alignment-<job ID>` marker prevents another local attempt from
 starting alignment. Restarting the worker clears the marker and that scratch.
-An English transcript stays published without word times; for a foreign source,
-submit it in a new batch.
+The clip keeps its caption times meanwhile.
 
 ### Ordinary multi-service development
 

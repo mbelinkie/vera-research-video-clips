@@ -26,7 +26,11 @@ import { promisify } from "node:util";
 import { isDeepStrictEqual } from "node:util";
 
 import { Pool } from "pg";
-import { loadConfig, pilotQueuePolicy } from "@research-video/config";
+import {
+  loadConfig,
+  parseAuthoringPeople,
+  pilotQueuePolicy,
+} from "@research-video/config";
 
 import {
   backupPilot,
@@ -88,6 +92,7 @@ export type HostSettings = {
   home: string;
   pgUrl: string;
   transcriptionEnabled?: boolean;
+  authoringPeopleCount?: number;
   producerSubject?: string;
   pilotAdmission?: ReturnType<typeof pilotQueuePolicy>;
   objectRoot: string;
@@ -131,6 +136,7 @@ export function hostSettings(
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
+    authoringPeopleCount: parseAuthoringPeople(env.AUTHORING_PEOPLE).length,
     ...(env.PILOT_INVITED_TRANSCRIPTION_ENABLED === "true"
       ? {
           pilotAdmission: pilotQueuePolicy(
@@ -1408,6 +1414,7 @@ export async function collectStatus(
 
   return {
     checkedAt: now.toISOString(),
+    authoringPeopleCount: s.authoringPeopleCount ?? 0,
     transcription: {
       enabled: s.transcriptionEnabled ?? false,
       queued: counts?.queued ?? null,
@@ -1520,6 +1527,7 @@ export function formatStatus(
     ...(status.api.running && status.api.release
       ? [`Research API release: ${status.api.release}`]
       : []),
+    `Authoring people configured: ${status.authoringPeopleCount} (applied on restart)`,
     `Local transcription: ${status.transcription.enabled ? (status.jobs.worker.running ? "running" : "stopped") : "disabled"} (queued: ${status.transcription.queued ?? "unknown"}, claimed or processing: ${status.transcription.running ?? "unknown"})`,
     `PostgreSQL reachable: ${yes(status.database.reachable)}`,
     `Tunnel: ${status.tunnel.loaded ? (status.tunnel.connected ? "connected" : "loaded, NOT connected") : "disconnected (not loaded)"}`,

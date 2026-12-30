@@ -15,6 +15,16 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { createPublicAudioReader } from "./audio-import.ts";
+import { createPublicPdfReader } from "./pdf-import.ts";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { gateway as sendFromChrome } from "../../chrome-extension/connect.js";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { pendingSaves } from "../../chrome-extension/src/offline-saves.mjs";
+import {
+  savedPageRequest,
+  stripPicture,
+} from "../../../tests/fixtures/saved-page.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import {
   ACCESS_JWT_HEADER,
@@ -994,3 +1004,410 @@ it("tells the extension whether this account can start projects, as the account 
   ]);
   expect(await allowed()).toBe(true);
 });
+
+it("replays offline captures once with their original author and time, refusing a different paired writer", async () => {
+  const alice = await user("Offline Alice");
+  const bob = await user("Offline Bob");
+  const owned = await project(alice.headers, "Offline project");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const firstPair = await connect(alice.headers);
+  const otherPair = await connect(bob.headers);
+  const path = gateway + "/projects/" + owned.id + "/captures";
+  const savedAt = "2026-01-01T12:00:00.000Z";
+  const offlineSave = { accountId: alice.id, savedAt };
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/offline-quote",
+    metadata: {},
+    quote: { text: "Original words" },
+    notes: "Original note",
+    topics: ["Offline"],
+    offlineSave,
+  };
+  gatewayError(
+    await post(path, otherPair.client, quote),
+    401,
+    "Connect to the account that started this save.",
+  );
+  expect(
+    (
+      await db.query("SELECT id FROM library_items WHERE project_id=$1", [
+        owned.id,
+      ])
+    ).rows,
+  ).toEqual([]);
+  gatewayError(
+    await post(path, firstPair.client, {
+      ...quote,
+      offlineSave: {
+        ...offlineSave,
+        savedAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+    }),
+    400,
+    "The capture time is in the future.",
+  );
+  const initial = await post(path, firstPair.client, quote);
+  expect(initial.statusCode, initial.body).toBe(201);
+  const renewed = await connect(alice.headers);
+  const again = await post(path, renewed.client, quote);
+  expect(again.statusCode, again.body).toBe(201);
+  expect(again.json()).toEqual(initial.json());
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      notes: "Original note",
+    },
+  ]);
+
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const moment = {
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: {
+      kind: "moment",
+      timecodeMs: 1200,
+      note: "Original moment",
+    },
+    offlineSave,
+  };
+  const savedMoment = await post(path, renewed.client, moment);
+  expect(savedMoment.statusCode, savedMoment.body).toBe(201);
+  const replayedMoment = await post(path, renewed.client, moment);
+  expect(replayedMoment.statusCode, replayedMoment.body).toBe(201);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,note FROM youtube_source_moments WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      note: "Original moment",
+    },
+  ]);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at FROM chrome_video_submissions WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+
+  for (const capture of [
+    { kind: "page", url: "https://fixture.example/another-page", metadata: {} },
+    {
+      kind: "audio",
+      url: "https://fixture.example/audio.mp3",
+      pageUrl: "https://fixture.example/audio-page",
+    },
+    {
+      kind: "still",
+      url: "https://fixture.example/still.png",
+      pageUrl: "https://fixture.example/still-page",
+      title: "Still title",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQ0bABIgYIBQAMjgHhvJ622QAAAABJRU5ErkJggg==",
+    },
+    {
+      kind: "youtube",
+      url: "https://www.youtube.com/watch?v=abcdefghijk",
+      youtubeDetails: {
+        kind: "author-reason",
+        reason: "Original Why",
+        expectedReasonVersion: 0,
+      },
+    },
+  ]) {
+    const intent = { ...capture, requestId: randomUUID(), offlineSave };
+    const first = await post(path, renewed.client, intent);
+    expect(first.statusCode, first.body).toBe(201);
+    const second = await post(path, renewed.client, intent);
+    expect(second.statusCode, second.body).toBe(201);
+    expect(second.json()).toEqual(first.json());
+    expect(
+      (
+        await db.query(
+          "SELECT added_by,created_at FROM library_sources WHERE project_id=$1 AND id=$2",
+          [owned.id, first.json().sourceId],
+        )
+      ).rows,
+    ).toEqual([{ added_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "still")
+      expect(
+        (
+          await db.query(
+            "SELECT created_by,created_at FROM library_items WHERE project_id=$1 AND id=$2",
+            [owned.id, first.json().itemId],
+          )
+        ).rows,
+      ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "youtube")
+      expect(
+        (
+          await db.query(
+            "SELECT author_id,updated_at,note FROM youtube_source_author_reasons WHERE project_id=$1 AND source_id=$2",
+            [owned.id, first.json().sourceId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          author_id: alice.id,
+          updated_at: new Date(savedAt),
+          note: "Original Why",
+        },
+      ]);
+  }
+});
+
+// The extension's own queue and request code against the real server, so the
+// refusal it reacts to is the one the server really gives.
+it.each(["archived", "access lost"])(
+  "moves a whole page to another project after its quick save arrived: %s",
+  async (closed) => {
+    const owner = await user("Project Owner");
+    const alice = await user("Page Alice");
+    const bob = await user("Page Bob");
+    const [first, second] = [
+      await project(owner.headers, "Original"),
+      await project(owner.headers, "Alternative"),
+    ];
+    for (const { id } of [first, second])
+      for (const member of [alice, bob])
+        await db.query(
+          "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+          [id, member.id],
+        );
+    const paired = async (person: typeof alice) => ({
+      origin: "https://vera.test",
+      key: (await connect(person.headers)).client["x-vera-capture-key"],
+      accountId: person.id,
+    });
+    const original = await paired(alice);
+    const other = await paired(bob);
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string; problem?: string }>();
+      let current = original;
+      let time = "2026-01-01T12:00:00.000Z";
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          putMany: async (entries: { id: string }[]) => {
+            for (const entry of entries)
+              kept.set(entry.id, structuredClone(entry));
+          },
+          remove: async (id: string) => void kept.delete(id),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => current,
+        verify: async () => current,
+        send: sendFromChrome,
+        now: () => time,
+      });
+      const quick = {
+        kind: "quote",
+        requestId: randomUUID(),
+        url: "https://fixture.example/whole-page",
+        metadata: { title: "Story" },
+        quote: { text: "Original words" },
+        notes: "Original note",
+        topics: ["Harbor"],
+        top: { data: await stripPicture(4, 2), width: 4, height: 2 },
+      };
+      const receipt = await queue.submit(
+        original,
+        first.id,
+        first.name,
+        quick,
+        "quote",
+        true,
+      );
+      expect(receipt.captureId).toBe(quick.requestId);
+      expect(kept.size).toBe(0);
+
+      if (closed === "archived") {
+        const answer = await post(
+          `/api/projects/${first.id}/state/archive`,
+          owner.headers,
+          { idempotencyKey: randomUUID(), expectedVersion: 1 },
+        );
+        expect(answer.statusCode, answer.body).toBe(200);
+      } else
+        await db.query(
+          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [first.id, alice.id],
+        );
+      time = "2026-01-01T12:01:00.000Z";
+      expect(
+        await queue.submitWholePage(
+          { ...original, parentIntent: receipt.parentIntent },
+          first.id,
+          receipt.captureId,
+          await savedPageRequest(),
+          false,
+        ),
+      ).toMatchObject({ queued: true, problem: "project" });
+      const [waiting] = await queue.list();
+
+      current = other;
+      await expect(
+        queue.move(waiting.id, second.id, second.name),
+      ).rejects.toThrow("original account");
+      await queue.replay();
+      expect(await queue.list()).toEqual([waiting]);
+
+      current = original;
+      await queue.move(waiting.id, second.id, second.name);
+      await queue.replay();
+      await queue.replay();
+      expect(await queue.list()).toEqual([]);
+
+      const quotes = (id: string) =>
+        db.query(
+          "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+          [id],
+        );
+      const saved = {
+        created_by: alice.id,
+        created_at: new Date("2026-01-01T12:00:00.000Z"),
+        notes: "Original note",
+      };
+      expect((await quotes(first.id)).rows).toEqual([saved]);
+      expect((await quotes(second.id)).rows).toEqual([saved]);
+      const pages = await db.query(
+        "SELECT project_id,capture_id FROM library_saved_pages WHERE project_id=ANY($1)",
+        [[first.id, second.id]],
+      );
+      expect(pages.rows).toEqual([
+        { project_id: second.id, capture_id: quick.requestId },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+// The real download timeout, through the real server, to the extension's own
+// request code and queue (#948).
+it.each([
+  [
+    "pdf",
+    createPublicPdfReader,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+  [
+    "audio",
+    createPublicAudioReader,
+    "VERA could not save this request. Check the server and try again.",
+  ],
+] as const)(
+  "shows a slow website's %s as an error at once, and stops one already waiting",
+  async (kind, createReader, message) => {
+    vi.useFakeTimers();
+    let slow: unknown;
+    try {
+      const reading = createReader({ fetch: () => new Promise(() => {}) })(
+        "https://files.example.org/slow",
+      ).catch((reason: unknown) => reason);
+      await vi.advanceTimersByTimeAsync(20_000);
+      slow = await reading;
+    } finally {
+      vi.useRealTimers();
+    }
+    const read = vi.fn(async () => Promise.reject(slow));
+    await app.close();
+    app = createCloudApi({
+      catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+      authenticate: authenticateDevBearer,
+      publicPdfReader: read,
+      publicAudioReader: read,
+    });
+    const alice = await user(`Slow ${kind}`);
+    const { id } = await project(alice.headers, `Slow ${kind}`);
+    const paired = {
+      origin: "https://vera.test",
+      key: (await connect(alice.headers)).client["x-vera-capture-key"],
+      accountId: alice.id,
+    };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string }>();
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          remove: async (key: string) => void kept.delete(key),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => paired,
+        verify: async () => paired,
+        send: sendFromChrome,
+      });
+      const save = (offline: boolean) =>
+        queue.submit(
+          { ...paired, offline },
+          id,
+          "Slow",
+          {
+            requestId: randomUUID(),
+            url: `https://files.example.org/slow.${kind}`,
+            topics: ["Harbor"],
+            ...(kind === "audio" && {
+              kind,
+              pageUrl: "https://files.example.org/page",
+            }),
+          },
+          kind,
+        );
+      await expect(save(false)).rejects.toMatchObject({ message, status: 504 });
+      expect(kept.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      expect(await save(true)).toMatchObject({ queued: true });
+      for (let minute = 0; minute < 3; minute++) await queue.replay();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await queue.list()).toEqual([
+        expect.objectContaining({ problem: "site" }),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

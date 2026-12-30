@@ -8,13 +8,17 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
 import { loadConfig } from "@research-video/config";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
-import { applyAcousticAlignment } from "@research-video/transcript";
 import {
-  createTranscriptPipelineExecutor,
-  type TranscriptAlignmentProvider,
-} from "../../apps/worker/src/pipeline.ts";
+  applyAcousticAlignment,
+  buildClipLanguageEvidence,
+  deriveTranscriptSelection,
+} from "@research-video/transcript";
+import { createTranscriptPipelineExecutor } from "../../apps/worker/src/pipeline.ts";
 import { ClaimingProjectKeywordScanWorker } from "../../apps/worker/src/keyword-scan.ts";
-import { ClaimingWordTimingWorker } from "../../apps/worker/src/word-timing.ts";
+import {
+  ClaimingWordTimingWorker,
+  type TranscriptAlignmentProvider,
+} from "../../apps/worker/src/word-timing.ts";
 import { createWorkerFailureLog } from "../../apps/worker/src/failure-log.ts";
 import { DiskSpaceMonitor } from "../../apps/cloud-api/src/pilot-operations.ts";
 import {
@@ -210,16 +214,17 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       new URL("../fixtures/transcripts/auto-word-timed.vtt", import.meta.url),
     );
     const alignment: TranscriptAlignmentProvider = {
-      supports: () => true,
-      align: async ({ transcript }) =>
+      align: async ({ transcript, segmentIds }) =>
         applyAcousticAlignment(transcript, {
           artifactId: `sha256:${"a".repeat(64)}`,
-          tokens: transcript.tokens.map(({ id }, index) => ({
-            tokenId: id,
-            status: "acoustic",
-            startMs: index * 200,
-            endMs: index * 200 + 150,
-          })),
+          tokens: transcript.tokens
+            .filter(({ segmentId }) => segmentIds.includes(segmentId))
+            .map(({ id, startMs = 0 }) => ({
+              tokenId: id,
+              status: "acoustic",
+              startMs: startMs + 20,
+              endMs: startMs + 150,
+            })),
         }),
     };
     const media = {
@@ -242,7 +247,6 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
         scratchRoot,
         publication: adapter,
         media,
-        alignment,
         captions: {
           discover: async () => [
             {
@@ -279,13 +283,43 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       (await database.query("SELECT video_id FROM transcript_versions")).rows,
     ).toEqual([{ video_id: video.id }]);
 
-    // Captions are live and the transcription lane is free; timing follows
-    // through the same fenced, in-process catalog.
-    const captions = await catalog.readPublishedEnglishTranscript(
+    // Captions are live. A clip logged from them is timed later, through the
+    // same fenced, in-process catalog.
+    const captions = await catalog.readPublishedClipEvidenceTracks(
       owner,
       project.id,
       "OwnerVideo1",
     );
+    const line = captions.english.segments[0]!;
+    const words = captions.english.tokens.filter(
+      ({ segmentId }) => segmentId === line.id,
+    );
+    const selection = deriveTranscriptSelection({
+      transcript: captions.english,
+      anchor: { segmentId: line.id, tokenId: words[0]!.id },
+      focus: { segmentId: line.id, tokenId: words.at(-1)!.id },
+    });
+    const logClip = () =>
+      catalog.createHostedClipCandidate(owner, project.id, {
+        transcriptVersionId: captions.transcriptVersionId,
+        clip: {
+          idempotencyKey: "queue:pilot-timing",
+          video: {
+            youtubeVideoId: "OwnerVideo1",
+            canonicalUrl: "https://www.youtube.com/watch?v=OwnerVideo1",
+            title: "Fixture",
+          },
+          selection,
+          languageEvidence: buildClipLanguageEvidence({
+            original: captions.original!,
+            english: captions.english,
+            startMs: selection.transcriptStartMs,
+            endMs: selection.transcriptEndMs,
+          }),
+          notes: "",
+          tags: [],
+        },
+      });
     const privateDetails = [
       "/Users/fixture/private/audio.wav",
       "https://private.example.test/audio",
@@ -315,6 +349,8 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
       heartbeatIntervalMs: 40_000,
       logFailure: createWorkerFailureLog((line) => log.push(line)).report,
     });
+    expect(await timingWorker.runOnce()).toBe("idle");
+    const logged = await logClip();
     expect(await timingWorker.runOnce()).toBe("failed");
     const stored = await database.query<{ id: string }>(
       "SELECT id, state, payload FROM jobs WHERE kind = 'word_timing'",
@@ -349,13 +385,22 @@ it("publishes the Producer's fixture through the real local catalog and leaves a
     expect(await timingWorker.runOnce()).toBe("idle");
     expect(writes).toBe(writesBeforeTiming + 3);
     expect(await readdir(scratchRoot)).toEqual([]);
-    const timed = await catalog.readPublishedEnglishTranscript(
-      owner,
-      project.id,
-      "OwnerVideo1",
-    );
-    expect(timed.transcriptVersionId).not.toBe(captions.transcriptVersionId);
-    expect(timed.transcript.track.timingPrecision).toBe("word");
+    expect(
+      (await catalog.getClipCandidate(owner, project.id, logged.id)).selection,
+    ).toMatchObject({
+      timingPrecision: "word",
+      exportStartMs: selection.exportStartMs + 20,
+    });
+    // The video's own transcript is untouched.
+    expect(
+      (
+        await catalog.readPublishedEnglishTranscript(
+          owner,
+          project.id,
+          "OwnerVideo1",
+        )
+      ).transcriptVersionId,
+    ).toBe(captions.transcriptVersionId);
 
     // Queued scans are claimed and finished without any HTTP object URL.
     await catalog.createProjectKeyword(owner, project.id, {

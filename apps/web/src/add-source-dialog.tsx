@@ -9,6 +9,7 @@ import { wrapDialogTab } from "./dialog-focus.ts";
 import { helpText, useHelpScreen, useHelpWidth } from "./help/help-state.ts";
 import {
   ProjectDraftContext,
+  SOURCE_BULK_DRAFT,
   useExpiryField,
   type ProjectDraftRegistry,
 } from "./project-expiry-drafts.tsx";
@@ -56,6 +57,7 @@ import {
   type AdmittedYouTubeIdentity,
 } from "./source-bulk-intake.ts";
 export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
+import { useWebsitePaidChoices } from "./website-paid-choices.tsx";
 import {
   addAudio,
   addImage,
@@ -502,7 +504,8 @@ export function AddSourceDialog({
   canChooseFile,
   localImport = false,
   authorization = "",
-  bulkPolicy,
+  website = false,
+  bulkPolicy: givenPolicy,
   bulkDraft = "",
   onBulkDraftChange,
   onBatchCreated,
@@ -519,6 +522,8 @@ export function AddSourceDialog({
   /** Read web pages through this Mac's own service. */
   localImport?: boolean;
   authorization?: string;
+  /** On the website, Bulk add offers this project's own paid choices. */
+  website?: boolean;
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
@@ -572,11 +577,17 @@ export function AddSourceDialog({
     picks: readonly SourceSearchCandidate[];
   }>();
   const [bulk, setBulk] = useExpiryField<string | undefined>(
-    "add:bulk",
+    SOURCE_BULK_DRAFT,
     undefined,
     canWrite && !searchReview,
     "Bulk source inputs",
   );
+  const websitePolicy = useWebsitePaidChoices(
+    request,
+    projectId,
+    website && !givenPolicy && canWrite && bulk !== undefined,
+  );
+  const bulkPolicy = givenPolicy ?? websitePolicy;
   // Outlives the review step, so Back to search keeps the name and options.
   const [searchReviewDraft, setSearchReviewDraft] = useExpiryField(
     "add:search-review",

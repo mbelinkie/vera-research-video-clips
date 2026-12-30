@@ -415,8 +415,19 @@ export class WholePage {
     // So Close can't go back to an older part while this one is on its way.
     this.part = undefined;
     try {
-      await sendPage(this.save, this.result, this.sending);
+      const receipt = await sendPage(this.save, this.result, this.sending);
       void this.held.drop(this.save);
+      if (receipt?.problem === "picture") {
+        this.finished = true;
+        this.say(
+          [
+            "The whole picture could not be kept",
+            "Its words are kept in Settings.",
+          ],
+          { careful: true },
+        );
+        return;
+      }
     } catch (error) {
       const refused = isRefused(error);
       if (refused) void this.held.drop(this.save);

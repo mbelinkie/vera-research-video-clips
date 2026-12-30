@@ -500,10 +500,24 @@ async function ensureProject(
   const create = page.getByLabel("Create a project");
   await expect(create).toBeVisible({ timeout: 30_000 });
   await create.fill(name);
-  await page
-    .getByRole("button", { name: "Create project", exact: true })
-    .click();
-  await expect(page.getByText(`Created project “${name}”.`)).toBeVisible();
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === origin + "/cloud-api/api/projects" &&
+        response.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Create project", exact: true }).click(),
+  ]);
+  expect(created.status()).toBe(201);
+  const project = record(await created.json());
+  expect(project).toMatchObject({
+    id: expect.stringMatching(UUID_PATTERN),
+    name,
+  });
+  // Only close the setup page once the extension's project list can find it.
+  expect(await cloudJson(context, origin, "/projects")).toContainEqual(
+    expect.objectContaining({ id: project.id, name }),
+  );
   await page.close();
 }
 
@@ -1149,24 +1163,35 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         (request) =>
           request.method() === "POST" && request.url().endsWith("/captures"),
       );
-      await firstMoment.locator("#submit").click();
+      // #948: a lost response is a durable save, not an invitation to click
+      // Save again. Observe the background alarm replay of the same intent.
+      const replayResponsePromise = context.waitForEvent("response", {
+        predicate: (response) =>
+          capturePattern.test(response.url()) &&
+          response.request().method() === "POST" &&
+          response.request().serviceWorker() !== null,
+        timeout: 90_000,
+      });
+      await Promise.all([
+        expect(firstMoment.locator("#status")).toHaveText(
+          `Moment saved in ${primaryProjectName}.`,
+        ),
+        firstMoment.locator("#submit").click(),
+      ]);
       const lostRequest = await lostRequestPromise;
       // The route handler sets this after the request event fires.
       await expect.poll(() => lostReceipt).toBe(true);
       expect((await lostRequest.response())?.status()).toBe(201);
-      await expect(firstMoment.locator("#submit")).toBeEnabled({
-        timeout: 10_000,
-      });
-      await expect(textField(firstMoment, "#note")).toHaveValue(
-        "Revisit the map transition.",
+      await expect.poll(() => firstMoment.isClosed()).toBe(true);
+      const replayResponse = await replayResponsePromise;
+      expect(replayResponse.status()).toBe(201);
+      expect(replayResponse.request().postDataJSON()).toEqual(
+        lostRequest.postDataJSON(),
       );
-      await firstMoment.unroute(capturePattern);
-      const firstMomentSave = await saveYouTubeConfirmation(
-        firstMoment,
-        primaryProjectName,
-        destinationUrl.origin,
-      );
-      expect(firstMomentSave.receipt.sourceId).toBe(primarySourceId);
+      expect(
+        youtubeReceipt(await replayResponse.json(), destinationUrl.origin)
+          .sourceId,
+      ).toBe(primarySourceId);
 
       const aliasWatch = await context.newPage();
       await aliasWatch.goto(aliasUrl);

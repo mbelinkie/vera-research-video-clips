@@ -52,8 +52,12 @@ export const BrowserSessionSchema = z
       canStartProjects: z.boolean().optional(),
       plannedDowntime: downtime.optional(),
       authoringAvailable: z.boolean().optional(),
+      /** Verified named outside access, not an owner session or a project grant. */
+      namedAuthoringAccess: z.literal(true).optional(),
       /** Authoring is closed to this person for now (#306). */
       authoringGated: z.boolean().optional(),
+      /** This server checks released videos for new YouTube comments (#981). */
+      youtubeComments: z.literal(true).optional(),
     }),
   ])
   .refine(

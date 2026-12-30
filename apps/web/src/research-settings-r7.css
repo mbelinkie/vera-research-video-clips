@@ -199,6 +199,14 @@
   border-radius: 8px;
   min-width: 0;
 }
+/* Members and the Administrator box scroll as one. */
+.ps-members {
+  min-width: 0;
+  overflow: auto;
+}
+.ps-members > .ps-card {
+  margin: 0 14px 14px;
+}
 .ps-card:focus {
   outline: none;
 }
