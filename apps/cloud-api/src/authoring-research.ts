@@ -66,6 +66,7 @@ const reads = new Set([
   `${project}/sources/:sourceId/page`,
   pageRevision,
   `${pageRevision}/raster`,
+  `${pageRevision}/pdf-representation/digest`,
   `${pageRevision}/pdf-representation`,
   `${pageRevision}/pdf-representation/artifacts/:artifactId`,
   savedPage,

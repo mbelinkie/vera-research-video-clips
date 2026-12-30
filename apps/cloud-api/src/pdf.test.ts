@@ -2,7 +2,7 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -13,7 +13,7 @@ import { readPageRevision } from "@research-video/contracts/page-revision";
 import { PGlite } from "@electric-sql/pglite";
 import { MaxPdfBytes } from "@research-video/contracts";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { runCloudMigrations } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   PublicEgressGuard,
@@ -30,6 +30,7 @@ import {
   scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
 import { createPublicPdfReader } from "./pdf-import.ts";
 import { UsageControl } from "./usage-control.ts";
 
@@ -1581,6 +1582,152 @@ it("rolls back both page and quote when verification or the final quote referenc
     ).toHaveLength(1);
   } finally {
     badPage.mockRestore();
+  }
+}, 30_000);
+
+it("discovers an exact PDF revision digest through the private Authoring listener", async () => {
+  const owner = await user("Authoring PDF owner");
+  const viewer = await user("Authoring PDF viewer");
+  const outsider = await user("Authoring PDF outsider");
+  const base = await project(owner);
+  await project(outsider);
+  await inviteAndAcceptHttpFixtureMember(
+    fixtureHttpRequest(cloud, auth(owner)),
+    fixtureHttpRequest(cloud, auth(viewer)),
+    base,
+    "viewer",
+  );
+  const bytes = pdfFixture(undefined, false, undefined, undefined, "qualified");
+  const uploaded = await upload(base, owner, "authoring-digest", bytes);
+  expect(uploaded.statusCode, uploaded.body).toBe(201);
+  const sourceId = uploaded.json<{ id: string }>().id;
+  const path = `${base}/pdfs/${sourceId}`;
+  const quote = await capture(path, owner, {
+    ...quoteRequest("authoring-digest-quote"),
+    documentSha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect(quote.statusCode, quote.body).toBe(201);
+  const quoteId = quote.json<{ id: string }>().id;
+  const discovery = await cloud.inject({
+    url: `${path}/quotes/${quoteId}/pdf-representation`,
+    headers: auth(owner),
+  });
+  expect(discovery.statusCode, discovery.body).toBe(200);
+  const { manifest, manifestDigest } = discovery.json<{
+    manifest: ResearchPdfPageManifestV1;
+    manifestDigest: string;
+  }>();
+  const root = `${base}/pages/${quoteId}/revisions/1`;
+  const digestPath = `${root}/pdf-representation/digest`;
+  const hash = `revisionHash=${manifest.source.revisionHash}`;
+  const secret = "synthetic-authoring-pdf-digest-secret";
+  let now = Date.now();
+  const authoring = createAuthoringResearchApi({
+    database: asCloudDatabase(database),
+    catalog,
+    secret,
+    now: () => now,
+  });
+  const mint = async (personId: string) => {
+    const body = JSON.stringify({
+      personId,
+      admissionGeneration: "0",
+      issuedAt: ++now,
+    });
+    const proof = createHmac("sha256", secret)
+      .update("vera-authoring-research/v1\n")
+      .update(body)
+      .digest("base64url");
+    const response = await authoring.inject({
+      method: "POST",
+      url: "/internal/authoring/v1/credential",
+      headers: {
+        host: "127.0.0.1",
+        "content-type": "application/json",
+        "x-vera-authoring-proof": proof,
+      },
+      payload: body,
+    });
+    expect(response.statusCode, response.body).toBe(204);
+    return `Bearer ${response.headers["x-vera-research-credential"]}`;
+  };
+  try {
+    const authorization = await mint(viewer);
+    const outsiderAuthorization = await mint(outsider);
+    const get = (url: string, token = authorization) =>
+      authoring.inject({
+        url,
+        headers: { host: "127.0.0.1", authorization: token },
+      });
+    const result = await get(`${digestPath}?${hash}`);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.headers["cache-control"]).toBe("private, no-store");
+    expect(result.json()).toEqual({ manifestDigest });
+    const representation = await get(
+      `${root}/pdf-representation?${hash}&manifestDigest=${result.json().manifestDigest}`,
+    );
+    expect(representation.statusCode, representation.body).toBe(200);
+    expect(representation.json()).toEqual(manifest);
+    expect(
+      (await get(`${digestPath}?${hash}`, outsiderAuthorization)).statusCode,
+    ).toBe(403);
+    expect((await get(`${digestPath}?${hash}`, "")).statusCode).toBe(401);
+    expect((await get(digestPath)).statusCode).toBe(400);
+    for (const url of [
+      `${digestPath}?revisionHash=sha256:${"0".repeat(64)}`,
+      `${digestPath.replace("/revisions/1/", "/revisions/2/")}?${hash}`,
+      `${digestPath.replace(quoteId, randomUUID())}?${hash}`,
+    ]) {
+      expect((await get(url)).statusCode, url).toBe(404);
+    }
+    // The ordinary Page response is still the canonical revision, not an
+    // envelope with extra fields; discovery refuses wrong web revision hashes.
+    const actor = { userId: owner, externalSubject: `fixture:${owner}` };
+    const projectId = base.split("/").at(-1)!;
+    const webSource = await catalog.library.createSource(actor, projectId, {
+      kind: "web_page",
+      bibliography: {
+        url: { value: "https://example.org/page", state: "confirmed" },
+      },
+    });
+    const retained = await catalog.library.retainPageCapture(
+      actor,
+      projectId,
+      webSource.id,
+      webSource.version,
+      {
+        bytes: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+          "base64",
+        ),
+        width: 1,
+        height: 1,
+        intendedPageExtent: true,
+      },
+    );
+    const page = await catalog.library.createPage(
+      actor,
+      projectId,
+      webSource.id,
+      {
+        capture: retained,
+        expectedSourceVersion: webSource.version,
+        idempotencyKey: "authoring-digest-web-page",
+      },
+    );
+    const webRoot = `${base}/pages/${page.id}/revisions/1`;
+    const webHash = `revisionHash=${page.head.revisionHash}`;
+    const ordinary = await get(`${webRoot}?${webHash}`);
+    expect(ordinary.statusCode, ordinary.body).toBe(200);
+    expect(ordinary.json()).toEqual(page.revision);
+    const absent = await get(`${webRoot}/pdf-representation/digest?${webHash}`);
+    expect(absent.statusCode, absent.body).toBe(200);
+    expect(absent.json()).toEqual({ manifestDigest: null });
+    expect(
+      (await get(`${webRoot}/pdf-representation/digest?${hash}`)).statusCode,
+    ).toBe(404);
+  } finally {
+    await authoring.close();
   }
 }, 30_000);
 
