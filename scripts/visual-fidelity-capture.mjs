@@ -2178,7 +2178,7 @@ export const APP_STATE_OPENERS = {
       .locator('[data-f="srctitle"][title^="Cooling cities"]')
       .waitFor(APP_WAIT);
     // The title can paint before the publication arrives. Advancing the
-    // page clock by 20 seconds then exhausts both opening attempts (#1178).
+    // page clock by 20 seconds then cancels the first opening attempt (#1178).
     await page.locator('.video-transcript [data-text="1"]').waitFor(APP_WAIT);
   },
   // The Ortiz interview, open in the approved Sound workspace (#1006).

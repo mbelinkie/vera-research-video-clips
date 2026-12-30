@@ -22,7 +22,7 @@ describe("mounted Sources keyword controls", () => {
         if (path.endsWith("/source-counts"))
           return Response.json({ visible: 1, hidden: 0 });
         if (!path.endsWith("/sources/keyword-hits")) return Response.json([]);
-        if (++reads === 1)
+        if (++reads <= 2)
           return Response.json({}, { status, headers: { "retry-after": "9" } });
         const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
           JSON.parse(String(init?.body)),
@@ -84,6 +84,16 @@ describe("mounted Sources keyword controls", () => {
         expect(reads).toBe(1);
         await act(async () => vi.advanceTimersByTimeAsync(1));
         expect(reads).toBe(2);
+        // A second refusal still offers recovery. A manual refresh cannot
+        // spend another request before the new wait expires.
+        await act(async () => panel.click(panel.button("Try again")));
+        await act(async () => vi.advanceTimersByTimeAsync(8999));
+        expect(reads).toBe(2);
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(reads).toBe(3);
+        expect(
+          panel.host.querySelector(".research-sources-message [role=alert]"),
+        ).toBeNull();
         expect(panel.host.querySelectorAll("[data-srow]")).toHaveLength(1);
       } finally {
         await panel.unmount();
