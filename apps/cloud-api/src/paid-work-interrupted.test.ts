@@ -110,8 +110,10 @@ let projectId = "";
 let scratchRoot = "";
 let sources = 0;
 /** A video whose language someone has already confirmed. */
-const newSource = async (language: "en" | "fr" = "fr") => {
-  const youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`;
+const newSource = async (
+  language: "en" | "fr" = "fr",
+  youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`,
+) => {
   const video = await catalog.addVideo(owner, projectId, {
     youtubeVideoId,
     canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
@@ -651,6 +653,48 @@ it("counts the hold when an unclear Start can no longer be recovered", async () 
   await expect(work(fake)).resolves.toBe("failed");
   expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
   expect(await held()).toBe(0);
+});
+
+it("charges only the owner while another project finds the accepted job still staged", async () => {
+  const fake = fakeTranscribe();
+  const source = await newSource("en");
+  const first = await start(source, ["transcription"]);
+  const accepted = gate();
+  const reply = gate();
+  fake.send
+    .mockImplementationOnce(async () => {
+      accepted.open();
+      await reply.closed;
+      return undefined;
+    })
+    .mockRejectedValue({ name: "ConflictException" });
+  const original = projectId;
+  const firstPass = work(fake);
+  await accepted.closed;
+  try {
+    projectId = (await catalog.createProject(owner, { name: "Second" })).id;
+    await confirmRightsBasis(catalog, owner, projectId);
+    await setPolicy("transcription", "producers");
+    const second = await start(await newSource("en", source), [
+      "transcription",
+    ]);
+    await expect(work(fake)).resolves.toBe("processed");
+    reply.open();
+    await expect(firstPass).resolves.toBe("processed");
+    expect(await charged(first, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+    expect(await charged(second, "transcription")).toEqual([]);
+    expect(await held()).toBe(0);
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect((await savedResults.findForWork(first.jobId!))?.state).toBe(
+      "succeeded",
+    );
+  } finally {
+    projectId = original;
+    reply.open();
+    await firstPass;
+  }
 });
 
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {

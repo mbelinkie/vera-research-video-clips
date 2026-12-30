@@ -131,8 +131,12 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
       `UPDATE amazon_transcribe_operations
        SET job_name = $2, video_id = $3, language = $4, media_format = $5,
            input_bucket = $6, input_key = $7, output_bucket = $8,
-           output_key = $9, state = $10, normalized_result = $11,
-           work_id = $12, updated_at = now()
+           output_key = $9,
+           state = CASE WHEN state = 'succeeded' OR
+                         (normalized_result IS NOT NULL AND $11::jsonb IS NULL)
+                        THEN state ELSE $10 END,
+           normalized_result = COALESCE(normalized_result, $11),
+           work_id = COALESCE(work_id, $12), updated_at = now()
        WHERE id = $1 RETURNING id`,
       operationValues(operation),
     );
@@ -179,6 +183,12 @@ export class InMemoryAwsTranscribeOperationStore implements AwsTranscribeOperati
   }
 
   async save(operation: AwsTranscribeOperation) {
+    const current = this.#operations.get(operation.id);
+    if (
+      current?.state === "succeeded" ||
+      (current?.result && !operation.result)
+    )
+      return;
     this.#operations.set(operation.id, operation);
   }
 
@@ -408,20 +418,47 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
           seedFor(shortHash(`${identity}\0${workId}`, 48)),
         ));
     }
-    const result = await this.#execute(
+    // Atomic creation assigns the purchase to one work ID. Even a staged
+    // row may already have an accepted Start awaiting its reply. Other
+    // projects can collect the result but never dispatch or cancel that job.
+    if (workId && operation.workId && operation.workId !== workId) {
+      const result = await this.#sharedResult(operation, input.signal);
+      input.onReuse?.();
+      return result;
+    }
+    return this.#execute(
       operation,
       prepared.body,
       input.signal,
       input.beforeStart,
     );
-    // A retry of the original job still owes its one settlement.
-    if (
-      workId &&
-      operation.workId !== workId &&
-      (operation.result || operation.state === "running")
-    )
-      input.onReuse?.();
-    return result;
+  }
+
+  async #sharedResult(operation: AwsTranscribeOperation, signal?: AbortSignal) {
+    if (operation.result) return operation.result;
+    try {
+      if (
+        operation.state !== "created" &&
+        (await this.#poll(operation, signal)) === "completed"
+      ) {
+        const result = await this.#normalizedResult(operation, signal);
+        // Leave cleanup to the owner. Its delayed Start reply must not
+        // overwrite this result, nor can we undo its completed cleanup.
+        await this.#store.save({
+          ...operation,
+          state: "completed_pending_cleanup",
+          result,
+        });
+        return result;
+      }
+    } catch {
+      if (isWorkCanceled(signal)) throw finalFailure("completed");
+      signal?.throwIfAborted();
+      // The owner may have saved and deleted the remote job while we read.
+      const latest = (await this.#store.getOrCreate(operation)).operation;
+      if (latest.result) return latest.result;
+    }
+    throw new AwsTranscribeOperationPendingError();
   }
 
   async #execute(
@@ -499,11 +536,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       }
       billed = true;
 
-      const result = await normalizeAwsTranscribeOutput({
-        body: await this.#readOutput(operation, signal),
-        videoId: operation.videoId,
-        ...(operation.language ? { languageHint: operation.language } : {}),
-      });
+      const result = await this.#normalizedResult(operation, signal);
       operation = { ...operation, state: "completed_pending_cleanup", result };
       await this.#store.save(operation);
       return this.#finishSuccess(operation, signal);
@@ -615,6 +648,17 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       if (signal?.aborted || isMissingError(error)) throw error;
       return "running";
     }
+  }
+
+  async #normalizedResult(
+    operation: AwsTranscribeOperation,
+    signal?: AbortSignal,
+  ) {
+    return normalizeAwsTranscribeOutput({
+      body: await this.#readOutput(operation, signal),
+      videoId: operation.videoId,
+      ...(operation.language ? { languageHint: operation.language } : {}),
+    });
   }
 
   async #readOutput(operation: AwsTranscribeOperation, signal?: AbortSignal) {
