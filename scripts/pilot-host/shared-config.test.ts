@@ -148,6 +148,47 @@ describe("shared.env", () => {
     },
   );
 
+  it("lets both journal folders share a disk only when told, apart, and with copies in iCloud Drive (#1238)", async () => {
+    const on = { SHARED_JOURNAL_SAME_DISK: "on" };
+    const cloud = join(root, "Library/Mobile Documents/com~apple~CloudDocs");
+    const key = {
+      PILOT_BACKUP_DESTINATION: join(cloud, "backups"),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    };
+    const real = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      expect(await problems(on, key)).toBe("");
+      expect((await readSharedSettings(home, key)).journalSnapshot).toEqual({
+        folder: join(cloud, "backups"),
+        keyFile: join(home, "backup.key"),
+      });
+      expect(await problems(on)).toContain("PILOT_BACKUP_KEY_FILE");
+      for (const folder of [join(root, "backups"), cloud + "-other/backups"])
+        expect(
+          await problems(on, { ...key, PILOT_BACKUP_DESTINATION: folder }),
+        ).toContain("to be a folder in iCloud Drive");
+      expect(
+        await problems({ SHARED_JOURNAL_SAME_DISK: "yes" }, key),
+      ).toContain("exactly on or off");
+      expect(
+        await problems({ SHARED_JOURNAL_SAME_DISK: "off" }, key),
+      ).toContain("two separate disks");
+      await mkdir(join(root, "journal/inner"), { mode: 0o700 });
+      const second = (path: string) =>
+        problems({ ...on, SHARED_JOURNAL_SECOND: join(root, path) }, key);
+      expect(await second("journal/inner")).toContain(
+        "must not contain each other",
+      );
+      const synced = "Library/Mobile Documents/journal";
+      await mkdir(join(root, synced), { recursive: true, mode: 0o700 });
+      expect(await second(synced)).toContain("must be outside iCloud Drive");
+    } finally {
+      if (real === undefined) delete process.env.HOME;
+      else process.env.HOME = real;
+    }
+  });
+
   it("refuses a second source for the front door, open folders, and secrets beside backups", async () => {
     expect(await problems({}, { AUTHORING_PORT: "1" })).toContain(
       "remove AUTHORING_PORT",

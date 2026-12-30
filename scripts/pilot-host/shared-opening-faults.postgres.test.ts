@@ -2,10 +2,20 @@
 // takes. Recovery finishes it or leaves everything as it was, and until then
 // nobody gets in. Starts its own throwaway PostgreSQL with invented people.
 import { randomBytes, randomUUID } from "node:crypto";
-import { access, mkdir, readdir, rm, rmdir, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi, type TestContext } from "vitest";
+import { createKeyFile } from "./backup-crypto.ts";
+import * as snapshots from "./journal-snapshot.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { connectOperator, recoverShared } from "./shared-host.ts";
 import { sharedReleaseDigests } from "./shared-backup-inventory.ts";
@@ -13,7 +23,7 @@ import { readClosedInventory } from "./shared-promotion.ts";
 import { restoreLost } from "./shared-lost.ts";
 import { activateShared } from "./shared-opening.ts";
 import { canRehearse, sha } from "./shared-rehearsal-fixture.ts";
-import { prepareStart } from "./shared-start.ts";
+import { journalOf, prepareStart } from "./shared-start.ts";
 import {
   beginOperation,
   clearOperation,
@@ -105,6 +115,64 @@ describe
       all.findLastIndex(
         (line) => line.startsWith("rename ") && line.endsWith("/fence.json"),
       ) + 1;
+
+    it("queues the first journal once with all services stopped", async ({
+      onTestFinished,
+    }) => {
+      const fixture = await start(onTestFinished);
+      const { settings, shared } = fixture.config;
+      const { destination: folder, keyFile } = settings;
+      await createKeyFile(keyFile);
+      const journalSecond = join(shared.journalPrimary, "..", "journal-second");
+      await mkdir(journalSecond, { mode: 0o700 });
+      const config = {
+        ...fixture.config,
+        shared: {
+          ...shared,
+          journalSecond,
+          journalSnapshot: { folder, keyFile },
+        },
+      };
+      // The cloud folder in this test is an ordinary scratch directory.
+      const ready = vi
+        .spyOn(snapshots, "assertSnapshotReady")
+        .mockResolvedValue();
+      onTestFinished(() => ready.mockRestore());
+
+      const seen: string[] = [];
+      await activateShared(hostFor(config, seen), {
+        database: config.database,
+        pictures: config.pictures,
+        staged: config.staged,
+        journalKey: randomBytes(32),
+        rehearse: () => Promise.resolve(config.approved),
+      });
+      expect(seen).toContain(
+        "Research is saved as stopped, so nothing was started.",
+      );
+      expect(await readdir(folder)).toEqual([]);
+      const { deployment } = (await readRecord(config.settings.home))!.identity;
+      const outbox = join(config.shared.journalSecond, "outbox");
+      const files = await readdir(outbox).catch(() => []);
+      expect(files).toEqual([
+        expect.stringMatching(`^vera-journal-${deployment}-00000001-`),
+      ]);
+      const copy = join(outbox, files[0]!);
+      const original = await readFile(copy);
+
+      await recoverShared(hostFor(config));
+      const journal = journalOf(config.shared, deployment);
+      (
+        await journal.startSnapshots(() => ({
+          wake: () => undefined,
+          retry: () => undefined,
+          stop: () => undefined,
+        }))
+      )();
+      expect(await readdir(outbox)).toEqual(files);
+      expect(await readFile(copy)).toEqual(original);
+      expect(await readdir(folder)).toEqual([]);
+    });
 
     describe("whichever step it stops at", () => {
       for (let lane = 0; lane < lanes; lane++)

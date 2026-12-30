@@ -1,3 +1,4 @@
+import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useEffect,
   useLayoutEffect,
@@ -196,9 +197,35 @@ export function PdfCaptureForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState(false);
+  const key = `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`;
+  const [fields, setFields] = useExpiryField<Record<string, string>>(
+    key,
+    {},
+    true,
+    mode === "typed" ? "Typed quote" : "Still metadata",
+  );
+  function field(name: string) {
+    return {
+      name,
+      value: fields[name] ?? "",
+      onChange(
+        event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+      ) {
+        const value = event.currentTarget.value;
+        setFields((previous) => {
+          const next = { ...previous };
+          if (value) next[name] = value;
+          else delete next[name];
+          return next;
+        });
+      },
+    };
+  }
+  const [more, setMore] = useState(Boolean(fields.topics || fields.notes));
   const write = useRef<AbortController | undefined>(undefined);
-  const attempt = useRef<{ body: string; key: string } | undefined>(undefined);
+  const [attempt, setAttempt] = useExpiryField<
+    { body: string; key: string } | undefined
+  >(key + ":attempt", undefined);
   useLayoutEffect(
     () => () => write.current?.abort(),
     [request, source.id, source.version, digest, page, mode],
@@ -228,15 +255,16 @@ export function PdfCaptureForm({
         : { crop: box, title, ...(credit ? { credit } : {}), topics };
     const body = { ...metadata, page, documentSha256: digest };
     const serialized = JSON.stringify(body);
-    if (attempt.current?.body !== serialized)
-      attempt.current = { body: serialized, key: crypto.randomUUID() };
+    const idempotencyKey =
+      attempt?.body === serialized ? attempt.key : crypto.randomUUID();
     const parsed = (
       mode === "typed" ? PdfTypedQuoteRequestSchema : PdfCropRequestSchema
-    ).safeParse({ ...body, idempotencyKey: attempt.current.key });
+    ).safeParse({ ...body, idempotencyKey });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the fields.");
       return;
     }
+    setAttempt({ body: serialized, key: idempotencyKey });
     const controller = new AbortController();
     write.current = controller;
     setBusy(true);
@@ -313,11 +341,11 @@ export function PdfCaptureForm({
             )}
             <label>
               Caption
-              <input name="caption" required maxLength={500} />
+              <input {...field("caption")} required maxLength={500} />
             </label>
             <label>
               Credit
-              <input name="credit" maxLength={2000} />
+              <input {...field("credit")} maxLength={2000} />
             </label>
           </>
         ) : (
@@ -327,11 +355,11 @@ export function PdfCaptureForm({
             </p>
             <label>
               Quote
-              <textarea name="text" required maxLength={100000} />
+              <textarea {...field("text")} required maxLength={100000} />
             </label>
             <label>
               Who is quoted
-              <input name="speaker" />
+              <input {...field("speaker")} />
             </label>
           </>
         )}
@@ -347,13 +375,13 @@ export function PdfCaptureForm({
         {more && (
           <label>
             Topics
-            <input name="topics" autoFocus />
+            <input {...field("topics")} autoFocus />
           </label>
         )}
         {more && mode === "typed" && (
           <label>
             Note
-            <textarea name="notes" />
+            <textarea {...field("notes")} />
           </label>
         )}
         <div className="research-toolbar">

@@ -107,6 +107,7 @@ type SharedResearchProcess = Awaited<
   ReturnType<typeof startSharedResearchProcess>
 >;
 type RunningCloudApi = { stop(): Promise<void> };
+type DrainProbe = { delay(): Promise<void>; complete(): void };
 
 export function startStandaloneCloudApi(
   config: AppConfig,
@@ -118,6 +119,7 @@ export function startStandaloneCloudApi(
 export async function startSharedCloudApi(
   config: AppConfig,
   infrastructure: SharedResearchInfrastructure,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api")
     throw new Error("Shared cloud API role required");
@@ -135,7 +137,7 @@ export async function startSharedCloudApi(
     },
   );
   try {
-    const running = await startCloudApiRuntime(config, shared);
+    const running = await startCloudApiRuntime(config, shared, drainProbe);
     stop = running.stop;
     if (idleFailed) await stop();
     return running;
@@ -149,6 +151,7 @@ export async function startSharedCloudApi(
 async function startCloudApiRuntime(
   config: AppConfig,
   shared?: SharedResearchProcess,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api") {
     throw new Error("The cloud API requires APP_RUNTIME_ROLE=cloud-api.");
@@ -370,12 +373,25 @@ async function startCloudApiRuntime(
     config.pilotPublicAuthMode === "vera"
       ? publicClientKey(config.trustedProxyPeers)
       : undefined;
+  const peopleProducerSubject = pilot
+    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+    : undefined;
+  /** The VERA Administrator: one configured account, never a project role. */
+  const administratorSubject =
+    peopleProducerSubject &&
+    config.cognitoIssuer &&
+    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+      ? peopleProducerSubject
+      : undefined;
   const browserAuth =
     config.cloudAuthMode === "browser"
       ? createBrowserAuth({
           publicOrigin: config.browserPublicOrigin!,
           trustedProxyPeers: config.trustedProxyPeers,
           publicClientKey: publicNetwork,
+          ...(administratorSubject
+            ? { producerSubject: administratorSubject }
+            : {}),
           provider: createCognitoProvider({
             issuer: config.cognitoIssuer!,
             domain: config.cognitoDomain!,
@@ -436,16 +452,6 @@ async function startCloudApiRuntime(
         client: sqs,
       })
     : undefined;
-  const peopleProducerSubject = pilot
-    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
-    : undefined;
-  /** The VERA Administrator: one configured account, never a project role. */
-  const administratorSubject =
-    peopleProducerSubject &&
-    config.cognitoIssuer &&
-    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
-      ? peopleProducerSubject
-      : undefined;
   const releaseVideoProvider = config.youtubeApiKey
     ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
     : undefined;
@@ -1015,6 +1021,7 @@ async function startCloudApiRuntime(
   let closing: Promise<void> | undefined;
   const stopResources = async () => {
     stopPumps();
+    await drainProbe?.delay();
     // All listeners share the same durable lifetime. Close private ingress
     // before closing the public listener and its database pool.
     await operator?.close();
@@ -1029,6 +1036,7 @@ async function startCloudApiRuntime(
   const onSignal = () => {
     void stop().then(
       () => {
+        drainProbe?.complete();
         process.exitCode = 0;
       },
       () => {

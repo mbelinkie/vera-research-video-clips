@@ -289,6 +289,7 @@ describe("cloud migrations", () => {
           "0128_youtube_comments",
           "0129_provider_reservation_pricing",
           "0130_registration_mail_attempts",
+          "0131_registration_approval_revision",
           "0132_clip_footage_confirmations",
         ]);
         expect(
@@ -672,6 +673,7 @@ describe("cloud migrations", () => {
       "0128_youtube_comments",
       "0129_provider_reservation_pricing",
       "0130_registration_mail_attempts",
+      "0131_registration_approval_revision",
       "0132_clip_footage_confirmations",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);

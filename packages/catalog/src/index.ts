@@ -1550,6 +1550,7 @@ export class SharedProjectCatalog {
     displayName: string,
     observation: EmailObservation,
     generation?: number,
+    { requireAdmission = false } = {},
   ): Promise<User> {
     if (!subject.startsWith("cognito:"))
       throw new AuthenticationError("A verified Cognito identity is required.");
@@ -1563,6 +1564,8 @@ export class SharedProjectCatalog {
       const existing = await this.findUserByVerifiedSubject(subject, {
         includePendingProfile: true,
       });
+      if (requireAdmission && !existing)
+        throw new AuthenticationError("Account approval is required.");
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
@@ -1895,7 +1898,7 @@ export class SharedProjectCatalog {
   async subjectAdmission(
     subject: string,
     lock = false,
-  ): Promise<{ generation: number; disabled: boolean }> {
+  ): Promise<{ generation: number; disabled: boolean; recorded: boolean }> {
     const result = await this.database.query<{
       admission_generation: string;
       admission_disabled: boolean;
@@ -1906,6 +1909,7 @@ export class SharedProjectCatalog {
     return {
       generation: Number(result.rows[0]?.admission_generation ?? 0),
       disabled: result.rows[0]?.admission_disabled ?? false,
+      recorded: Boolean(result.rows[0]),
     };
   }
 
@@ -2390,6 +2394,7 @@ export class SharedProjectCatalog {
   async finishAccountRegistration(
     actor: AuthenticatedActor,
     requestId: string,
+    revision: string,
     verifiedNewSubject: string,
   ) {
     const owner = this.hostedProjectCreation?.ownerSubject;
@@ -2407,6 +2412,7 @@ export class SharedProjectCatalog {
     return this.accountRegistrationRequests.finishApproval(
       actor,
       requestId,
+      revision,
       verifiedNewSubject,
       async (request, approval) => {
         // Never repurpose an existing catalog account or treat a supplied

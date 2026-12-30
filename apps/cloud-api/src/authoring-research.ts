@@ -6,6 +6,8 @@ import {
 } from "@research-video/auth";
 import {
   CatalogConflictError,
+  CatalogNotFoundError,
+  hasPassageRectangles,
   type SharedProjectCatalog,
 } from "@research-video/catalog";
 import {
@@ -27,6 +29,7 @@ import {
   publishedTracks,
   type ClipFootageMedia,
 } from "./clip-footage.ts";
+import { pdfPagePicturePath, QuotePicturePin } from "./pdf-import.ts";
 
 const credentialPath = "/internal/authoring/v1/credential";
 const project = "/api/projects/:projectId";
@@ -36,6 +39,12 @@ const pageRevision = `${project}/pages/:pageId/revisions/:revision`;
 const savedPage = `${project}/saved-pages/:savedPageId`;
 const picture = `${project}/library-reference-pictures/:ownerKind/:ownerId`;
 const pictureAsset = `${picture}/:role`;
+const captureAsset = `${project}/extension-captures/:captureId/assets/:role`;
+const PassageCaptureParams = z.object({
+  projectId: z.uuid(),
+  captureId: z.uuid(),
+});
+const PassageCaptureQuery = z.strictObject({ revisionId: z.uuid() });
 // Matched route templates, not path prefixes. Mirrors the read-only client
 // behind Script to Timeline's shared-research.ts, and nothing it does not call.
 const reads = new Set([
@@ -53,12 +62,14 @@ const reads = new Set([
   `${project}/stills/:itemId/assets`,
   `${project}/stills/:itemId/assets/:role`,
   `${project}/sources/:sourceId/extension-captures`,
-  `${project}/extension-captures/:captureId/assets/:role`,
+  captureAsset,
+  pdfPagePicturePath,
   picture,
   pictureAsset,
   `${project}/sources/:sourceId/page`,
   pageRevision,
   `${pageRevision}/raster`,
+  `${pageRevision}/pdf-representation/digest`,
   `${pageRevision}/pdf-representation`,
   `${pageRevision}/pdf-representation/artifacts/:artifactId`,
   savedPage,
@@ -155,6 +166,7 @@ export function createAuthoringResearchApi({
   };
   const app = createCloudApi({
     ...dependencies,
+    authoringPassagePictures: true,
     authenticate: (request) =>
       checkAdmission(
         bearer(request.headers.authorization),
@@ -174,8 +186,12 @@ export function createAuthoringResearchApi({
         (request.method === "GET" &&
           route &&
           reads.has(route) &&
-          (route !== `${project}/extension-captures/:captureId/assets/:role` ||
-            role === "top") &&
+          (route !== captureAsset ||
+            role === "top" ||
+            (role === "passage" &&
+              PassageCaptureQuery.safeParse(request.query).success)) &&
+          (route !== pdfPagePicturePath ||
+            QuotePicturePin.safeParse(request.query).success) &&
           (route !== `${project}/stills/:itemId/assets/:role` ||
             role === "thumbnail") &&
           (route !== pictureAsset ||
@@ -183,7 +199,38 @@ export function createAuthoringResearchApi({
             role === "thumbnail"))
       ) {
         // Refuse unauthenticated callers before reading a body or taking a lease.
-        bearer(request.headers.authorization);
+        const credential = bearer(request.headers.authorization);
+        if (route === captureAsset && role === "passage") {
+          const { projectId, captureId } = PassageCaptureParams.parse(
+            request.params,
+          );
+          const actor = await checkAdmission(credential, projectId);
+          const capture = await catalog.library.getExtensionCapture(
+            actor,
+            projectId,
+            captureId,
+          );
+          const { revisionId } = PassageCaptureQuery.parse(request.query);
+          const passage = capture.assets.find(
+            (asset) =>
+              asset.role === "passage" &&
+              asset.revisionId === revisionId.toLowerCase(),
+          );
+          if (
+            capture.kind !== "quote" ||
+            !capture.itemId ||
+            !passage ||
+            !hasPassageRectangles(passage)
+          )
+            throw new CatalogNotFoundError("Quote passage picture not found.");
+          const quote = await catalog.library.getVisibleQuote(
+            actor,
+            projectId,
+            capture.itemId,
+          );
+          if (quote.sourceId !== capture.sourceId)
+            throw new CatalogNotFoundError("Quote passage picture not found.");
+        }
         return;
       }
       throw Object.assign(new Error("Not found."), { statusCode: 404 });
