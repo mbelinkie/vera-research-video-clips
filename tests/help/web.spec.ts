@@ -92,10 +92,19 @@ for (const { width, height } of sizes)
       await search.fill(word);
       await expect(page.getByText(`Nothing found for “${word}”`)).toBeVisible();
     }
-    await search.fill("keywords,");
+    // Punctuation is literal, not a pattern or an ignored separator.
+    // The fixture contains "feature:" but not "keywords,".
+    await search.fill("feature:");
     await expect(
       page.getByRole("link", { name: /^Sample feature: keywords/ }),
     ).toBeVisible();
+    await expect(
+      page.locator("mark").filter({ hasText: "feature:" }).first(),
+    ).toBeVisible();
+    await search.fill("keywords,");
+    await expect(page.getByRole("status")).toHaveText(
+      "Nothing found for “keywords,”",
+    );
     await search.fill("keywords");
     await page.getByRole("link", { name: /^Sample feature: keywords/ }).click();
     await expect(page).toHaveURL(
