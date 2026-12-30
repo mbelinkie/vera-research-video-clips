@@ -26,6 +26,7 @@ import {
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
+  type OwnHomeState,
   type OwnSignInMethods,
   type ProjectRightsBasis,
   type ProjectPaidServices,
@@ -76,6 +77,7 @@ type FakeCode =
   | "reload810owner"
   | "reload810member"
   | "reload810other"
+  | "home1060owner"
   | "home611old"
   | "home611new"
   | "signin850"
@@ -11380,6 +11382,208 @@ for (const viewport of [
   });
 }
 
+test("1103 Home settles activity order after the pointer and focus leave", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    timezoneId: "UTC",
+  });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let releaseRefresh!: () => void;
+  const holdRefresh = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const create = (name: string) =>
+      api(context, "/cloud-api/api/projects", "POST", { name }).then(
+        json<{ id: string }>,
+      );
+    const prefix = "Last update " + randomUUID();
+    const newer = await create(prefix + " Z");
+    const older = await create(prefix + " A");
+    const activityPath = "**/cloud-api/api/home";
+    let refreshing = false;
+    await context.route(activityPath, async (route) => {
+      const unavailable = refreshing;
+      await (unavailable ? holdRefresh : hold);
+      await route.fulfill({
+        json: {
+          authoringGated: false,
+          ownProjectNames: [],
+          projects: [newer, older].map(({ id }) => ({
+            projectId: id,
+            lastMode: null,
+            opensIn: "research",
+            researchUpdated: true,
+            researchLastChange: {
+              who: "you",
+              at:
+                id === newer.id
+                  ? "2026-12-06T09:42:00Z"
+                  : "2026-12-07T09:42:00Z",
+            },
+            authoringUpdated: id === newer.id && !unavailable ? true : null,
+            ...(id === newer.id &&
+              !unavailable && {
+                authoringLastChange: { who: "you", at: "2026-12-08T14:12:00Z" },
+              }),
+          })),
+        },
+      });
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+    const rows = page.locator(
+      `[data-prow="${older.id}"], [data-prow="${newer.id}"]`,
+    );
+    const first = rows.first();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    const link = rows.locator(`[data-popen="${older.id}"]`);
+    await link.hover();
+    await link.focus();
+
+    release();
+    const authoring = rows.locator("[data-anew]");
+    await expect(authoring).toContainText("2:12 pm");
+    await expect(authoring.locator("[title]")).toHaveAttribute(
+      "title",
+      /2:12 pm$/,
+    );
+    await expect(link).toHaveAttribute(
+      "aria-label",
+      /Research: You · .*9:42 am/,
+    );
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    const paint = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+    const newProject = page.locator("[data-newp-btn]");
+    await newProject.focus();
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await link.focus();
+    await page.mouse.move(0, 0);
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    await newProject.focus();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await expect(newProject).toBeFocused();
+
+    const newerRow = page.locator(`[data-prow="${newer.id}"]`);
+    const newerLink = newerRow.locator("[data-popen]");
+    await newerLink.click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(prefix + " Z");
+    refreshing = true;
+    const refresh = page.waitForRequest(activityPath);
+    await page.locator("[data-vera-home]").click();
+    await refresh;
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await newerLink.hover();
+    await newerLink.focus();
+    releaseRefresh();
+
+    await expect(newerRow.getByText("Last update unavailable")).toBeVisible();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await expect(newerLink).toBeFocused();
+    await page.mouse.move(0, 0);
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await newProject.focus();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(newProject).toBeFocused();
+  } finally {
+    release();
+    releaseRefresh();
+    await context.close();
+  }
+});
+
+for (const end of ["touchEnd", "touchCancel"] as const) {
+  test(`1103 Home holds activity order during touch until ${end}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      hasTouch: true,
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const page = await signIn(context, "shell306owner");
+      const prefix = "Touch " + randomUUID();
+      const create = (suffix: string) =>
+        api(context, "/cloud-api/api/projects", "POST", {
+          name: prefix + suffix,
+        }).then(json<{ id: string }>);
+      const first = await create(" A");
+      const newest = await create(" Z");
+      await context.route("**/cloud-api/api/home", async (route) => {
+        await hold;
+        await route.fulfill({
+          json: {
+            authoringGated: false,
+            ownProjectNames: [],
+            projects: [
+              {
+                projectId: newest.id,
+                lastMode: null,
+                opensIn: "research",
+                researchUpdated: true,
+                researchLastChange: { who: "you", at: "2026-12-08T14:12:00Z" },
+                authoringUpdated: null,
+              },
+            ],
+          },
+        });
+      });
+      await page.reload();
+      const rows = page.locator(
+        `[data-prow="${first.id}"], [data-prow="${newest.id}"]`,
+      );
+      await expect(rows.first()).toHaveAttribute("data-prow", first.id);
+      const link = rows.locator(`[data-popen="${first.id}"]`);
+      await link.scrollIntoViewIfNeeded();
+      const box = (await link.boundingBox())!;
+      const touch = await context.newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + 20, y: box.y + box.height / 2 }],
+      });
+      release();
+      await expect(rows.locator("[data-rnew]")).toBeVisible();
+      await expect(rows.first()).toHaveAttribute("data-prow", first.id);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: end,
+        touchPoints: [],
+      });
+      if (end === "touchEnd") {
+        await expect(page.locator("[data-toptitle]")).toHaveText(prefix + " A");
+      } else {
+        await expect(rows.first()).toHaveAttribute("data-prow", newest.id);
+      }
+    } finally {
+      release();
+      await context.close();
+    }
+  });
+}
+
 test("1103 Home project links work while activity is pending", async ({
   browser,
 }) => {
@@ -11603,13 +11807,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    // Matthew approved 12-hour times for Home on December 29 (#1103).
+    // https://github.com/mbelinkie/vera-research-video-clips/issues/1103#issuecomment-8208469689
     await expect(row(bob).locator("[data-rnew]")).toHaveText(
-      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
+      /^shell306owner\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
     await expect(row(alice)).toContainText(
-      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+      /You\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m/u,
     );
 
     const opened = bob.waitForResponse((response) =>
@@ -12295,24 +12500,14 @@ for (const [width, height] of [
       await expect(query).toHaveValue("");
       await query.fill(prefix);
       await home.locator("[data-home-sort]").selectOption("updated");
-      const summaries = await json<
-        Array<{ id: string; updatedAt: string; name: string }>
-      >(await api(ownerContext, accessListPath));
-      const ordered = summaries
-        .filter((p) => projects.some((item) => item.id === p.id))
-        .sort(
-          (a, b) =>
-            Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
-            a.name.localeCompare(b.name) ||
-            a.id.localeCompare(b.id),
-        );
+      // These projects have no activity yet, so the sort uses the stable name order.
       await expect
         .poll(() =>
           rows.evaluateAll((els) =>
             els.map((el) => el.getAttribute("data-prow")),
           ),
         )
-        .toEqual(ordered.map((p) => p.id));
+        .toEqual(projects.toReversed().map((project) => project.id));
       const viewerRow = viewer.locator(`[data-prow="${target.id}"]`);
       await expect(viewerRow).toHaveCount(0); // pending invitations are not membership
       expect(
@@ -12391,13 +12586,17 @@ for (const [width, height] of [
 test("801 narrow Home keeps project names readable and draws no text over other text", async ({
   browser,
 }) => {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    timezoneId: "UTC",
+  });
   try {
     await (await signIn(context, "alice")).close();
     const mark = crypto.randomUUID().slice(0, 4);
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
+    const projectIds: string[] = [];
     for (const name of names) {
       const { id } = await json<{ id: string }>(
         await api(context, accessListPath, "POST", {
@@ -12405,6 +12604,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           description: "How the harbor got its lights",
         }),
       );
+      projectIds.push(id);
       // A project with a last update, whose time is never shortened (#1103).
       const source = await api(
         context,
@@ -12418,10 +12618,27 @@ test("801 narrow Home keeps project names readable and draws no text over other 
       );
       expect(source.status()).toBe(201);
     }
+    await context.route("**/cloud-api/api/home", async (route) => {
+      const response = await route.fetch();
+      const activity: OwnHomeState = await response.json();
+      for (const row of activity.projects) {
+        if (row.projectId !== projectIds[0]) continue;
+        row.researchUpdated = true;
+        row.authoringUpdated = true;
+        row.researchLastChange = { who: "you", at: "2023-12-28T10:42:00Z" };
+        row.authoringLastChange = { who: "you", at: "2023-12-27T10:42:00Z" };
+      }
+      await route.fulfill({
+        response,
+        json: { ...activity, authoringGated: false },
+      });
+    });
     const page = await context.newPage();
     // 760×768, what the browser's own 125% zoom makes of it, and both sides of
     // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 1025, height: 768 },
+      { width: 1024, height: 768 },
       { width: 901, height: 768 },
       { width: 900, height: 768 },
       { width: 760, height: 768 },
@@ -12430,17 +12647,35 @@ test("801 narrow Home keeps project names readable and draws no text over other 
       await page.setViewportSize(viewport);
       await page.goto("/");
       const table = page.getByRole("table", { name: "Your projects" });
-      for (const name of names) {
-        const text = table.getByTitle(name, { exact: true });
-        await expect(text).toBeVisible();
-        expect(
-          await text.evaluate((el) => el.scrollWidth - el.clientWidth),
-          `${name} is cut at ${viewport.width}`,
-        ).toBeLessThanOrEqual(0);
+      if (viewport.width <= 901) {
+        for (const name of names) {
+          const text = table.getByTitle(name, { exact: true });
+          await expect(text).toBeVisible();
+          expect(
+            await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+            `${name} is cut at ${viewport.width}`,
+          ).toBeLessThanOrEqual(0);
+        }
       }
       await expect(
         table.getByText(/^(?:Today|Yesterday) /u).first(),
       ).toBeVisible();
+      const priorYearRow = table.locator(`[data-prow="${projectIds[0]}"]`);
+      const researchTime = priorYearRow.getByText("28 Dec 2023 10:42 am", {
+        exact: true,
+      });
+      await expect(researchTime).toBeVisible();
+      const right = await researchTime.evaluate((node) => {
+        const time = node.getBoundingClientRect();
+        const authoring = node
+          .closest("[data-prow]")!
+          .querySelector("[data-anew]")!;
+        return time.right - authoring.getBoundingClientRect().left;
+      });
+      expect(
+        right,
+        `Research time crosses into Authoring at ${viewport.width}`,
+      ).toBeLessThanOrEqual(0);
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
@@ -12520,7 +12755,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
 test("1060 Home keeps the project menu at the right of the Members line", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  const page = await signIn(context, "home1060owner");
   const name = "Narrow Home " + randomUUID();
   const { id } = await json<{ id: string }>(
     await api(context, accessListPath, "POST", { name }),
@@ -12528,7 +12763,6 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
   await page.reload();
   const row = page.locator(`[data-prow="${id}"]`);
   const menu = row.getByRole("button", { name: "More for " + name });
-  const members = row.locator("[data-mcellwrap]");
   await expect(menu).toBeVisible();
 
   // The browser's 125% zoom makes a 760px window 608 CSS px wide.
@@ -12538,18 +12772,26 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
     { width: 608, height: 614 },
   ]) {
     await page.setViewportSize(viewport);
-    const rowBox = (await row.boundingBox())!;
-    const menuBox = (await menu.boundingBox())!;
-    const membersBox = (await members.boundingBox())!;
-    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
-      14,
-      0,
-    );
-    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
-      membersBox.y + membersBox.height / 2,
-      0,
-    );
-    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+    // Activity can settle and move the row between browser calls.
+    const geometry = await row.evaluate((el) => {
+      const rowBox = el.getBoundingClientRect();
+      const menuBox = el
+        .querySelector("[data-release-menu-trigger]")!
+        .getBoundingClientRect();
+      const membersBox = el
+        .querySelector("[data-mcellwrap]")!
+        .getBoundingClientRect();
+      return {
+        rightInset: rowBox.right - menuBox.right,
+        menuCenter: menuBox.y + menuBox.height / 2,
+        membersCenter: membersBox.y + membersBox.height / 2,
+        menuLeft: menuBox.left,
+        membersRight: membersBox.right,
+      };
+    });
+    expect(geometry.rightInset).toBeCloseTo(14, 0);
+    expect(geometry.menuCenter).toBeCloseTo(geometry.membersCenter, 0);
+    expect(geometry.menuLeft).toBeGreaterThanOrEqual(geometry.membersRight);
   }
   await menu.click();
   await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();

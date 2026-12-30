@@ -10,6 +10,14 @@ related: library, add-source
 
 PLACEHOLDER. The approved text for this page comes from #841.
 
+### Unfinished notes
+
+On a typed article, you can switch between **Edit quoted person** and **Type a quote** and return to either draft. Saving a citation keeps your unfinished quote.
+
+If you go back to Sources before saving a quote note, reopen the source in the same tab to finish it. You can switch projects and return to the note while the same account still has permission to edit the project. If someone else changed the quote, review their saved version before you save.
+
+Your browser may ask whether to leave when you reload or close the tab. Choose to stay and select **Save changes** to keep your note. Leaving the page discards unsaved text.
+
 Parts of a saved web page’s picture may appear one at a time. If a part fails to load after several attempts, choose **Try again**. You can still select its words. If the page itself doesn’t open, choose **Try again**.
 
 ### PDF pages
