@@ -61,19 +61,36 @@ async function attached(scratch: CheckScratch) {
   return matching.length === 1;
 }
 
+export async function linuxJournalFolder(
+  location: string,
+  token: string,
+  resume: boolean,
+) {
+  if (!resume) await createScratch(location, token);
+  const second = openScratch(location);
+  if (second.token !== token)
+    throw new Error("Second device receipt does not match");
+  // The receipt belongs to the scratch root. Activation requires an empty
+  // journal directory for the first opening.
+  const journal = join(second.root, "journal");
+  if (!resume) await mkdir(journal, { mode: 0o700 });
+  const info = await lstat(journal);
+  if (
+    !info.isDirectory() ||
+    info.uid !== process.getuid!() ||
+    (info.mode & 0o777) !== 0o700
+  )
+    throw new Error("Mac check refused: foreign journal folder");
+  return journal;
+}
+
 export async function mountSecondDevice(
   scratch: CheckScratch,
   resume: boolean,
 ) {
   scratch.verify();
-  if (!onMac) {
-    const path = linuxPath(scratch.token);
-    if (!resume) await createScratch(path, scratch.token);
-    const journal = openScratch(path);
-    if (journal.token !== scratch.token)
-      throw new Error("Second device receipt does not match");
-    return journal.root;
-  }
+  if (!onMac)
+    return linuxJournalFolder(linuxPath(scratch.token), scratch.token, resume);
   const image = join(scratch.root, "journal.dmg");
   const mount = join(scratch.root, "journal-disk");
   if (!resume) {
