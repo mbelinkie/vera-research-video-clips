@@ -630,7 +630,7 @@ import {
   readVeraAdministrator,
 } from "./project-authority.ts";
 import { importLibraryRecords } from "./library-import.ts";
-import { searchMemberResearch } from "./library-queries.ts";
+import { importProvenanceOf, searchMemberResearch } from "./library-queries.ts";
 import {
   libraryClipBasis,
   lockLibraryClipForBuild,
@@ -6163,7 +6163,8 @@ export class SharedProjectCatalog {
         }
         const result = await this.database.query<DbRow>(
           `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
-            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+            ${importProvenanceOf("c")} AS import_provenance
            FROM ${clipIndex} c
            ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
@@ -6209,8 +6210,15 @@ export class SharedProjectCatalog {
           projectId,
           clips: rows.map(
             (row) =>
-              libraryClips?.get(String(row.listed_id)) ??
-              mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+              libraryClips?.get(String(row.listed_id)) ?? {
+                ...mapClipCandidateBase(
+                  row,
+                  tagsByClip.get(String(row.id)) ?? [],
+                ),
+                ...(row.import_provenance
+                  ? { importProvenance: row.import_provenance }
+                  : {}),
+              },
           ),
           nextCursor:
             result.rows.length > parsed.limit && last
