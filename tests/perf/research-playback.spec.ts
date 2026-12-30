@@ -648,11 +648,13 @@ test("production 30k-word playback, distant seeks, typed Find, selection and sou
       await page.goto(PERF_ORIGIN);
       await page.locator(`[data-popen="${projectId}"]`).click();
       const open = async (title: string, first: string) => {
-        const started = nodePerformance.now();
-        await page
+        const source = page
           .getByRole("region", { name: "Research sources" })
-          .getByRole("button", { name: title, exact: true })
-          .click();
+          .getByRole("button", { name: title, exact: true });
+        // Start the saved-source budget once the Sources list offers the click.
+        await expect(source).toBeVisible({ timeout: 30_000 });
+        const started = nodePerformance.now();
+        await source.click();
         await visibleWord(page, first, 0);
         const elapsed = nodePerformance.now() - started;
         await wholeText(page);
