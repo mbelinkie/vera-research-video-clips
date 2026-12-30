@@ -27,20 +27,30 @@ actions. Keep the worker, pool limits and measurement unchanged.
 
 ## Matching 60-minute comparison
 
-Use the same GitHub PostgreSQL workload with two people, three tabs each
-and continuous 30,000-word timing jobs. The first
-[follow-up run](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52636715309)
-started before the retry and older-API corrections. Record the revision
-with each result. A one-minute embedded run cannot fill the last column.
+[Before at 62326b4e](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52597348760)
+and [after at 8327d97c](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52636715309)
+used PostgreSQL, two people with three tabs each and continuous 30,000-word
+timing jobs. The second run preceded the bounded retry and older-API fallback.
 
-| Measure                             | Before (52597348760)        | Expected change                                   | After (60 min) |
-| ----------------------------------- | --------------------------- | ------------------------------------------------- | -------------- |
-| HTTP 500s                           | 2, both deadlocks in opened | 0 with consistent lock order                      | Pending        |
-| Opens over 5 s                      | 111 of 1,239                | 0                                                 | Pending        |
-| Worst source open                   | 6.4 s                       | At most 5 s                                       | Pending        |
-| Open p95, first to last ten minutes | 4.75 to 5.62 s              | Lower late in the hour                            | Pending        |
-| Individual source GETs per round    | 33.6 to 37.8                | Fewer for text rows, thumbnails still independent | Pending        |
-| Item GETs per round                 | 8.4 to 18.7                 | Less growth from reloading previous clip pages    | Pending        |
-| Median time to log a clip           | 2.95 to 6.29 s              | Less growth as clips accumulate                   | Pending        |
-| Transcript GET p95                  | 745 ms                      | Lower with one fewer validation pass              | Pending        |
-| Failed page actions                 | 7                           | Check each failure separately                     | Pending        |
+| Measure                                                     | Before                | Expected change                                   | After          |
+| ----------------------------------------------------------- | --------------------- | ------------------------------------------------- | -------------- |
+| HTTP 500s                                                   | 2 deadlocks in opened | 0 with consistent lock order                      | 0              |
+| Source opens completed / failed                             | 1,239 / 1             | No failed opens                                   | 1,604 / 0      |
+| Opens over 5 s                                              | 111                   | 0                                                 | Pending report |
+| Worst source open                                           | 6.4 s                 | At most 5 s                                       | Pending report |
+| Individual source GETs per round, first to last ten minutes | 33.6 to 37.8          | Fewer for text rows, thumbnails still independent | Pending report |
+| Item GETs over the hour, including aborted requests         | 16,286                | Fewer repeat reads                                | 15,168         |
+| Median time to log a clip, first to last ten minutes        | 2.95 to 6.29 s        | Less growth as clips accumulate                   | Pending report |
+| Transcript GET p95                                          | 745 ms                | Lower with one fewer validation pass              | 494 ms         |
+| All page actions p95                                        | 5.07 s                | Lower                                             | 3.39 s         |
+| Failed page actions                                         | 7                     | Fewer                                             | 191            |
+| Browser errors                                              | 2                     | Fewer                                             | 1,583          |
+| Published timing jobs / attempts                            | 211 / 211             | All published                                     | 217 / 217      |
+
+The job summary combines slow and failed actions. Of 343 such actions,
+97 failed while logging clips, 81 while editing clips and 13 while
+switching projects. The other 152 took over five seconds across all
+actions. Only the [detailed report](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52636715309/artifacts/18198125311)
+can show how many of those were source opens and what the browser reported.
+The five-second goal remains unverified. A one-minute embedded run cannot
+supply the missing measurements.
