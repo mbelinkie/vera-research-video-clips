@@ -17,10 +17,16 @@ import {
 } from "node:fs/promises";
 import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { loadConfig } from "../../packages/config/src/index.ts";
+import {
+  smtpAddressSetting,
+  smtpPasswordSetting,
+  smtpRegistrationMail,
+} from "../../apps/cloud-api/src/registration-smtp.ts";
 import {
   changeAccess,
   createPermissionGuard,
@@ -455,12 +461,17 @@ export async function supervise(options: {
   return stopping && !unhealthy ? 0 : code || 1;
 }
 
-const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: homedir(),
-  LANG: process.env.LANG ?? "en_US.UTF-8",
-  ...env,
-});
+function childEnvFrom(env: Record<string, string>): Record<string, string> {
+  const child: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: homedir(),
+    LANG: process.env.LANG ?? "en_US.UTF-8",
+    ...env,
+  };
+  delete child[smtpAddressSetting];
+  delete child[smtpPasswordSetting];
+  return child;
+}
 
 const SHARED_STOP_MS = 120_000;
 
@@ -487,10 +498,10 @@ async function runApi(): Promise<number> {
     pilotPermission(settings.home, "api", note);
   if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
+  childEnv.PILOT_ENV_FILE = loaded.envFile;
   const check = checkEnvironment();
   if (check) {
     childEnv.HOME = check.root;
-    childEnv.PILOT_ENV_FILE = join(check.root, "pilot/pilot.env");
     childEnv.VERA_MAC_CHECK_TOKEN = check.token;
   }
   const release = await readReleaseCommit(repoRoot);
@@ -1619,6 +1630,38 @@ export async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "test-email": {
+      if (rest.length || !process.stdin.isTTY)
+        throw new Error("Run npm run pilot -- test-email in a terminal.");
+      const mail = smtpRegistrationMail(
+        await readPrivateEnvFile(process.env.PILOT_ENV_FILE ?? defaultEnvFile),
+      );
+      if (!mail)
+        throw new Error(
+          "Set VERA_SMTP_ADDRESS and VERA_SMTP_APP_PASSWORD in the private pilot.env.",
+        );
+      const terminal = createInterface({
+        input: process.stdin,
+        terminal: true,
+      });
+      try {
+        process.stderr.write(
+          "Enter the VERA account owner’s email address (input hidden): ",
+        );
+        const to = await terminal.question("");
+        process.stderr.write("\n");
+        await mail.send({
+          id: randomBytes(16).toString("hex"),
+          to,
+          subject: "VERA test email",
+          text: "VERA can send email from the pilot Mac.",
+        });
+        process.stdout.write("The mail server accepted the test email.\n");
+      } finally {
+        terminal.close();
+      }
+      return 0;
+    }
     case "run-api":
       return runApi();
     case "run-tunnel":
@@ -1985,7 +2028,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|test-email|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }

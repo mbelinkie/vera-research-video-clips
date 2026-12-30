@@ -97,6 +97,9 @@ import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
+import { readPrivateEnvFile } from "../../../scripts/pilot-host/files.ts";
+import { deliverRegistrationMail } from "./registration-mail.ts";
+import { smtpRegistrationMail } from "./registration-smtp.ts";
 import {
   authoringCutMedia,
   createAuthoringResearchApi,
@@ -185,6 +188,12 @@ async function startCloudApiRuntime(
       );
   }
   const pilot = config.runtimeMode === "mac-pilot";
+  const registrationMail =
+    pilot && config.cloudAuthMode === "browser" && process.env.PILOT_ENV_FILE
+      ? smtpRegistrationMail(
+          await readPrivateEnvFile(process.env.PILOT_ENV_FILE),
+        )
+      : undefined;
   const localObjects = pilot || config.runtimeMode === "managed-local";
   if (pilot && (await pilotBackupGateIsActive(config.pilotObjectRoot!))) {
     throw new Error(
@@ -453,6 +462,7 @@ async function startCloudApiRuntime(
   );
   const apiDependencies: CloudApiDependencies = {
     youtubeComments,
+    ...(registrationMail ? { registrationMail } : {}),
     ...(releaseVideoProvider ? { releaseVideoProvider } : {}),
     ...(administratorSubject
       ? { accountCreatorSubject: administratorSubject }
@@ -791,11 +801,51 @@ async function startCloudApiRuntime(
   const releaseMaintenanceTimer = setInterval(pumpReleaseMetadata, 60_000);
   pumpReleaseMetadata();
 
+  const mailStop = new AbortController();
+  let mailRunning: Promise<void> | undefined;
+  let mailTimer: ReturnType<typeof setInterval> | undefined;
+  const mailOrigin = config.browserPublicOrigin;
+  if (registrationMail && mailOrigin && administratorSubject) {
+    const requests = catalog.accountRegistrationRequests;
+    const pumpMail = () => {
+      if (mailRunning || mailStop.signal.aborted) return;
+      const work = async () => {
+        if (await awaitingPilotUpdate()) return;
+        const owner = await requests.mailOwner();
+        if (owner)
+          await deliverRegistrationMail(
+            requests,
+            owner,
+            owner.email,
+            owner.displayName ?? "The VERA account owner",
+            mailOrigin,
+            registrationMail,
+            mailStop.signal,
+          );
+      };
+      mailRunning = (
+        shared ? shared.lifetime.run("materializer", work) : work()
+      )
+        .catch(() => {
+          app.log.warn("The VERA email queue could not be checked.");
+        })
+        .finally(() => {
+          mailRunning = undefined;
+        });
+    };
+    app.addHook("onReady", async () => {
+      mailTimer = setInterval(pumpMail, 5_000);
+      pumpMail();
+    });
+  }
+
   const stopPumps = () => {
     clearInterval(localModelPumpTimer);
     clearInterval(pdfPreparationTimer);
     clearInterval(releaseMaintenanceTimer);
     if (queuePumpTimer) clearInterval(queuePumpTimer);
+    clearInterval(mailTimer);
+    mailStop.abort();
   };
   app.addHook("onClose", async () => {
     shared?.lifetime.beginDrain();
@@ -803,6 +853,7 @@ async function startCloudApiRuntime(
     try {
       await releaseMaintenanceRunning;
       await pdfPreparationRunning;
+      await mailRunning;
       await shared?.lifetime.waitForIdle();
     } finally {
       jobQueue?.destroy();
