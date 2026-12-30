@@ -160,7 +160,7 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
   async savedResult(workId: string): Promise<NormalizedTranscript | undefined> {
     const saved = await this.#database.query(
       `SELECT * FROM amazon_transcribe_operations
-       WHERE work_id = $1 AND state = 'succeeded'
+       WHERE work_id = $1 AND state IN ('succeeded', 'completed_pending_cleanup')
          AND normalized_result IS NOT NULL
        ORDER BY updated_at DESC LIMIT 1`,
       [workId],
@@ -423,7 +423,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     // projects can collect the result but never dispatch or cancel that job.
     if (workId && operation.workId && operation.workId !== workId) {
       const result = await this.#sharedResult(operation, input.signal);
-      input.onReuse?.();
+      input.onReuse?.(operation.workId);
       return result;
     }
     return this.#execute(

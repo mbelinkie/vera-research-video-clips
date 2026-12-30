@@ -697,6 +697,35 @@ it("charges only the owner while another project finds the accepted job still st
   }
 });
 
+it("recovers a reused result when the settlement reply is lost", async () => {
+  const fake = fakeTranscribe();
+  const source = await newSource("en");
+  const first = await start(source, services);
+  await expect(work(fake)).resolves.toBe("processed");
+  wait(1);
+  const second = await start(source, ["transcription"]);
+  const finish = control.finishProviderOperation.bind(control);
+  const spy = vi
+    .spyOn(control, "finishProviderOperation")
+    .mockImplementationOnce(async (input) => {
+      await finish(input);
+      throw new Error("Settlement response lost");
+    });
+  try {
+    await expect(work(fake)).resolves.toBe("failed");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await operationState(second, "transcription")).toBe("succeeded");
+  await retry(second);
+  await setPolicy("transcription", "off");
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(await charged(first, "transcription")).toEqual([transcriptionMicros]);
+  expect(await charged(second, "transcription")).toEqual([]);
+  expect(await held()).toBe(0);
+});
+
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
   const fake = fakeTranscribe();
   const source = await newSource("en");

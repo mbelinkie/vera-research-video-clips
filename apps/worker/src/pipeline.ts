@@ -138,6 +138,7 @@ export type TranscriptPipelineOptions = {
     attempt: number;
     state: "succeeded" | "failed" | "canceled";
     quantity?: number;
+    reusedFromWorkId?: string;
     /** Charged although it gave no result. Without a quantity, what was held
      * counts as the cost. */
     billed?: true;
@@ -932,13 +933,13 @@ async function resolveSourceTranscript(
   const audio = await acquireMedia();
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
-  let reused = false;
+  let reusedFromWorkId: string | undefined;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: audio.scratchPath,
     workId: claimed.job.id,
-    onReuse: () => {
-      reused = true;
+    onReuse: (ownerWorkId: string) => {
+      reusedFromWorkId = ownerWorkId;
     },
     language: spokenLanguage,
     signal: context.signal,
@@ -1033,8 +1034,8 @@ async function resolveSourceTranscript(
       attempt: claimed.lease.attempt,
       state: "succeeded",
       // The provider bills the whole recording, not only what was said (#1024).
-      ...(reused
-        ? {}
+      ...(reusedFromWorkId
+        ? { reusedFromWorkId }
         : billedSeconds > 0
           ? { quantity: billedSeconds }
           : { billed: true as const }),
