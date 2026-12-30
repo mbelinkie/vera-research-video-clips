@@ -921,7 +921,9 @@ it.each([
     expect((await seen()).statusCode).toBe(200);
     expect((await hits()).statusCode).toBe(200);
     const limited = { status: 429, code: scope + "_write_limit" };
-    expect(refusal(await hits())).toEqual(limited);
+    expect((await seen()).statusCode).toBe(200);
+    expect(refusal(await open())).toEqual(limited);
+    expect(refusal(await seen())).toEqual(limited);
 
     // Quotes and clips use the same POST and PATCH routes.
     const save = () =>
@@ -941,7 +943,17 @@ it.each([
     expect(edit.statusCode, edit.body).toBe(200);
     expect((await save()).statusCode).toBe(201);
     expect(refusal(await save())).toEqual(limited);
+    // Both change allowances are full. Listing still has its own two reads.
+    expect((await hits()).statusCode).toBe(200);
+    expect((await hits()).statusCode).toBe(200);
+    const refused = await hits();
+    expect(refusal(refused)).toEqual({
+      status: 429,
+      code: scope + "_read_limit",
+    });
+    expect(refused.headers["retry-after"]).toBe("60");
     f.advance(minute);
+    expect((await hits()).statusCode).toBe(200);
     expect((await open()).statusCode).toBe(204);
     expect((await save()).statusCode).toBe(201);
   },
