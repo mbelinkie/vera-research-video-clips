@@ -217,7 +217,12 @@ async function readPage(
     .streamTextContent({ disableNormalization: true })
     .getReader();
   const cancel = () => {
-    void reader.cancel().catch(() => {});
+    // PDF.js requires an Error before it marks the worker stream closed.
+    // Cancelling without one closes the browser stream but leaves PDF.js
+    // accepting late worker chunks and close messages.
+    void reader
+      .cancel(new Error("PDF text extraction stopped."))
+      .catch(() => {});
   };
   signal.addEventListener("abort", cancel, { once: true });
   let finished = false;
