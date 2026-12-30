@@ -19,12 +19,12 @@ export async function requireRehearsalResearch(root: string) {
   if (
     (await realpath(path).catch(() => undefined)) !== path ||
     !(await lstat(path)).isFile() ||
-    !/^export const macCheckLaunchctlProtocol = 1;$/mu.test(
+    !/^export const macCheckLaunchctlProtocol = 2;$/mu.test(
       await readFile(path, "utf8"),
     )
   )
     throw new Error(
-      "Mac check refused: Research release lacks rehearsal launchctl protocol 1",
+      "Mac check refused: Research release lacks rehearsal launchctl protocol 2",
     );
 }
 

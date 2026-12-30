@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  useContext,
+  useLayoutEffect,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   normalizeProjectKeywordPhrase,
   type ProjectKeyword,
@@ -68,6 +76,59 @@ export function ProjectKeywordsCard({
   const [notice, setNotice] = useState<string>();
   const [pending, setPending] = useState<KeywordCommand | KeywordReview>();
   const writable = canEditKeywords(role, source.archived);
+  const registry = useContext(ProjectDraftContext);
+  const key = "settings:keywords";
+  type SavedKeyword = {
+    label: string;
+    edit?: Omit<KeywordDraft, "original">;
+    original?: { id: string; version: number };
+  };
+  useLayoutEffect(() => {
+    if (!registry || !writable || !catalog) return;
+    const saved = registry.peek<SavedKeyword>(key)?.value;
+    if (!saved) return;
+    const current = catalog.keywords.find((k) => k.id === saved.original?.id);
+    // Keep the expected version from the start of the edit. A concurrent
+    // change must go through the ordinary keyword conflict flow.
+    if (saved.original && !current) return;
+    const original = current &&
+      saved.original && { ...current, version: saved.original.version };
+    registry.consume(key);
+    setLabel(saved.label);
+    if (saved.edit)
+      setDraft({ ...saved.edit, ...(original ? { original } : {}) });
+  }, [registry, writable, catalog]);
+  useLayoutEffect(() => {
+    if (!registry || !writable || !catalog) return;
+    const changed =
+      draft &&
+      (draft.original
+        ? keywordDraftChanged(draft)
+        : draft.label ||
+          draft.description ||
+          draft.aliases.some((a) => a.phrase));
+    if (!label && !changed) return;
+    const original = draft?.original;
+    return registry.bind(
+      key,
+      {
+        label,
+        ...(draft
+          ? {
+              edit: {
+                label: draft.label,
+                description: draft.description,
+                aliases: draft.aliases,
+              },
+            }
+          : {}),
+        ...(original
+          ? { original: { id: original.id, version: original.version } }
+          : {}),
+      } satisfies SavedKeyword,
+      "Project keyword",
+    );
+  }, [registry, writable, catalog, label, draft]);
   const valid = (scope: KeywordScope) =>
     active.current === scope && !scope.signal.aborted && scope.isCurrent();
 

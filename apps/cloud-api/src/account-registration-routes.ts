@@ -1,9 +1,12 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { registrationThanks } from "@research-video/catalog";
 import { AuthorizationError } from "@research-video/auth";
 import { accessIdentity } from "./cloudflare-access.ts";
 import type { CloudApiDependencies } from "./app.ts";
+import { describeWait, PublicWindowLimit } from "./usage-limits.ts";
+
+const publicRegistrationBudget = [15, 120, 5 * 60_000] as const;
 
 /** Host-owned port, not an HTTP credential or user-selectable provider.
  * Implementations must journal an immutable new identity by request ID, refuse
@@ -15,6 +18,50 @@ export interface RegistrationAdmission {
     email: string;
     displayName: string;
   }): Promise<{ subject: string }>;
+}
+
+const sourceFor = (deps: CloudApiDependencies, request: FastifyRequest) =>
+  deps.publicClientKey?.(request) ?? accessIdentity(request) ?? request.ip;
+
+/** Install after ingress and before any shared HTTP lease is acquired. */
+export function installPublicRegistrationLimits(
+  app: FastifyInstance,
+  deps: CloudApiDependencies,
+) {
+  if (!deps.publicApiOrigin) return;
+  const origin = new URL(deps.publicApiOrigin).origin;
+  const submissions = new PublicWindowLimit(...publicRegistrationBudget);
+  const passwords = new PublicWindowLimit(...publicRegistrationBudget);
+  app.addHook("onRequest", async (request, reply) => {
+    const route = request.routeOptions.url;
+    if (
+      request.method !== "POST" ||
+      (route !== "/auth/account-request" &&
+        route !== "/auth/choose-registration-password")
+    )
+      return;
+    await deps.browserAuth?.onRequest?.(request);
+    if (request.headers.origin !== origin)
+      throw new AuthorizationError("Request origin is not allowed.");
+    const source = sourceFor(deps, request);
+    if (route === "/auth/account-request") {
+      if (submissions.take(source))
+        return reply.code(202).send(registrationThanks);
+      return;
+    }
+    const wait = passwords.take(source);
+    if (wait)
+      return reply
+        .header("retry-after", Math.ceil(wait / 1000))
+        .code(429)
+        .send({
+          error: {
+            code: "registration_password_limited",
+            message: `Too many attempts. Wait ${describeWait(wait)}, then try choosing your password again.`,
+            retryable: false,
+          },
+        });
+  });
 }
 
 export function registerAccountRegistrationRoutes(
@@ -64,20 +111,11 @@ export function registerAccountRegistrationRoutes(
   // A deployment without explicit approval and the private admission adapter
   // does not expose registration. The existing ingress guard is never bypassed.
   if (!enabled || !admission || !password) return;
-  const origin = new URL(deps.publicApiOrigin!).origin;
   app.post("/auth/account-request", async (request, reply) => {
-    if (request.headers.origin !== origin)
-      throw new AuthorizationError("Request origin is not allowed.");
-    // The public site has no Access identity and every visitor arrives through
-    // the tunnel, so repeats are counted by the visitor's own network there.
-    const source =
-      deps.publicClientKey?.(request) ?? accessIdentity(request) ?? request.ip;
-    await requests.submit(request.body, source);
+    await requests.submit(request.body, sourceFor(deps, request));
     return reply.code(202).send(registrationThanks);
   });
   app.post("/auth/choose-registration-password", async (request, reply) => {
-    if (request.headers.origin !== origin)
-      throw new AuthorizationError("Request origin is not allowed.");
     const body = z
       .strictObject({
         token: z.string().max(128),
@@ -106,24 +144,31 @@ export function registerAccountRegistrationRoutes(
   app.post("/api/account-requests/:id/approve", async (request) => {
     const actor = await deps.authenticate(request);
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
-    const intent = await requests.prepareApproval(actor, id, request.body);
+    const { revision, ...intent } = await requests.prepareApproval(
+      actor,
+      id,
+      request.body,
+    );
     if (intent.state === "approved") return intent;
+    let identity: Awaited<ReturnType<RegistrationAdmission["provision"]>>;
     try {
-      const identity = await admission.provision({
+      identity = await admission.provision({
         requestId: id,
         email: intent.email,
         displayName: intent.displayName,
       });
-      return await deps.catalog.finishAccountRegistration(
-        actor,
-        id,
-        identity.subject,
-      );
     } catch (error) {
       const status = (error as { statusCode?: number }).statusCode;
-      if (status === 403 || status === 409) await requests.reopen(actor, id);
+      if (status === 403 || status === 409)
+        await requests.reopen(actor, id, revision);
       throw error;
     }
+    return deps.catalog.finishAccountRegistration(
+      actor,
+      id,
+      revision,
+      identity.subject,
+    );
   });
   app.post("/api/account-requests/:id/decline", async (request) => {
     const actor = await deps.authenticate(request);

@@ -4,17 +4,35 @@
  * Secrets never appear in a plist: every job receives only the path of the
  * private env file and reads credentials from it at start. launchd restarts
  * the API and tunnel after a crash and on login; backups and restore drills
- * run on a calendar at reduced CPU and I/O priority.
+ * run on a calendar at reduced CPU and I/O priority. launchd runs a calendar
+ * job once on wake if the Mac slept through it.
  */
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { checkEnvironment } from "./testing/mac-check-safety.ts";
+import { checkEnvironment, within } from "./testing/mac-check-safety.ts";
 
 const exec = promisify(execFile);
 // The rehearsal checks this declaration before running a staged Research host.
-// Protocol 1 uses scoped labels and sends every launchctl call through the
-// rehearsal's own executable, including calls from jobs started by launchd.
-export const macCheckLaunchctlProtocol = 1;
+// Protocol 2 records generated plists and routes every launchctl call for the
+// scoped labels through the rehearsal's own executable.
+export const macCheckLaunchctlProtocol = 2;
+/** #1237: this code's `backup` copies while people keep saving. Releases
+ * without this line pause saves for every backup, so they stay nightly. */
+export const liveBackupProtocol = 1;
+/** Whether the code a LaunchAgent will run, not the code writing it, backs up
+ * without pausing saves. */
+export async function backsUpLive(root: string): Promise<boolean> {
+  const source = await readFile(
+    join(root, "scripts/pilot-host/launchd.ts"),
+    "utf8",
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  return /^export const liveBackupProtocol = 1;$/mu.test(source);
+}
 export function runPilotLaunchctl(args: string[], timeout?: number) {
   const check = checkEnvironment();
   return exec(check ? check.root + "/bin/launchctl" : "launchctl", args, {
@@ -63,6 +81,25 @@ export function hasDisabledOverride(output: string, job: ServiceJob): boolean {
   return output.split(/\r?\n/u).some((line) => off.includes(line.trim()));
 }
 
+/** `launchctl print` gives a pid only while the job is running. */
+export const isRunningJob = (output: string) => /^\s*pid = \d+/mu.test(output);
+
+/** #1237: `load` leaves a loaded job alone, so the rewritten backup schedule
+ * needs an unload first. That stops a running job, so a running backup keeps
+ * its old schedule and this returns false. The drill's schedule did not
+ * change: it is only loaded, never stopped. */
+export async function loadSchedules(control: {
+  running(job: PilotJob): Promise<boolean>;
+  unload(job: PilotJob): Promise<unknown>;
+  load(job: PilotJob): Promise<unknown>;
+}): Promise<boolean> {
+  await control.load("drill");
+  if (await control.running("backup")) return false;
+  await control.unload("backup");
+  await control.load("backup");
+  return true;
+}
+
 export type LaunchdSettings = {
   nodePath: string;
   repoRoot: string;
@@ -75,6 +112,8 @@ export type LaunchdSettings = {
   drillWeekday: number;
   /** #287: leaves both services time for a full drain. */
   shared?: boolean;
+  /** `backsUpLive(repoRoot)`. Without it backups are nightly, not hourly. */
+  liveBackup?: boolean;
 };
 
 const escapeXml = (value: string) =>
@@ -118,6 +157,13 @@ const array = (values: string[]) =>
 export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   assertSafe(settings);
   const check = checkEnvironment();
+  if (
+    check &&
+    (settings.envFile !== join(check.root, "pilot/pilot.env") ||
+      settings.logDir !== join(check.root, "pilot/logs") ||
+      !within(join(check.root, "pilot/releases"), settings.repoRoot))
+  )
+    throw new Error("Mac check refused: LaunchAgent paths are outside scratch");
   if (!settings.shared && (job === "broker" || job === "authoring"))
     throw new Error(`${job} runs only with the shared catalog`);
   // A shared drain may use 90 seconds; its supervisor gives up after 120. A
@@ -139,10 +185,13 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   const always = job !== "backup" && job !== "drill";
   // No first-login access without an explicit persistent enable override.
   const disabled = always ? "<key>Disabled</key><true/>" : "";
+  // A Mac check runs its jobs only on demand, so it gets no calendar.
   const schedule = check
     ? ""
     : job === "backup"
-      ? `<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${settings.backupHour}</integer><key>Minute</key><integer>15</integer></dict>`
+      ? // #1237: hourly. The shared backup closes both services while it
+        // runs, and an older release pauses saves, so those stay nightly.
+        `<key>StartCalendarInterval</key><dict>${settings.shared || !settings.liveBackup ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
       : job === "drill"
         ? `<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>${settings.drillWeekday}</integer><key>Hour</key><integer>${(settings.backupHour + 1) % 24}</integer><key>Minute</key><integer>15</integer></dict>`
         : "";

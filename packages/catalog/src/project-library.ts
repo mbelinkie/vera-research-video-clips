@@ -1125,6 +1125,27 @@ export class ProjectLibrary {
       rev.capture,
     );
   }
+  async getPagePdfRepresentationDigest(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    revision: number,
+    revisionHash: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      revisionHash,
+    );
+    // A missing representation is not permission to substitute a different
+    // revision. Only an existing exact ordinary Page can return no digest.
+    if (!native)
+      await getPageRevision(this.db, projectId, pageId, revision, revisionHash);
+    return { manifestDigest: native?.manifestDigest ?? null };
+  }
   // Separate negotiated endpoints; old Page/PNG responses remain unchanged.
   async getPdfQuoteRepresentation(
     actor: Actor,
