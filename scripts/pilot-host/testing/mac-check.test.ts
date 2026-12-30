@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { journalEntries } from "../shared-lost.ts";
 import { linuxJournalFolder } from "./mac-check-device.ts";
@@ -27,6 +28,7 @@ import {
   writeReleaseReceipt,
 } from "./mac-check-release.ts";
 import { createScratch, openScratch } from "./mac-check-safety.ts";
+import { writeSyntheticLaunchctl } from "./shared-mac.ts";
 
 let base: string;
 const at = (...parts: string[]) => join(base, ...parts);
@@ -35,6 +37,25 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
+});
+
+it("loads the generated launchctl guard from a scratch working directory", async () => {
+  const bin = at("bin");
+  await mkdir(bin);
+  await writeSyntheticLaunchctl(bin, base, true);
+
+  await expect(
+    promisify(execFile)(
+      join(bin, "launchctl"),
+      ["print", `gui/${process.getuid!()}/com.vera-research.pilot.tunnel`],
+      { cwd: base, env: { PATH: "/usr/bin:/bin" } },
+    ),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining(
+      "Mac check launchctl requires its own scratch",
+    ),
+  });
 });
 
 it("gives Linux activation an empty journal and keeps it for restart", async () => {
@@ -82,7 +103,7 @@ it("refuses a staged Research release whose launchctl uses the live labels", asy
     /ENOENT/u,
   );
   await expect(requireRehearsalResearch(staged)).rejects.toThrow(
-    "lacks rehearsal launchctl protocol 1",
+    "lacks rehearsal launchctl protocol 2",
   );
   await writeFile(
     join(staged, launchd),
@@ -194,6 +215,80 @@ it("refuses a slow stop that returns success without the original child's drain 
   ).rejects.toThrow("did not record a fresh drain completion");
   expect(pilot.mock.calls).toEqual([["stop"]]);
 });
+
+it.each([false, true])(
+  "requires the original Research child to finish the delayed drain (killed: %s)",
+  async (killed) => {
+    const probe = new URL("./mac-check-drain.ts", import.meta.url);
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+      import { drainProbe } from ${JSON.stringify(probe.href)};
+      const probe = drainProbe(${JSON.stringify(base)});
+      const finish = Promise.withResolvers();
+      process.once("message", finish.resolve);
+      process.once("SIGTERM", async () => {
+        await probe.delay();
+        process.send("delayed");
+        await finish.promise;
+        probe.complete();
+        process.disconnect();
+      });
+      process.send("ready");
+    `,
+      ],
+      { stdio: ["ignore", "inherit", "inherit", "ipc"] },
+    );
+    const exited = once(child, "exit");
+    const pilot = vi.fn(async (verb: string) => {
+      if (verb === "stop") {
+        const delayed = once(child, "message");
+        child.kill("SIGTERM");
+        expect((await delayed)[0]).toBe("delayed");
+        if (killed) child.kill("SIGKILL");
+        else child.send("finish");
+        expect(await exited).toEqual(killed ? [null, "SIGKILL"] : [0, null]);
+      }
+      return { code: 0, output: verb };
+    });
+    try {
+      expect((await once(child, "message"))[0]).toBe("ready");
+      const result = stopCheck(
+        {
+          at,
+          pilot,
+          projectId: "test",
+          signIn: async () => ({
+            call: vi.fn(async () => ({ status: 200, headers: {}, text: "" })),
+            history: vi.fn(async () => ["synthetic"]),
+            document: vi.fn(),
+            edit: vi.fn(),
+          }),
+        },
+        child.pid!,
+      );
+      if (killed) {
+        await expect(result).rejects.toThrow(
+          "did not record a fresh drain completion",
+        );
+        expect(pilot.mock.calls).toEqual([["stop"]]);
+      } else {
+        await expect(result).resolves.toContain("both apps came back");
+        expect(pilot.mock.calls).toEqual([["stop"], ["start"]]);
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+      await exited;
+    }
+  },
+  10_000,
+);
 
 it.each([true, false])(
   "requires restore to remove the saved synthetic edit with restore=%s",

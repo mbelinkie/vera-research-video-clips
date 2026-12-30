@@ -245,7 +245,8 @@ describe("PDF search index", () => {
 
   it("cancels an in-flight text stream, without publishing the old page", async () => {
     const controller = new AbortController();
-    const cancellationReasons: unknown[] = [];
+    let cancelCount = 0;
+    let cancelReason: unknown;
     let startRead!: () => void;
     const reading = new Promise<void>((resolve) => {
       startRead = resolve;
@@ -260,7 +261,8 @@ describe("PDF search index", () => {
                 startRead();
               },
               cancel(reason) {
-                cancellationReasons.push(reason);
+                cancelReason = reason;
+                cancelCount++;
               },
             });
           },
@@ -277,8 +279,8 @@ describe("PDF search index", () => {
     await reading;
     controller.abort();
     await expect(task).rejects.toMatchObject({ name: "AbortError" });
-    expect(cancellationReasons).toHaveLength(1);
-    expect(cancellationReasons[0]).toBeInstanceOf(Error);
+    expect(cancelCount).toBe(1);
+    expect(cancelReason).toBeInstanceOf(Error);
     expect(progress).toEqual([]);
   });
 
