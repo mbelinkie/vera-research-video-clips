@@ -970,3 +970,36 @@ it("clears a Discord request once that person is in, and never strands a failed 
     ).rows,
   ).toHaveLength(1);
 });
+
+it("lets nobody in through an invitation while its project is archived", async () => {
+  const email = "archived@example.test";
+  const created = await catalog.inviteEnrollmentByEmail(
+    producer,
+    projectId,
+    {
+      target: { kind: "email", email },
+      role: "viewer",
+      idempotencyKey: randomUUID(),
+    },
+    () => {},
+  );
+  if (created.kind !== "email_invitation") throw new Error("Expected new");
+  await drain();
+  actor = producer;
+  const { id, version } = await current(created.invitation.id);
+  await catalog.decideProjectEnrollment(
+    owner,
+    id,
+    { expectedVersion: version },
+    true,
+  );
+  await catalog.changeProjectState(producer, projectId, "archive", {
+    expectedVersion: Number(
+      (await db.query("SELECT version FROM projects WHERE id=$1", [projectId]))
+        .rows[0]!.version,
+    ),
+    idempotencyKey: randomUUID(),
+  });
+  expect((await setup(tokenFor(email), "archived")).statusCode).toBe(410);
+  expect(pool.has(email)).toBe(false);
+});

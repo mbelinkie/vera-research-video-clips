@@ -316,6 +316,10 @@ describe.skipIf(!hasPostgres)("a project's states on real PostgreSQL", () => {
         "a new account's password link, not a project's",
       project_members: "access",
       project_invitations: "access",
+      project_enrollment_invitations:
+        "access; an invitation grants nothing unless the project is active",
+      project_enrollment_email_provisions: "access, for one such invitation",
+      project_enrollment_mail: "email about access",
       revoked_project_member_versions: "access",
       project_governance_audit_events: "the record of the change itself",
       project_governance_commands: "the receipt of the change itself",
