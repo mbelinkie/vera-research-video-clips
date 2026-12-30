@@ -6,6 +6,22 @@
  * the API and tunnel after a crash and on login; backups and restore drills
  * run on a calendar at reduced CPU and I/O priority.
  */
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { checkEnvironment } from "./testing/mac-check-safety.ts";
+
+const exec = promisify(execFile);
+// The rehearsal checks this declaration before running a staged Research host.
+// Protocol 1 uses scoped labels and sends every launchctl call through the
+// rehearsal's own executable, including calls from jobs started by launchd.
+export const macCheckLaunchctlProtocol = 1;
+export function runPilotLaunchctl(args: string[], timeout?: number) {
+  const check = checkEnvironment();
+  return exec(check ? check.root + "/bin/launchctl" : "launchctl", args, {
+    timeout,
+  });
+}
+
 export const LABEL_PREFIX = "com.vera-research.pilot";
 export type StandaloneJob = "api" | "tunnel" | "worker" | "backup" | "drill";
 /** #287: only with the shared catalog, and only installed with it. */
@@ -21,7 +37,8 @@ export const PILOT_JOBS: readonly StandaloneJob[] = [
   "backup",
   "drill",
 ];
-export const labelFor = (job: PilotJob) => `${LABEL_PREFIX}.${job}`;
+export const labelFor = (job: PilotJob) =>
+  checkEnvironment()?.label(job) ?? `${LABEL_PREFIX}.${job}`;
 
 /** launchctl print-disabled uses boolean or enabled/disabled spelling
  * depending on macOS version. Missing, duplicate or unfamiliar output is
@@ -100,6 +117,7 @@ const array = (values: string[]) =>
 
 export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   assertSafe(settings);
+  const check = checkEnvironment();
   if (!settings.shared && (job === "broker" || job === "authoring"))
     throw new Error(`${job} runs only with the shared catalog`);
   // A shared drain may use 90 seconds; its supervisor gives up after 120. A
@@ -121,8 +139,9 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   const always = job !== "backup" && job !== "drill";
   // No first-login access without an explicit persistent enable override.
   const disabled = always ? "<key>Disabled</key><true/>" : "";
-  const schedule =
-    job === "backup"
+  const schedule = check
+    ? ""
+    : job === "backup"
       ? `<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${settings.backupHour}</integer><key>Minute</key><integer>15</integer></dict>`
       : job === "drill"
         ? `<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>${settings.drillWeekday}</integer><key>Hour</key><integer>${(settings.backupHour + 1) % 24}</integer><key>Minute</key><integer>15</integer></dict>`
@@ -137,14 +156,14 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
 <key>Label</key><string>${labelFor(job)}</string>
 <key>ProgramArguments</key>${array(program)}
 <key>WorkingDirectory</key><string>${escapeXml(settings.repoRoot)}</string>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>${escapeXml(settings.path)}</string><key>PILOT_ENV_FILE</key><string>${escapeXml(settings.envFile)}</string><key>PILOT_CLOUDFLARED</key><string>${escapeXml(settings.cloudflaredPath)}</string></dict>
+<key>EnvironmentVariables</key><dict>${check ? `<key>HOME</key><string>${escapeXml(check.root)}</string><key>VERA_MAC_CHECK_TOKEN</key><string>${check.token}</string><key>TMPDIR</key><string>${escapeXml(check.root)}</string>` : ""}<key>PATH</key><string>${escapeXml(settings.path)}</string><key>PILOT_ENV_FILE</key><string>${escapeXml(settings.envFile)}</string><key>PILOT_CLOUDFLARED</key><string>${escapeXml(settings.cloudflaredPath)}</string></dict>
 <key>StandardOutPath</key><string>${escapeXml(log)}</string>
 <key>StandardErrorPath</key><string>${escapeXml(log)}</string>
 <key>Umask</key><integer>63</integer>
 ${disabled}
 ${
   always
-    ? `<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>ExitTimeOut</key><integer>${exitTimeOut}</integer><key>ProcessType</key><string>Standard</string>`
+    ? `${check ? "<key>Nice</key><integer>10</integer><key>LowPriorityIO</key><true/>" : ""}<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>ExitTimeOut</key><integer>${exitTimeOut}</integer><key>ProcessType</key><string>Standard</string>`
     : `<key>RunAtLoad</key><false/>${schedule}<key>Nice</key><integer>10</integer><key>LowPriorityIO</key><true/><key>ProcessType</key><string>Background</string>`
 }
 </dict>
