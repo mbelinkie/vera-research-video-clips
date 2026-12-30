@@ -8,6 +8,7 @@ import {
   AccountRegistrationNotice,
   AccountRequestsReview,
   askedAt,
+  useAccountRequests,
 } from "./account-registration-review.tsx";
 import type { HomeProject } from "./lifted/vera-home-values.ts";
 import { renderPanel } from "./test-support/render-panel.ts";
@@ -32,10 +33,13 @@ const button = (host: Element, name: string) => {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-it("875 keeps the form away while registration is off", async () => {
+it("875 keeps the form away while only mail review is available", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({ ok: true, json: async () => ({ enabled: false }) })),
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ enabled: false, reviewEnabled: true }),
+    })),
   );
   const ui = await renderPanel(<AccountRegistrationPage />);
   try {
@@ -109,6 +113,145 @@ it("875 counts the people waiting, and stays out of the way when there are none"
     await ui.unmount();
   }
 });
+
+it.each([
+  ["retrying", "It’ll try again automatically."],
+  ["unconfirmed", "Check with the person you approved."],
+] as const)(
+  "shows %s approval mail to the owner",
+  async (approvalMailProblem, text) => {
+    const notice = await renderPanel(
+      <AccountRegistrationNotice count={0} mailProblem onReview={() => {}} />,
+    );
+    try {
+      expect(notice.host.textContent).toContain(
+        "problem with an approval email",
+      );
+      expect(button(notice.host, "Review")).toBeDefined();
+    } finally {
+      await notice.unmount();
+    }
+    const review = await renderPanel(
+      <AccountRequestsReview
+        requests={[{ ...request, state: "approved", approvalMailProblem }]}
+        projects={[]}
+        csrf="token"
+        onRefresh={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    try {
+      expect(review.find("[role=alert]").textContent).toContain(text);
+      expect(review.host.querySelector("fieldset")).toBeNull();
+    } finally {
+      await review.unmount();
+    }
+  },
+);
+
+it("refreshes a queued approval until its failed delivery is visible", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const approved = { ...request, state: "approved" };
+  const response = (item: object) => ({
+    ok: true,
+    json: async () => ({ requests: [item], projects: [] }),
+  });
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response(approved))
+    .mockResolvedValueOnce(
+      response({ ...approved, approvalMailProblem: "unconfirmed" }),
+    );
+  vi.stubGlobal("fetch", fetcher);
+  function OwnerReview() {
+    const review = useAccountRequests(true, "token", request.id);
+    return (
+      <AccountRequestsReview
+        requests={review.requests}
+        projects={review.projects}
+        csrf="token"
+        onRefresh={review.refresh}
+        onClose={review.close}
+      />
+    );
+  }
+  const ui = await renderPanel(<OwnerReview />);
+  try {
+    expect(ui.host.textContent).toContain("The approval email is queued.");
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(ui.find("[role=alert]").textContent).toContain("couldn’t confirm");
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    await ui.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["reconnects", 401, 403, 404] as const)(
+  "reviews approval mail after the response and first refresh are lost (%s)",
+  async (outcome) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const response = (requests: object[]) => ({
+      ok: true,
+      json: async () => ({ requests, projects: [] }),
+    });
+    const approved = {
+      ...request,
+      state: "approved",
+      approvalMailProblem: "retrying",
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response([request]))
+      .mockRejectedValueOnce(new Error("Approval response lost"))
+      .mockRejectedValueOnce(new Error("First refresh lost"))
+      .mockResolvedValueOnce(
+        outcome === "reconnects"
+          ? response([approved])
+          : { ok: false, status: outcome },
+      )
+      .mockResolvedValue(response([]));
+    vi.stubGlobal("fetch", fetcher);
+    function OwnerReview() {
+      const review = useAccountRequests(true, "token", request.id);
+      return (
+        <AccountRequestsReview
+          requests={review.requests}
+          projects={review.projects}
+          csrf="token"
+          onRefresh={review.refresh}
+          onClose={review.close}
+        />
+      );
+    }
+    const ui = await renderPanel(<OwnerReview />);
+    try {
+      const box = ui.find<HTMLInputElement>("input[type=checkbox]");
+      await act(async () => {
+        box.checked = true;
+        ui.click(box);
+      });
+      await act(async () => ui.click(button(ui.host, "Approve")));
+      expect(ui.find("[role=alert]").textContent).toContain("Try again");
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      if (outcome === "reconnects") {
+        expect(ui.find("[role=alert]").textContent).toContain(
+          "try again automatically",
+        );
+        await act(async () => vi.advanceTimersByTimeAsync(5_000));
+        expect(ui.host.querySelector("[role=alert]")).toBeNull();
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(fetcher).toHaveBeenCalledTimes(outcome === "reconnects" ? 5 : 4);
+    } finally {
+      await ui.unmount();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("875 first visit offers a new project only to people who can start one", async () => {
   const project = {

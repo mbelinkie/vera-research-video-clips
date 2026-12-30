@@ -6,12 +6,12 @@ import type { CloudApiDependencies } from "./app.ts";
 import { registerAccountRegistrationRoutes } from "./account-registration-routes.ts";
 import { publicClientKey } from "./public-client-limit.ts";
 
-it("keeps every registration mutation and owner/first-visit entry off until all private ports are configured", async () => {
+it("keeps every registration mutation and first-visit route off until all private ports are configured", async () => {
   const provision = vi.fn(),
     submit = vi.fn(),
     setPassword = vi.fn();
   for (const config of [
-    { accountRegistrationEnabled: false },
+    { accountRegistrationEnabled: false, registrationMail: { send: vi.fn() } },
     { accountRegistrationEnabled: true, registrationMail: undefined },
   ]) {
     const app = Fastify();
@@ -26,18 +26,19 @@ it("keeps every registration mutation and owner/first-visit entry off until all 
         publicApiOrigin: "https://vera.example",
         registrationAdmission: { provision },
         registrationPassword: { setPassword },
-        registrationMail: { send: vi.fn() },
         ...config,
       } as unknown as CloudApiDependencies);
       const capability = await app.inject({
         method: "GET",
         url: "/auth/registration-capability",
       });
-      expect(capability.json()).toEqual({ enabled: false });
+      expect(capability.json()).toEqual({
+        enabled: false,
+        ...(config.registrationMail && { reviewEnabled: true }),
+      });
       for (const [method, url] of [
         ["POST", "/auth/account-request"],
         ["POST", "/auth/choose-registration-password"],
-        ["GET", "/api/account-requests"],
         ["POST", "/api/account-requests/id/approve"],
         ["POST", "/api/account-requests/id/decline"],
         ["GET", "/api/account-registration/first-visit"],
@@ -45,6 +46,9 @@ it("keeps every registration mutation and owner/first-visit entry off until all 
       ] as const) {
         expect((await app.inject({ method, url })).statusCode).toBe(404);
       }
+      expect(
+        app.hasRoute({ method: "GET", url: "/api/account-requests" }),
+      ).toBe(Boolean(config.registrationMail));
     } finally {
       await app.close();
     }
