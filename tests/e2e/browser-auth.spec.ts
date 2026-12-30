@@ -11696,13 +11696,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    // Matthew approved 12-hour times for Home on December 29 (#1103).
+    // https://github.com/mbelinkie/vera-research-video-clips/issues/1103#issuecomment-8208469689
     await expect(row(bob).locator("[data-rnew]")).toHaveText(
-      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
+      /^shell306owner\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
     await expect(row(alice)).toContainText(
-      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+      /You\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m/u,
     );
 
     const opened = bob.waitForResponse((response) =>
