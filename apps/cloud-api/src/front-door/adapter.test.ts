@@ -2451,6 +2451,39 @@ describe("living with the rest of the service", () => {
     },
   );
 
+  it("returns Authoring's lost-reply error and forwards a retry with the same report submission ID", async () => {
+    const path = "/api/problem-reports";
+    let attempt = 0;
+    const authoring = await standIn({
+      respond: (request) =>
+        request.url !== path
+          ? { status: 200, body: "from authoring" }
+          : ++attempt === 1
+            ? { status: 502, body: '{"error":"problem_report_not_sent"}' }
+            : { status: 201, body: '{"status":"sent"}' },
+    });
+    const f = await frontDoor({ authoring });
+    await f.start();
+    const headers = f.headers(f.signIn(), true);
+    const body = JSON.stringify({
+      projectId: project,
+      submissionId: randomUUID(),
+      description: "The timeline froze\nI had just added a row.",
+    });
+    expect(await send(f.port, "POST", path, headers, body)).toMatchObject({
+      status: 502,
+      body: '{"error":"problem_report_not_sent"}',
+    });
+    expect(attempt).toBe(1);
+    expect(await send(f.port, "POST", path, headers, body)).toMatchObject({
+      status: 201,
+      body: '{"status":"sent"}',
+    });
+    expect(
+      authoring.seen.filter(({ url }) => url === path).map((r) => r.body),
+    ).toEqual([body, body]);
+  });
+
   it("shares the write allowance with Authoring but leaves reads and sign-out available", async () => {
     const f = await frontDoor({
       extra: {
