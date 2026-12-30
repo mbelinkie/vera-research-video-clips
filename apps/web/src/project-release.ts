@@ -6,6 +6,7 @@ import {
   type ProjectRelease,
   type ProjectReleaseCommand,
   type ProjectRole,
+  type ProjectSummary,
 } from "@research-video/contracts";
 import { looksLikeReleaseLink } from "@research-video/providers";
 import type { ProjectAsk } from "./project-closure.ts";
@@ -33,6 +34,18 @@ export function releaseMenuActions(
   }
   if (role === "owner") actions.push("delete");
   return actions;
+}
+
+/** Owner-equivalent actions must not imply ownership of someone else's project. */
+export function administratorOwnerNote(
+  project: Pick<ProjectSummary, "administratorAccess" | "ownerDisplayName">,
+): string | undefined {
+  if (
+    !project.administratorAccess ||
+    project.administratorAccess.membershipRole === "owner"
+  )
+    return undefined;
+  return `${project.ownerDisplayName ?? "Another person"} owns this project. You have these options as VERA’s administrator.`;
 }
 const dayFormat = { month: "long", day: "numeric", year: "numeric" } as const;
 /** The day someone in VERA did something, by this person's own calendar: a

@@ -14,3 +14,8 @@ your account name and choose Reading. Preferred transcript language and
 Saved translation provider apply to your account across projects. Select
 None (free only) to clear a saved provider. These settings do not start paid
 work; a project, estimate and explicit Start are still required.
+
+Draft implementation note (#981): Where VERA checks comments on released
+videos, YouTube comments has its own line after Reading. Turn it off to stop
+the cards that show new comments. It is on by default and changes only your
+account.

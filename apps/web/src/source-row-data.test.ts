@@ -283,6 +283,12 @@ describe("saved Sources list metadata", () => {
       expect(row("viewer", []).listSub).toBe(
         bare + " · typed by Former member",
       );
+      expect(
+        sourceCreatorName(record, "viewer", [], {
+          userId: record.addedBy!,
+          displayName: "Robin Hale",
+        }),
+      ).toBe("Robin Hale");
       expect(row("viewer", undefined).listSub).toBeUndefined();
       expect(
         row("viewer", [{ ...roster[0]!, projectId: "other" }]).listSub,

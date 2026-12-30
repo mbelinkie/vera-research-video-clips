@@ -57,3 +57,49 @@ test("944 does not offer creation while the archive lookup is pending", () => {
     vi.unstubAllGlobals();
   }
 });
+
+test("973 other projects appear below the actual member list", () => {
+  vi.stubGlobal("window", {});
+  try {
+    const markup = renderToStaticMarkup(
+      <FirstProjectPage
+        name="Administrator"
+        busy={false}
+        onSignOut={vi.fn()}
+        onCreate={vi.fn(async () => {})}
+        request={vi.fn(async () => [])}
+        onRefresh={vi.fn(async () => {})}
+        onOpen={vi.fn()}
+        projects={[
+          {
+            id: "other",
+            name: "Other fixture",
+            description: "",
+            currentUserRole: "owner",
+            administratorAccess: { membershipRole: null },
+            memberCount: 1,
+            updatedAt: "2026-12-18T00:00:00Z",
+          },
+          {
+            id: "member",
+            name: "My fixture",
+            description: "",
+            currentUserRole: "owner",
+            administratorAccess: { membershipRole: "viewer" },
+            memberCount: 1,
+            updatedAt: "2026-12-17T00:00:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(markup.indexOf('data-popen="member"')).toBeLessThan(
+      markup.indexOf('aria-label="Other projects"'),
+    );
+    expect(markup.indexOf('aria-label="Other projects"')).toBeLessThan(
+      markup.indexOf('data-popen="other"'),
+    );
+    expect(markup).toContain("Not a member");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
