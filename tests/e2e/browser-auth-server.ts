@@ -1,3 +1,4 @@
+import { deliverProjectEnrollmentMail } from "../../apps/cloud-api/src/registration-mail.ts";
 import { PlannedDowntime } from "../../apps/cloud-api/src/planned-downtime.ts";
 /** Local-only fake provider and transient TLS fixture. No live AWS or user data. */
 import { execFileSync } from "node:child_process";
@@ -160,6 +161,10 @@ const codes = [
   "producer280",
   "guest280",
   "other280",
+  "producer1048wide",
+  "producer1048compact",
+  "invited1048wide",
+  "invited1048compact",
   ...role285Codes,
   ...Object.values(settings735Codes),
   ...Object.values(settings735RosterCodes),
@@ -251,6 +256,10 @@ const fakeDiscordSubjects = {
   unknown: "discord:9007199254741003",
   invite1048: "discord:9007199254741004",
   request1048: "discord:9007199254741005",
+  waiting1048wide: "discord:9007199254741006",
+  waiting1048compact: "discord:9007199254741007",
+  asking1048wide: "discord:9007199254741008",
+  asking1048compact: "discord:9007199254741009",
 } as const;
 function fakeDiscordToken(
   code: keyof typeof fakeDiscordSubjects,
@@ -370,19 +379,20 @@ const app = createCloudApi({
         publicApiOrigin: publicOrigin,
         projectEnrollmentEnabled: true,
         accountRegistrationEnabled: true,
-        // This fixture exercises Discord only. Fail closed if it unexpectedly
-        // attempts to provision or reset an email account; no live provider.
+        // Each invited person is their own network, as they would be.
+        publicClientKey: (request: { headers: Record<string, unknown> }) =>
+          String(request.headers["x-fixture-client"] ?? "fixture"),
+        // A stand-in user pool: only the fixture's own invited addresses exist.
         enrollmentAdmission: {
-          async provision() {
-            throw new Error(
-              "Email enrollment is not configured in this fixture",
+          async provision({ email }: { email: string }) {
+            const code = codes.find(
+              (entry) =>
+                entry.startsWith("invited1048") && emails.get(entry) === email,
             );
+            if (!code) throw new Error("Unknown fixture invitation address");
+            return { subject: subjectFor(code) };
           },
-          async complete() {
-            throw new Error(
-              "Email enrollment is not configured in this fixture",
-            );
-          },
+          async complete() {},
         },
         registrationAdmission: {
           async provision() {
@@ -473,6 +483,26 @@ app.post<{ Body: { down: boolean } }>(
     return { down: identityProviderDown };
   },
 );
+// The stand-in sender: hands the queued enrollment mail to the test.
+if (fakeEnrollmentEnabled)
+  app.post("/__fixture/enrollment-mail", async () => {
+    const messages: { to: string; subject: string; text: string }[] = [];
+    const owner = await catalog.findUserByVerifiedSubject(subjectFor("alice"));
+    if (!owner) throw new Error("The fixture owner has not signed in");
+    await deliverProjectEnrollmentMail(
+      catalog,
+      { userId: owner.id, externalSubject: subjectFor("alice") },
+      "alice@example.test",
+      publicOrigin,
+      {
+        send: async ({ to, subject, text }) => {
+          messages.push({ to, subject, text });
+        },
+      },
+      Buffer.alloc(32, 7),
+    );
+    return messages;
+  });
 app.post<{
   Params: { projectId: string };
   Body?: {

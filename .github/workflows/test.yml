@@ -178,6 +178,23 @@ jobs:
             out/discord-screens-report
           if-no-files-found: error
           retention-days: 30
+      - name: Invitations for people new to VERA, switched on in the fixture (#1048)
+        id: invitation-screens
+        timeout-minutes: 6
+        env:
+          VERA1048_BROWSER_ENROLLMENT: "1"
+          PLAYWRIGHT_HTML_REPORT: out/invitation-screens-report
+        run: npx --no-install playwright test -c playwright.auth.config.ts --workers=1 --grep '1048 mounted|1048 invitation screens' --output=out/invitation-screens --reporter=line,html
+      - name: Upload invitation evidence (#1048)
+        if: ${{ always() && steps.invitation-screens.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: research-invitation-screens
+          path: |
+            out/invitation-screens
+            out/invitation-screens-report
+          if-no-files-found: error
+          retention-days: 30
       - name: Downtime account menu evidence (#1171)
         id: downtime-screens
         timeout-minutes: 8

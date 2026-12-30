@@ -82,6 +82,10 @@ type FakeCode =
   | "signin850other"
   | "shell306owner"
   | "shell306editor"
+  | "producer1048wide"
+  | "producer1048compact"
+  | "invited1048wide"
+  | "invited1048compact"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
   | (typeof members632Codes)[number]
@@ -383,6 +387,391 @@ test("1048 mounted Discord request waits for owner approval and fresh login", as
     await owner.close();
   }
 });
+
+for (const [size, viewport] of [
+  ["wide", { width: 1280, height: 800 }],
+  ["compact", { width: 1024, height: 768 }],
+] as const)
+  test(`1048 invitation screens, from invite to joined (${size})`, async ({
+    browser,
+  }, testInfo) => {
+    test.skip(
+      !enrollmentFixtureEnabled,
+      "Requires synthetic enrollment fixture",
+    );
+    test.slow();
+    const context = (client: string) =>
+      browser.newContext({
+        ignoreHTTPSErrors: true,
+        viewport,
+        extraHTTPHeaders: { "x-fixture-client": `${client}-${size}` },
+      });
+    const [owner, producer, invited, waiting, asking] = await Promise.all([
+      context("owner"),
+      context("producer"),
+      context("invited"),
+      context("waiting"),
+      context("asking"),
+    ]);
+    const capture = async (page: Page, screen: string) => {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      // The page fits its window, and no picture carries a working link.
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      ).toBe(true);
+      const path = testInfo.outputPath(
+        `${screen}-${viewport.width}x${viewport.height}.png`,
+      );
+      const message = page.locator(".enrollment-message p").first();
+      const text = (await message.count())
+        ? await message.textContent()
+        : undefined;
+      if (text)
+        await message.evaluate((element) => {
+          element.textContent = element.textContent!.replace(
+            /#[\w-]{43}/u,
+            "#EXAMPLE-LINK-NOT-REAL-EXAMPLE-LINK-NOT-REAL",
+          );
+        });
+      await page.screenshot({ path, animations: "disabled", caret: "hide" });
+      if (text)
+        await message.evaluate((element, original) => {
+          element.textContent = original;
+        }, text);
+      await testInfo.attach(`${screen} whole window`, {
+        path,
+        contentType: "image/png",
+      });
+    };
+    const mail = async () =>
+      json<{ to: string; subject: string; text: string }[]>(
+        await owner.request.post("/__fixture/enrollment-mail"),
+      );
+    const linkIn = (text: string) => {
+      const link = new URL(/https:\S+\?enrollment#[\w-]{43}/u.exec(text)![0]);
+      return "/" + link.search + link.hash;
+    };
+    const continueWithDiscord = async (
+      page: Page,
+      code: string,
+      result: string,
+    ) => {
+      const context = page.context();
+      await context.route("https://discord.com/**", async (route) => {
+        const authorize = new URL(route.request().url());
+        const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+        expect(callback.origin).toBe("https://127.0.0.1:43177");
+        callback.search = new URLSearchParams({
+          state: authorize.searchParams.get("state")!,
+          code,
+        }).toString();
+        await route.fulfill({
+          status: 303,
+          headers: { location: callback.href },
+        });
+      });
+      await page.getByRole("button", { name: /Discord/u }).click();
+      await page.waitForURL((url) => url.searchParams.get("signin") === result);
+      await context.unroute("https://discord.com/**");
+    };
+    const newPeople = async (page: Page) => {
+      await page.locator("[data-acct-btn]").click();
+      return page.getByRole("menuitem", { name: /^New people/u });
+    };
+    try {
+      const ownerPage = await signIn(owner, "alice");
+      await mail(); // Anything an earlier test left in the queue.
+      const producerCode = `producer1048${size}` as const;
+      const producerPage = await signIn(producer, producerCode);
+      const project = await json<{ id: string }>(
+        await api(owner, "/cloud-api/api/projects", "POST", {
+          name: `Harbor film ${size}`,
+        }),
+      );
+      const settingsFor = async (page: Page) => {
+        await page.reload();
+        await openProjectInUi(page, project.id);
+        return openMembers(page);
+      };
+      const invite = async (
+        panel: Locator,
+        kind: "Email" | "Discord name",
+        target: string,
+        role: string,
+      ) => {
+        await panel.getByRole("button", { name: kind, exact: true }).click();
+        await panel
+          .getByLabel(
+            kind === "Email"
+              ? "Email address to invite"
+              : "Discord name to invite",
+          )
+          .fill(target);
+        await panel.getByLabel("Role for the invitation").selectOption(role);
+      };
+      const send = (panel: Locator) =>
+        panel.getByRole("button", { name: "Invite", exact: true }).click();
+
+      // Someone with an account joins right away.
+      let panel = await settingsFor(ownerPage);
+      await invite(
+        panel,
+        "Email",
+        `${producerCode}@example.test`,
+        "administrator",
+      );
+      await capture(ownerPage, "Invite-1-by-email");
+      await send(panel);
+      await expect(
+        panel.getByText(
+          "already has an account, so they’re in the project now",
+        ),
+      ).toBeVisible();
+      await expect(panel.getByText("Producers · 2")).toBeVisible();
+      await capture(ownerPage, "Invite-1a-already-has-an-account");
+      expect((await mail()).map(({ to, subject }) => [to, subject])).toEqual([
+        [`${producerCode}@example.test`, "You've been added to a VERA project"],
+      ]);
+
+      // A Producer invites two people who are new to VERA.
+      const email = `invited1048${size}@example.test`;
+      const discordName = `waiting1048${size}.discord`;
+      panel = await settingsFor(producerPage);
+      await invite(panel, "Email", email, "editor");
+      await send(panel);
+      await expect(
+        panel.getByText("We’ve asked Matthew to approve them."),
+      ).toBeVisible();
+      await invite(panel, "Discord name", discordName, "viewer");
+      await send(panel);
+      await expect(
+        panel.getByText("Works for one person, for 7 days."),
+      ).toBeVisible();
+      const discordLink = linkIn(
+        (await panel.locator(".enrollment-message p").first().textContent())!,
+      );
+      await expect(panel.getByText("Not in yet · 2")).toBeVisible();
+      await capture(producerPage, "Invite-2-not-in-yet");
+      // The Producer sees no sign of the approvals, even when asking directly.
+      await panel.getByRole("button", { name: "Close", exact: true }).click();
+      expect(await (await newPeople(producerPage)).count()).toBe(0);
+      await producerPage.keyboard.press("Escape");
+      expect(
+        (
+          await producer.request.get("/cloud-api/api/enrollment/review")
+        ).status(),
+      ).toBe(403);
+      const sent = await mail();
+      expect(sent.filter(({ to }) => to === "alice@example.test")).toHaveLength(
+        2,
+      );
+      const emailLink = linkIn(sent.find(({ to }) => to === email)!.text);
+
+      // Discord-2 and Discord-3: the wrong account can switch; nothing is used.
+      const waitingPage = await waiting.newPage();
+      await waitingPage.goto(discordLink);
+      await expect(
+        waitingPage.getByText(
+          "Once VERA is in Chrome, open your invitation link again.",
+        ),
+      ).toBeVisible();
+      await waitingPage
+        .getByRole("button", { name: "Set up your account without it" })
+        .click();
+      await expect(waitingPage.getByText(discordName)).toBeVisible();
+      await expect(
+        waitingPage.getByRole("button", { name: "Continue with Discord" }),
+      ).toHaveCSS("background-color", "rgb(71, 82, 196)");
+      await capture(waitingPage, "Discord-2-continue");
+      await continueWithDiscord(
+        waitingPage,
+        `asking1048${size}`,
+        "discord_wrong_account",
+      );
+      await expect(
+        waitingPage.getByRole("heading", {
+          name: "This invitation is for someone else",
+        }),
+      ).toBeVisible();
+      expect(new URL(waitingPage.url()).hash).toBe("");
+      await capture(waitingPage, "Discord-3-someone-else");
+      await continueWithDiscord(
+        waitingPage,
+        `waiting1048${size}`,
+        "discord_enrollment_waiting",
+      );
+      await expect(
+        waitingPage.getByText(/Matthew still needs to approve you/u),
+      ).toBeVisible();
+      await capture(waitingPage, "Discord-4-waiting");
+
+      // Invite-4 and 5: the emailed link, opened before approval.
+      const invitedPage = await invited.newPage();
+      await invitedPage.goto(emailLink);
+      await expect(
+        invitedPage.getByRole("button", { name: "Add to Chrome" }),
+      ).toBeVisible();
+      expect(new URL(invitedPage.url()).hash).toBe("");
+      await capture(invitedPage, "Invite-4-invitation");
+      const setUp = async () => {
+        await invitedPage
+          .getByRole("button", { name: "Set up your account without it" })
+          .click();
+        await expect(invitedPage.getByLabel("Your email")).toHaveValue(email);
+        await invitedPage.getByLabel("Your name").fill("Sam Example");
+        await invitedPage
+          .getByLabel("Choose a password")
+          .fill("synthetic-password");
+      };
+      await setUp();
+      await capture(invitedPage, "Invite-5-set-up");
+      await invitedPage.getByRole("button", { name: "Join" }).click();
+      await expect(
+        invitedPage.getByText("We’ll email you when Matthew approves."),
+      ).toBeVisible();
+      await capture(invitedPage, "Invite-5-waiting");
+
+      // Discord-5: no invitation, so they ask.
+      const askingPage = await asking.newPage();
+      await askingPage.goto("/");
+      await clickFakeDiscord(askingPage, `code=asking1048${size}`);
+      await expect(
+        askingPage.getByRole("heading", { name: "You aren’t on VERA yet" }),
+      ).toBeVisible();
+      await capture(askingPage, "Discord-5-ask");
+      await askingPage.getByRole("button", { name: "Send request" }).click();
+      await expect(
+        askingPage.getByRole("heading", { name: "Your request is in" }),
+      ).toBeVisible();
+
+      // Invite-3: the gold line, the gold dot and New people all agree.
+      await ownerPage.goto("/");
+      await expect(
+        ownerPage.getByText("3 people are waiting for your approval."),
+      ).toBeVisible();
+      await capture(ownerPage, "Invite-3-home");
+      const menuItem = await newPeople(ownerPage);
+      await expect(menuItem).toContainText("3 waiting for your approval");
+      await expect(menuItem).toHaveCSS("display", "grid");
+      await capture(ownerPage, "Invite-3a-account-menu");
+      await menuItem.click();
+      const card = (text: string) =>
+        ownerPage.locator("section.registration-request").filter({
+          hasText: text,
+        });
+      await expect(card(email)).toContainText(producerCode);
+      await expect(card(email)).toContainText(`Harbor film ${size}`);
+      await expect(card(email)).toContainText("Editor");
+      await expect(
+        ownerPage.getByLabel(/^Who can add new people/u),
+      ).toHaveValue("owner");
+      await capture(ownerPage, "Invite-3b-new-people");
+      await ownerPage
+        .getByLabel(/^Who can add new people/u)
+        .scrollIntoViewIfNeeded();
+      await capture(ownerPage, "Invite-3c-who-can-add");
+      for (const who of [email, discordName]) {
+        await card(who).getByRole("button", { name: "Approve" }).click();
+        await expect(card(who)).toHaveCount(0);
+      }
+      const request = card(`asking1048${size}.discord`);
+      await request
+        .getByRole("checkbox", { name: `Harbor film ${size}` })
+        .check();
+      await request.getByRole("button", { name: "Approve" }).click();
+      await expect(
+        ownerPage.getByText("No one is waiting for your approval."),
+      ).toBeVisible();
+      await ownerPage.goto("/");
+      await expect(await newPeople(ownerPage)).not.toContainText("waiting");
+      await expect(
+        ownerPage.getByText(/waiting for your approval/u),
+      ).toHaveCount(0);
+
+      // Everyone is in, each with exactly their own project and role.
+      await waitingPage.reload();
+      await expect(
+        waitingPage.getByRole("heading", { name: "You’re in" }),
+      ).toBeVisible();
+      await capture(waitingPage, "Discord-4-in");
+      await waitingPage.getByRole("link", { name: "Open VERA" }).click();
+      await clickFakeDiscord(waitingPage, `code=waiting1048${size}`);
+      await expect(signedInAs(waitingPage, discordName)).toBeVisible();
+
+      const approved = (await mail()).filter(({ to }) => to === email);
+      expect(approved.map(({ subject }) => subject)).toEqual([
+        "Your VERA invitation is approved",
+      ]);
+      await invitedPage.goto("/");
+      await invitedPage.goto(linkIn(approved[0]!.text));
+      await setUp();
+      await invitedPage.getByRole("button", { name: "Join" }).click();
+      await expect(
+        invitedPage.getByRole("heading", { name: "You’re in" }),
+      ).toBeVisible();
+      await capture(invitedPage, "Invite-5-joined");
+      const joined = await completeLogin(invited, `invited1048${size}`);
+      await expect(signedInAs(joined, "Sam Example")).toBeVisible();
+      const members = await json<Array<{ displayName: string; role: string }>>(
+        await api(owner, `/cloud-api/api/projects/${project.id}/members`),
+      );
+      expect(
+        Object.fromEntries(
+          members.map((member) => [member.displayName, member.role]),
+        ),
+      ).toEqual({
+        alice: "owner",
+        [producerCode]: "administrator",
+        "Sam Example": "editor",
+        [discordName]: "viewer",
+        [`asking1048${size}.discord`]: "researcher",
+      });
+      for (const person of [invited, waiting])
+        expect(
+          (
+            await json<Array<{ id: string }>>(
+              await api(person, "/cloud-api/api/projects"),
+            )
+          ).map(({ id }) => id),
+        ).toEqual([project.id]);
+
+      // A used link names no project; Cancel stops a fresh one at once.
+      const stale = await waiting.newPage();
+      await stale.goto(emailLink);
+      await expect(
+        stale.getByRole("heading", {
+          name: "This invitation doesn’t work anymore",
+        }),
+      ).toBeVisible();
+      await expect(stale.getByText("Harbor film")).toHaveCount(0);
+      await capture(stale, "Used-or-cancelled-link");
+      panel = await settingsFor(producerPage);
+      await invite(panel, "Discord name", `second.${size}`, "viewer");
+      await send(panel);
+      const cancelled = linkIn(
+        (await panel.locator(".enrollment-message p").first().textContent())!,
+      );
+      await panel.getByRole("button", { name: "Cancel invitation" }).click();
+      await expect(panel.getByText("Invitation cancelled.")).toBeVisible();
+      await expect(panel.getByText(/^Not in yet/u)).toHaveCount(0);
+      await stale.goto("/");
+      await stale.goto(cancelled);
+      await expect(
+        stale.getByRole("heading", {
+          name: "This invitation doesn’t work anymore",
+        }),
+      ).toBeVisible();
+      await mail();
+    } finally {
+      await Promise.all(
+        [owner, producer, invited, waiting, asking].map((entry) =>
+          entry.close(),
+        ),
+      );
+    }
+  });
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
   browser,

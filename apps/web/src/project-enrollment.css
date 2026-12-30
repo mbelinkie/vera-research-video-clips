@@ -128,7 +128,7 @@
 .enrollment-page .enrollment-card p {
   font-size: 15px;
 }
-.enrollment-page .registration-button {
+.enrollment-page.research-frame-page button.registration-button {
   min-height: 40px;
   font-size: 15px;
 }
@@ -172,7 +172,7 @@
   cursor: pointer;
   font: inherit;
 }
-.enrollment-page button.enrollment-discord {
+.enrollment-page.research-frame-page button.enrollment-discord {
   min-height: 42px;
   padding: 0 20px;
   border: 1px solid #6f7af5;
@@ -188,6 +188,33 @@
   flex: none;
   border-radius: 50%;
   background: #c49b50;
+}
+.research-frame-header .native-frame-account-menu [data-acct-new-people] {
+  display: grid;
+  gap: 2px;
+}
+.research-frame-header
+  .native-frame-account-menu
+  [data-acct-new-people]
+  strong {
+  font-weight: 600;
+}
+.research-frame-header .native-frame-account-menu [data-acct-new-people] span {
+  font-size: 11px;
+  color: #e8cf95;
+}
+.registration .enrollment-policy-title {
+  margin: 0;
+  font:
+    600 15px/1.35 Inter,
+    sans-serif;
+  color: #f2efe8;
+}
+.registration-choice .enrollment-role {
+  font:
+    400 12.5px/1.35 Inter,
+    sans-serif;
+  color: #c3c8d0;
 }
 .enrollment-review-dialog {
   width: min(640px, calc(100vw - 32px));

@@ -600,6 +600,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                   <button
                     type="button"
                     role="menuitem"
+                    data-acct-new-people="1"
                     onClick={() => {
                       setUi({ open: null });
                       props.newPeople?.onReview();

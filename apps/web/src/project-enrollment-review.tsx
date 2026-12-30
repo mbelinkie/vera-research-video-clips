@@ -225,7 +225,7 @@ function InviteReview({
             <input type="checkbox" checked readOnly />
             {item.projectName}
           </label>
-          <span>{roles[invitation.role]}</span>
+          <span className="enrollment-role">{roles[invitation.role]}</span>
         </div>
       </fieldset>
       {problem && (
@@ -330,7 +330,9 @@ export function EnrollmentReview({
         )}
         {!waiting.length && <p>No one is waiting for your approval.</p>}
         <section className="registration-request">
-          <h2>Who can add new people to VERA</h2>
+          <h2 className="enrollment-policy-title">
+            Who can add new people to VERA
+          </h2>
           <p>
             {data.policy.policy === "owner"
               ? "Producers ask you first, like this."

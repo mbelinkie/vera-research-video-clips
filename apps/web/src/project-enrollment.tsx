@@ -231,7 +231,9 @@ export function ProjectEnrollmentPage({
         <Unavailable />
       ) : step === "waiting" ? (
         <>
-          <h1 role="status">You’re all set</h1>
+          <div role="status">
+            <h1>You’re all set</h1>
+          </div>
           <p>We’ll email you when Matthew approves.</p>
           <p className="registration-quiet">
             Open the link in that email to finish. Nothing to do until then, so
@@ -240,7 +242,9 @@ export function ProjectEnrollmentPage({
         </>
       ) : step === "joined" ? (
         <>
-          <h1 role="status">You’re in</h1>
+          <div role="status">
+            <h1>You’re in</h1>
+          </div>
           <p>Your account is ready.</p>
           <p>
             <a href="/">Sign in to VERA</a>
@@ -553,17 +557,21 @@ export function DiscordEnrollmentPage({
         </>
       ) : waiting && status === "ready" ? (
         <>
-          <h1 role="status">You’re in</h1>
+          <div role="status">
+            <h1>You’re in</h1>
+          </div>
           <p>From now on, sign in with Discord.</p>
           <a href="/">Open VERA</a>
         </>
       ) : waiting ? (
         <>
-          <h1 role="status">
-            {sent || result === "discord_request_waiting"
-              ? "Your request is in"
-              : "You’re all set"}
-          </h1>
+          <div role="status">
+            <h1>
+              {sent || result === "discord_request_waiting"
+                ? "Your request is in"
+                : "You’re all set"}
+            </h1>
+          </div>
           {status === "unavailable" || !selector ? (
             <p>Sign in with Discord again to check your access.</p>
           ) : status === "waiting" ? (
