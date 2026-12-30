@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
+import { createCanvas } from "@napi-rs/canvas";
 
 export const firstPdfLine = "The record includes the first finding.";
 export const secondPdfLine = "The next finding follows on this line.";
@@ -133,4 +134,48 @@ export function restrictedPdfFixture(
   kind: "owner-only" | "user-password" = "owner-only",
 ) {
   return readFileSync(new URL(`./pdf-restricted/${kind}.pdf`, import.meta.url));
+}
+
+/** Mixed PDF: raster-only words, native words, then a genuinely blank page. */
+export function ocrPdfFixture() {
+  const width = 640;
+  const height = 400;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "black";
+  ctx.font = "42px sans-serif";
+  ctx.fillText("Scanned evidence", 40, 90);
+  ctx.fillText("Local recognition", 40, 160);
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  const gray = Buffer.alloc(width * height);
+  for (let i = 0; i < gray.length; i++) gray[i] = rgba[i * 4]!;
+  const scan = deflateSync(gray).toString("latin1");
+  const stream = (content: string, extra = "") =>
+    `<< ${extra}/Length ${content.length} >>\nstream\n${content}\nendstream`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 400] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>",
+    stream(
+      scan,
+      `/Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode `,
+    ),
+    stream("q 640 0 0 400 0 0 cm /Scan Do Q"),
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 400] /Resources << /Font << /F1 7 0 R >> >> /Contents 8 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    stream("BT /F1 24 Tf 40 300 Td (Native evidence) Tj ET"),
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 400] >>",
+  ];
+  let pdf = "%PDF-1.7\n";
+  const xref = ["0000000000 65535 f "];
+  for (const [index, object] of objects.entries()) {
+    xref.push(`${String(pdf.length).padStart(10, "0")} 00000 n `);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  return Buffer.from(
+    `${pdf}xref\n0 ${xref.length}\n${xref.join("\n")}\ntrailer\n<< /Size ${xref.length} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`,
+    "latin1",
+  );
 }

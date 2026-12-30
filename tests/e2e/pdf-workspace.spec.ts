@@ -11,6 +11,7 @@ import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-data
 import {
   firstPdfLine,
   longPdfFixture,
+  ocrPdfFixture,
   pdfFixture,
   restrictedPdfFixture,
   scannedPdfFixture,
@@ -83,7 +84,7 @@ async function pdfWorkspaceScenario(
   viewerCopy = false,
   longReport = false,
   readerCheck?:
-    "keyboard" | "review" | "cross-page" | "preparing" | "first-hit",
+    "keyboard" | "review" | "cross-page" | "preparing" | "first-hit" | "ocr",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const catalog = new SharedProjectCatalog(
@@ -120,6 +121,15 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    if (readerCheck === "ocr") {
+      const keyword = await cloud.inject({
+        method: "POST",
+        url: `/api/projects/${research}/keywords`,
+        headers,
+        payload: { label: "Scanned evidence", idempotencyKey: randomUUID() },
+      });
+      expect(keyword.statusCode, keyword.body).toBe(201);
+    }
     if (readerCheck === "review") {
       for (const label of [
         "storm surge",
@@ -367,22 +377,25 @@ async function pdfWorkspaceScenario(
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
-      buffer: longReport
-        ? longPdfFixture()
-        : readerCheck === "keyboard" ||
-            readerCheck === "review" ||
-            readerCheck === "first-hit"
-          ? longPdfFixture(4, readerCheck === "review")
-          : followup === "restricted"
-            ? restrictedPdfFixture()
-            : pdfFixture(
-                firstPdfLine,
-                false,
-                tallPageHeight,
-                followup,
-                undefined,
-                viewerCopy,
-              ),
+      buffer:
+        readerCheck === "ocr"
+          ? ocrPdfFixture()
+          : longReport
+            ? longPdfFixture()
+            : readerCheck === "keyboard" ||
+                readerCheck === "review" ||
+                readerCheck === "first-hit"
+              ? longPdfFixture(4, readerCheck === "review")
+              : followup === "restricted"
+                ? restrictedPdfFixture()
+                : pdfFixture(
+                    firstPdfLine,
+                    false,
+                    tallPageHeight,
+                    followup,
+                    undefined,
+                    viewerCopy,
+                  ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
     // Adding stays on Sources (#1176); the new row is opened from the list.
@@ -391,6 +404,89 @@ async function pdfWorkspaceScenario(
       .click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (readerCheck === "ocr") {
+      const recognize = workspace.getByRole("button", {
+        name: "Recognize text on PDF page 1",
+        exact: true,
+      });
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      await expect(recognize).toBeEnabled();
+      await find.fill("Scanned evidence");
+      await expect(
+        workspace.getByText("Not searched: 2 image-only pages"),
+      ).toBeVisible();
+      await recognize.click();
+      await expect(
+        workspace.getByText("Recognized text on page 1.", { exact: true }),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        "Scanned",
+      );
+      await expect(
+        workspace.getByText("Not searched: 1 image-only page"),
+      ).toBeVisible();
+      await expect(page1.locator(".pdf-ocr-keyword").first()).toBeVisible();
+      await expect(recognize).toHaveCount(0);
+      await find.fill("");
+      await workspace
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("1.5");
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        "Scanned",
+      );
+      const first = page1.locator(".pdf-text-layer span").first();
+      const second = page1.locator(".pdf-text-layer span").nth(1);
+      await first.scrollIntoViewIfNeeded();
+      const a = await first.boundingBox();
+      const b = await second.boundingBox();
+      if (!a || !b) throw new Error("Missing recognized word geometry");
+      await page.mouse.move(a.x + 1, a.y + a.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x + b.width - 1, b.y + b.height / 2, {
+        steps: 12,
+      });
+      await page.mouse.up();
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+      await form.getByRole("button", { name: "Log quote · Q" }).click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(savedQuotes).toHaveLength(1);
+      expect(quotePosts).toBe(1);
+      await expect(
+        workspace
+          .getByLabel("Saved PDF quotes")
+          .getByRole("button", { name: /^Scanned evidence/ }),
+      ).toBeVisible();
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      const number = workspace.getByRole("textbox", {
+        name: /PDF page number/,
+      });
+      await number.fill("2");
+      await number.press("Enter");
+      const native = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(native.locator(".pdf-text-layer span").first()).toHaveText(
+        "Native evidence",
+      );
+      await expect(
+        workspace.getByRole("button", { name: "Recognize text on PDF page 2" }),
+      ).toHaveCount(0);
+      await number.fill("3");
+      await number.press("Enter");
+      const blank = workspace.getByRole("button", {
+        name: "Recognize text on PDF page 3",
+      });
+      await blank.click();
+      await expect(
+        workspace
+          .getByRole("alert")
+          .filter({ hasText: "Could not recognize text on page 3." }),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(blank).toBeEnabled();
+      expect(quotePosts).toBe(1);
+      return;
+    }
     if (readerCheck === "first-hit") {
       // Counted from the retained PDF by the real server: "verdict" is on
       // page 3 only, and "Section 29" is at the foot of page 1.
@@ -2270,5 +2366,20 @@ test("RS-1046 a PDF opens at its first keyword hit, on the right page and words"
     false,
     false,
     "first-hit",
+  );
+});
+
+test("RS-1233 recognizes raster PDF text locally, finds and quotes it, and permits retry on blank pages", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "ocr",
   );
 });

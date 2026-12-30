@@ -88,3 +88,13 @@ it("cancels a stalled initialization and terminates", async () => {
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
+
+it("terminates a silent worker at the bounded timeout", async () => {
+  const worker = new TestWorker("silent");
+  await expect(
+    recognize(worker, undefined, undefined, 10),
+  ).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});

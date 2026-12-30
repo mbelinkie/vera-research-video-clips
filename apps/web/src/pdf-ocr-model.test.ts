@@ -57,19 +57,27 @@ describe("scanned page recognition", () => {
     const native = indexPage(1, [{ str: "Native", hasEOL: false }]);
     const blank = indexPage(2, []);
     const index = {
-      pages: [native, blank, indexPage(3, [])],
+      pages: [
+        native,
+        blank,
+        indexPage(3, []),
+        { page: 4, kind: "unavailable" as const, reason: "limit" as const },
+      ],
       noTextPages: [2, 3],
-      unavailablePages: [],
+      unavailablePages: [4],
     };
     const merged = withRecognizedPdfPages(
       index,
       new Map([
         [1, words],
         [2, words],
+        [4, words],
       ]),
     );
     expect(merged.pages[0]).toBe(native);
     expect(merged.noTextPages).toEqual([3]);
+    expect(merged.unavailablePages).toEqual([4]);
+    expect(merged.pages[3]).toBe(index.pages[3]);
     expect(index.noTextPages).toEqual([2, 3]);
     expect(pageMatches(merged.pages, "Scanned evidence", "find")).toEqual([
       { page: 2, start: 0, end: 16 },
@@ -77,6 +85,16 @@ describe("scanned page recognition", () => {
     expect(pageMatches(merged.pages, "Scanned evidence", "keyword")).toEqual([
       { page: 2, start: 0, end: 16 },
     ]);
+  });
+  it("rejects excessive session retention without changing previously retained pages", () => {
+    const word = recognizedPdfWords(tsv, 100, 100)[0]!;
+    const words = Array.from({ length: 25_000 }, () => word);
+    const pages = new Map([1, 2, 3, 4].map((page) => [page, words]));
+    expect(() => retainRecognizedPdfPage(pages, 5, [word])).toThrow(
+      "session limit",
+    );
+    expect(pages.size).toBe(4);
+    expect(retainRecognizedPdfPage(pages, 4, words).size).toBe(4);
   });
   it("retains separate pages and uses the existing quote geometry contract", () => {
     const words = recognizedPdfWords(tsv, 100, 100);
