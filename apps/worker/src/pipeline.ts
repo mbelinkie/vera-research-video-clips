@@ -131,6 +131,7 @@ export type TranscriptPipelineOptions = {
       policy: TranscriptionExecutionPolicy;
       /** Measured from the acquired audio; absent when unreadable. */
       audioSeconds?: number;
+      audio?: { videoId: string; inputPath: string; language: string };
     },
   ) => PaidSpeechToText | undefined | Promise<PaidSpeechToText | undefined>;
   finishCloudSpeechToText?: (input: {
@@ -138,6 +139,7 @@ export type TranscriptPipelineOptions = {
     attempt: number;
     state: "succeeded" | "failed" | "canceled";
     quantity?: number;
+    reusedResultId?: string;
     /** Charged although it gave no result. Without a quantity, what was held
      * counts as the cost. */
     billed?: true;
@@ -932,10 +934,14 @@ async function resolveSourceTranscript(
   const audio = await acquireMedia();
   await context.setStage("transcribing");
   const policy = payload.transcriptionExecutionPolicy;
+  let reusedResultId: string | undefined;
   const transcriptionInput = {
     videoId: payload.youtubeVideoId,
     inputPath: audio.scratchPath,
     workId: claimed.job.id,
+    onReuse: (resultId: string) => {
+      reusedResultId = resultId;
+    },
     language: spokenLanguage,
     signal: context.signal,
   };
@@ -959,6 +965,7 @@ async function resolveSourceTranscript(
       payload,
       true,
       audioSeconds,
+      transcriptionInput,
     );
     startedCloud =
       policy?.execution === "cloud" && !selectedSpeechToText.alreadyPaid;
@@ -1029,9 +1036,11 @@ async function resolveSourceTranscript(
       attempt: claimed.lease.attempt,
       state: "succeeded",
       // The provider bills the whole recording, not only what was said (#1024).
-      ...(billedSeconds > 0
-        ? { quantity: billedSeconds }
-        : { billed: true as const }),
+      ...(reusedResultId
+        ? { reusedResultId }
+        : billedSeconds > 0
+          ? { quantity: billedSeconds }
+          : { billed: true as const }),
     });
   }
   const translationCapability = pair
@@ -1074,6 +1083,7 @@ async function speechToTextForPolicy(
   payload: ReturnType<typeof TranscriptionJobPayloadSchema.parse>,
   start: boolean,
   audioSeconds?: number,
+  audio?: { videoId: string; inputPath: string; language: string },
 ): Promise<PaidSpeechToText> {
   const policy = payload.transcriptionExecutionPolicy;
   if (!policy || policy.execution === "local") {
@@ -1100,6 +1110,7 @@ async function speechToTextForPolicy(
     operationId: claimed.job.id,
     attempt: claimed.lease.attempt,
     policy,
+    ...(audio ? { audio } : {}),
     ...(audioSeconds !== undefined ? { audioSeconds } : {}),
   });
   if (!provider) {
