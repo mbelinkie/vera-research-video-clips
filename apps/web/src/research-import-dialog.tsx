@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   DialogImportRequest,
   DialogImportReceipt,
@@ -10,6 +17,7 @@ import {
   definitiveImportRefusal,
   eligible,
   freezeImport,
+  importKey,
   rowKey,
   searchImport,
   submitImport,
@@ -39,6 +47,11 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { requireCurrentResponse } from "./browser-api.ts";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  pendingImportKey,
+  type PendingImport,
+} from "./research-import-data.ts";
 import "./research-import-dialog.css";
 
 export type ImportFilters = Pick<
@@ -54,6 +67,8 @@ export type ResearchImportDialogProps = ImportScope & {
   /** Phase 4 owns the exact imported target view and toast. */
   onImported: (receipt: DialogImportReceipt) => void;
   refreshRevision?: number;
+  /** An import this person sent before the connection dropped, still unanswered. */
+  pending?: DialogImportRequest | undefined;
 };
 
 type Phase =
@@ -226,6 +241,7 @@ function ImportDialog({
   onClose,
   onImported,
   refreshRevision,
+  pending,
 }: ResearchImportDialogProps) {
   const scope = useMemo(
     () => ({ request, actorId, targetProjectId }),
@@ -236,7 +252,7 @@ function ImportDialog({
   const [ticks, setTicks] = useState<Ticks>(new Map());
   const [showTicked, setShowTicked] = useState(false);
   const [previewKey, setPreviewKey] = useState<string>();
-  const [phase, setPhase] = useState<Phase>("search");
+  const [phase, setPhase] = useState<Phase>(pending ? "unknown" : "search");
   const [banner, setBanner] = useState("");
   const [lost, setLost] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -258,6 +274,13 @@ function ImportDialog({
   const readController = useRef<AbortController | undefined>(undefined);
   const searchInFlight = useRef<AbortController | undefined>(undefined);
   const operation = useRef<DialogImportRequest | undefined>(undefined);
+  // A dropped connection hides the whole page. Only what this registry holds
+  // comes back, and only to the same account after a fresh access check, so
+  // it holds the import's identity and none of its words.
+  const drafts = useContext(ProjectDraftContext);
+  const release = useRef<(() => void) | undefined>(undefined);
+  const resumeScope = useRef(scope);
+  const resumeSearch = useRef(false);
   const running = useRef(false);
   const currentPage = useRef<DialogImportSearchPage | undefined>(undefined);
   const lastQuery = useRef<string | undefined>(undefined);
@@ -307,6 +330,22 @@ function ImportDialog({
     importable.length > 0 && importable.every((r) => ticks.has(rowKey(r)));
   const scopeIsCurrent = () => active.current && currentScope.current === scope;
 
+  function hold(body: DialogImportRequest) {
+    operation.current = body;
+    release.current?.();
+    const draft: PendingImport = { body, filters };
+    release.current = drafts?.bind(
+      pendingImportKey(actorId, targetProjectId),
+      draft,
+      "Import from other projects",
+    );
+  }
+  function settle() {
+    operation.current = undefined;
+    release.current?.();
+    release.current = undefined;
+  }
+
   useLayoutEffect(() => {
     active.current = true;
     currentScope.current = scope;
@@ -327,9 +366,23 @@ function ImportDialog({
     setBanner("");
     setLost([]);
     setLoadedScope(undefined);
+    // Only the scope it was reopened for, never a later one, takes it over.
+    const resumed = resumeScope.current === scope ? pending : undefined;
+    resumeSearch.current = !!resumed;
+    if (resumed) {
+      hold(resumed);
+      drafts?.consume(pendingImportKey(actorId, targetProjectId));
+      focusImport.current = true;
+      setPhase("unknown");
+      setBanner(
+        "VERA lost its connection before it heard back. The import may have finished. Check again to find out. Checking never adds anything twice.",
+      );
+    }
     return () => {
       active.current = false;
       readController.current?.abort();
+      release.current?.();
+      release.current = undefined;
     };
   }, [scope]);
 
@@ -443,7 +496,7 @@ function ImportDialog({
   // Every page is independently authorized. Load all bounded pages before
   // offering Tick all, and never treat an interrupted partial read as complete.
   useEffect(() => {
-    if (locked || running.current) return;
+    if ((locked && !resumeSearch.current) || running.current) return;
     const controller = new AbortController();
     readController.current = controller;
     searchInFlight.current = controller;
@@ -530,7 +583,26 @@ function ImportDialog({
           if (offset > 100000 || loggerOffset > 100000)
             throw new Error("Too many results. Narrow your search.");
         }
-        if (valid()) lastQuery.current = queryKey;
+        if (valid()) {
+          lastQuery.current = queryKey;
+          if (resumeSearch.current) {
+            resumeSearch.current = false;
+            const sent = new Set(
+              operation.current?.items.map((i) =>
+                importKey(i.originProjectId, i.itemId),
+              ),
+            );
+            const role = currentPage.current?.targetRole ?? "viewer";
+            setTicks((old) =>
+              tickRows(
+                old,
+                results.filter((r) => sent.has(rowKey(r))),
+                role,
+                true,
+              ),
+            );
+          }
+        }
       } catch (error) {
         if (!valid()) return;
         // Failed authorization/read cannot leave stale cards or preview visible.
@@ -591,7 +663,7 @@ function ImportDialog({
   // while the pending command stays frozen; only an explicit Check again/Retry
   // may query its status or dispatch it.
   useEffect(() => {
-    if (!frozen || running.current) return;
+    if (!frozen || running.current || resumeSearch.current) return;
     const controller = new AbortController();
     readController.current = controller;
     void searchImport(scope, { limit: 1 }, controller.signal)
@@ -668,7 +740,7 @@ function ImportDialog({
     if (!body) return;
     running.current = true;
     focusImport.current = true;
-    operation.current = body;
+    hold(body);
     readController.current?.abort();
     const controller = new AbortController();
     readController.current = controller;
@@ -688,7 +760,7 @@ function ImportDialog({
         )
       ) {
         if (mode === "submit") {
-          operation.current = undefined;
+          settle();
           setPhase("failed");
           setBanner(
             "Nothing was imported. Access changed. Your other ticks are kept.",
@@ -731,7 +803,7 @@ function ImportDialog({
         );
         return;
       }
-      operation.current = undefined;
+      settle();
       setTicks(new Map());
       if (receipt.imported > 0) {
         focusImport.current = false;
@@ -760,7 +832,7 @@ function ImportDialog({
         !received &&
         (!dispatched || definitiveImportRefusal(error))
       ) {
-        operation.current = undefined;
+        settle();
         setPhase("failed");
         setBanner(
           error instanceof ResearchRequestError &&
@@ -777,7 +849,11 @@ function ImportDialog({
         );
       }
     } finally {
-      if (scopeIsCurrent()) running.current = false;
+      if (scopeIsCurrent()) {
+        running.current = false;
+        // Checking stopped a reopened dialog's first search. Run it now.
+        if (resumeSearch.current) setRevision((r) => r + 1);
+      }
     }
   }
 
@@ -1254,9 +1330,12 @@ function ImportDialog({
                   ? "Checking whether the import finished…"
                   : !writable(currentRole)
                     ? "Search only."
-                    : summary.count
-                      ? `${summary.count} ticked${summary.outside && !showTicked ? ` (${summary.outside} not in these results)` : ""}${summary.over ? " · one import takes up to 500" : ""}`
-                      : "Nothing ticked yet. Tick items, or tick all results."}
+                    : frozen &&
+                        summary.count < (operation.current?.items.length ?? 0)
+                      ? `This import has ${operation.current!.items.length} ${operation.current!.items.length === 1 ? "item" : "items"}.`
+                      : summary.count
+                        ? `${summary.count} ticked${summary.outside && !showTicked ? ` (${summary.outside} not in these results)` : ""}${summary.over ? " · one import takes up to 500" : ""}`
+                        : "Nothing ticked yet. Tick items, or tick all results."}
             </span>
             {busy && (
               <p data-imp-busyline="1">

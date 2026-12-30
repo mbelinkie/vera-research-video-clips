@@ -213,7 +213,11 @@ import {
   importSessionInterrupted,
   ImportReceiptToast,
 } from "./research-import-library.tsx";
-import type { DialogImportReceipt } from "@research-video/contracts";
+import { readPendingImport } from "./research-import-data.ts";
+import type {
+  DialogImportReceipt,
+  DialogImportRequest,
+} from "@research-video/contracts";
 import { VeraLoading } from "./vera-logo.tsx";
 
 const LibraryPdfPicture = lazy(() =>
@@ -460,7 +464,9 @@ export function ResearchCatalog({
     request: ResearchRequest;
     projectId: string;
     actorId: string;
+    pending?: DialogImportRequest;
   }>();
+  const importDrafts = useContext(ProjectDraftContext);
   const currentImport =
     importSession?.scope === visitScope ? importSession : undefined;
   const [importedView, setImportedView] = useState<{
@@ -2390,6 +2396,30 @@ export function ResearchCatalog({
       clearImported();
     }
   }, [refused, snapshotRead.refused]);
+  // An import that was waiting for its answer when the connection dropped
+  // reopens where it was, once this person is let back in here.
+  useLayoutEffect(() => {
+    if (!canOpenImport || !userId || importSession) return;
+    const held = readPendingImport(importDrafts, userId, projectId);
+    if (!held) return;
+    setImportSession({
+      scope: visitScope,
+      open: true,
+      request,
+      projectId,
+      actorId: userId,
+      filters: held.filters,
+      pending: held.body,
+    });
+  }, [
+    canOpenImport,
+    importDrafts,
+    importSession,
+    projectId,
+    request,
+    userId,
+    visitScope,
+  ]);
   const openImport = (event: MouseEvent<HTMLButtonElement>, seed?: string) => {
     if (!canOpenImport || !userId) return;
     importFocus.current = event.currentTarget;
@@ -3188,6 +3218,7 @@ export function ResearchCatalog({
               onClose={closeImport}
               onImported={acceptImport}
               refreshRevision={refresh + retry}
+              pending={currentImport.pending}
             />
           )}
           {currentToast && canOpenImport && (

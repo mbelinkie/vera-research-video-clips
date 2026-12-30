@@ -119,6 +119,16 @@ sizes under Claude ownership. Aggregate check, mutation/restored passes,
 browser/real service evidence, independent exact-SHA final review and
 protected publication remain final-phase requirements.
 
+### An import cut off by a lost connection
+
+A failed request hides the whole signed-in page and drops its state; that
+privacy rule is unchanged. The dialog puts the sent import (operation ID, item
+IDs and versions, and the search filters, never item words) in the same
+in-memory draft registry other editors use. The registry gives it back only to
+the same account and admission after a fresh server check, and drops it on a
+confirmed sign-out, another account, a lost or changed admission, or Close.
+The dialog then reopens at **Check again** with the same operation.
+
 ## Independent pre-code design review
 
 Read-only Opus review on base `b37760ce8a22ae1809c919f84ea53123fda9552b`

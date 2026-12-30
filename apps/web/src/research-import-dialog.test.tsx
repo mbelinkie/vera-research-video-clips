@@ -4,6 +4,11 @@ import {
   ResearchImportDialog,
   initialImportFilters,
 } from "./research-import-dialog.tsx";
+import { readPendingImport } from "./research-import-data.ts";
+import {
+  ProjectDraftContext,
+  ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
 import {
   actorId,
@@ -527,5 +532,83 @@ test("r3 nothing-found state names the search and project and offers the reset",
     expect(onFilters).toHaveBeenCalledWith(initialImportFilters);
   } finally {
     await panel.unmount();
+  }
+});
+
+test("RS#292 an import cut off by a lost connection is held by identity only and reopens for the same person", async () => {
+  const before = new ProjectDraftRegistry();
+  const sent: string[] = [];
+  let held: ReturnType<ProjectDraftRegistry["snapshot"]> | undefined;
+  const dropping = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      sent.push(String(init.body));
+      // The app takes its copy while the request is failing.
+      held = before.snapshot();
+      throw new Error("connection lost");
+    }
+    return Response.json(makePage());
+  });
+  const first = await renderPanel(
+    <ProjectDraftContext.Provider value={before}>
+      <ResearchImportDialog {...base} request={dropping} onImported={vi.fn()} />
+    </ProjectDraftContext.Provider>,
+  );
+  await act(async () =>
+    first.click(document.querySelector<HTMLElement>("[data-res-open]")!),
+  );
+  await act(async () => first.click(first.button("Tick for import")));
+  expect(before.snapshot().size).toBe(0);
+  await act(async () => first.click(first.button("Import 1 item")));
+  await first.unmount();
+  // Closed for good, the dialog leaves nothing behind.
+  expect(before.snapshot().size).toBe(0);
+  expect(JSON.stringify([...held!])).not.toContain("Exact quotation");
+
+  const after = new ProjectDraftRegistry(held);
+  expect(readPendingImport(after, id(87), targetProjectId)).toBeUndefined();
+  expect(readPendingImport(after, actorId, id(88))).toBeUndefined();
+  const pending = readPendingImport(after, actorId, targetProjectId)!;
+  const onImported = vi.fn();
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      sent.push(String(init.body));
+      return Response.json(
+        makeReceipt(JSON.parse(sent[0]!) as DialogImportRequest),
+      );
+    }
+    if (path.includes("/imports/")) return Response.json({ status: "unknown" });
+    return Response.json(makePage());
+  });
+  const second = await renderPanel(
+    <ProjectDraftContext.Provider value={after}>
+      <ResearchImportDialog
+        {...base}
+        filters={pending.filters}
+        pending={pending.body}
+        request={request}
+        onImported={onImported}
+      />
+    </ProjectDraftContext.Provider>,
+  );
+  try {
+    expect(document.body.textContent).toContain("The import may have finished");
+    expect(sent).toHaveLength(1);
+    // Another dropped connection would still find it.
+    expect(readPendingImport(after, actorId, targetProjectId)).toBeUndefined();
+    expect(
+      readPendingImport(
+        new ProjectDraftRegistry(after.snapshot()),
+        actorId,
+        targetProjectId,
+      )?.body,
+    ).toEqual(pending.body);
+    await act(async () => second.click(second.button("Check again")));
+    await act(async () => second.click(second.button("Try again")));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(after.snapshot().size).toBe(0);
+  } finally {
+    await second.unmount();
   }
 });

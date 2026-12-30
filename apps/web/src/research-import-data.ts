@@ -18,6 +18,7 @@ import {
   ResearchRequestError,
   type ResearchRequest,
 } from "./research-library-data.ts";
+import type { ProjectDraftRegistry } from "./project-expiry-drafts.tsx";
 
 export type ImportRow = DialogImportSearchPage["results"][number];
 export type ImportProject = DialogImportSearchPage["projects"][number];
@@ -96,6 +97,33 @@ export function freezeImport(
   body.items.forEach(Object.freeze);
   Object.freeze(body.items);
   return Object.freeze(body);
+}
+
+/** What outlives a dropped connection: which items, never their contents. */
+export type PendingImport = {
+  body: DialogImportRequest;
+  filters: Partial<DialogImportSearchQuery>;
+};
+export const pendingImportKey = (actorId: string, targetProjectId: string) =>
+  `import:pending:${JSON.stringify([actorId, targetProjectId])}`;
+
+/** A held import, if it still reads as one this dialog could have sent. */
+export function readPendingImport(
+  drafts: ProjectDraftRegistry | undefined,
+  actorId: string,
+  targetProjectId: string,
+) {
+  const held = drafts?.peek<PendingImport>(
+    pendingImportKey(actorId, targetProjectId),
+  )?.value;
+  const body = DialogImportRequestSchema.safeParse(held?.body);
+  const query = DialogImportSearchQuerySchema.safeParse(held?.filters);
+  if (!body.success || !query.success) return undefined;
+  const { originProjectId, kind, logger, sort, q } = query.data;
+  return {
+    body: freezeImport(body.data.items, body.data.operationId),
+    filters: { originProjectId, kind, logger, sort, q },
+  };
 }
 
 export function verifyImportReceipt(

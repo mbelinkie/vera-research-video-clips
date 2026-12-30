@@ -82,6 +82,8 @@ export const namedChecks = Object.freeze([
       ...expected(attributionProject, catalogFile, [
         "RS#292 exact imported Library view at 1280x800",
         "RS#292 exact imported Library view at 1024x768",
+        "RS#292 exact imported Library view keeps nothing for signed out",
+        "RS#292 exact imported Library view keeps nothing for another account",
         "Sources creator attribution and scoped roster at 1280x800",
         "Sources creator attribution and scoped roster at 1024x768",
         "notices a newly arrived source and dates it today for a signed-in member",
