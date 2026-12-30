@@ -78,7 +78,9 @@ export function secretsIn(env: Record<string, string | undefined>): string[] {
   for (const [name, text] of Object.entries(env)) {
     if (!text || text.startsWith("/")) continue;
     if (
-      /SECRET|TOKEN|PASSW|CREDENTIAL|KEY|AUTHORIZATION|MONITOR/u.test(name) &&
+      /SECRET|TOKEN|PASSW|CREDENTIAL|KEY|AUTHORIZATION|MONITOR|^VERA_SMTP_ADDRESS$/u.test(
+        name,
+      ) &&
       !/_FILE$|_PATH$/u.test(name)
     )
       add(text);

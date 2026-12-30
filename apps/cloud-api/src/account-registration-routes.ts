@@ -23,15 +23,18 @@ export function registerAccountRegistrationRoutes(
 ) {
   const admission = deps.registrationAdmission;
   const password = deps.registrationPassword;
+  const reviewEnabled = Boolean(
+    deps.registrationMail &&
+    deps.browserAuth &&
+    deps.accountCreatorSubject &&
+    deps.catalog.accountRegistrationSupported,
+  );
   const enabled = Boolean(
     deps.accountRegistrationEnabled === true &&
     admission &&
     password &&
-    deps.registrationMail &&
-    deps.browserAuth &&
-    deps.accountCreatorSubject &&
+    reviewEnabled &&
     deps.publicApiOrigin &&
-    deps.catalog.accountRegistrationSupported &&
     !deps.ownerSubject,
   );
   app.get("/auth/registration-capability", async (request, reply) => {
@@ -43,12 +46,24 @@ export function registerAccountRegistrationRoutes(
       /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
     )
       reply.header("access-control-allow-origin", origin);
-    return { enabled };
+    return { enabled, ...(!enabled && reviewEnabled && { reviewEnabled }) };
+  });
+  if (!reviewEnabled) return;
+  const requests = deps.catalog.accountRegistrationRequests;
+  app.get("/api/account-requests", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const actor = await deps.authenticate(request);
+    const waiting = await requests.list(actor);
+    return {
+      requests: enabled
+        ? waiting
+        : waiting.filter(({ state }) => state === "approved"),
+      projects: enabled ? await requests.projects(actor) : [],
+    };
   });
   // A deployment without explicit approval and the private admission adapter
   // does not expose registration. The existing ingress guard is never bypassed.
   if (!enabled || !admission || !password) return;
-  const requests = deps.catalog.accountRegistrationRequests;
   const origin = new URL(deps.publicApiOrigin!).origin;
   app.post("/auth/account-request", async (request, reply) => {
     if (request.headers.origin !== origin)
@@ -87,13 +102,6 @@ export function registerAccountRegistrationRoutes(
   app.post("/api/account-registration/first-visit", async (request, reply) => {
     await requests.finishFirstVisit(await deps.authenticate(request));
     return reply.code(204).send();
-  });
-  app.get("/api/account-requests", async (request) => {
-    const actor = await deps.authenticate(request);
-    return {
-      requests: await requests.list(actor),
-      projects: await requests.projects(actor),
-    };
   });
   app.post("/api/account-requests/:id/approve", async (request) => {
     const actor = await deps.authenticate(request);
