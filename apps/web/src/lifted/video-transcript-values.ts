@@ -291,6 +291,7 @@ export function transcriptText(
     // Some words of a line can have their own time without the others, as long
     // as they are the line's own words.
     const partlyTimed =
+      !wordTrack &&
       timed.some((token) => isMeasured(token) || hasCaptionStart(token)) &&
       timed.flatMap((token) => design.toks(token.text)).join(" ") ===
         design.toks(segment.text).join(" ");
