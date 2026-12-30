@@ -21,6 +21,9 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
     externalSubject: "cognito:synthetic#editor",
   };
   let folders = 0;
+  /** The synthetic Mac's own iCloud Drive: its HOME is its root. */
+  const cloud = (...names: string[]) =>
+    mac.at("Library/Mobile Documents/com~apple~CloudDocs/backups", ...names);
   /** One disk: two new, empty journal folders on it, and the setting. */
   const oneDisk = async () => {
     const [primary, second] = [++folders, ++folders].map((n) =>
@@ -30,7 +33,7 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
       await mkdir(folder, { mode: 0o700 });
     const use = () =>
       mac.writeEnv(
-        {},
+        { PILOT_BACKUP_DESTINATION: cloud() },
         {
           SHARED_JOURNAL_PRIMARY: primary,
           SHARED_JOURNAL_SECOND: second,
@@ -78,7 +81,7 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
       values,
     );
   const snapshots = async () =>
-    (await readdir(mac.at("backups")))
+    (await readdir(cloud()))
       .filter((name) => name.startsWith("vera-journal-"))
       .sort();
   const upToDate = () =>
@@ -86,11 +89,7 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
       .poll(async () => (await mac.pilot("status")).output, { timeout: 30_000 })
       .toMatch(/^Journal in iCloud Drive: copy \d+; whether/mu);
   const lost = (...args: string[]) =>
-    mac.pilot(
-      "restore-lost",
-      mac.at("backups", `vera-shared-${backup}.verabk`),
-      ...args,
-    );
+    mac.pilot("restore-lost", cloud(`vera-shared-${backup}.verabk`), ...args);
   const fingerprintIn = (output: string) =>
     /^Fingerprint: ([0-9a-f]{16})$/mu.exec(output)?.[1] ?? "";
 
@@ -98,6 +97,15 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
     mac = await startSyntheticMac();
     kept = mac.projectId;
     disk = await oneDisk();
+    // An ordinary local folder of the right name is not there yet: nothing opens.
+    const refused = await mac.pilot(
+      "shared-activate",
+      mac.live,
+      mac.at("pictures"),
+    );
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain("Nothing was opened");
+    await mkdir(cloud(), { recursive: true, mode: 0o700 });
     await opened(mac);
     const installed = await mac.pilot("install", "--load");
     expect(installed.code, installed.output).toBe(0);
@@ -171,13 +179,13 @@ run("a restore from the journal snapshot in iCloud Drive", () => {
     expect(later.length).toBeGreaterThan(0);
     await mkdir(mac.at("not-uploaded"));
     for (const name of later)
-      await rename(mac.at("backups", name), mac.at("not-uploaded", name));
+      await rename(cloud(name), mac.at("not-uploaded", name));
     const stale = await lost("--journal-snapshot");
     expect(stale.code, stale.output).toBe(0);
     expect(stale.output).toContain("is UNKNOWN");
     expect(stale.output).not.toContain("DELETED since");
     for (const name of later)
-      await rename(mac.at("not-uploaded", name), mac.at("backups", name));
+      await rename(mac.at("not-uploaded", name), cloud(name));
 
     const seen = await lost("--journal-snapshot");
     expect(seen.code, seen.output).toBe(0);

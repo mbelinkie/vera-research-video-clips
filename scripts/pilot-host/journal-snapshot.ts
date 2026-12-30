@@ -10,13 +10,22 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rm,
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { decryptFile, encryptFile, readKeyFile } from "./backup-crypto.ts";
+import {
+  decryptFile,
+  encryptFile,
+  publishNoReplace,
+  readKeyFile,
+} from "./backup-crypto.ts";
+import { ensurePrivateDir } from "./files.ts";
 
 /** Where the copies go, and the backup key that encrypts them. */
 export type SnapshotTarget = { folder: string; keyFile: string };
@@ -50,7 +59,6 @@ const belongs = (name: string) =>
   stageName.test(name);
 /** Every copy holds the whole history, so old ones are only a safety margin. */
 const KEEP = 24;
-const STALE_PARTIAL_MS = 10 * 60_000;
 
 /** The key is among the files, so the name gives nothing away. */
 const digestOf = (files: Files) =>
@@ -123,30 +131,23 @@ function run(paths) {
   }
 };
 
-/** Writes one new, never replaced file, unless the newest already says the same. */
-export async function publishSnapshot(
-  target: SnapshotTarget,
-  /** Private already, and holds the key already: the plain text passes here. */
+/** The queue is private and holds only encrypted files, and always the newest one,
+ * so the numbers go on without asking iCloud Drive. */
+const queueOf = (independent: string) => join(independent, "outbox");
+
+/** Local disk only. One writer: the caller's lock, or the broker's own turn. */
+export async function queueSnapshot(
+  keyFile: string,
   independent: string,
   deployment: string,
   capture: JournalCapture,
-  uploaded: UploadState = uploadedToICloud,
 ): Promise<void> {
-  const { found, strays } = await snapshotsIn(target.folder);
-  // What an interrupted copy left. A younger one may still be being written.
-  for (const name of strays.filter(
-    (n) =>
-      n.startsWith(`vera-journal-${deployment}-`) && n.endsWith(".partial"),
-  )) {
-    const path = join(target.folder, name);
-    const info = await lstat(path).catch(() => undefined);
-    if (info && Date.now() - info.mtimeMs > STALE_PARTIAL_MS)
-      await rm(path, { force: true });
-  }
-  const own = found.filter((s) => s.deployment === deployment);
+  const queue = queueOf(independent);
+  await ensurePrivateDir(queue);
+  const last = (await snapshotsIn(queue)).found.at(-1);
   const digest = digestOf(capture.files);
-  if (own.at(-1)?.digest === digest) return;
-  const revision = (own.at(-1)?.revision ?? 0) + 1;
+  if (last?.digest === digest) return;
+  const revision = (last?.revision ?? 0) + 1;
   const bundle: Bundle = {
     format: 1,
     deployment,
@@ -154,28 +155,172 @@ export async function publishSnapshot(
     at: new Date().toISOString(),
     ...capture,
   };
-  const file = `vera-journal-${deployment}-${String(revision).padStart(8, "0")}-${digest}.verabk`;
-  const plain = join(independent, `snapshot-${randomUUID()}.tmp`);
+  const path = join(
+    queue,
+    `vera-journal-${deployment}-${String(revision).padStart(8, "0")}-${digest}.verabk`,
+  );
+  const plain = join(queue, "capture.tmp");
+  // What a crash in this very step left.
+  await rm(plain, { force: true });
+  await rm(path + ".partial", { force: true });
   try {
     await writeFile(plain, JSON.stringify(bundle), { flag: "wx", mode: 0o600 });
-    await encryptFile(
-      plain,
-      join(target.folder, file),
-      await readKeyFile(target.keyFile),
-    );
+    await encryptFile(plain, path, await readKeyFile(keyFile));
   } finally {
     await rm(plain, { force: true });
   }
-  own.push({ file, deployment, revision, digest });
+}
+
+/** Everything queued, oldest first, under names that are never replaced. Runs in
+ * its own process (`journal-snapshot-publish.ts`), which can be killed. */
+export async function publishQueued(
+  independent: string,
+  folder: string,
+  deployment: string,
+  uploaded: UploadState = uploadedToICloud,
+): Promise<void> {
+  const queue = queueOf(independent);
+  // Each try has its own partial name, so an earlier one can always go: a process
+  // that still hangs on it then fails, and what it copied stays queued.
+  for (const name of (await snapshotsIn(folder)).strays)
+    if (
+      name.startsWith(`vera-journal-${deployment}-`) &&
+      name.endsWith(".partial")
+    )
+      await rm(join(folder, name), { force: true });
+  const queued = (await snapshotsIn(queue)).found;
+  const there = new Set(await readdir(folder));
+  for (const { file } of queued) {
+    if (!there.has(file)) {
+      const partial = join(folder, `${file}.${randomUUID()}.partial`);
+      try {
+        await writeFile(partial, await readFile(join(queue, file)), {
+          flag: "wx",
+          mode: 0o600,
+          flush: true,
+        });
+        await publishNoReplace(partial, join(folder, file));
+      } catch (error) {
+        await rm(partial, { force: true });
+        throw error;
+      }
+    }
+    if (file !== queued.at(-1)?.file) await rm(join(queue, file));
+  }
+  const own = (await snapshotsIn(folder)).found.filter(
+    (s) => s.deployment === deployment,
+  );
   if (own.length <= 2 * KEEP) return;
   // Never the newest one that is known to be off this Mac, nor anything after it.
-  const states = await uploaded(own.map((s) => join(target.folder, s.file)));
+  const states = await uploaded(own.map((s) => join(folder, s.file)));
   const end = Math.max(
     0,
     Math.min(own.length - KEEP, states.lastIndexOf(true)),
   );
   for (const old of own.slice(0, end))
-    await rm(join(target.folder, old.file), { force: true });
+    await rm(join(folder, old.file), { force: true });
+}
+
+type PublishRun = (signal: AbortSignal) => Promise<unknown>;
+/** A folder in iCloud Drive can hang, so another process touches it. */
+const publishElsewhere =
+  (independent: string, folder: string, deployment: string): PublishRun =>
+  (signal) => {
+    const script = fileURLToPath(
+      new URL("./journal-snapshot-publish.ts", import.meta.url),
+    );
+    return promisify(execFile)(
+      process.execPath,
+      ["--import", "tsx", script, independent, folder, deployment],
+      {
+        cwd: dirname(script),
+        // None of the pilot's secrets: the files are encrypted already.
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          TMPDIR: process.env.TMPDIR,
+        },
+        timeout: 120_000,
+        killSignal: "SIGKILL",
+        signal,
+      },
+    );
+  };
+
+/** The broker's background worker. It runs once at the start even with nothing
+ * queued, to clear an interrupted copy, and again until a run succeeds. */
+export function startPublisher(
+  independent: string,
+  folder: string,
+  deployment: string,
+  run: PublishRun = publishElsewhere(independent, folder, deployment),
+): { wake: () => void; retry: () => void; stop: () => void } {
+  const stopped = new AbortController();
+  let needed = true;
+  let running = false;
+  const retry = () => {
+    if (running || !needed || stopped.signal.aborted) return;
+    running = true;
+    void (async () => {
+      try {
+        while (needed && !stopped.signal.aborted) {
+          needed = false;
+          await run(stopped.signal);
+        }
+      } catch (error) {
+        needed = true;
+        if (!stopped.signal.aborted) snapshotFailed(error);
+      } finally {
+        running = false;
+      }
+    })();
+  };
+  retry();
+  return {
+    wake: () => {
+      needed = true;
+      retry();
+    },
+    retry,
+    stop: () => stopped.abort(),
+  };
+}
+
+export const snapshotFailed = (error: unknown) =>
+  void process.stderr.write(
+    `The journal copy for iCloud Drive is not finished and will be tried again: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
+
+const CLOUD = "Library/Mobile Documents/com~apple~CloudDocs";
+/** By its path alone, so that a start never waits for iCloud. */
+export const isInICloudDrive = (folder: string, home = homedir()) =>
+  folder.startsWith(join(home, CLOUD) + sep);
+
+/** Before the one-way opening: without a real iCloud folder and a working key,
+ * every copy of the journal would be on the one disk. */
+export async function assertSnapshotReady(
+  { folder, keyFile }: SnapshotTarget,
+  uploaded: UploadState | undefined = process.platform === "darwin"
+    ? uploadedToICloud
+    : undefined,
+): Promise<void> {
+  await readKeyFile(keyFile).catch(() => {
+    throw new Error(
+      `Nothing was opened: ${keyFile} is not a usable backup key, so the journal could not be copied to iCloud Drive.`,
+    );
+  });
+  const [real, home] = await Promise.all([
+    realpath(folder).catch(() => ""),
+    realpath(homedir()),
+  ]);
+  if (
+    !isInICloudDrive(real, home) ||
+    // macOS knows no upload state for a folder that iCloud does not sync.
+    (uploaded && (await uploaded([real]))[0] === undefined)
+  )
+    throw new Error(
+      `Nothing was opened: ${folder} is not a folder that iCloud Drive syncs now. With SHARED_JOURNAL_SAME_DISK=on every copy of the journal would be on this one disk. Sign in to iCloud Drive and set PILOT_BACKUP_DESTINATION to a folder in it.`,
+    );
 }
 
 const ago = (ms: number) =>
@@ -206,22 +351,24 @@ export async function snapshotStatus(
     parts.push(`the latest change is NOT copied yet (${ago(age)})`);
     if (age > 15 * 60_000)
       problems.push(
-        `The journal changed ${ago(age)} ago and is not copied to the backup folder. Losing this Mac now loses that change. Check the folder and its free space.`,
+        `The journal changed ${ago(age)} ago and is not copied to the backup folder. Losing this Mac now loses that change. Check that the journal broker runs, the folder, and the free space.`,
       );
   }
   if (newest) {
     const states = await uploaded(own.map((s) => join(target.folder, s.file)));
     const waiting = own[states.lastIndexOf(true) + 1];
-    if (states.every((state) => state === undefined))
-      parts.push("whether it was uploaded is unknown");
-    else if (!waiting) parts.push("uploaded");
+    if (!waiting) parts.push("uploaded");
     else {
       const age =
         now - (await lstat(join(target.folder, waiting.file))).mtimeMs;
-      parts.push(`WAITING to upload for ${ago(age)}`);
+      parts.push(
+        states.every((state) => state === undefined)
+          ? "whether it was uploaded is unknown"
+          : `WAITING to upload for ${ago(age)}`,
+      );
       if (age > 24 * 3_600_000)
         problems.push(
-          `The journal copy has waited ${ago(age)} for iCloud to upload it. Go online, and check that iCloud Drive is not full.`,
+          `The journal copy has waited ${ago(age)}, and macOS does not confirm that iCloud uploaded it. Go online, and check that iCloud Drive is not full.`,
         );
     }
   }

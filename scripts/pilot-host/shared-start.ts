@@ -337,26 +337,21 @@ export async function startBroker(
       "PostgreSQL did not accept the broker login: check that it runs, and broker.password",
     )(error);
   });
-  // Nobody can write yet: copy whatever a crash or a full disk left uncopied.
-  await journal.captureSnapshot();
-  void journal.publishSnapshot();
   await writeState(brokerOwner(settings.home), thisProcess());
+  const stopSnapshots = await journal.startSnapshots();
   const listener = await listenSharedAuthorityBroker(
     settings.brokerSocket,
     record.identity,
     gate,
     new AuthorityBroker(record.identity, gate, journal, permits.database),
     permits.close,
-  );
+  ).catch((error: unknown) => {
+    stopSnapshots();
+    throw error;
+  });
   await noteStart(settings.home, "broker", []);
-  const retry = setInterval(() => void journal.publishSnapshot(), 60_000);
   return async () => {
-    clearInterval(retry);
+    stopSnapshots();
     await listener.close();
-    // A folder that hangs must not keep the services from stopping.
-    await Promise.race([
-      journal.publishSnapshot(),
-      sleep(5_000, undefined, { ref: false }),
-    ]);
   };
 }

@@ -9,7 +9,7 @@ import {
   rename,
   rm,
   truncate,
-  utimes,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,10 +24,12 @@ import {
 } from "./authority-journal.ts";
 import { createKeyFile } from "./backup-crypto.ts";
 import {
-  captureJournal,
+  assertSnapshotReady,
   openSnapshot,
-  publishSnapshot,
+  publishQueued,
   snapshotStatus,
+  startPublisher,
+  type UploadState,
 } from "./journal-snapshot.ts";
 import { writeState } from "./files.ts";
 
@@ -57,14 +59,27 @@ afterEach(() => rm(root, { recursive: true, force: true }));
 const copies = async () =>
   (await readdir(folder)).filter((name) => name.startsWith("vera-journal-"));
 const newest = async () => (await copies()).sort().at(-1)!;
-const settled = async () => {
-  await journal.publishSnapshot();
+/** One run of the publisher, as the broker's worker makes it. */
+const settled = async (
+  uploaded: (index: number) => boolean | undefined = () => undefined,
+) => {
+  await publishQueued(paths.independent, folder, paths.deployment, (files) =>
+    Promise.resolve(files.map((_, index) => uploaded(index))),
+  );
   return copies();
 };
+const idle = () => ({
+  wake: () => undefined,
+  retry: () => undefined,
+  stop: () => undefined,
+});
+/** What the broker captures when it starts, and one run of the publisher. */
 const start = async () => {
-  await journal.captureSnapshot();
+  (await journal.startSnapshots(idle))();
   return settled();
 };
+const queued = async () =>
+  (await readdir(join(paths.independent, "outbox"))).sort();
 const removal = (user = randomUUID()) =>
   journal.append({
     kind: "intent",
@@ -137,7 +152,9 @@ describe("writing the copy", () => {
     // Starting the broker again changes nothing.
     expect(await start()).toHaveLength(1);
     const operation = await backup();
-    expect(await copies()).toHaveLength(2);
+    // The command that makes a backup never touches the folder in iCloud Drive.
+    expect(await copies()).toHaveLength(1);
+    expect(await settled()).toHaveLength(2);
     const user = randomUUID();
     await removal(user);
     expect(await settled()).toHaveLength(3);
@@ -150,78 +167,136 @@ describe("writing the copy", () => {
       expect(
         (await readFile(join(folder, name))).includes(paths.deployment),
       ).toBe(false);
-    expect(await readdir(paths.independent)).not.toContainEqual(
-      expect.stringContaining("snapshot-"),
-    );
+    // Only the newest, encrypted one stays queued: it carries the number.
+    expect(await queued()).toEqual([await newest()]);
   });
 
-  it("never fails the change it follows, and is tried again", async () => {
+  it("keeps every revision while the folder is away, and sends them in order", async () => {
     await start();
     await rename(folder, folder + "-away");
     await removal();
-    await journal.publishSnapshot();
+    await removal();
+    await expect(settled()).rejects.toThrow();
     await journal.verify();
+    expect(await queued()).toHaveLength(3);
+    // The process ends; the next one finds the queue.
+    journal = new AuthorityJournal(paths);
     await rename(folder + "-away", folder);
-    expect(await copies()).toHaveLength(1);
-    expect(await settled()).toHaveLength(2);
+    expect(await settled()).toHaveLength(3);
+    expect((await open()).latest.sequence).toBe(3);
+  });
+
+  it("does not fail the change when it cannot be captured, and captures it later", async () => {
+    let wakes = 0;
+    const stop = await journal.startSnapshots(
+      () => ({ ...idle(), wake: () => void wakes++ }),
+      20,
+    );
+    try {
+      await rename(keyFile, keyFile + "-away");
+      await removal();
+      expect(await queued()).toHaveLength(1);
+      expect(wakes).toBe(0);
+      await rename(keyFile + "-away", keyFile);
+      await expect.poll(queued).toHaveLength(2);
+      await expect.poll(() => wakes).toBeGreaterThan(0);
+    } finally {
+      stop();
+    }
+    await settled();
     expect((await open()).latest.sequence).toBe(2);
   });
 
-  it("catches up after a crash, and clears what an interrupted copy left", async () => {
+  it("clears a fresh interrupted copy after a restart with nothing new to send", async () => {
     await start();
-    const { snapshot, ...rest } = paths;
-    // The change is on the disk, but the process died before it was copied.
-    const silent = join(root, "elsewhere");
-    await mkdir(silent, { mode: 0o700 });
-    const died = new AuthorityJournal({
-      ...rest,
-      snapshot: { ...snapshot!, folder: silent },
-    });
-    await died.append({ kind: "reserve", ceiling: 2_000 });
-    await died.publishSnapshot();
-    const partial = join(
-      folder,
-      `vera-journal-${paths.deployment}-00000002-${"0".repeat(16)}.verabk.partial`,
-    );
+    const partial = join(folder, `${await newest()}.${randomUUID()}.partial`);
     await writeFile(partial, "half");
-    const old = new Date(Date.now() - 3_600_000);
-    await utimes(partial, old, old);
+    await expect(open()).rejects.toThrow(".partial");
     journal = new AuthorityJournal(paths);
-    const names = await start();
-    expect(names).toHaveLength(2);
-    expect(names.some((name) => name.endsWith(".partial"))).toBe(false);
-    expect((await open()).latest.ceiling).toBe(2_000);
+    // The worker's first run fails, and is made again though nothing is queued.
+    let runs = 0;
+    const worker = startPublisher(
+      paths.independent,
+      folder,
+      paths.deployment,
+      async () => {
+        if (++runs === 1) throw new Error("offline");
+        await settled();
+      },
+    );
+    await expect.poll(() => runs).toBe(1);
+    await expect
+      .poll(() => {
+        worker.retry();
+        return runs;
+      })
+      .toBe(2);
+    await expect.poll(copies).toHaveLength(1);
+    worker.stop();
+    expect((await open()).latest.sequence).toBe(1);
   });
+
+  it("goes on while the folder hangs: changes, backups and stopping do not wait", async () => {
+    let aborted = false;
+    const stop = await journal.startSnapshots((independent, to, deployment) =>
+      startPublisher(independent, to, deployment, (signal) => {
+        signal.addEventListener("abort", () => (aborted = true));
+        return new Promise(() => undefined);
+      }),
+    );
+    await backup();
+    await removal();
+    expect(await queued()).toHaveLength(3);
+    stop();
+    expect(aborted).toBe(true);
+  });
+});
+
+it("opens only onto a folder that iCloud syncs, with a working key", async () => {
+  const cloud = join(root, "Library/Mobile Documents/com~apple~CloudDocs");
+  const inside = join(cloud, "Backups");
+  await mkdir(inside, { recursive: true });
+  const synced: UploadState = (files) => Promise.resolve(files.map(() => true));
+  const local: UploadState = (files) =>
+    Promise.resolve(files.map(() => undefined));
+  const real = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    await assertSnapshotReady({ folder: inside, keyFile }, synced);
+    // Signed out of iCloud, macOS leaves an ordinary folder of that name.
+    await expect(
+      assertSnapshotReady({ folder: inside, keyFile }, local),
+    ).rejects.toThrow("is not a folder that iCloud Drive syncs now");
+    await symlink(folder, join(cloud, "link"));
+    for (const other of [folder, join(cloud, "link"), join(cloud, "missing")])
+      await expect(
+        assertSnapshotReady({ folder: other, keyFile }, synced),
+      ).rejects.toThrow("is not a folder that iCloud Drive syncs now");
+    await expect(
+      assertSnapshotReady(
+        { folder: inside, keyFile: join(root, "no") },
+        synced,
+      ),
+    ).rejects.toThrow("is not a usable backup key");
+  } finally {
+    if (real === undefined) delete process.env.HOME;
+    else process.env.HOME = real;
+  }
 });
 
 it("removes old copies only when a newer one is known to be uploaded", async () => {
   let ceiling = 1_000;
   const publish = async (uploaded: (index: number) => boolean | undefined) => {
     await journal.append({ kind: "reserve", ceiling: ++ceiling });
-    await publishSnapshot(
-      paths.snapshot!,
-      paths.independent,
-      paths.deployment,
-      await captureJournal(paths.independent),
-      (files) => Promise.resolve(files.map((_, index) => uploaded(index))),
-    );
+    return settled(uploaded);
   };
-  // Only this test's own calls write copies.
-  const { snapshot } = paths;
-  journal = new AuthorityJournal({
-    ...paths,
-    snapshot: { ...snapshot!, folder: join(root, "nowhere") },
-  });
-  for (let n = 0; n < 50; n++) await publish(() => undefined);
-  expect(await copies()).toHaveLength(50);
-  await publish((index) => index === 3);
+  for (let n = 0; n < 49; n++) await publish(() => undefined);
+  expect(await publish(() => undefined)).toHaveLength(50);
   // The fourth is the newest that is off this Mac: it and all later ones stay.
-  expect(await copies()).toHaveLength(48);
+  expect(await publish((index) => index === 3)).toHaveLength(48);
   await publish(() => false);
-  await publish(() => true);
-  expect(await copies()).toHaveLength(24);
+  expect(await publish(() => true)).toHaveLength(24);
   expect((await open()).latest.ceiling).toBe(ceiling);
-  await journal.publishSnapshot();
 }, 60_000);
 
 describe("reading the copy after the Mac is lost", () => {
@@ -322,9 +397,8 @@ describe("reading the copy after the Mac is lost", () => {
       replaces: paths.deployment,
       backups: [],
     });
-    const replacement = new AuthorityJournal(next);
-    await replacement.captureSnapshot();
-    await replacement.publishSnapshot();
+    (await new AuthorityJournal(next).startSnapshots(idle))();
+    await publishQueued(next.independent, folder, next.deployment);
     await expect(open()).rejects.toThrow("already used for a restore");
     expect((await open(next.deployment)).latest.sequence).toBe(1);
   });
@@ -355,6 +429,9 @@ describe("what status says", () => {
       problems: [],
     });
     expect((await status(() => undefined)).line).toContain("is unknown");
+    expect((await status(() => undefined, 30 * hours)).problems).toHaveLength(
+      1,
+    );
     const waiting = await status((index) => index === 0, 3 * hours);
     expect(waiting.line).toContain("WAITING to upload for 3 h");
     expect(waiting.problems).toEqual([]);

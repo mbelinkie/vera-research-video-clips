@@ -6,6 +6,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPrivateEnvFile } from "./files.ts";
+import { isInICloudDrive } from "./journal-snapshot.ts";
 
 export type SharedLogin = "research" | "authoring" | "broker" | "maintenance";
 export type SharedSecret =
@@ -165,6 +166,11 @@ export async function readSharedSettings(
   if (sameDisk === "on" && !(copyTo && keyFile))
     problems.push(
       `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION and PILOT_BACKUP_KEY_FILE in pilot.env`,
+    );
+  // Anywhere else, one dead disk could take the journal and every copy of it.
+  if (sameDisk === "on" && copyTo && !isInICloudDrive(copyTo))
+    problems.push(
+      `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION to be a folder in iCloud Drive`,
     );
   const settings: SharedSettings = {
     home,

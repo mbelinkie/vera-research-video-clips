@@ -12,7 +12,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
 import {
   captureJournal,
-  publishSnapshot,
+  queueSnapshot,
+  snapshotFailed,
+  startPublisher,
   type JournalCapture,
   type SnapshotTarget,
 } from "./journal-snapshot.ts";
@@ -423,53 +425,67 @@ async function validatePaths(p: JournalPaths) {
 }
 
 export class AuthorityJournal {
-  private waiting: JournalCapture | undefined;
-  private publishing: Promise<void> = Promise.resolve();
+  private turn: Promise<void> = Promise.resolve();
+  private uncaptured = false;
+  private publisher: ReturnType<typeof startPublisher> | undefined;
   constructor(private readonly paths: JournalPaths) {}
 
   // The local journal is the authority. A copy that fails never fails the
   // change it follows: it is reported, tried again, and `status` shows its age.
-  private snapshotFailed(error: unknown) {
-    process.stderr.write(
-      `The journal copy for iCloud Drive was not written and will be tried again: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
+  // Everything here is on the local disk; only the publisher touches iCloud.
+  private queue(capture: () => Promise<JournalCapture>): Promise<void> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return Promise.resolve();
+    this.turn = this.turn.then(async () => {
+      try {
+        await queueSnapshot(
+          snapshot.keyFile,
+          independent,
+          deployment,
+          await capture(),
+        );
+        this.uncaptured = false;
+        this.publisher?.wake();
+      } catch (error) {
+        this.uncaptured = true;
+        snapshotFailed(error);
+      }
+    });
+    return this.turn;
   }
   /** Only under the writer or maintenance lock. */
-  private async captureLocked() {
-    if (!this.paths.snapshot) return;
-    try {
-      this.waiting = await captureJournal(this.paths.independent);
-    } catch (error) {
-      this.snapshotFailed(error);
-    }
+  private captureLocked() {
+    return this.queue(() => captureJournal(this.paths.independent));
   }
-  /** While nobody writes: catches up on whatever a crash left uncopied. */
-  async captureSnapshot(): Promise<void> {
-    if (!this.paths.snapshot) return;
-    try {
+  /** Without a lock, for the broker: whatever a crash or a full disk left
+   * uncaptured. Refused if anything was written meanwhile. */
+  private captureIdle() {
+    return this.queue(async () => {
       const before = await this.verify();
       const capture = await captureJournal(this.paths.independent);
       if ((await this.verify()).head !== before.head) throw refuse();
-      this.waiting = capture;
-    } catch (error) {
-      this.snapshotFailed(error);
-    }
-  }
-  /** Writes the newest capture that is still waiting. One at a time, and never
-   * throws. Call it again to retry. */
-  publishSnapshot(): Promise<void> {
-    this.publishing = this.publishing.then(async () => {
-      const { snapshot, independent, deployment } = this.paths;
-      const next = this.waiting;
-      if (!snapshot || !next) return;
-      try {
-        await publishSnapshot(snapshot, independent, deployment, next);
-        if (this.waiting === next) this.waiting = undefined;
-      } catch (error) {
-        this.snapshotFailed(error);
-      }
+      return capture;
     });
-    return this.publishing;
+  }
+  /** The running broker only, before it accepts a change: the one process that
+   * sends the queue to iCloud Drive. Returns how to stop, which never waits. */
+  async startSnapshots(
+    start: typeof startPublisher = startPublisher,
+    everyMs = 60_000,
+  ): Promise<() => void> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return () => undefined;
+    await this.captureIdle();
+    const publisher = start(independent, snapshot.folder, deployment);
+    this.publisher = publisher;
+    const timer = setInterval(() => {
+      if (this.uncaptured) void this.captureIdle();
+      publisher.retry();
+    }, everyMs);
+    return () => {
+      clearInterval(timer);
+      publisher.stop();
+    };
   }
 
   private async key() {
@@ -698,11 +714,8 @@ export class AuthorityJournal {
       mac: authenticate(key, "maintenance-stage-v1", next),
     };
     await this.writeCopies(paths, signed);
-    // The command that made the backup ends soon, so this one is waited for.
-    if (next.kind === "backup" && next.stage === "verified") {
+    if (next.kind === "backup" && next.stage === "verified")
       await this.captureLocked();
-      await this.publishSnapshot();
-    }
   }
 
   /** The proof an opening was attempted with, or undefined if none was. */
@@ -827,7 +840,6 @@ export class AuthorityJournal {
       if (complete) {
         await rmdir(lock);
         await syncDirectory(this.paths.primary);
-        void this.publishSnapshot();
       }
     }
   }

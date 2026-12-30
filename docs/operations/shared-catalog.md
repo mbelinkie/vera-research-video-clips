@@ -89,11 +89,19 @@ people keep their own copies.
 disk. They must still be private, separate, and outside iCloud Drive, Desktop, Documents, the
 pilot home and the backup folder. Nothing else about the journal changes.
 
-VERA then also writes an encrypted copy of the whole journal, a `vera-journal-….verabk` file,
-to `PILOT_BACKUP_DESTINATION`: at the first opening, after every membership change and project
-deletion, after every backup, and after `restore-lost`. The same `backup.key` opens it. A copy
-is never changed afterwards. One that fails is tried again every minute, and never holds up the
-change itself. Old copies are removed only once a newer one is known to be uploaded.
+VERA then also makes an encrypted copy of the whole journal, a `vera-journal-….verabk` file: at
+the first opening, after every membership change and project deletion, after every backup, and
+after `restore-lost`. The same `backup.key` opens it. Each copy is first queued in the second
+journal folder (`outbox`), so none is lost by a crash. The journal broker then sends the queue,
+oldest first, to `PILOT_BACKUP_DESTINATION`, from a process of its own that is stopped after two
+minutes and tried again every minute. Neither a change, a backup nor a start waits for iCloud.
+While the broker is stopped, copies stay queued.
+
+`PILOT_BACKUP_DESTINATION` must then be a folder in iCloud Drive. The first opening and
+`restore-lost` refuse if macOS does not sync it, or if `backup.key` does not work. They cannot
+know whether you saved a copy of that key elsewhere: without one, no copy can ever be opened.
+
+A copy is never changed afterwards. Old ones are removed only once a newer one is known to be uploaded.
 VERA keeps at least 24, and each grows by about 1 KB per backup: after a year of hourly backups
 roughly 10 MB each.
 

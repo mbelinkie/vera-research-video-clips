@@ -42,6 +42,7 @@ import {
   type ReleaseDigests,
   type ReleasePair,
 } from "./shared-release.ts";
+import { assertSnapshotReady } from "./journal-snapshot.ts";
 import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
@@ -122,6 +123,8 @@ async function assertMayOpen(ctx: SharedHostContext) {
       throw new Error(
         `Nothing was opened: ${folder} has to be empty before the first opening.`,
       );
+  if (ctx.shared.journalSnapshot)
+    await assertSnapshotReady(ctx.shared.journalSnapshot);
 }
 
 /** Only the cutover runs it. */
@@ -292,9 +295,6 @@ async function finish(
   };
   await writeRecord(home, record);
   await ctx.writePlists(record);
-  const journal = journalOf(ctx.shared, deployment);
-  await journal.captureSnapshot();
-  await journal.publishSnapshot();
   const problems = await startServices(ctx, record);
   await clearOperation(home);
   return problems;

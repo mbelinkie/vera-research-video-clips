@@ -148,38 +148,41 @@ describe("shared.env", () => {
     },
   );
 
-  it("lets both journal folders share a disk only when told, apart and outside synced folders (#1238)", async () => {
+  it("lets both journal folders share a disk only when told, apart, and with copies in iCloud Drive (#1238)", async () => {
     const on = { SHARED_JOURNAL_SAME_DISK: "on" };
-    const key = { PILOT_BACKUP_KEY_FILE: join(home, "backup.key") };
-    expect(await problems(on, key)).toBe("");
-    expect(
-      (await readSharedSettings(home, { ...pilot(), ...key })).journalSnapshot,
-    ).toEqual({
-      folder: join(root, "backups"),
-      keyFile: join(home, "backup.key"),
-    });
-    expect(await problems(on)).toContain("needs PILOT_BACKUP_DESTINATION");
-    expect(await problems({ SHARED_JOURNAL_SAME_DISK: "yes" }, key)).toContain(
-      "exactly on or off",
-    );
-    expect(await problems({ SHARED_JOURNAL_SAME_DISK: "off" }, key)).toContain(
-      "two separate disks",
-    );
-    await mkdir(join(root, "journal/inner"), { mode: 0o700 });
-    expect(
-      await problems(
-        { ...on, SHARED_JOURNAL_SECOND: join(root, "journal/inner") },
-        key,
-      ),
-    ).toContain("must not contain each other");
+    const cloud = join(root, "Library/Mobile Documents/com~apple~CloudDocs");
+    const key = {
+      PILOT_BACKUP_DESTINATION: join(cloud, "backups"),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    };
     const real = process.env.HOME;
     process.env.HOME = root;
     try {
-      const synced = join(root, "Library/Mobile Documents/journal");
-      await mkdir(synced, { recursive: true, mode: 0o700 });
+      expect(await problems(on, key)).toBe("");
+      expect((await readSharedSettings(home, key)).journalSnapshot).toEqual({
+        folder: join(cloud, "backups"),
+        keyFile: join(home, "backup.key"),
+      });
+      expect(await problems(on)).toContain("PILOT_BACKUP_KEY_FILE");
+      for (const folder of [join(root, "backups"), cloud + "-other/backups"])
+        expect(
+          await problems(on, { ...key, PILOT_BACKUP_DESTINATION: folder }),
+        ).toContain("to be a folder in iCloud Drive");
       expect(
-        await problems({ ...on, SHARED_JOURNAL_SECOND: synced }, key),
-      ).toContain("must be outside iCloud Drive");
+        await problems({ SHARED_JOURNAL_SAME_DISK: "yes" }, key),
+      ).toContain("exactly on or off");
+      expect(
+        await problems({ SHARED_JOURNAL_SAME_DISK: "off" }, key),
+      ).toContain("two separate disks");
+      await mkdir(join(root, "journal/inner"), { mode: 0o700 });
+      const second = (path: string) =>
+        problems({ ...on, SHARED_JOURNAL_SECOND: join(root, path) }, key);
+      expect(await second("journal/inner")).toContain(
+        "must not contain each other",
+      );
+      const synced = "Library/Mobile Documents/journal";
+      await mkdir(join(root, synced), { recursive: true, mode: 0o700 });
+      expect(await second(synced)).toContain("must be outside iCloud Drive");
     } finally {
       if (real === undefined) delete process.env.HOME;
       else process.env.HOME = real;

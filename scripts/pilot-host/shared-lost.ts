@@ -44,7 +44,7 @@ import {
   syncDirectory,
   writeState,
 } from "./files.ts";
-import { openSnapshot } from "./journal-snapshot.ts";
+import { assertSnapshotReady, openSnapshot } from "./journal-snapshot.ts";
 import {
   SharedAdmissionGate,
   type AdmissionFence,
@@ -99,7 +99,7 @@ import {
   provisionSharedRoles,
 } from "./shared-provisioning.ts";
 import type { ReleasePair } from "./shared-release.ts";
-import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
+import { journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
   beginOperation,
@@ -653,10 +653,6 @@ async function finish(
   await rm(pendingReleasePath(to.roots.research), { force: true });
   await writeRecord(home, record);
   await ctx.writePlists(record);
-  // Its follows.json also says that the old installation's snapshots are used up.
-  const journal = journalOf(ctx.shared, fence.deployment);
-  await journal.captureSnapshot();
-  await journal.publishSnapshot();
   if (operation.oldJournal)
     await markJournalReplaced(operation.oldJournal, fence.deployment).catch(
       () =>
@@ -968,6 +964,7 @@ async function prepareTarget(
       throw new Error(
         `${folder} is not empty. Point SHARED_JOURNAL_PRIMARY and SHARED_JOURNAL_SECOND at two new, empty folders, and leave the old ones as they are.`,
       );
+  if (shared.journalSnapshot) await assertSnapshotReady(shared.journalSnapshot);
   const staged = await input.releasesFor(manifest.releases);
   const pair = {
     releases: manifest.releases,
