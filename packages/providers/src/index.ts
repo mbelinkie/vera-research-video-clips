@@ -429,6 +429,8 @@ export interface SpeechToTextProvider {
     workId?: string;
     /** The result belongs to a different job that already paid for it. */
     onReuse?: () => void;
+    /** Recheck permission after any staging, immediately before dispatch. */
+    beforeStart?: () => Promise<void>;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }

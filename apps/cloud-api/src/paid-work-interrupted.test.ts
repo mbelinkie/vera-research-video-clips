@@ -475,6 +475,7 @@ const clearTranslationEstimate = (item: Item) =>
   );
 
 function fakeTranscribe() {
+  const put = vi.fn(async (): Promise<void> => {});
   const send = vi.fn(async () => undefined);
   const get = vi.fn(async (): Promise<{ status: "running" | "completed" }> => ({
     status: "completed",
@@ -487,7 +488,7 @@ function fakeTranscribe() {
       maxPollAttempts: 1,
       transcribeSender: { start: send, get, delete: async () => undefined },
       s3Sender: {
-        put: async () => undefined,
+        put,
         delete: async () => undefined,
         get: async () =>
           new TextEncoder().encode(
@@ -517,7 +518,7 @@ function fakeTranscribe() {
       }),
     },
   );
-  return { recognizer, send, get };
+  return { recognizer, send, get, put };
 }
 
 it.each([
@@ -573,6 +574,53 @@ it.each([
     );
   },
 );
+
+async function retry(item: Item) {
+  const failed = await read(item);
+  const response = await post(
+    `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+    { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+  );
+  expect(response.status).toBe(200);
+}
+
+async function stopAfterReservation(item: Item) {
+  const begin = control.beginProviderOperation.bind(control);
+  const spy = vi
+    .spyOn(control, "beginProviderOperation")
+    .mockImplementationOnce(async (input) => {
+      await begin(input);
+      throw new Error("Worker stopped after reservation.");
+    });
+  try {
+    await expect(work()).resolves.toBe("failed");
+  } finally {
+    spy.mockRestore();
+  }
+  await retry(item);
+}
+
+it("checks Off after a replacement worker stages the audio", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  await stopAfterReservation(item);
+  const fake = fakeTranscribe();
+  let saved;
+  fake.put.mockImplementationOnce(async () => {
+    saved = (
+      await app.inject({
+        method: "PUT",
+        url: `/api/projects/${projectId}/paid-services/transcription`,
+        payload: { policy: "off", expectedVersion: 1 },
+      })
+    ).statusCode;
+  });
+  const outcome = await work(fake);
+  expect(saved).toBe(200);
+  expect(fake.send).not.toHaveBeenCalled();
+  expect(outcome).toBe("failed");
+  expect(await charged(item, "transcription")).toEqual([]);
+  expect(await held()).toBe(0);
+});
 
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
   const fake = fakeTranscribe();

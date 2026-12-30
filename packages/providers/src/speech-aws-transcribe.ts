@@ -408,7 +408,12 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
           seedFor(shortHash(`${identity}\0${workId}`, 48)),
         ));
     }
-    const result = await this.#execute(operation, prepared.body, input.signal);
+    const result = await this.#execute(
+      operation,
+      prepared.body,
+      input.signal,
+      input.beforeStart,
+    );
     // A retry of the original job still owes its one settlement.
     if (
       workId &&
@@ -423,9 +428,10 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     operation: AwsTranscribeOperation,
     body: Uint8Array | undefined,
     signal?: AbortSignal,
+    beforeStart?: () => Promise<void>,
   ) {
     try {
-      return await this.#run(operation, body, signal);
+      return await this.#run(operation, body, signal, beforeStart);
     } catch (error) {
       if (error instanceof ProviderFinalFailureError || !isWorkCanceled(signal))
         throw error;
@@ -439,6 +445,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     operation: AwsTranscribeOperation,
     body: Uint8Array | undefined,
     signal?: AbortSignal,
+    beforeStart?: () => Promise<void>,
   ): Promise<NormalizedTranscript> {
     if (operation.state === "succeeded" && operation.result) {
       return operation.result;
@@ -469,6 +476,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       }
 
       if (operation.state === "staged") {
+        await beforeStart?.();
         await this.#startOrRecover(operation, signal);
         operation = await this.#save(operation, "running");
       }

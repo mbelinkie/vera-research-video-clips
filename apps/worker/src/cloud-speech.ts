@@ -137,9 +137,16 @@ export function createCloudSpeechToTextResolver(options: {
     const admission = { ...startOperation, recoveryOnly: Boolean(recover) };
     await operations.checkProviderOperation(admission);
     if (context.start) await operations.beginProviderOperation(admission);
-    if (!recover) return adapter;
+    if (!context.start && !recover) return adapter;
     return {
-      transcribe: recover,
+      transcribe:
+        recover ??
+        ((input) =>
+          adapter.transcribe({
+            ...input,
+            beforeStart: () =>
+              operations.checkProviderOperation(startOperation),
+          })),
       ...(adapter.checkLanguageSupport
         ? { checkLanguageSupport: adapter.checkLanguageSupport.bind(adapter) }
         : {}),
