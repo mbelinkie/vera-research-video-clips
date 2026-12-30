@@ -205,14 +205,14 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/18/28 identities", () => {
+test("the four immutable descriptors retain exactly 1/4/18/30 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     ["source-dedup", "research-276", "session-expiry", "attribution"],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 28],
+    [1, 4, 18, 30],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
