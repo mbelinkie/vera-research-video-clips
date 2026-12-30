@@ -676,12 +676,13 @@ export function ResearchProject({
             item.kind !== "quote" ||
             item.projectId !== projectId ||
             item.sourceId !== source.id ||
-            item.id !== intent.quote.id ||
-            item.version !== intent.quote.version
+            item.id !== intent.quote.id
           ) {
             draftRegistry.consume(editorKey);
             return;
           }
+          // The editor compares its saved baseline with this fresh version
+          // and requires conflict review before it will allow a write.
           quote = item;
         } catch (error) {
           if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
@@ -886,6 +887,7 @@ export function ResearchProject({
   const manualQuoteOpener = useRef<Element | null>(null);
   function openManualQuote(value: NonNullable<typeof manualQuote>) {
     manualQuoteOpener.current = document.activeElement;
+    if (manualQuote && manualQuote.quote?.id !== value.quote?.id) draftRegistry?.retainForNavigation();
     setManualQuote(value);
   }
   function closeManualQuote() {

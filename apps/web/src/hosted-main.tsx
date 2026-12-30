@@ -47,6 +47,7 @@ import {
   ProjectDraftContext,
   ProjectDraftRegistry,
   projectDraftLabels,
+  useDraftWarning,
   type ProjectDraftSnapshot,
 } from "./project-expiry-drafts.tsx";
 import {
@@ -494,7 +495,8 @@ function App() {
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
-    draftRegistryRef.current?.registry.discardPending();
+    if (activeReceipt || researchTab === "library")
+      projectDraftRegistry?.retainForNavigation();
     captureExpiry.clear();
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
@@ -522,7 +524,7 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
-    draftRegistryRef.current?.registry.discardPending();
+    projectDraftRegistry?.retainForNavigation();
     captureExpiry.clear();
     latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
@@ -3125,7 +3127,8 @@ function App() {
     refreshAccountProjects,
   ]);
   const projectDraftRegistry = useMemo(() => {
-    if (!browserMode || !activeAdmission) return;
+    if (!browserMode) return projectId && authorization ? new ProjectDraftRegistry() : undefined;
+    if (!activeAdmission) return;
     const recovered = readmittedProjectExpiry.current;
     const registry = new ProjectDraftRegistry(
       recovered?.generation === generation &&
@@ -3143,7 +3146,13 @@ function App() {
     sessionUserId,
     requestAdmissionEpoch,
     requestAdmissionRole,
+    authorization,
+    managedCsrf,
   ]);
+  useDraftWarning(
+    projectDraftRegistry ?? accountDrafts.current?.registry,
+    projectDraftLabels(pendingProjectExpiry.current?.drafts).length > 0,
+  );
   useLayoutEffect(() => {
     if (
       projectDraftRegistry &&
@@ -3663,7 +3672,7 @@ function App() {
         sync={signInPaused ? "failed" : projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
-          draftRegistryRef.current?.registry.discardPending();
+          projectDraftRegistry?.retainForNavigation();
           setKeywordSources(undefined);
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
@@ -4268,7 +4277,10 @@ function App() {
           <button
             type="button"
             aria-current={researchTab === "sources" ? "page" : undefined}
-            onClick={() => setResearchTab("sources")}
+            onClick={() => {
+              projectDraftRegistry?.retainForNavigation();
+              setResearchTab("sources");
+            }}
           >
             Sources
           </button>
@@ -4276,7 +4288,10 @@ function App() {
             type="button"
             disabled={!activeProject}
             aria-current={researchTab === "library" ? "page" : undefined}
-            onClick={() => setResearchTab("library")}
+            onClick={() => {
+              projectDraftRegistry?.retainForNavigation();
+              setResearchTab("library");
+            }}
           >
             Library
           </button>
@@ -5142,6 +5157,7 @@ function App() {
           ) : null}
         </aside>
       </section>
+      <ProjectDraftContext.Provider value={projectDraftRegistry}>
       {!frameHeader && (
         <BatchWorkspace
           key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
@@ -5245,6 +5261,7 @@ function App() {
           projects={projects}
         />
       )}
+      </ProjectDraftContext.Provider>
     </main>
   );
 }

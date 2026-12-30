@@ -6858,9 +6858,8 @@ for (const action of ["reload", "tab close"] as const) {
       await dialog.dismiss();
     });
     if (action === "reload") {
-      await page.reload().catch((error) => {
-        if (!String(error).includes("ERR_ABORTED")) throw error;
-      });
+      // A dismissed reload never commits a navigation for Playwright to await.
+      await page.evaluate(() => window.setTimeout(() => location.reload(), 0));
     } else {
       await page.close({ runBeforeUnload: true });
     }

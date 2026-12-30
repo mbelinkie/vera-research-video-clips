@@ -49,7 +49,7 @@ import {
 import { HelpButton } from "./help/help-button.tsx";
 import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
-import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { ProjectDraftContext, useUnsavedDrafts } from "./project-expiry-drafts.tsx";
 
 const DiscordSettings = lazy(() =>
   import("./discord-settings.tsx").then(({ DiscordSettings }) => ({
@@ -249,6 +249,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Something typed in one of these windows before the sign-in ended opens it
   // again, once the same person's access to the project is confirmed.
   const drafts = useContext(ProjectDraftContext);
+  const unsaved = useUnsavedDrafts(drafts);
   useEffect(() => {
     if (drafts?.peek(SETTINGS_DRAFT))
       setUiState((current) => ({ ...current, open: "settings" }));
@@ -337,6 +338,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   };
 
   const closeSettings = () => {
+    drafts?.retainForNavigation("settings:", SETTINGS_DRAFT);
     setUiState((current) => ({ ...current, open: null }));
     setKeywordsEntry(undefined);
     const trigger = keywordReturnFocus.current;
@@ -468,6 +470,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     settings: Boolean(props.settings),
     viewSettings: Boolean(props.viewSettings),
   });
+  if (unsaved && !values.syncFailed) {
+    values.syncDot += ";visibility:hidden";
+    values.syncStyle += ";visibility:hidden";
+  }
   return (
     <div
       ref={root}

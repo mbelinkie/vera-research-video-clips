@@ -5,7 +5,8 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { articleIdentity } from "@research-video/db-cloud/article-identity";
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   jsonWrite,
   projectPath,
@@ -371,6 +372,8 @@ export function useSourceReason(
   onSaved?: () => void,
   onResolved?: () => void,
 ) {
+  const registry = useContext(ProjectDraftContext);
+  const key = `why:${projectId}:${sourceId}`;
   const callbacks = useRef({ onSaved, onResolved });
   callbacks.current = { onSaved, onResolved };
   const controller = useMemo(
@@ -380,19 +383,28 @@ export function useSourceReason(
         projectId,
         sourceId,
         canWrite,
-        pending,
+        (canWrite && registry?.peek<PendingSourceReason>(key)?.value) || pending,
         () => callbacks.current.onSaved?.(),
         () => {
           if (pending) callbacks.current.onResolved?.();
         },
       ),
-    [request, projectId, sourceId, canWrite, pending],
+    [request, projectId, sourceId, canWrite, pending, registry, key],
   );
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.snapshot,
     controller.snapshot,
   );
+  useLayoutEffect(() => {
+    if (!canWrite || !registry) return;
+    registry.consume(key);
+    if (state.editing && (!state.confirmed || state.draft !== (state.confirmed.reason?.text ?? "")))
+      return registry.bind(key, {
+        draft: state.draft,
+        error: "Review the current shared note before saving your draft.",
+      }, "Source reason");
+  }, [registry, key, canWrite, state]);
   useLayoutEffect(() => {
     void controller.load();
     return controller.dispose;

@@ -164,7 +164,7 @@ export function TypedQuotesWorkspace({
   const [topicsText, setTopicsText] = useState(
     () => initialQuote?.topics.join(", ") ?? "",
   );
-  const typedKey = `typed-quote:${initialSource?.id ?? "intake"}:${initialSource?.version ?? ""}:${initialQuote?.id ?? ""}:${initialQuote?.version ?? ""}:${personOnly}`;
+  const typedKey = `typed-quote:${initialSource?.id ?? "intake"}:${initialSource?.version ?? ""}:${initialQuote?.id ?? ""}:${personOnly}`;
   const registry = useContext(ProjectDraftContext);
   const [queryInput, setQueryInput] = useExpiryField(
     typedKey + ":query-input",
@@ -344,8 +344,7 @@ export function TypedQuotesWorkspace({
             fresh.kind !== "quote" ||
             fresh.projectId !== projectId ||
             fresh.sourceId !== source.id ||
-            fresh.id !== saved.quote.id ||
-            fresh.version !== saved.quote.version
+            fresh.id !== saved.quote.id
           ) {
             finish();
             return;
@@ -356,7 +355,11 @@ export function TypedQuotesWorkspace({
         setOpen(true);
         setSourceMode(saved.sourceMode);
         setSelectedSource(source);
-        setEditingItem(quote);
+        if (quote && saved.quote && quote.version !== saved.quote.version) {
+          setEditConflict(true);
+          setError("This quote was changed elsewhere. Reload its latest version before editing again.");
+          setEditingItem({ ...quote, version: saved.quote.version });
+        } else setEditingItem(quote);
         setSourceDraft(saved.sourceDraft);
         setQuoteDraft(saved.quoteDraft);
         setTopicsText(saved.topicsText);
@@ -401,7 +404,7 @@ export function TypedQuotesWorkspace({
       ? typedQuoteDraftFromItem(editingItem)
       : emptyTypedQuoteDraft();
     const dirty =
-      JSON.stringify(sourceDraft) !== JSON.stringify(newOfflineDraft()) ||
+      (!selectedSource && JSON.stringify(sourceDraft) !== JSON.stringify(newOfflineDraft())) ||
       JSON.stringify(quoteDraft) !== JSON.stringify(baseline) ||
       topicsText !== (editingItem?.topics.join(", ") ?? "");
     return registry.bind(

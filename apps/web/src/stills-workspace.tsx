@@ -723,7 +723,13 @@ function StillWorkspaceSession({
     return registry.bind(
       editKey,
       { draft: editDraft, conflict: editConflict },
-      "Still metadata",
+      selectedItem.kind === "still" && (
+        editDraft.title !== (selectedItem.content.title ?? "") ||
+        editDraft.credit !== (selectedItem.content.credit ?? "") ||
+        editDraft.licence !== (selectedItem.content.licence ?? "") ||
+        editDraft.usageNote !== (selectedItem.content.usageNote ?? "") ||
+        editDraft.topics !== selectedItem.topics.join(", ")
+      ) ? "Still metadata" : undefined,
     );
   }, [
     registry,
@@ -1678,6 +1684,8 @@ function StillWorkspaceSession({
                           (cropTargetId && cropTargetId !== item.id)
                         )
                           resetForm();
+                        if (item.id !== selectedItemId)
+                          registry?.retainForNavigation("still-edit:");
                         setSelectedItemId(item.id);
                       }}
                       aria-pressed={item.id === selectedItemId}

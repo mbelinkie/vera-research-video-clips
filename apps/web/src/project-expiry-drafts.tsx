@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type SetStateAction,
 } from "react";
@@ -51,6 +52,29 @@ export class ProjectDraftRegistry {
   private readonly pending: Map<string, Entry>;
   private readonly live = new Map<string, Entry>();
 
+  private readonly listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+  hasUnsaved = () => {
+    for (const entry of this.live.values()) if (entry.label) return true;
+    for (const entry of this.pending.values()) if (entry.label) return true;
+    return false;
+  };
+  // Capture before navigation unmounts the editors. Unlabelled companions
+  // (selection anchors, editor identity and retry keys) travel with the text.
+  // Ordinary cleanup after Save, Cancel or reverting a field stays destructive.
+  retainForNavigation(...prefixes: string[]) {
+    const leaving = [...this.live].filter(([key]) =>
+      !prefixes.length || prefixes.some(prefix => key.startsWith(prefix)),
+    );
+    if (!leaving.some(([,entry]) => entry.label)) return;
+    for (const [key, entry] of leaving) this.pending.set(key, entry);
+  }
   constructor(snapshot?: ProjectDraftSnapshot) {
     this.pending = new Map(snapshot);
   }
@@ -59,10 +83,11 @@ export class ProjectDraftRegistry {
     return entry ? { value: copy(entry.value) as T } : undefined;
   }
   consume(key: string) {
-    this.pending.delete(key);
+    if (this.pending.delete(key)) this.notify();
   }
   discardPending() {
     this.pending.clear();
+    this.notify();
   }
   bind(key: string, value: unknown, label?: string) {
     let entry: Entry;
@@ -80,9 +105,13 @@ export class ProjectDraftRegistry {
       !this.pending.has(key)
     )
       return () => {};
+    this.pending.delete(key);
     this.live.set(key, entry);
+    this.notify();
     return () => {
-      if (this.live.get(key) === entry) this.live.delete(key);
+      if (this.live.get(key) !== entry) return;
+      this.live.delete(key);
+      this.notify();
     };
   }
   snapshot(): ProjectDraftSnapshot {
@@ -98,6 +127,36 @@ export class ProjectDraftRegistry {
 export const ProjectDraftContext = createContext<
   ProjectDraftRegistry | undefined
 >(undefined);
+
+const clean = () => false;
+const noSubscription = () => () => {};
+export function useUnsavedDrafts(registry: ProjectDraftRegistry | undefined) {
+  return useSyncExternalStore(
+    registry?.subscribe ?? noSubscription,
+    registry?.hasUnsaved ?? clean,
+    clean,
+  );
+}
+
+export function useDraftWarning(registry: ProjectDraftRegistry | undefined, retained: boolean) {
+  useLayoutEffect(() => {
+    function warn(event: BeforeUnloadEvent) {
+      if (!retained && !registry?.hasUnsaved()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    function update() {
+      if (retained || registry?.hasUnsaved()) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    }
+    update();
+    const unsubscribe = registry?.subscribe(update);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [registry, retained]);
+}
 
 export function projectDraftLabels(snapshot: ProjectDraftSnapshot | undefined) {
   return [

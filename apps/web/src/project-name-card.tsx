@@ -1,7 +1,8 @@
 import { offReason, waitReason } from "./off-reason.ts";
 /** Project settings, General: the project's one name (#286). Only the catalog's
  * rename command changes it, and the project list says what it is now. */
-import { useRef, useState } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import {
   ProjectNameSchema,
   ProjectSummarySchema,
@@ -52,6 +53,19 @@ export function ProjectNameCard({
   const name = typed.trim();
   const changed = name !== current.name;
 
+  const registry = useContext(ProjectDraftContext);
+  const key = "settings:name";
+  useLayoutEffect(() => {
+    if (!writable) return;
+    const saved = registry?.peek<NonNullable<typeof draft>>(key);
+    if (saved) setDraft(saved.value);
+  }, [registry, writable]);
+  useLayoutEffect(() => {
+    if (!writable || !draft || !registry) return;
+    registry.consume(key);
+    if (changed) return registry.bind(key, draft, "Project name");
+  }, [registry, writable, draft, changed]);
+
   async function send(request: RenameProjectRequest) {
     if (busy || !canEditSourceCaptions(latest.current.role)) return;
     // Closing the panel does not stop a save: it ends, and the list follows it.
@@ -81,6 +95,7 @@ export function ProjectNameCard({
       );
       if (answer.id !== source.projectId || answer.name !== request.name)
         throw new Error("The answer was about another change.");
+      registry?.consume(key);
       setSent(undefined);
       setDraft(undefined);
       setSaved(true);
