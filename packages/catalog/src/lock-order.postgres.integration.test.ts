@@ -138,34 +138,41 @@ describe.skipIf(!hasPostgres && !pgUrl)(
       return [one.value, two.value] as const;
     }
 
-    async function claimedBatch() {
+    async function queuedBatch() {
       const project = await catalog.createProject(owner, {
         name: randomUUID(),
       });
-      const { batch } = await catalog.createTranscriptionBatch(owner, {
-        projectId: project.id,
-        name: "Fixture batch",
-        options: {
-          targetLanguage: "en",
-          transcriptionProfile: "default",
-          sourcePolicy: "prefer-existing",
-          executionLocation: "local",
-          priority: "normal",
-        },
-        items: [
-          {
-            ...video,
-            inputIndex: 0,
-            input: video.canonicalUrl,
-            status: "ready",
-            processingNeed: "transcription",
+      const submit = (db: SharedProjectCatalog) =>
+        db.createTranscriptionBatch(owner, {
+          projectId: project.id,
+          name: "Fixture batch",
+          options: {
+            targetLanguage: "en",
+            transcriptionProfile: "default",
+            sourcePolicy: "prefer-existing",
+            executionLocation: "local",
+            priority: "normal",
           },
-        ],
-      });
+          items: [
+            {
+              ...video,
+              inputIndex: 0,
+              input: video.canonicalUrl,
+              status: "ready",
+              processingNeed: "transcription",
+            },
+          ],
+        });
+      const { batch, items } = await submit(catalog);
+      return { projectId: project.id, batch, item: items[0]!, submit };
+    }
+
+    async function claimedBatch() {
+      const { projectId, batch } = await queuedBatch();
       const claim = await catalog.claimTranscriptionJob(owner, "local", 120);
       const { items } = await catalog.getTranscriptionBatch(
         owner,
-        project.id,
+        projectId,
         batch.id,
       );
       const item = items[0]!;
@@ -174,7 +181,7 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         languageDecision: TranscriptionJobPayloadSchema.parse(
           claim!.job.payload,
         ).languageDecision,
-        projectId: project.id,
+        projectId,
         batch,
         item,
         jobId: claim!.job.id,
@@ -211,6 +218,103 @@ describe.skipIf(!hasPostgres && !pgUrl)(
         batch.id,
       );
       expect(updated.items[0]!.state).toBe("canceled");
+    });
+
+    it.each(["cancel_all", "cancel_unstarted"] as const)(
+      "cancels a queued item during %s",
+      async (action) => {
+        const { projectId, batch, item } = await queuedBatch();
+        const [bulk, single] = await race(
+          /UPDATE transcription_batch_items\s+SET state =/,
+          (db) =>
+            db.controlTranscriptionBatch(owner, projectId, batch.id, {
+              action,
+              expectedVersion: batch.version,
+            }),
+          () =>
+            other.cancelTranscriptionBatchItem(
+              owner,
+              projectId,
+              batch.id,
+              item.id,
+              {
+                expectedVersion: item.version,
+                idempotencyKey: randomUUID(),
+              },
+            ),
+        );
+        expect(bulk.items[0]!.state).toBe("canceled");
+        expect(single.outcome).toBe("already_canceled");
+      },
+    );
+
+    it("records a single cancellation while Cancel All waits", async () => {
+      const { projectId, batch, item } = await queuedBatch();
+      const [single, bulk] = await race(
+        /FOR UPDATE OF bi\b/,
+        (db) =>
+          db.cancelTranscriptionBatchItem(owner, projectId, batch.id, item.id, {
+            expectedVersion: item.version,
+            idempotencyKey: randomUUID(),
+          }),
+        () =>
+          other.controlTranscriptionBatch(owner, projectId, batch.id, {
+            action: "cancel_all",
+            expectedVersion: batch.version,
+          }),
+      );
+      expect(single.outcome).toBe("canceled");
+      expect(bulk.items[0]!.state).toBe("canceled");
+    });
+
+    it("rejects a stale cancellation while retrying a failed item", async () => {
+      const { projectId, batch, jobId, attempt } = await claimedBatch();
+      await catalog.failTranscriptionJob(owner, jobId, {
+        attempt,
+        code: "temporary_caption_failure",
+        message: "Temporary failure.",
+        retryable: true,
+      });
+      const { items } = await catalog.getTranscriptionBatch(
+        owner,
+        projectId,
+        batch.id,
+      );
+      const item = items[0]!;
+      expect(item.state).toBe("failed");
+      const [retry] = await race(
+        /FOR UPDATE OF bi\b/,
+        (db) =>
+          db.retryTranscriptionBatchItem(owner, projectId, batch.id, item.id, {
+            expectedVersion: item.version,
+            idempotencyKey: randomUUID(),
+          }),
+        async () => {
+          await expect(
+            other.cancelTranscriptionBatchItem(
+              owner,
+              projectId,
+              batch.id,
+              item.id,
+              {
+                expectedVersion: item.version,
+                idempotencyKey: randomUUID(),
+              },
+            ),
+          ).rejects.toMatchObject({ statusCode: 409 });
+        },
+      );
+      expect(retry.outcome).toBe("queued");
+      await catalog.cancelTranscriptionBatchItem(
+        owner,
+        projectId,
+        batch.id,
+        item.id,
+        {
+          expectedVersion: retry.item.version,
+          idempotencyKey: randomUUID(),
+        },
+      );
     });
 
     async function stageTranscript(

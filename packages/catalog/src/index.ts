@@ -17012,6 +17012,24 @@ export class SharedProjectCatalog {
     return "requested";
   }
 
+  // Heartbeat and completion lock the job before its items. Check the
+  // link again after locking the item in case it changed while we waited.
+  private async lockBatchItemJob(
+    projectId: string,
+    batchId: string,
+    itemId: string,
+  ) {
+    const job = await this.database.query<DbRow>(
+      `SELECT j.id, j.state FROM jobs j
+       JOIN transcription_batch_items bi ON bi.job_id = j.id
+       JOIN transcription_batches b ON b.id = bi.batch_id
+       WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
+       FOR UPDATE OF j`,
+      [itemId, batchId, projectId],
+    );
+    return job.rows[0];
+  }
+
   async cancelTranscriptionBatchItem(
     actor: AuthenticatedActor,
     projectId: string,
@@ -17044,16 +17062,7 @@ export class SharedProjectCatalog {
         );
       }
 
-      // Heartbeat and completion lock the job before its items. A retry
-      // can relink the item while we wait, so check the link under both locks.
-      const job = await this.database.query<DbRow>(
-        `SELECT j.id FROM jobs j
-         JOIN transcription_batch_items bi ON bi.job_id = j.id
-         JOIN transcription_batches b ON b.id = bi.batch_id
-         WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
-         FOR UPDATE OF j`,
-        [itemId, batchId, projectId],
-      );
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*
          FROM transcription_batch_items bi
@@ -17066,7 +17075,7 @@ export class SharedProjectCatalog {
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
 
-      if (item.job_id !== (job.rows[0]?.id ?? null)) {
+      if (item.job_id !== (job?.id ?? null)) {
         throw new CatalogConflictError(
           "The transcription batch item changed; reload it before canceling.",
         );
@@ -17229,17 +17238,30 @@ export class SharedProjectCatalog {
         );
       }
 
+      // Batch controls take the batch before jobs. Allow concurrent item
+      // cancellation receipts to reference it while we wait for their job.
+      await this.database.query(
+        `SELECT id FROM transcription_batches
+         WHERE id = $1 AND project_id = $2 FOR NO KEY UPDATE`,
+        [batchId, projectId],
+      );
+      const job = await this.lockBatchItemJob(projectId, batchId, itemId);
       const selected = await this.database.query<DbRow>(
         `SELECT bi.*, b.archived_at
          FROM transcription_batch_items bi
          JOIN transcription_batches b ON b.id = bi.batch_id
          WHERE bi.id = $1 AND bi.batch_id = $2 AND b.project_id = $3
-         FOR UPDATE OF bi, b`,
+         FOR UPDATE OF bi`,
         [itemId, batchId, projectId],
       );
       let item = selected.rows[0];
       if (!item)
         throw new CatalogNotFoundError("Transcription batch item not found.");
+      if (item.job_id !== (job?.id ?? null)) {
+        throw new CatalogConflictError(
+          "The transcription batch item changed; reload it before retrying.",
+        );
+      }
       if (item.archived_at !== null) {
         throw new CatalogConflictError(
           "Archived transcription batches cannot be retried.",
@@ -17264,11 +17286,7 @@ export class SharedProjectCatalog {
             "Only retryable failed transcription items can be retried.",
           );
         }
-        const job = await this.database.query<DbRow>(
-          "SELECT state FROM jobs WHERE id = $1 FOR UPDATE",
-          [item.job_id],
-        );
-        if (String(job.rows[0]?.state) !== "failed") {
+        if (String(job?.state) !== "failed") {
           throw new CatalogConflictError(
             "The transcription job is no longer failed; reload it before retrying.",
           );
@@ -17456,11 +17474,13 @@ export class SharedProjectCatalog {
         await requireRevivedHoldFits(this.database, projectId, this.now, {
           batchId,
         });
+      // A single-item cancellation may need a foreign-key reference to
+      // this batch while we wait for its job.
       const result = await this.database.query<DbRow>(
         `SELECT id, dispatch_status, processing_origin, version
          FROM transcription_batches
          WHERE id = $1 AND project_id = $2
-         FOR UPDATE`,
+         FOR NO KEY UPDATE`,
         [batchId, projectId],
       );
       const batch = result.rows[0];
@@ -17485,6 +17505,28 @@ export class SharedProjectCatalog {
       ) {
         throw new CatalogConflictError(
           "Canceled batch dispatch cannot be paused or resumed.",
+        );
+      }
+
+      // Batches can share jobs. Lock them in the same order as triage
+      // before changing any items. The updates recheck eligibility below.
+      if (
+        command.action === "cancel_all" ||
+        command.action === "cancel_unstarted"
+      ) {
+        await this.database.query(
+          `SELECT j.id FROM jobs j
+           WHERE j.id IN (
+             SELECT job_id FROM transcription_batch_items
+             WHERE batch_id = $1 AND state = ANY($2::text[])
+           )
+           ORDER BY j.id FOR UPDATE OF j`,
+          [
+            batchId,
+            command.action === "cancel_all"
+              ? [...cancelableTranscriptionItemStates]
+              : ["queued"],
+          ],
         );
       }
 
