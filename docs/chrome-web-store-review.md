@@ -8,18 +8,37 @@ Run `python3 scripts/package-chrome-extension.py` from the repository root with 
 
 ## Permissions
 
-| Manifest permission  | Why VERA uses it                                                                                                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `activeTab`          | Temporarily read the current tab and take pictures of it after the researcher opens the toolbar menu, uses a VERA shortcut, or chooses a VERA command from the right-click menu.         |
-| `alarms`             | Wake the extension periodically so it can send waiting captures when Research is reachable again.                                                                                        |
-| `contextMenus`       | Offer VERA commands for selected text, images, and direct audio or video links in Chrome's right-click menu.                                                                             |
-| `scripting`          | Run the capture code in the chosen tab to read selections and source details, measure quote highlights, check video playback time, and scroll and restore the page for pictures.         |
-| `storage`            | Keep the VERA server address and connection key, remember the last project, cache the paired account and project list for offline saves, and keep short-lived capture state.             |
-| `https://*/*`        | Optional. A team can use its own HTTPS Research address. Chrome asks for access to the specific host entered during connection so the extension can pair, list projects, and save there. |
-| `http://localhost/*` | Optional. Lets someone connect and save to Research running on their own computer when its address uses `localhost`.                                                                     |
-| `http://127.0.0.1/*` | Optional. Lets someone connect and save to Research running on their own computer when it uses the numeric loopback address, including the default `http://127.0.0.1:43112`.             |
+| Manifest permission                  | Why VERA uses it                                                                                                                                                                                      |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `activeTab`                          | Temporarily read the current tab and take pictures of it after the researcher opens the toolbar menu, uses a VERA shortcut, or chooses a VERA command from the right-click menu.                      |
+| `alarms`                             | Wake the extension periodically so it can send waiting captures when Research is reachable again.                                                                                                     |
+| `contextMenus`                       | Offer VERA commands for selected text, images, and direct audio or video links in Chrome's right-click menu.                                                                                          |
+| `scripting`                          | Run the capture code in the chosen tab to read selections and source details, measure quote highlights, check video playback time, and scroll and restore the page for pictures.                      |
+| `storage`                            | Keep the VERA server address and connection key, remember the last project, cache the paired account and project list for offline saves, and keep short-lived capture state.                          |
+| `https://vera.matthewbelinkie.com/*` | Optional. VERA's own server. Chrome asks for this access when the researcher chooses **Connect to VERA**, so the extension can connect to their account, list their projects and send what they save. |
 
-## Reviewer steps
+The Store copy can connect to that address only. The unpacked extension in this repository can also use another HTTPS address or a server on the same computer, for development. `scripts/package-chrome-extension.py` makes the difference: it changes the manifest's optional host access and two lines of `connect.js`.
+
+## Steps for Google's reviewer
+
+These go in the dashboard's test instructions. They can't be used until VERA's public address is on and the test account exists.
+
+> VERA needs an account. Use this one, which holds a sample project and no real research:
+> Email: TO BE ADDED. Password: TO BE ADDED.
+>
+> 1. Install VERA. A welcome page opens. Choose **I have an account**.
+> 2. Choose **Connect to VERA**, and choose **Allow** when Chrome asks about vera.matthewbelinkie.com.
+> 3. A VERA page opens. Sign in with the account above. Type the eight-digit code shown on the extension's settings page, and choose **Connect**.
+> 4. Open any public news article. Select a sentence, click VERA in the toolbar and choose **Log quote**. If VERA shows the quote for you to check, save it there.
+> 5. On the same article, click VERA and choose **Save page**.
+> 6. Right-click a picture in the article and choose VERA's command to save the still.
+> 7. Open a public YouTube video, let it play, click VERA and choose **Save this moment**.
+> 8. Choose **Open in Research** in the menu, or open https://vera.matthewbelinkie.com, to see what you saved.
+> 9. To disconnect, open the extension's **Settings** and choose **Disconnect…**.
+
+## Checking a build on your own computer
+
+For VERA's developers. The Store copy can't connect to a local server, so load `apps/chrome-extension` for these steps, not the ZIP.
 
 For local review, run `npm ci` from the repository root with Node.js 22 or later. Start the disposable Research fixture and wait for its ready message. Keep it running during the review. It uses a fresh catalog and supplies synthetic YouTube metadata to Research.
 
@@ -27,7 +46,7 @@ For local review, run `npm ci` from the repository root with Node.js 22 or later
 node --import tsx tests/e2e/extension-managed-fixture.ts
 ```
 
-1. Extract the ZIP. In a disposable Chrome profile, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder containing `manifest.json`, then pin VERA. Check that the welcome page opens.
+1. In a disposable Chrome profile, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select `apps/chrome-extension`, then pin VERA. Check that the welcome page opens.
 2. Open `http://127.0.0.1:43112/`. Enter a test project name in **Create a project** and select **Create project**. Choose **I have an account** on the extension's welcome page. The settings show the default loopback address. To connect elsewhere, select **Use a different address** and enter the test server's address. Select **Connect to VERA** and allow the requested host. In the window headed **Connect Chrome**, check the displayed account, enter the eight-digit code under **Code from Chrome**, and select **Connect**. Wait for the connected confirmation, close the Research tabs, and check that the toolbar still lists the test project.
 3. In a separate terminal, run the command below to print the synthetic article's sign-in URL. Open it in Chrome, select a sentence, and choose **Log quote**. In the capture window, check the text and destination. Use **View** to check the pictures, then choose **Back** and **Cancel**. Repeat with a topic and note, choose **Log quote** in the capture window, and open the saved source to verify the passage and note.
 
@@ -40,7 +59,7 @@ node --import tsx tests/e2e/extension-managed-fixture.ts
 
 ### Run the synthetic YouTube check
 
-With the Research fixture still running, install Playwright Chromium and run the two synthetic watch-page tests from the repository root in another terminal. Playwright supplies the page and synthetic media when its disposable browser navigates to the watch URL. The tests pair to the fixture, create test projects, and check whole-video and moment saves, including playback times and notes. They use a staged copy of the extension with loopback access already granted. Review the permission prompt in step 2 with the unpacked ZIP. [Synthetic YouTube test details](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse)
+With the Research fixture still running, install Playwright Chromium and run the two synthetic watch-page tests from the repository root in another terminal. Playwright supplies the page and synthetic media when its disposable browser navigates to the watch URL. The tests pair to the fixture, create test projects, and check whole-video and moment saves, including playback times and notes. They use a staged copy of the extension with loopback access already granted. [Synthetic YouTube test details](extension-testing.md#research-275--synthetic-metadata-and-contributor-reuse)
 
 ```sh
 npx --no-install playwright install chromium
@@ -54,7 +73,7 @@ Stop the fixture with Ctrl+C when finished. For another run, start it again with
 
 ## Data sent and destinations
 
-The extension makes its pairing and project requests to the configured Research server. Its gateway uses JSON under `/extension/v1/` and sends the installation's connection key in `X-VERA-Capture-Key` on authenticated calls. Gateway requests omit browser cookies.
+The extension makes its pairing and project requests to the configured Research server, which for the Store copy is always `https://vera.matthewbelinkie.com`. Its gateway uses JSON under `/extension/v1/` and sends the installation's connection key in `X-VERA-Capture-Key` on authenticated calls. Gateway requests omit browser cookies.
 
 - **Connection.** Sends a digest of a randomly generated installation key to start pairing. Opens the same server's browser approval page with the pairing request ID in the URL fragment. Connection checks, writable-project requests, and disconnect send the connection key with an empty JSON body.
 - **Lookups before saving.** The toolbar and capture window send the selected project ID and source URL to look up an existing source, its topics or the researcher's saved Why. The request identifies a web page or PDF by its capture type and a YouTube video by its normalized URL. Topic suggestions send the text entered in the topic search to Research for the selected project.
@@ -63,13 +82,32 @@ The extension makes its pairing and project requests to the configured Research 
 - **Audio, PDF and YouTube saves.** Send the project and request IDs. Audio sends the direct media URL, source-page URL, an available title and selected topics. PDF sends the public PDF URL and selected topics. YouTube sends the normalized video URL and selected topics, plus either an edited Why and its version or a playback time and optional moment note. This is what the extension sends to Research. Research can fetch or process source media separately.
 - **Whole-page pictures.** If this feature is enabled, it can add picture strips, page dimensions and layout, visible words and paragraphs with their positions, and capture warnings to a saved page or quote. The upload identifies the earlier capture in the same project. If the save window closes with a partial picture held locally, the extension can send it then or retry when Chrome starts. Whole-page capture is off by default.
 - **Save metadata.** Regular saves and retries both send the original account ID and the time the save was recorded to the paired Research server. The extension keeps pending capture data in Chrome on the researcher's computer and sends it to that server when the save can go through.
-- **Account availability.** The welcome screen and disconnected toolbar can request `/cloud-api/auth/registration-capability` on Research. A fresh installation checks the default loopback address. The request asks for an enabled flag and sends no account credentials. If the visitor chooses the account-request link, Chrome opens the Research page where the visitor can enter their details.
+- **Account availability.** The welcome screen and disconnected toolbar can request `/cloud-api/auth/registration-capability` on Research. A fresh installation checks the default address, which is VERA's own server in the Store copy. The request asks for an enabled flag and sends no account credentials. If the visitor chooses the account-request link, Chrome opens the Research page where the visitor can enter their details.
 - **Opening a saved source or project.** When the researcher follows a link from the extension into Research, the link can include the project ID and, for a saved source, the source ID.
 
 Code references for the data list are [connection and registration](../apps/chrome-extension/connect.js), [settings](../apps/chrome-extension/options.js), [toolbar](../apps/chrome-extension/popup.js), [capture collection](../apps/chrome-extension/background.js), [image retrieval](../apps/chrome-extension/content.js), [save requests](../apps/chrome-extension/confirm.js), [held page uploads](../apps/chrome-extension/src/held-page.mjs), and [waiting saves](../apps/chrome-extension/src/offline-saves.mjs).
 
+## Answers for the dashboard's privacy tab
+
+| Question                                                                | Answer                                                                                                      |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Single purpose                                                          | VERA for Chrome saves the quotes, pages, pictures and videos a researcher chooses to their project in VERA. |
+| Remote code                                                             | No. All the code is in the package.                                                                         |
+| Personally identifiable information                                     | Yes. The name and ID of the connected VERA account, and any names in what is saved.                         |
+| Authentication information                                              | Yes. A connection key for the researcher's VERA account. It never sees their password.                      |
+| Web history                                                             | Yes. The address of a page when the menu is opened there or something is saved from it. No other browsing.  |
+| Website content                                                         | Yes. The words, pictures and links the researcher saves.                                                    |
+| Health, financial, personal communications, location, user activity     | No. These are never sought out. A researcher could save a page that contains them.                          |
+| Sold, or used for anything other than the single purpose, or for credit | No to all three.                                                                                            |
+
+## Before submitting
+
+- PR #1208 moves saving into the toolbar menu. Read the data list and the reviewer steps again once it lands, and retake the pictures if the screens change.
+- Store wording and pictures: [listing draft](chrome-web-store-listing.md). Privacy policy: [draft](chrome-extension-privacy-policy.md).
+
 ## Questions for Matthew
 
-- Which Research address, disposable reviewer account and synthetic project should the store reviewer use, and how should access be provided?
-- Which public synthetic PDF URL should the reviewer use for **Save PDF**? The URL must be reachable from the review Research server without credentials. Once selected, open it in Chrome, choose **Save PDF**, and verify the saved PDF in the test project.
-- Which public privacy policy should the listing link to, and what retention and deletion terms should it give for captures stored on a Research server?
+- Is a test account for Google's reviewer all right, with one sample project and none of your real research?
+- Which contact email should the listing and the privacy policy show?
+- Is `https://vera.matthewbelinkie.com` the address VERA will keep? Changing it later means a new version, another review, and everyone connecting again.
+- Are the times in the privacy policy right for how long saved material is kept?

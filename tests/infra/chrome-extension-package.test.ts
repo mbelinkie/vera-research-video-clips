@@ -204,28 +204,34 @@ async function runtimeFiles(entries: string[], read: (file: string) => string) {
   return [...files].sort();
 }
 
+const storeOrigin = "https://vera.matthewbelinkie.com";
+
+/** Builds the ZIP twice and unpacks it. Returns the names in the archive. */
+function unpackStoreCopy(temp: string, unpacked: string): string[] {
+  const archive = join(temp, "extension.zip");
+  execFileSync("python3", [packager, archive]);
+  const first = readFileSync(archive);
+  execFileSync("python3", [packager, archive]);
+  expect(readFileSync(archive).equals(first)).toBe(true);
+  return JSON.parse(
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        "import json, sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as archive:\n    archive.extractall(sys.argv[2])\n    print(json.dumps(archive.namelist()))",
+        archive,
+        unpacked,
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+}
+
 it("builds a byte-identical ZIP containing exactly the extension's runtime files", async () => {
   const temp = mkdtempSync(join(tmpdir(), "vera-chrome-package-"));
   try {
-    const archive = join(temp, "extension.zip");
     const unpacked = join(temp, "unpacked");
-    execFileSync("python3", [packager, archive]);
-    const first = readFileSync(archive);
-    execFileSync("python3", [packager, archive]);
-    expect(readFileSync(archive).equals(first)).toBe(true);
-
-    const entries: string[] = JSON.parse(
-      execFileSync(
-        "python3",
-        [
-          "-c",
-          "import json, sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as archive:\n    archive.extractall(sys.argv[2])\n    print(json.dumps(archive.namelist()))",
-          archive,
-          unpacked,
-        ],
-        { encoding: "utf8" },
-      ),
-    );
+    const entries = unpackStoreCopy(temp, unpacked);
     const manifest = manifestAt(unpacked);
     const expected = await runtimeFiles(entries, (file) =>
       readFileSync(join(unpacked, file), "utf8"),
@@ -235,6 +241,8 @@ it("builds a byte-identical ZIP containing exactly the extension's runtime files
       expect(file).not.toMatch(
         /(?:^|\/)(?:tests?\/|readme\b|\.env(?:\.|$))|(?:\.d\.mts|\.map|\.pem|\.key)$/i,
       );
+      // The next test covers the two files the Store copy changes.
+      if (file === "manifest.json" || file === "connect.js") continue;
       expect(
         readFileSync(join(unpacked, file)).equals(
           readFileSync(join(source, file)),
@@ -374,20 +382,60 @@ it.each([
   ]);
 });
 
-it("documents every manifest permission and host permission with a reason", () => {
-  const manifest = manifestAt(source);
-  const permissions = [
-    ...(manifest.permissions ?? []),
-    ...(manifest.optional_permissions ?? []),
-    ...(manifest.host_permissions ?? []),
-    ...(manifest.optional_host_permissions ?? []),
-  ];
-  const reasons = readFileSync(draft, "utf8").matchAll(
-    /^\| `([^`]+)`\s+\|\s+\S[^|]*\|$/gm,
-  );
-  expect(Array.from(reasons, ([, permission]) => permission).sort()).toEqual(
-    permissions.sort(),
-  );
+it("connects the Store copy to VERA's own address and nowhere else", () => {
+  const temp = mkdtempSync(join(tmpdir(), "vera-chrome-package-"));
+  try {
+    const unpacked = join(temp, "unpacked");
+    unpackStoreCopy(temp, unpacked);
+    expect(manifestAt(unpacked)).toEqual({
+      ...manifestAt(source),
+      optional_host_permissions: [`${storeOrigin}/*`],
+    });
+
+    const unpackedLines = readFileSync(
+      join(unpacked, "connect.js"),
+      "utf8",
+    ).split("\n");
+    const sourceLines = readFileSync(join(source, "connect.js"), "utf8").split(
+      "\n",
+    );
+    expect(unpackedLines).toHaveLength(sourceLines.length);
+    expect(
+      unpackedLines.filter((line, index) => line !== sourceLines[index]),
+    ).toEqual([
+      `export const DEFAULT_VERA_ORIGIN = "${storeOrigin}";`,
+      "export const OTHER_SERVERS_ALLOWED = false;",
+    ]);
+    // The settings page offers another address only where one is allowed.
+    expect(readFileSync(join(unpacked, "options.js"), "utf8")).toContain(
+      'byId("different-address").hidden = !OTHER_SERVERS_ALLOWED;',
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+it("documents every permission in the Store copy with a reason", () => {
+  const temp = mkdtempSync(join(tmpdir(), "vera-chrome-package-"));
+  try {
+    const unpacked = join(temp, "unpacked");
+    unpackStoreCopy(temp, unpacked);
+    const manifest = manifestAt(unpacked);
+    const permissions = [
+      ...(manifest.permissions ?? []),
+      ...(manifest.optional_permissions ?? []),
+      ...(manifest.host_permissions ?? []),
+      ...(manifest.optional_host_permissions ?? []),
+    ];
+    const reasons = readFileSync(draft, "utf8").matchAll(
+      /^\| `([^`]+)`\s+\|\s+\S[^|]*\|$/gm,
+    );
+    expect(Array.from(reasons, ([, permission]) => permission).sort()).toEqual(
+      permissions.sort(),
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 it("discloses the account ID and timestamp sent for regular saves and retries", () => {

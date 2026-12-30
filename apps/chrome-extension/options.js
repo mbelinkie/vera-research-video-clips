@@ -2,6 +2,7 @@ import {
   connection,
   DEFAULT_VERA_ORIGIN,
   gateway,
+  OTHER_SERVERS_ALLOWED,
   veraOrigin,
   verifiedConnection,
   captureProjects,
@@ -22,6 +23,7 @@ function refresh() {
   byId("disconnect").hidden = !saved;
 }
 refresh();
+byId("different-address").hidden = !OTHER_SERVERS_ALLOWED;
 byId("different-address").onclick = () => {
   byId("address-field").hidden = false;
   origin.focus();
