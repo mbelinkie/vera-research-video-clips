@@ -310,7 +310,8 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await ownerPage.locator("[data-archived-link]").click();
       await ownerPage.locator(`[data-restore="${id}"]`).click();
       const restored = ownerPage.locator(`[data-popen="${id}"]`);
-      await restored.waitFor();
+      await restored.click();
+      await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
       await ownerPage.goto(`${stack.origin}/p/${id}/research`);
       await ownerPage
         .locator(".research-frame-header")
