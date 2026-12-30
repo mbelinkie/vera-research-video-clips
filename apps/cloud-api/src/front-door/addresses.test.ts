@@ -37,6 +37,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-row-player.js": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
+  "/plain-research-card.js": ["GET"],
   "/v1/projects/:id/document/page-authoring/article-presentation": [],
 };
 
