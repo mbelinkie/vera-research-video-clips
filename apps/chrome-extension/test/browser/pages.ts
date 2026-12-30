@@ -324,6 +324,12 @@ Object.assign(pages, {
       `${[85, 130, 175].map((at) => `<p style="top:calc(${at}vh - 2px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
       `body>p{position:absolute;margin:0;line-height:30px;font-size:16px;white-space:nowrap}`,
     ),
+  // Most of the first screen's words are under a bar along the bottom.
+  "a-tall-bottom-bar": () =>
+    shell(
+      `<h1>Harbor lights</h1><div style="height:62vh;background:#def"></div>${article(16)}<div id="bar">Cookies</div>`,
+      `#bar{position:fixed;left:0;right:0;bottom:0;height:32vh;background:#fff;border-top:3px solid #000}`,
+    ),
   // Captions faded out under "Read more", as on many news sites.
   "a-read-more": () =>
     shell(

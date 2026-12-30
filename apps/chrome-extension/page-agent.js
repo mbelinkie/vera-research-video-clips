@@ -821,8 +821,9 @@
             veiled ||= own && fades(element);
           }
           if (covered) {
+            // What a held box hides shows on the next screen, without the box.
             if (isHeld(covered)) underTop = Math.min(underTop, seen.top);
-            if (!isStacked(covered, parent)) under++;
+            else if (!isStacked(covered, parent)) under++;
             continue;
           }
           const shown = shownAs(

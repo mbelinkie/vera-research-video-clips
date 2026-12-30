@@ -361,6 +361,15 @@ test("control: judged where it only reaches in, it ends the save", async () => {
   );
 });
 
+test("a bar that hides most of the first screen's words doesn't end the save", async ({
+  lab,
+}) => {
+  const page = await lab.open("a-tall-bottom-bar");
+  const saved = accepted(await lab.capture(page));
+  expect(codes(saved)).toEqual([]);
+  expect(saved.raster.height).toBeGreaterThanOrEqual(saved.documentHeight - 2);
+});
+
 test("captions faded out under a read-more box don't stop the save", async ({
   lab,
 }) => {
