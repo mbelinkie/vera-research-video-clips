@@ -31,6 +31,7 @@ import {
   writeState,
 } from "./files.ts";
 import {
+  backsUpLive,
   labelFor,
   PILOT_JOBS,
   renderPlist,
@@ -340,7 +341,7 @@ async function rollback(options: UpdateOptions, journal: UpdateJournal) {
 
 export async function updatePilot(
   options: UpdateOptions,
-  plistSettings: Omit<LaunchdSettings, "repoRoot">,
+  plistSettings: Omit<LaunchdSettings, "repoRoot" | "liveBackup">,
   stage: () => Promise<PilotRelease>,
 ) {
   const { settings, launchd } = options;
@@ -369,12 +370,14 @@ export async function updatePilot(
     const release = await stage();
     await assertRelease(settings.home, release);
     const previous = await previousJobs(options);
+    const liveBackup = await backsUpLive(release.root);
     const plists = Object.fromEntries(
       PILOT_JOBS.map((job) => [
         job,
         renderPlist(job, {
           ...plistSettings,
           repoRoot: release.root,
+          liveBackup,
         }),
       ]),
     );

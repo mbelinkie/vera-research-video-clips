@@ -1,10 +1,13 @@
 /**
  * Backup naming and retention for the off-laptop destination (#53).
  *
- * Policy (all in UTC): always keep the newest 3 backups; additionally keep the
- * newest backup of each of the last 14 days, each of the last 8 ISO weeks and
- * each of the last 12 months. Only files that match the exact backup name are
- * ever considered, so nothing else in the destination folder can be deleted.
+ * Policy (all in UTC): always keep the newest 24 backups; additionally keep
+ * the newest backup of each of the last 24 hours, 30 days, 8 ISO weeks and 12
+ * months that have one (#1237). Hours or days without a backup, because the
+ * Mac slept, never use up a place. A manual backup counts as its hour's backup,
+ * so one made before that hour's scheduled run can push out the oldest hourly
+ * one early (#1256). Only files that match the exact backup name are ever
+ * considered, so nothing else in the destination folder can be deleted.
  */
 import { randomBytes } from "node:crypto";
 
@@ -15,13 +18,15 @@ export const BACKUP_NAME =
 
 export type RetentionPolicy = {
   keepNewest: number;
+  hourly: number;
   daily: number;
   weekly: number;
   monthly: number;
 };
 export const DEFAULT_RETENTION: RetentionPolicy = {
-  keepNewest: 3,
-  daily: 14,
+  keepNewest: 24,
+  hourly: 24,
+  daily: 30,
   weekly: 8,
   monthly: 12,
 };
@@ -63,7 +68,6 @@ function isoWeek(date: Date): string {
 /** Returns the backup file names to delete. Never returns a non-backup name. */
 export function backupsToPrune(
   names: readonly string[],
-  now: Date,
   policy: RetentionPolicy = DEFAULT_RETENTION,
 ): string[] {
   const backups = names
@@ -71,17 +75,18 @@ export function backupsToPrune(
     .filter((entry): entry is { name: string; at: Date } => Boolean(entry.at))
     .sort((a, b) => b.at.getTime() - a.at.getTime());
   const keep = new Set(backups.slice(0, policy.keepNewest).map((b) => b.name));
-  const buckets: Array<[number, number, (d: Date) => string]> = [
-    [policy.daily, 86_400_000, (d) => d.toISOString().slice(0, 10)],
-    [policy.weekly, 7 * 86_400_000, isoWeek],
-    [policy.monthly, 31 * 86_400_000, (d) => d.toISOString().slice(0, 7)],
+  const buckets: Array<[number, (d: Date) => string]> = [
+    [policy.hourly, (d) => d.toISOString().slice(0, 13)],
+    [policy.daily, (d) => d.toISOString().slice(0, 10)],
+    [policy.weekly, isoWeek],
+    [policy.monthly, (d) => d.toISOString().slice(0, 7)],
   ];
-  for (const [count, span, bucketOf] of buckets) {
+  for (const [count, bucketOf] of buckets) {
     const seen = new Set<string>();
     for (const backup of backups) {
-      if (now.getTime() - backup.at.getTime() > count * span) continue;
       const bucket = bucketOf(backup.at);
       if (seen.has(bucket)) continue;
+      if (seen.size === count) break;
       seen.add(bucket); // newest first, so the first one seen is the newest
       keep.add(backup.name);
     }
