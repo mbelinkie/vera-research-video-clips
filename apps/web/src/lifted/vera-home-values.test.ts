@@ -133,11 +133,12 @@ test("1103 sorts by visible activity, falls back to Research, and puts missing t
       },
     ],
   };
-  const order = (activity: OwnHomeState) =>
+  const order = (activity: OwnHomeState, sortActivity?: OwnHomeState) =>
     veraHomeValues(
       input({
         projects: [zebra, noActivity, unavailable, alsoNoActivity, alpha],
         own: activity,
+        ...(sortActivity ? { sortActivity } : {}),
       }),
     ).rows.map((row) => row.id);
   expect(order(own)).toEqual([
@@ -147,7 +148,7 @@ test("1103 sorts by visible activity, falls back to Research, and puts missing t
     "also-blank",
     "blank",
   ]);
-  expect(order({ ...own, authoringGated: true })).toEqual([
+  expect(order({ ...own, authoringGated: true }, own)).toEqual([
     "view",
     "unavailable",
     "own",

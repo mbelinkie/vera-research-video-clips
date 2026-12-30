@@ -118,9 +118,12 @@ export function veraHomeValues(
   const ready = input.status === "ready";
   const now = input.now ?? new Date();
   const query = input.query.trim().toLowerCase();
+  // Leave room for a prior-year timestamp and its activity indicator.
+  const activityColumns =
+    "repeat(2,minmax(var(--home-activity-min,184px),1fr))";
   const cols = input.compact
-    ? "minmax(0,1.2fr) 118px minmax(0,1fr) minmax(0,1fr) 158px 28px"
-    : "minmax(0,1.2fr) 140px minmax(0,1fr) minmax(0,1fr) 278px 28px";
+    ? `minmax(0,1.2fr) 118px ${activityColumns} 158px 28px`
+    : `minmax(140px,1.2fr) 140px ${activityColumns} minmax(158px,278px) 28px`;
   const grid =
     "display:grid;grid-template-columns:" +
     cols +
@@ -133,12 +136,15 @@ export function veraHomeValues(
   const activity = new Map(
     input.own?.projects.map((row) => [row.projectId, row]),
   );
+  const applied =
+    input.sortActivity === undefined ? input.own : input.sortActivity;
   const sortActivity =
-    input.sortActivity === undefined
+    applied === input.own
       ? activity
-      : new Map(
-          input.sortActivity?.projects.map((row) => [row.projectId, row]),
-        );
+      : new Map(applied?.projects.map((row) => [row.projectId, row]));
+  // Apply the activity together, but honor an access restriction immediately.
+  const sortByAuthoring =
+    input.own?.authoringGated === false && applied?.authoringGated === false;
   const rows = ready
     ? input.projects
         .filter(
@@ -149,13 +155,13 @@ export function veraHomeValues(
         .map((project) => {
           const otherProject = isOtherProject(project);
           const own = otherProject ? undefined : activity.get(project.id);
-          const previous = own && sortActivity.get(project.id);
+          const previous = otherProject
+            ? undefined
+            : sortActivity.get(project.id);
           const updated = Math.max(
             changeTime(previous?.researchLastChange),
             changeTime(
-              !gated && own?.authoringLastChange
-                ? previous?.authoringLastChange
-                : undefined,
+              sortByAuthoring ? previous?.authoringLastChange : undefined,
             ),
           );
           return { project, otherProject, own, updated };

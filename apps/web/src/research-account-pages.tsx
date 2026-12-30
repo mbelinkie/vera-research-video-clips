@@ -190,6 +190,7 @@ export function FirstProjectPage({
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<HomeSort>("updated");
   const [sortActivity, setSortActivity] = useState(own ?? null);
+  const rowPresses = useRef(new Set<number>());
   const [tooltip, setTooltip] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(() =>
@@ -526,12 +527,13 @@ export function FirstProjectPage({
   useLayoutEffect(() => {
     const page = root.current;
     const next = own ?? null;
-    if (!page || sortActivity === next) return;
+    if (!page) return;
 
     // The activity response arrives as one batch. Wait to move rows until
     // clicking and tabbing can no longer be interrupted by the new order.
     const canHover = matchMedia("(any-hover: hover)").matches;
     const settle = () => {
+      if (sortActivity === next || rowPresses.current.size) return;
       const hovering = canHover && page.querySelector("[data-prow]:hover");
       const rowInUse = page.querySelector(
         '[data-prow]:focus-within, [data-release-menu-trigger][aria-expanded="true"]',
@@ -540,14 +542,31 @@ export function FirstProjectPage({
     };
     let frame: number | undefined;
     const afterLeave = () => {
+      if (sortActivity === next) return;
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(settle);
     };
+    const press = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-prow]")
+      )
+        rowPresses.current.add(event.pointerId);
+    };
+    const release = (event: PointerEvent) => {
+      if (rowPresses.current.delete(event.pointerId)) afterLeave();
+    };
     settle();
+    page.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
     page.addEventListener("pointerout", afterLeave);
     page.addEventListener("focusout", afterLeave);
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
+      page.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
       page.removeEventListener("pointerout", afterLeave);
       page.removeEventListener("focusout", afterLeave);
     };
@@ -680,7 +699,7 @@ export function FirstProjectPage({
                       role="table"
                       aria-label="Other projects"
                       style={css(
-                        "display:grid;border:1px solid #262b33;border-radius:8px",
+                        "display:grid;border:1px solid #262b33;border-radius:8px;--home-activity-min:0px",
                       )}
                     >
                       <div role="row" style={css(homeValues.headRowStyle)}>
