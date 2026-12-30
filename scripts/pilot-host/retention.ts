@@ -1,9 +1,9 @@
 /**
  * Backup naming and retention for the off-laptop destination (#53).
  *
- * Policy (all in UTC): always keep the newest 3 backups; additionally keep the
- * newest backup of each of the last 14 days, each of the last 8 ISO weeks and
- * each of the last 12 months. Only files that match the exact backup name are
+ * Policy (all in UTC): always keep the newest 24 backups (a day of hourly
+ * ones, #1237); additionally keep the newest backup of each of the last 30
+ * days, each of the last 8 ISO weeks and each of the last 12 months. Only files that match the exact backup name are
  * ever considered, so nothing else in the destination folder can be deleted.
  */
 import { randomBytes } from "node:crypto";
@@ -20,8 +20,8 @@ export type RetentionPolicy = {
   monthly: number;
 };
 export const DEFAULT_RETENTION: RetentionPolicy = {
-  keepNewest: 3,
-  daily: 14,
+  keepNewest: 24,
+  daily: 30,
   weekly: 8,
   monthly: 12,
 };

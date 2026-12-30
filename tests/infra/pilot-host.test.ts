@@ -631,9 +631,9 @@ describe("backup retention", () => {
     expect(doomed).not.toContain("readme.txt");
     expect(doomed).not.toContain("vera-research-x.verabk");
     const keptBackups = kept.filter((n) => parseBackupName(n));
-    // newest 3 + ~14 daily + ~8 weekly + ~12 monthly, with overlaps.
-    expect(keptBackups.length).toBeGreaterThanOrEqual(25);
-    expect(keptBackups.length).toBeLessThanOrEqual(37);
+    // newest 24 + ~30 daily + ~8 weekly + ~12 monthly, with overlaps.
+    expect(keptBackups.length).toBeGreaterThanOrEqual(45);
+    expect(keptBackups.length).toBeLessThanOrEqual(74);
     expect(kept).toContain(names[2]); // the newest
     const oldest = keptBackups
       .map((n) => parseBackupName(n)!.getTime())
@@ -643,6 +643,28 @@ describe("backup retention", () => {
     expect(backupsToPrune([backupName(new Date("2020-01-01"))], now)).toEqual(
       [],
     );
+  });
+
+  it("keeps the last 24 hourly and 30 daily backups of an hourly schedule", () => {
+    const now = new Date("2026-11-20T23:30:00Z");
+    const at = (hoursAgo: number) =>
+      new Date(now.getTime() - hoursAgo * 3_600_000);
+    const names = Array.from({ length: 90 * 24 }, (_, hour) =>
+      backupName(at(hour)),
+    );
+    const doomed = new Set(backupsToPrune(names, now));
+    const kept = names.filter((name) => !doomed.has(name));
+    for (const name of names.slice(0, 24)) expect(kept).toContain(name);
+    const days = new Set(
+      kept.map((name) => parseBackupName(name)!.toISOString().slice(0, 10)),
+    );
+    for (let day = 0; day < 30; day++)
+      expect(days).toContain(
+        at(day * 24)
+          .toISOString()
+          .slice(0, 10),
+      );
+    expect(kept.length).toBeLessThanOrEqual(75);
   });
 });
 
@@ -721,6 +743,12 @@ describe("launchd jobs", () => {
     expect(backup).toContain("<key>LowPriorityIO</key><true/>");
     expect(backup).not.toContain("KeepAlive");
     expect(backup).not.toContain("Disabled");
+    // #1237: every hour, except while the backup closes both shared services.
+    expect(backup).toContain("<dict><key>Minute</key><integer>15</integer>");
+    expect(backup).not.toContain("<key>Hour</key>");
+    expect(renderPlist("backup", { ...settings, shared: true })).toContain(
+      "<key>Hour</key><integer>3</integer>",
+    );
     expect(renderPlist("drill", settings)).toContain(
       "<key>Weekday</key><integer>0</integer>",
     );
@@ -820,14 +848,21 @@ describe("backup retry", () => {
   };
   const now = new Date("2026-12-04T08:15:00Z");
 
-  it("retries an unreachable drain probe once before recording and notifying", async () => {
+  it("retries a failed live backup once before recording and notifying", async () => {
     const settings = await prepareBackup();
     const state = join(settings.home, "state", "backup.json");
     const gate = join(settings.objectRoot, ".vera-backup-writes-blocked");
-    const probe = vi.fn(async () => {
-      await expect(stat(gate)).rejects.toMatchObject({ code: "ENOENT" });
-      throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
-    });
+    const snapshot = vi
+      .spyOn(pilotData, "backupPilot")
+      .mockImplementation(async (_url, _root, _staging, options) => {
+        // #1237: nothing pauses saving, and no gate owner is recorded.
+        expect(options.live).toBe(true);
+        await expect(stat(gate)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(
+          stat(join(settings.home, "state", "backup-gate-owner.json")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        throw new Error("connect ECONNREFUSED");
+      });
     const sendNotification = vi.fn(async () => {});
     const reportMonitor = vi.fn(async () => {
       expect(
@@ -844,7 +879,6 @@ describe("backup retry", () => {
       );
       expect(sendNotification).not.toHaveBeenCalled();
     });
-    vi.stubGlobal("fetch", probe);
     try {
       await expect(
         runBackup(settings, now, {
@@ -852,9 +886,9 @@ describe("backup retry", () => {
           sendNotification,
           reportMonitor,
         }),
-      ).rejects.toThrow("Pilot API drain status unreachable (ECONNREFUSED)");
+      ).rejects.toThrow("ECONNREFUSED");
       expect(reportMonitor).toHaveBeenCalledTimes(1);
-      expect(probe).toHaveBeenCalledTimes(2);
+      expect(snapshot).toHaveBeenCalledTimes(2);
       expect(waitForRetry).toHaveBeenCalledExactlyOnceWith(180_000);
       expect(sendNotification).toHaveBeenCalledExactlyOnceWith(
         "VERA Research backup FAILED",
@@ -864,11 +898,11 @@ describe("backup retry", () => {
         JSON.parse(await readFile(state, "utf8")).lastFailure.message,
       ).toContain("ECONNREFUSED");
     } finally {
-      vi.unstubAllGlobals();
+      snapshot.mockRestore();
     }
   });
 
-  it("gives a probe that times out three tries in each backup attempt", async () => {
+  it("gives a probe that times out three tries before refusing a gated backup", async () => {
     const settings = await prepareBackup();
     const probe = vi.fn(async () => {
       throw new DOMException("The operation timed out.", "TimeoutError");
@@ -876,16 +910,37 @@ describe("backup retry", () => {
     vi.stubGlobal("fetch", probe);
     try {
       await expect(
-        runBackup(settings, now, {
-          waitForRetry: async () => {},
-          sendNotification: async () => {},
-          reportMonitor: async () => {},
-        }),
+        pilotData.backupPilot(
+          settings.pgUrl,
+          settings.objectRoot,
+          join(settings.destination, "gated"),
+          { offline: false, apiOrigin: "http://127.0.0.1:1" },
+        ),
       ).rejects.toThrow("Pilot API drain status unreachable (timed out)");
-      expect(probe).toHaveBeenCalledTimes(6);
+      expect(probe).toHaveBeenCalledTimes(3);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("warns about an hourly backup after 3 hours, a nightly shared one after 36", async () => {
+    const settings = await prepareBackup();
+    const state = join(settings.home, "state");
+    await mkdir(state, { recursive: true, mode: 0o700 });
+    await writeState(join(state, "backup.json"), {
+      lastSuccess: { at: "2026-12-04T04:15:00Z" },
+    });
+    const stale = async (shared: boolean) =>
+      (
+        await collectStatus(
+          { ...settings, ...(shared && { sharedCatalog: true }) },
+          now,
+          async () => ({ loaded: false, running: false }),
+          async () => undefined,
+        )
+      ).problems.filter((line) => line.startsWith("Last good backup"));
+    expect(await stale(false)).toEqual(["Last good backup is 4 hours old"]);
+    expect(await stale(true)).toEqual([]);
   });
 
   it("records only a verified success when the second attempt recovers", async () => {

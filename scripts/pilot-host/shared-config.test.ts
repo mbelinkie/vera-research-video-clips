@@ -225,7 +225,7 @@ describe("LaunchAgents", () => {
 
 it("prunes only listed shared backups, by today's rule, and keeps one it is told to", () => {
   const now = new Date("2026-12-23T04:00:00Z");
-  const list = Array.from({ length: 40 }, (_, day): SharedBackupEntry => {
+  const list = Array.from({ length: 80 }, (_, day): SharedBackupEntry => {
     const pair = { research: "/r", authoring: "/a" };
     const operation = randomUUID();
     return {
@@ -240,7 +240,7 @@ it("prunes only listed shared backups, by today's rule, and keeps one it is told
   });
   const doomed = sharedBackupsToPrune(list, now);
   expect(doomed.length).toBeGreaterThan(15);
-  for (const recent of list.slice(0, 14)) expect(doomed).not.toContain(recent);
+  for (const recent of list.slice(0, 30)) expect(doomed).not.toContain(recent);
   const kept = doomed[0]!;
   expect(sharedBackupsToPrune(list, now, [kept.operation])).toEqual(
     doomed.slice(1),

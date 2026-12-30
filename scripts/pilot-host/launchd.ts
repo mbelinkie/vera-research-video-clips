@@ -4,7 +4,8 @@
  * Secrets never appear in a plist: every job receives only the path of the
  * private env file and reads credentials from it at start. launchd restarts
  * the API and tunnel after a crash and on login; backups and restore drills
- * run on a calendar at reduced CPU and I/O priority.
+ * run on a calendar at reduced CPU and I/O priority. launchd runs a calendar
+ * job once on wake if the Mac slept through it.
  */
 export const LABEL_PREFIX = "com.vera-research.pilot";
 export type StandaloneJob = "api" | "tunnel" | "worker" | "backup" | "drill";
@@ -123,7 +124,9 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   const disabled = always ? "<key>Disabled</key><true/>" : "";
   const schedule =
     job === "backup"
-      ? `<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${settings.backupHour}</integer><key>Minute</key><integer>15</integer></dict>`
+      ? // #1237: hourly. The shared backup closes both services while it
+        // runs, so that one stays nightly.
+        `<key>StartCalendarInterval</key><dict>${settings.shared ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
       : job === "drill"
         ? `<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>${settings.drillWeekday}</integer><key>Hour</key><integer>${(settings.backupHour + 1) % 24}</integer><key>Minute</key><integer>15</integer></dict>`
         : "";

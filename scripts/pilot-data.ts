@@ -443,7 +443,14 @@ export async function backupPilot(
   sourceUrl: string,
   objectRoot: string,
   destination: string,
-  options: { offline: boolean; apiOrigin: string },
+  options: {
+    offline: boolean;
+    apiOrigin: string;
+    /** #1237: copy while the API and worker keep saving. The dump and the
+     * inventory share one exported snapshot and stored versions never change;
+     * one deleted before it is copied fails the backup, which is retried. */
+    live?: boolean;
+  },
 ) {
   if (!isAbsolute(objectRoot) || !isAbsolute(destination))
     throw new Error("Absolute private paths required");
@@ -461,7 +468,8 @@ export async function backupPilot(
   // API startup waits for an active gate to clear. Check that the operator
   // endpoint is listening before taking the gate, then confirm quiescence
   // again with the gate held.
-  if (!options.offline) await readDrainStatus(options.apiOrigin);
+  if (!options.offline && !options.live)
+    await readDrainStatus(options.apiOrigin);
   const gate = pilotBackupGatePath(objectRoot);
   const stage = destination + ".incomplete-" + randomUUID();
   const pool = new Pool({
@@ -469,11 +477,13 @@ export async function backupPilot(
     max: 2,
     connectionTimeoutMillis: 5000,
   });
-  await mkdir(gate, { mode: 0o700 });
+  if (!options.live) await mkdir(gate, { mode: 0o700 });
   try {
-    await syncDir(objectRoot);
-    await drain(options.apiOrigin, options.offline, pool);
-    await drainPilotWorker(pool);
+    if (!options.live) {
+      await syncDir(objectRoot);
+      await drain(options.apiOrigin, options.offline, pool);
+      await drainPilotWorker(pool);
+    }
     const dump = join(stage, "catalog.dump");
     const snapshot = await readSnapshot(
       pool,
@@ -565,7 +575,7 @@ export async function backupPilot(
   } finally {
     await pool.end();
     // Only a successfully created gate by this invocation is removed.
-    await rmdir(gate);
+    if (!options.live) await rmdir(gate);
   }
 }
 

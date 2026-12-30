@@ -104,9 +104,12 @@ export type HostSettings = {
   drillPgUrl?: string;
   publicOrigin?: string;
   monitor?: MonitorConfig;
+  /** #1237: the shared backup closes both services, so it stays nightly. */
+  sharedCatalog?: boolean;
 };
 
-export const BACKUP_STALE_HOURS = 36;
+export const BACKUP_STALE_HOURS = 3;
+export const SHARED_BACKUP_STALE_HOURS = 36;
 export const DRILL_STALE_DAYS = 8;
 
 const inside = (parent: string, child: string) => {
@@ -133,6 +136,7 @@ export function hostSettings(
   };
   const settings: HostSettings = {
     home: absolute("PILOT_HOME"),
+    ...(env.PILOT_SHARED_CATALOG === "on" && { sharedCatalog: true }),
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
@@ -479,24 +483,25 @@ async function runBackupAttempt(
     const key = await readKeyFile(s.keyFile);
     await ensurePrivateDir(join(s.home, "staging"));
     await ensurePrivateDir(staging);
-    // #50 protocol: write gate, drain via the loopback operator port,
     // PostgreSQL dump + exact pinned transcript objects + checksummed manifest.
-    // Record who owns the write gate, so a backup killed mid-way (power
-    // loss, SIGKILL) leaves a gate that `run-api` can prove is stale.
-    // Durable before the gate exists (writeState fsyncs file and folder).
+    // #1237: hourly backups copy live, so nobody's saving pauses. Only the
+    // offline pre-update backup takes the #50 write gate. Record who owns it,
+    // so a backup killed mid-way (power loss, SIGKILL) leaves a gate that
+    // `run-api` can prove is stale. Durable before the gate exists.
     const owner: GateOwner = {
       pid: process.pid,
       startedAtMs: Date.now() - process.uptime() * 1000,
       bootAtMs: bootTimeMs(),
     };
-    await writeState(gateOwnerFile(s), owner);
+    if (offline) await writeState(gateOwnerFile(s), owner);
     try {
       await backupPilot(s.pgUrl, s.objectRoot, join(staging, "backup"), {
         offline,
+        live: !offline,
         apiOrigin: `http://127.0.0.1:${s.operatorPort}`,
       });
     } finally {
-      await rm(gateOwnerFile(s), { force: true });
+      if (offline) await rm(gateOwnerFile(s), { force: true });
     }
     await tar(["-C", staging, "-cf", join(staging, "archive.tar"), "backup"]);
     const name = backupName(now);
@@ -1327,7 +1332,10 @@ export async function collectStatus(
   if (!database) problems.push("PostgreSQL is not reachable");
   if (jobs.tunnel.loaded && !tunnelReady)
     problems.push("Tunnel is loaded but not connected to Cloudflare");
-  if (backupAge === undefined || backupAge > BACKUP_STALE_HOURS)
+  const staleHours = s.sharedCatalog
+    ? SHARED_BACKUP_STALE_HOURS
+    : BACKUP_STALE_HOURS;
+  if (backupAge === undefined || backupAge > staleHours)
     problems.push(
       backupAge === undefined
         ? "No successful backup yet"
