@@ -72,7 +72,7 @@ export type ExtensionCaptureAssetReceipt = {
   provenance: z.infer<typeof SuppliedPictureProvenance>;
 };
 
-/** Only advertise a passage when its stored geometry fits the pinned PNG. */
+/** Only advertise a passage when its geometry fits the pinned image. */
 export function hasPassageRectangles({
   width,
   height,

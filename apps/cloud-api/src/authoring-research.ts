@@ -36,7 +36,7 @@ import {
   transcriptWorkspaceResponse,
   type CloudApiDependencies,
 } from "./app.ts";
-import { pdfPagePicturePath, PdfPassagePin } from "./pdf-import.ts";
+import { pdfPagePicturePath, QuotePicturePin } from "./pdf-import.ts";
 
 const credentialPath = "/internal/authoring/v1/credential";
 const project = "/api/projects/:projectId";
@@ -247,7 +247,7 @@ export function createAuthoringResearchApi({
             (role === "passage" &&
               PassageCaptureQuery.safeParse(request.query).success)) &&
           (route !== pdfPagePicturePath ||
-            PdfPassagePin.safeParse(request.query).success) &&
+            QuotePicturePin.safeParse(request.query).success) &&
           (route !== `${project}/stills/:itemId/assets/:role` ||
             role === "thumbnail") &&
           (route !== pictureAsset ||

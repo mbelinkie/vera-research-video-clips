@@ -27,7 +27,7 @@ import { downloadSlots } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
 export const pdfPagePicturePath = base + "/:sourceId/pages/:page/picture";
-export const PdfPassagePin = z.strictObject({
+export const QuotePicturePin = z.strictObject({
   quoteId: z.uuid(),
   versionId: z.string().min(1).max(1024),
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -494,7 +494,7 @@ export function registerPdfRoutes(
     const { projectId, sourceId, page } = PageParams.parse(request.params);
     const query = request.query as Record<string, unknown>;
     const pin = authoringPassagePictures
-      ? PdfPassagePin.parse(query)
+      ? QuotePicturePin.parse(query)
       : undefined;
     const object = await catalog.library.getPdfPagePicture(
       await authenticate(request),

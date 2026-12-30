@@ -3854,12 +3854,96 @@ export class ProjectLibrary {
     return rows.length ? page : undefined;
   }
 
-  async getQuoteWithPassagePicture(
+  private async savedPagePassage(
+    projectId: string,
+    item: Extract<LibraryItem, { kind: "quote" }>,
+  ) {
+    const link = await findSavedPageQuote(this.db, projectId, item.id);
+    if (!link) return undefined;
+    const { savedPageId, words } = link;
+    const page = await readSavedPage(this.db, projectId, savedPageId);
+    if (page.sourceId !== item.sourceId) return undefined;
+    const { text } = await readSavedPageWords(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+    );
+    if (words.end >= text.words.length) return undefined;
+    const selected = text.words.slice(words.start, words.end + 1);
+    const { scale } = page;
+    // One existing picture must contain the entire saved selection.
+    const first = selected[0];
+    if (!first) return undefined;
+    const strip = page.strips.find(
+      ({ top, height }) =>
+        first.y * scale >= top && first.y * scale < top + height,
+    );
+    if (!strip) return undefined;
+    const { top, width, height, index } = strip;
+    const rectangles = selected.map((word) => ({
+      x: word.x * scale,
+      y: word.y * scale - top,
+      width: word.width * scale,
+      height: word.height * scale,
+    }));
+    const pixelRectangles = rectangles.map((box) => {
+      const x = Math.floor(box.x);
+      const y = Math.floor(box.y);
+      return {
+        x,
+        y,
+        width: Math.ceil(box.x + box.width) - x,
+        height: Math.ceil(box.y + box.height) - y,
+      };
+    });
+    const normalizedRectangles = rectangles.map((box) => ({
+      x: box.x / width,
+      y: box.y / height,
+      width: box.width / width,
+      height: box.height / height,
+    }));
+    const geometry = { width, height, pixelRectangles, normalizedRectangles };
+    if (!hasPassageRectangles(geometry)) return undefined;
+    return { savedPageId, index, strip, geometry };
+  }
+
+  async getQuotePassageStrip(
     actor: Actor,
     projectId: string,
+    savedPageId: string,
+    index: number,
+    pin: { quoteId: string; versionId: string; sha256: string },
+  ) {
+    const quote = await this.getVisibleQuote(actor, projectId, pin.quoteId);
+    const passage = await this.savedPagePassage(projectId, quote);
+    if (
+      passage?.savedPageId !== savedPageId ||
+      passage.index !== index ||
+      passage.strip.sha256 !== pin.sha256
+    )
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    const object = await readSavedPageStrip(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+      index,
+    );
+    if (object.versionId !== pin.versionId || object.sha256 !== pin.sha256)
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    return object;
+  }
+
+  async getQuotePassagePicture(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
     itemId: string,
   ) {
     const item = await this.getVisibleQuote(actor, projectId, itemId);
+    if (item.sourceId !== sourceId)
+      throw new CatalogNotFoundError("Visible quote not found.");
     const capture = await this.findExtensionCaptureForItem(projectId, itemId);
     const passage = capture?.assets.find(({ role }) => role === "passage");
     if (
@@ -3880,20 +3964,38 @@ export class ProjectLibrary {
         pixelRectangles,
       } = passage;
       return {
-        item,
-        passagePicture: {
-          state: "available" as const,
-          captureId: capture.captureId,
-          revisionId,
-          versionId,
-          sha256,
-          byteCount,
-          mimeType,
-          width,
-          height,
-          normalizedRectangles,
-          pixelRectangles,
-        },
+        state: "available" as const,
+        captureId: capture.captureId,
+        revisionId,
+        versionId,
+        sha256,
+        byteCount,
+        mimeType,
+        width,
+        height,
+        normalizedRectangles,
+        pixelRectangles,
+      };
+    }
+    const saved = await this.savedPagePassage(projectId, item);
+    if (saved) {
+      const { savedPageId, index, strip, geometry } = saved;
+      const { versionId, sha256 } = await readSavedPageStrip(
+        this.db,
+        this.store,
+        projectId,
+        savedPageId,
+        index,
+      );
+      return {
+        state: "available" as const,
+        savedPageId,
+        index,
+        versionId,
+        sha256,
+        byteCount: strip.byteCount,
+        mimeType: strip.mimeType,
+        ...geometry,
       };
     }
     const page = await this.pdfPassagePage(projectId, item);
@@ -3930,21 +4032,18 @@ export class ProjectLibrary {
         if (hasPassageRectangles(geometry)) {
           const { versionId, sha256, byteSize: byteCount } = ref;
           return {
-            item,
-            passagePicture: {
-              state: "available" as const,
-              page,
-              versionId,
-              sha256,
-              byteCount,
-              mimeType: "image/png" as const,
-              ...geometry,
-            },
+            state: "available" as const,
+            page,
+            versionId,
+            sha256,
+            byteCount,
+            mimeType: "image/png" as const,
+            ...geometry,
           };
         }
       }
     }
-    return { item, passagePicture: { state: "none" as const } };
+    return { state: "none" as const };
   }
 
   async getTopExtensionCaptureForSource(

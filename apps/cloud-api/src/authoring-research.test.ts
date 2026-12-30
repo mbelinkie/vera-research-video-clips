@@ -20,6 +20,10 @@ import {
 } from "@research-video/storage";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  savedPageRequest,
+  stripPicture,
+} from "../../../tests/fixtures/saved-page.ts";
 import { pdfFixture } from "../../../tests/fixtures/pdf-document.ts";
 import { createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
@@ -28,6 +32,7 @@ import { MemorySessionStore, SESSION_COOKIE } from "./browser-auth/sessions.ts";
 import type { IdentityProvider } from "./browser-auth/provider.ts";
 import { DiskSpaceMonitor, PilotWriteGate } from "./pilot-operations.ts";
 import { decodeExtensionCaptureRasters } from "./extension-capture.ts";
+import { saveChromePage } from "./saved-pages.ts";
 
 const secret = "synthetic-front-door-secret-for-authoring-research";
 const credentialPath = "/internal/authoring/v1/credential";
@@ -189,24 +194,38 @@ describe("private Research access for Authoring", () => {
     const receipt = await save(true, true);
     const topOnly = await save(false, false);
     const noHighlight = await save(true, false);
-    const discovery = (itemId: string | undefined) =>
-      `${base}/items/${itemId}?includePassagePicture=true`;
-    const item = await get(`${base}/items/${receipt.itemId}`);
-    const plain = await item.json();
-    expect(plain).toMatchObject({
+    const discovery = `${base}/sources/${receipt.sourceId}/extension-captures?offset=0`;
+    const discover = (
+      quoteId: string | undefined,
+      path = discovery,
+      bearer = authorization,
+    ) =>
+      fetch(origin + path, {
+        headers: { authorization: bearer, "x-vera-quote-id": quoteId! },
+      });
+    const legacy = await get(discovery);
+    expect(legacy.status).toBe(200);
+    const captures = await legacy.json();
+    expect(captures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ captureId: receipt.captureId }),
+      ]),
+    );
+    const plain = await get(`${base}/items/${receipt.itemId}`);
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).toMatchObject({
       id: receipt.itemId,
       kind: "quote",
     });
-    expect(plain).not.toHaveProperty("passagePicture");
-    const manifest = await get(discovery(receipt.itemId));
-    expect(manifest.status).toBe(200);
+    const manifest = await discover(receipt.itemId);
+    expect(manifest.status, await manifest.clone().text()).toBe(200);
     const result = await manifest.json();
+    expect(result.captures).toEqual(captures);
     const { passagePicture } = result;
     const { revisionId, versionId } = receipt.assets.find(
       ({ role }) => role === "passage",
     )!;
     expect(result).toMatchObject({
-      item: { id: receipt.itemId, sourceId: receipt.sourceId },
       passagePicture: {
         state: "available",
         path: `${base}/extension-captures/${receipt.captureId}/assets/passage?revisionId=${revisionId}`,
@@ -234,18 +253,32 @@ describe("private Research access for Authoring", () => {
       (await get(passagePicture.path.replace(revisionId, randomUUID()))).status,
     ).toBe(404);
     for (const other of [topOnly, noHighlight]) {
-      const missing = await get(discovery(other.itemId));
+      const missing = await discover(other.itemId);
       expect(missing.status).toBe(200);
       expect((await missing.json()).passagePicture).toEqual({ state: "none" });
     }
     const bobAuthorization = await mint({ personId: bob.userId });
-    for (const path of [discovery(receipt.itemId), passagePicture.path]) {
-      expect((await get(path, bobAuthorization)).status).toBe(403);
-      expect(
-        (await get(path.replace(projectId, bobProject), bobAuthorization))
-          .status,
-      ).toBe(404);
-    }
+    expect(
+      (await discover(receipt.itemId, discovery, bobAuthorization)).status,
+    ).toBe(403);
+    expect(
+      (
+        await discover(
+          receipt.itemId,
+          discovery.replace(projectId, bobProject),
+          bobAuthorization,
+        )
+      ).status,
+    ).toBe(404);
+    expect((await get(passagePicture.path, bobAuthorization)).status).toBe(403);
+    expect(
+      (
+        await get(
+          passagePicture.path.replace(projectId, bobProject),
+          bobAuthorization,
+        )
+      ).status,
+    ).toBe(404);
     const source = await catalog.library.getSource(
       alice,
       projectId,
@@ -255,8 +288,123 @@ describe("private Research access for Authoring", () => {
       expectedVersion: source.version,
       hidden: true,
     });
-    expect((await get(discovery(receipt.itemId))).status).toBe(404);
+    expect((await discover(receipt.itemId)).status).toBe(404);
     expect((await get(passagePicture.path)).status).toBe(404);
+  });
+
+  it("provides an availability fallback when the source resolver ignores the quote header", async () => {
+    const capture = await catalog.library.createExtensionCapture(
+      alice,
+      aliceProject,
+      ExtensionCaptureRequestSchema.parse({
+        kind: "page",
+        requestId: randomUUID(),
+        url: "https://fixture.example/legacy",
+        metadata: { title: "Legacy resolver fixture" },
+      }),
+      {},
+    );
+    const url = `/cloud-api/api/projects/${aliceProject}/sources/${capture.sourceId}/extension-captures?offset=0`;
+    const headers = { host: "research.example", cookie: browserCookie };
+    const plain = await browser.inject({ url, headers });
+    const withQuote = await browser.inject({
+      url,
+      headers: { ...headers, "x-vera-quote-id": randomUUID() },
+    });
+    expect(plain.statusCode).toBe(200);
+    expect(withQuote.statusCode).toBe(200);
+    expect(withQuote.json()).toEqual(plain.json());
+    expect(withQuote.json()).not.toHaveProperty("passagePicture");
+  });
+
+  it("resolves a saved web quote against the pinned strip containing its words", async () => {
+    const projectId = aliceProject;
+    const capture = await catalog.library.createExtensionCapture(
+      alice,
+      projectId,
+      ExtensionCaptureRequestSchema.parse({
+        kind: "page",
+        requestId: randomUUID(),
+        url: "https://fixture.example/saved-web-quote",
+        metadata: { title: "Saved web quote fixture" },
+      }),
+      {},
+    );
+    const request = await savedPageRequest();
+    const data = await stripPicture(80, 50, 30);
+    request.strips[1]!.data = data;
+    request.words[8]!.y = 28;
+    const page = await saveChromePage(
+      catalog,
+      alice,
+      projectId,
+      capture.captureId,
+      request,
+    );
+    const log = (start: number, end: number) =>
+      catalog.library.captureSavedPageQuote(alice, projectId, page.id, {
+        idempotencyKey: randomUUID(),
+        words: { start, end },
+        notes: "",
+        topics: [],
+      });
+    const quote = await log(8, 8);
+    const acrossStrips = await log(7, 8);
+    const authorization = await mint();
+    const base = `/api/projects/${projectId}`;
+    const stripPath = `${base}/saved-pages/${page.id}/strips/1`;
+    const discover = (quoteId: string) =>
+      fetch(
+        `${origin}${base}/sources/${page.sourceId}/extension-captures?role=top`,
+        {
+          headers: { authorization, "x-vera-quote-id": quoteId },
+        },
+      );
+    const manifest = await discover(quote.id);
+    expect(manifest.status, await manifest.clone().text()).toBe(200);
+    const { passagePicture } = await manifest.json();
+    const strip = await catalog.library.getSavedPageStrip(
+      alice,
+      projectId,
+      page.id,
+      1,
+    );
+    expect(passagePicture).toMatchObject({
+      state: "available",
+      versionId: strip.versionId,
+      sha256: sha256(Buffer.from(data, "base64")),
+      byteCount: strip.bytes.byteLength,
+      mimeType: "image/png",
+      width: 80,
+      height: 50,
+      pixelRectangles: [{ x: 0, y: 6, width: 19, height: 23 }],
+      normalizedRectangles: [
+        { x: 0, y: 6 / 50, width: 19 / 80, height: 22.26 / 50 },
+      ],
+    });
+    expect(passagePicture.path).toBe(
+      stripPath +
+        "?" +
+        new URLSearchParams({
+          quoteId: quote.id,
+          versionId: strip.versionId,
+          sha256: strip.sha256,
+        }),
+    );
+    const get = (path: string) =>
+      fetch(origin + path, { headers: { authorization } });
+    const image = await get(passagePicture.path);
+    expect(image.status).toBe(200);
+    expect(Buffer.from(await image.arrayBuffer()).toString("base64")).toBe(
+      data,
+    );
+    expect(
+      (await get(passagePicture.path.replace(quote.id, acrossStrips.id)))
+        .status,
+    ).toBe(404);
+    const missing = await discover(acrossStrips.id);
+    expect(missing.status).toBe(200);
+    expect((await missing.json()).passagePicture).toEqual({ state: "none" });
   });
 
   it("uses the retained page picture of a selected PDF quote and requires its exact pin", async () => {
@@ -297,9 +445,14 @@ describe("private Research access for Authoring", () => {
     const get = (path: string) =>
       fetch(origin + path, { headers: { authorization } });
     const base = `/api/projects/${projectId}`;
-    const manifest = await get(
-      `${base}/items/${item.id}?includePassagePicture=true`,
-    );
+    const discover = (quoteId: string) =>
+      fetch(
+        `${origin}${base}/sources/${source.id}/extension-captures?role=top`,
+        {
+          headers: { authorization, "x-vera-quote-id": quoteId },
+        },
+      );
+    const manifest = await discover(item.id);
     expect(manifest.status).toBe(200);
     const { passagePicture } = await manifest.json();
     expect(passagePicture).toMatchObject({
@@ -335,6 +488,11 @@ describe("private Research access for Authoring", () => {
         )
       ).status,
     ).toBe(404);
+    const wrongVersion = new URL(passagePicture.path, origin);
+    wrongVersion.searchParams.set("versionId", randomUUID());
+    expect(
+      (await get(wrongVersion.pathname + wrongVersion.search)).status,
+    ).toBe(404);
     const typed = await catalog.library.capturePdfQuote(
       alice,
       projectId,
@@ -349,9 +507,7 @@ describe("private Research access for Authoring", () => {
       },
       async () => png,
     );
-    const missing = await get(
-      `${base}/items/${typed.id}?includePassagePicture=true`,
-    );
+    const missing = await discover(typed.id);
     expect(missing.status).toBe(200);
     expect((await missing.json()).passagePicture).toEqual({ state: "none" });
   });
