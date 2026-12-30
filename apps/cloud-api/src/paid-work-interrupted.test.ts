@@ -622,6 +622,37 @@ it("checks Off after a replacement worker stages the audio", async () => {
   expect(await held()).toBe(0);
 });
 
+it("recovers the same accepted Start after its reply is lost", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const fake = fakeTranscribe();
+  fake.send.mockRejectedValueOnce(
+    new Error("Connection reset after acceptance"),
+  );
+  await expect(work(fake)).resolves.toBe("failed");
+  await retry(item);
+  expect(fake.get).toHaveBeenCalledWith(
+    expect.objectContaining({
+      jobName: (await savedResults.findForWork(item.jobId!))!.jobName,
+    }),
+  );
+  expect(await held()).toBe(transcriptionMicros);
+  await setPolicy("transcription", "off");
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  expect(await held()).toBe(0);
+});
+
+it("counts the hold when an unclear Start can no longer be recovered", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const fake = fakeTranscribe();
+  fake.send.mockRejectedValueOnce(new Error("Connection reset"));
+  fake.get.mockRejectedValue({ name: "NotFoundException" });
+  await expect(work(fake)).resolves.toBe("failed");
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  expect(await held()).toBe(0);
+});
+
 it("counts the original purchase once when a new job gets the same Amazon transcript", async () => {
   const fake = fakeTranscribe();
   const source = await newSource("en");

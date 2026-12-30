@@ -463,7 +463,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       (operation.state === "created" || operation.state === "staged")
     )
       throw executionFailure();
-    let billed = false;
+    let billed = operation.state === "running";
     try {
       if (operation.state === "created") {
         await this.#storage.putInput({
@@ -477,8 +477,19 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
 
       if (operation.state === "staged") {
         await beforeStart?.();
-        await this.#startOrRecover(operation, signal);
-        operation = await this.#save(operation, "running");
+        const started = await this.#startOrRecover(operation, signal);
+        if (started === "unknown") billed = true;
+        if (started === "unknown" || started === "failed") {
+          operation = await this.#save(operation, "failed_pending_cleanup");
+          return this.#finishFailure(operation, signal, true, billed);
+        }
+        // If this write fails, the staged record can still recover by name.
+        operation = await this.#save(operation, "running").catch(() => {
+          throw new AwsTranscribeOperationPendingError();
+        });
+        if (started === "pending")
+          throw new AwsTranscribeOperationPendingError();
+        billed = true;
       }
 
       const status = await this.#poll(operation, signal);
@@ -569,8 +580,22 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
         ...(signal ? { signal } : {}),
       });
     } catch (error) {
-      if (!isExistingJobError(error)) throw error;
-      await this.#status(operation, signal);
+      if (signal?.aborted) throw error;
+      if (isExistingJobError(error)) {
+        await this.#status(operation, signal);
+        return;
+      }
+      // A lost response is not a refusal. Keep the worker's reservation
+      // and deterministic name for Retry. Standalone calls have no worker
+      // to resume them and retain their terminal cleanup path.
+      if (!operation.workId || isStartRefusal(error)) throw error;
+      try {
+        const status = await this.#status(operation, signal);
+        return status === "failed" ? "failed" : "pending";
+      } catch (lookupError) {
+        if (signal?.aborted) throw lookupError;
+        return "unknown";
+      }
     }
   }
 
@@ -1023,6 +1048,14 @@ function secondsToMilliseconds(value: unknown) {
   return Number.isSafeInteger(milliseconds) && milliseconds >= 0
     ? milliseconds
     : undefined;
+}
+
+function isStartRefusal(error: unknown) {
+  const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+    ?.$metadata?.httpStatusCode;
+  return (
+    status !== undefined && status >= 400 && status < 500 && status !== 408
+  );
 }
 
 function isExistingJobError(error: unknown) {
