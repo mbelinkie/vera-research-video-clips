@@ -1686,6 +1686,7 @@ it("discovers an exact PDF revision digest through the private Authoring listene
     const projectId = base.split("/").at(-1)!;
     const webSource = await catalog.library.createSource(actor, projectId, {
       kind: "web_page",
+      details: {},
       bibliography: {
         url: { value: "https://example.org/page", state: "confirmed" },
       },
