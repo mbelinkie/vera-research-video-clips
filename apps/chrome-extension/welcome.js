@@ -36,6 +36,8 @@ if (!document.querySelector("#welcome").hidden) {
     const heading = document.querySelector("#enrollment-heading");
     const status = document.querySelector("#enrollment-status");
     const connect = document.querySelector("#enrollment-connect");
+    const open = document.querySelector("#enrollment-open");
+    open.href = new URL("/", scope.origin).href;
     const tab = document.querySelector("#invitation-tab");
     let stopped = false;
     let timer;
@@ -69,6 +71,7 @@ if (!document.querySelector("#welcome").hidden) {
     };
     async function refresh() {
       connect.hidden = true;
+      open.hidden = true;
       try {
         const state = await enrollmentStatus(scope);
         if (stopped) return;
@@ -92,6 +95,7 @@ if (!document.querySelector("#welcome").hidden) {
               ? "Matthew still needs to approve you. We’ll check while this page is open."
               : "Continue setting up your account in the VERA tab.";
         connect.hidden = state !== "ready";
+        open.hidden = state !== "ready";
       } catch {
         if (!stopped) {
           heading.textContent = "Set up your account";

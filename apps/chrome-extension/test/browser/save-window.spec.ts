@@ -1047,3 +1047,48 @@ test("a quote pushed below the saved part can be tried again", async ({
     codes(accepted({ page: savedPages(real)[0]!.body as never, ms: 0 })),
   ).not.toContain("quote_below_capture");
 });
+
+// #1048 Discord-4: someone waiting for approval hears it from VERA in Chrome.
+test("1048 the extension says You’re in, with Open VERA, only once approved", async ({
+  real,
+}) => {
+  const origin = "https://vera.example";
+  const welcomeUrl = `chrome-extension://${real.id}/welcome.html`;
+  let state = "waiting";
+  await real.context.route(`${origin}/**`, (route) =>
+    route.fulfill({ json: { state } }),
+  );
+  const page = await real.context.newPage();
+  await page.goto(welcomeUrl);
+  await page.evaluate(async (origin) => {
+    const { chrome } = globalThis as unknown as {
+      chrome: {
+        storage: {
+          local: { clear(): Promise<void>; set(value: object): Promise<void> };
+        };
+      };
+    };
+    await chrome.storage.local.clear();
+    await chrome.storage.local.set({
+      enrollment: { origin, key: "K".repeat(43), tabId: 1 },
+    });
+  }, origin);
+  await page.reload();
+  const open = page.getByRole("link", { name: "Open VERA" });
+  await expect(page.getByText(/Matthew still needs to approve/u)).toBeVisible();
+  await expect(open).toHaveCount(0);
+  state = "ready";
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "You’re in" })).toBeVisible();
+  await expect(open).toHaveAttribute("href", `${origin}/`);
+  // Nobody without an invitation sees any of this, or a box to paste one into.
+  await page.evaluate(async () => {
+    const { chrome } = globalThis as unknown as {
+      chrome: { storage: { local: { clear(): Promise<void> } } };
+    };
+    await chrome.storage.local.clear();
+  });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /^Welcome!/u })).toBeVisible();
+  await expect(page.getByText(/invitation/iu)).toHaveCount(0);
+});
