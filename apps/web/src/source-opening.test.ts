@@ -1,3 +1,4 @@
+import { fakeOpeningClock } from "./test-support/opening-clock.ts";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderRecordHook } from "./test-support/render-record-hook.ts";
@@ -16,10 +17,12 @@ let cleanup: (() => Promise<void>) | undefined;
 beforeEach(() => {
   vi.stubEnv("VITE_BROWSER_AUTH", "true");
   vi.useFakeTimers();
+  fakeOpeningClock();
 });
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -160,4 +163,19 @@ it("keeps Try again available on an HTTP failure and lets it replace the schedul
   expect(hook.current.data).toMatchObject({ kind: "online", source });
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("does not exhaust transport retries when the page clock jumps during a read", async () => {
+  vi.restoreAllMocks();
+  let respond!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    respond = resolve;
+  });
+  const { hook, fetch, onUnavailable } = await open(() => pending);
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]![1].signal.aborted).toBe(false);
+  await act(async () => respond(Response.json(source)));
+  expect(hook.current.data).toMatchObject({ kind: "online", source });
+  expect(onUnavailable).not.toHaveBeenCalled();
 });
