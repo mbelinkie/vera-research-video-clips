@@ -818,7 +818,7 @@
       "id": "source-pdf.recognize-text",
       "area": "source-pdf",
       "control": "Recognize text",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1005",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1233",
       "sites": [
         {
           "file": "pdf-reader-controls.tsx",

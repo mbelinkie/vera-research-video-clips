@@ -874,13 +874,14 @@ export function ResearchProject({
     }
   }, [sourceId, tab]);
 
-  // A video's head replaces the loading heading, and focus would go with it:
-  // put it back on the video's own (visually hidden) heading.
-  const framedId = framed?.id;
+  // A video's or PDF's head replaces the loading heading, and focus would go
+  // with it: put it back on that source's own (visually hidden) heading.
+  const headId =
+    framed?.id ?? (source?.kind === "pdf" ? source.id : undefined);
   useEffect(() => {
-    if (framedId && document.activeElement === document.body)
+    if (headId && document.activeElement === document.body)
       sourceHeading.current?.focus();
-  }, [framedId]);
+  }, [headId]);
 
   // The quote editor closes back to the button that opened it (#914).
   const manualQuoteOpener = useRef<Element | null>(null);
