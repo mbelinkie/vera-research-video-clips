@@ -10,8 +10,11 @@ import "./account-registration.css";
 
 /** Undefined while asking. Failure, an unexpected response, or an unavailable
  * server all mean off. `wanted` keeps pages that never show it from asking. */
-export function useAccountRegistrationEnabled(wanted = true) {
-  const [enabled, setEnabled] = useState<boolean>();
+export function useAccountRegistrationCapability(wanted = true) {
+  const [capability, setCapability] = useState<{
+    enabled: boolean;
+    reviewEnabled: boolean;
+  }>();
   useEffect(() => {
     if (!wanted) return;
     const controller = new AbortController();
@@ -22,14 +25,25 @@ export function useAccountRegistrationEnabled(wanted = true) {
     })
       .then(async (response) => {
         const value = response.ok ? await response.json() : undefined;
-        if (!controller.signal.aborted) setEnabled(value?.enabled === true);
+        if (!controller.signal.aborted) {
+          const enabled = value?.enabled === true;
+          setCapability({
+            enabled,
+            reviewEnabled: enabled || value?.reviewEnabled === true,
+          });
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setEnabled(false);
+        if (!controller.signal.aborted)
+          setCapability({ enabled: false, reviewEnabled: false });
       });
     return () => controller.abort();
   }, [wanted]);
-  return enabled;
+  return capability;
+}
+
+export function useAccountRegistrationEnabled() {
+  return useAccountRegistrationCapability()?.enabled;
 }
 
 const firstName = (name: string) => name.trim().split(/\s+/u)[0] ?? "";

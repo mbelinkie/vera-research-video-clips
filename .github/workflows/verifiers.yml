@@ -115,6 +115,48 @@ jobs:
           test -z "$status"
           finished=1
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: matrix.group == 'postgres'
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - name: Rehearse the shared Mac host with PostgreSQL and the Linux stand-in
+        if: matrix.group == 'postgres'
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          export VERA_AUTHORING_CHECKOUT="$RUNNER_TEMP/vera-authoring"
+          # Known contract-1 Authoring sources for the cross-repository rehearsal.
+          git init "$VERA_AUTHORING_CHECKOUT"
+          git -C "$VERA_AUTHORING_CHECKOUT" fetch --depth=1 https://github.com/mbelinkie/vera-script-to-timeline.git 755bc473489bb612de0ebee3947c6433b3cb0f72
+          git -C "$VERA_AUTHORING_CHECKOUT" checkout --detach FETCH_HEAD
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$VERA_AUTHORING_CHECKOUT"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:web
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 scripts/pilot-host/testing/mac-check-safety.test.ts scripts/pilot-host/testing/mac-check.test.ts scripts/pilot-host/shared-host.postgres.test.ts scripts/pilot-host/shared-host-faults.postgres.test.ts scripts/pilot-host/shared-host-update.postgres.test.ts
+          trap 'npm run pilot:mac-check -- --clean' EXIT
+          npm run pilot:mac-check -- --research-release "$PWD" --authoring-release "$VERA_AUTHORING_CHECKOUT"
+          npm run pilot:mac-check -- --before-restart
+          npm run pilot:mac-check -- --after-restart
+
+  mac-platform-check:
+    name: Mac check without a pilot login
+    # Standard hosted runners are free for public repositories.
+    if: ${{ !github.event.repository.private && github.event_name != 'schedule' }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run pilot:mac-check -- --platform-only
+
   switched-off-controls:
     # A control that is drawn but off needs an open ticket (#734). `npm test`
     # checks the list against the code; this checks each ticket is still open.

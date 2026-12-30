@@ -1,0 +1,255 @@
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  newestServerBinaries,
+  stopOwnedPostgres,
+} from "../disposable-postgres.ts";
+import {
+  checkPorts,
+  createScratch,
+  openScratch,
+  scopedLaunchctl,
+  vacantLabels,
+  withCheckLock,
+} from "./mac-check-safety.ts";
+
+let base: string;
+let scratch: Awaited<ReturnType<typeof createScratch>>;
+beforeEach(async () => {
+  base = await mkdtemp(join(await realpath(tmpdir()), "mac-check-test-"));
+  scratch = await createScratch(join(base, "check"), "a".repeat(16));
+});
+afterEach(async () => {
+  await rm(base, { recursive: true, force: true });
+});
+
+it("refuses a live folder, including a symlink to it, and leaves its files alone", async () => {
+  const live = join(base, "Library/Application Support/VERA Research Pilot");
+  await mkdir(live, { recursive: true });
+  const pilot = join(live, "pilot.env");
+  await writeFile(pilot, "live");
+  const alias = join(base, "alias");
+  await symlink(live, alias);
+  for (const path of [live, alias]) {
+    await expect(createScratch(path, scratch.token)).rejects.toThrow();
+    expect(() => openScratch(path)).toThrow();
+    await expect(scratch.remove(path)).rejects.toThrow();
+  }
+  await symlink(live, join(scratch.root, "linked"));
+  await scratch.remove();
+  expect(await readFile(pilot, "utf8")).toBe("live");
+});
+
+it("publishes initialized scratch without occupying the reserved name during setup", async () => {
+  const location = join(base, "second");
+  // A killed initializer can leave its private temporary directory behind.
+  await mkdir(location + "-abc123", { mode: 0o700 });
+  expect(() => openScratch(location)).toThrow(/ENOENT/u);
+  const next = await createScratch(location, scratch.token);
+  expect(await readlink(location)).toEqual(next.root.split("/").at(-1));
+  expect(openScratch(location).root).toBe(next.root);
+  await next.remove();
+  expect(() => openScratch(location)).toThrow(/ENOENT/u);
+
+  // Even an empty directory at the reserved name belongs to someone else.
+  await mkdir(location, { mode: 0o700 });
+  await expect(createScratch(location, scratch.token)).rejects.toThrow(
+    /EEXIST/u,
+  );
+  await expect(readlink(location)).rejects.toThrow();
+  expect(() => openScratch(location)).toThrow("foreign scratch location");
+});
+
+it("publishes a complete lock in one step and lets cleanup take over a dead runner", async () => {
+  const path = join(scratch.root, "runner.lock");
+  const started = "Tue Dec 29 20:00:00 2026";
+  const startTime = async (pid: number) =>
+    pid === process.pid ? started : undefined;
+  await symlink(`1\n${started}`, path);
+  await withCheckLock(scratch, startTime, async () => {
+    expect(await readlink(path)).toBe(`${process.pid}\n${started}`);
+    await expect(withCheckLock(scratch, startTime, vi.fn())).rejects.toThrow(
+      "another Mac check is running",
+    );
+  });
+  await expect(readlink(path)).rejects.toThrow(/ENOENT/u);
+  await writeFile(path, "");
+  await expect(withCheckLock(scratch, startTime, vi.fn())).rejects.toThrow(
+    "foreign lock",
+  );
+  expect(await readFile(path, "utf8")).toBe("");
+});
+
+it("refuses an occupied pilot port without stopping its listener", async () => {
+  const live = createServer();
+  await new Promise<void>((done) => live.listen(0, "127.0.0.1", done));
+  try {
+    const address = live.address();
+    if (!address || typeof address === "string") throw new Error("No port");
+    await expect(checkPorts([address.port])).rejects.toThrow(/port.*in use/iu);
+    expect(live.listening).toBe(true);
+  } finally {
+    live.close();
+  }
+});
+
+it("never forwards live labels, foreign domains, paths or process targets", async () => {
+  const run = vi.fn(async () => ({ stdout: "" }));
+  const launch = scopedLaunchctl(scratch, 501, run);
+  for (const args of [
+    ["bootout", "gui/501/com.vera-research.pilot.api"],
+    ["enable", "gui/501/com.vera-research.pilot.api"],
+    ["print", "gui/501/com.vera-research.pilot.api"],
+    ["kill", "SIGKILL", "123"],
+    ["print-disabled", "gui/502"],
+    ["bootstrap", "gui/501", join(base, "com.vera-research.pilot.api.plist")],
+    ["bootout", "gui/501"],
+  ])
+    await expect(launch(args)).rejects.toThrow(/refus/iu);
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("refuses to stop a reserved label loaded from somebody else's plist", async () => {
+  const label = scratch.label("api");
+  const target = "gui/501/" + label;
+  const run = vi.fn(async () => ({
+    stdout: `${target} = {\n\tpath = ${base}/foreign.plist\n\tpid = 123\n}\n`,
+  }));
+  const launch = scopedLaunchctl(scratch, 501, run);
+  await expect(launch(["kill", "SIGKILL", target])).rejects.toThrow(/refus/iu);
+  await expect(launch(["bootout", target])).rejects.toThrow(/refus/iu);
+  expect(run.mock.calls).toEqual([[["print", target]], [["print", target]]]);
+});
+
+it("refuses a live plist placed at the reserved bootstrap path", async () => {
+  const path = scratch.plist("api");
+  await mkdir(join(scratch.root, "Library/LaunchAgents"), { recursive: true });
+  await writeFile(
+    path,
+    "<key>Label</key><string>com.vera-research.pilot.api</string>",
+  );
+  const run = vi.fn(async () => ({ stdout: "" }));
+  await expect(
+    scopedLaunchctl(scratch, 501, run)(["bootstrap", "gui/501", path]),
+  ).rejects.toThrow(/refus/iu);
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("keeps the live job in the same stand-in running when the check removes its job", async () => {
+  const fake = fileURLToPath(new URL("./fake-launchd.mjs", import.meta.url));
+  const daemon = spawn(process.execPath, [fake, base, "serve"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await once(daemon.stdout, "data");
+  const uid = userInfo().uid;
+  const domain = `gui/${uid}`;
+  const live = "com.vera-research.pilot.api";
+  const raw = (args: string[]) =>
+    promisify(execFile)(process.execPath, [fake, base, ...args]);
+  const launch = scopedLaunchctl(scratch, uid, raw);
+  const release = join(scratch.root, "pilot/releases/synthetic");
+  await mkdir(release, { recursive: true });
+  const makePlist = (label: string, check = false) => `<dict>
+    <key>Label</key><string>${label}</string>
+    <key>ProgramArguments</key><array><string>/bin/sleep</string><string>60</string></array>
+    <key>WorkingDirectory</key><string>${check ? release : base}</string>
+    <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>${check ? scratch.root : base}</string>
+    <key>PILOT_ENV_FILE</key><string>${check ? scratch.root : base}/pilot/pilot.env</string>
+    <key>VERA_MAC_CHECK_TOKEN</key><string>${scratch.token}</string></dict>
+    <key>StandardOutPath</key><string>${base}/out</string>
+    <key>StandardErrorPath</key><string>${base}/err</string>
+    <key>Umask</key><integer>63</integer>
+    <key>RunAtLoad</key><true/>
+    </dict>`;
+  const livePlist = join(base, live + ".plist");
+  const ours = `${domain}/${scratch.label("api")}`;
+  try {
+    await writeFile(livePlist, makePlist(live));
+    await raw(["bootstrap", domain, livePlist]);
+    const before = (await raw(["print", `${domain}/${live}`])).stdout;
+    await vacantLabels(raw, uid, scratch.token);
+    await mkdir(dirname(scratch.plist("api")), { recursive: true });
+    await writeFile(
+      scratch.plist("api"),
+      makePlist(scratch.label("api"), true),
+    );
+    await launch(["bootstrap", domain, scratch.plist("api")]);
+    await expect(vacantLabels(raw, uid, scratch.token)).rejects.toThrow(
+      "already loaded",
+    );
+    await expect(launch(["bootout", `${domain}/${live}`])).rejects.toThrow(
+      "foreign launchctl target",
+    );
+    await launch(["kill", "SIGKILL", ours]);
+    await launch(["bootout", ours]);
+    expect((await raw(["print", `${domain}/${live}`])).stdout).toBe(before);
+  } finally {
+    await raw(["bootout", ours]).catch(() => undefined);
+    await raw(["bootout", `${domain}/${live}`]).catch(() => undefined);
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      const exited = once(daemon, "exit");
+      daemon.kill("SIGTERM");
+      await exited;
+    }
+  }
+});
+
+it("picks the newest complete PostgreSQL installation, including Postgres.app style versions", async () => {
+  const locations = [];
+  for (const [name, version] of [
+    ["16", "16.11"],
+    ["19", "19.0"],
+    ["18", "18.4"],
+    ["20", "20.0"],
+  ]) {
+    const bin = join(
+      base,
+      "Postgres.app",
+      "Contents",
+      "Versions",
+      name!,
+      "bin",
+    );
+    locations.push(bin);
+    await mkdir(bin, { recursive: true });
+    await writeFile(
+      join(bin, "initdb"),
+      `#!/bin/sh\nprintf 'initdb (PostgreSQL) ${version}\\n'\n`,
+      { mode: 0o700 },
+    );
+    for (const tool of ["postgres", "pg_ctl", "pg_dump", "pg_restore", "psql"])
+      if (!(name === "20" && tool === "pg_ctl"))
+        await symlink("/bin/true", join(bin, tool));
+  }
+  expect(newestServerBinaries(locations)).toBe(locations[1]);
+});
+
+it("refuses a pid file pointing to a process it did not start", async () => {
+  const data = join(scratch.root, "data");
+  await mkdir(data);
+  await symlink("/bin/true", join(scratch.root, "postgres"));
+  await writeFile(
+    join(data, "postmaster.pid"),
+    `${process.pid}\n${data}\n${Math.floor(Date.now() / 1_000)}\n`,
+  );
+  expect(() => stopOwnedPostgres(scratch.root, scratch.root)).toThrow(
+    "not this PostgreSQL cluster",
+  );
+});

@@ -258,6 +258,7 @@ describe("LaunchAgents", () => {
     cloudflaredPath: "/usr/local/bin/cloudflared",
     backupHour: 3,
     drillWeekday: 0,
+    liveBackup: true,
   };
   it("exist for the broker and Authoring only in shared mode", () => {
     for (const job of ["broker", "authoring"] as const) {
@@ -271,15 +272,24 @@ describe("LaunchAgents", () => {
     }
     expect(PILOT_JOBS).not.toContain("broker");
   });
-  it("leave the other five as they were, except the API's time to stop", () => {
+  it("leave the other five as they were, except the API's time to stop and a nightly backup", () => {
     for (const job of PILOT_JOBS) {
       const now = renderPlist(job, launchd);
       const shared = renderPlist(job, { ...launchd, shared: true });
       expect(now).not.toContain("<integer>150</integer>");
+      const hourly = "<dict><key>Minute</key><integer>15</integer></dict>";
+      const nightly =
+        "<dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>15</integer></dict>";
+      if (job === "backup") {
+        expect(now).toContain(hourly);
+        expect(shared).toContain(nightly);
+      }
       expect(
-        shared.replace("<integer>150</integer>", "<integer>40</integer>"),
+        shared
+          .replace("<integer>150</integer>", "<integer>40</integer>")
+          .replace(job === "backup" ? nightly : hourly, hourly),
       ).toBe(now);
-      expect(shared === now).toBe(job !== "api");
+      expect(shared === now).toBe(job !== "api" && job !== "backup");
     }
   });
   it("need their own enable override", () => {
@@ -291,7 +301,7 @@ describe("LaunchAgents", () => {
 
 it("prunes only listed shared backups, by today's rule, and keeps one it is told to", () => {
   const now = new Date("2026-12-23T04:00:00Z");
-  const list = Array.from({ length: 40 }, (_, day): SharedBackupEntry => {
+  const list = Array.from({ length: 80 }, (_, day): SharedBackupEntry => {
     const pair = { research: "/r", authoring: "/a" };
     const operation = randomUUID();
     return {
@@ -304,13 +314,11 @@ it("prunes only listed shared backups, by today's rule, and keeps one it is told
       approved: { roleAclDigest: "", schemaDigest: "" },
     };
   });
-  const doomed = sharedBackupsToPrune(list, now);
+  const doomed = sharedBackupsToPrune(list);
   expect(doomed.length).toBeGreaterThan(15);
-  for (const recent of list.slice(0, 14)) expect(doomed).not.toContain(recent);
+  for (const recent of list.slice(0, 30)) expect(doomed).not.toContain(recent);
   const kept = doomed[0]!;
-  expect(sharedBackupsToPrune(list, now, [kept.operation])).toEqual(
-    doomed.slice(1),
-  );
+  expect(sharedBackupsToPrune(list, [kept.operation])).toEqual(doomed.slice(1));
 });
 
 it("tells the new pair from the old one when only Authoring changed", () => {

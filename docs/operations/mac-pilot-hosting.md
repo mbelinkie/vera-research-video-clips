@@ -230,6 +230,28 @@ Do not use an owner, existing collaborator, or account with other project
 grants. The automated tests use synthetic providers and do not establish
 live credentials, provider availability or real invitation delivery.
 
+## Account request email
+
+1. On the VERA Google account, use [2-Step Verification and create an app
+   password](https://support.google.com/accounts/answer/185833) for VERA.
+2. Add `VERA_SMTP_ADDRESS` and `VERA_SMTP_APP_PASSWORD` to the Mac’s private
+   mode-0600 `pilot.env`, one `KEY=VALUE` per line. Use the full Gmail
+   address and the generated app password. Research reads them at API
+   startup. Keep both values in that file.
+3. When the account owner is ready to check delivery, run
+   `npm run pilot -- test-email` on the Mac and enter their email address
+   at the hidden prompt. It submits one message from VERA. Check the inbox
+   and spam folder to confirm it arrived. This command works with registration off.
+
+Research uses the VERA Administrator’s verified sign-in address for new
+account request alerts. If SMTP refuses a message before accepting it,
+Research retries after 30 seconds, then doubles the delay up to an hour.
+If Research stops after recording the attempt, or loses the SMTP reply after
+transmitting the message, it holds that attempt to avoid a duplicate.
+An approval link that arrived still works for seven days. With email delivery
+configured, the owner can see approval delivery problems in **Review**, even
+while new account requests are turned off.
+
 ## Commands (`npm run pilot -- <command>`)
 
 With the shared catalog switched on (`PILOT_SHARED_CATALOG=on`, off today), several of
@@ -509,9 +531,9 @@ or opening access requires separate authorization.
    available, selectable transcript. If language confirmation is required,
    confirm it in Research. Log a short clip, restart the approved installation
    and reopen the same project. Check the saved range and transcript.
-3. With a second job processing, start a backup. Check that publication
-   waits while writes drain. After the barrier clears, verify a single
-   finished transcript. Restore the backup into an isolated drill database
+3. With a second job processing, start a backup. Check that saving and
+   publication carry on while it runs, and that there is a single finished
+   transcript. Restore the backup into an isolated drill database
    and verify all referenced objects. Never restore over the running pilot
    for this check.
 4. In a disposable configuration with the required tool absent, verify
@@ -547,8 +569,8 @@ reinstalled from the durable checkout.
 
 Configure two distinct Healthchecks.io checks on an approved free account:
 reachability, with a 60-second period and 900-second grace and **manual
-resume / sticky pause enabled**; backup, on the nightly schedule with a
-stale threshold consistent with the 36-hour warning. Use one phone
+resume / sticky pause enabled**; backup, with a 1-hour period and 2-hour grace
+to match the `status` warning (daily and 36 hours with the shared catalog). Use one phone
 integration per check (ntfy if supported, otherwise an approved push
 integration), down/recovery transitions only, no periodic success reminders.
 No monitoring account or subscription is created by the application.
@@ -653,11 +675,18 @@ acceptance or an uptime promise.
 
 ## Backups
 
-Nightly at `PILOT_BACKUP_HOUR` (default 3 am), with reduced CPU/disk priority:
+Every hour at quarter past, with reduced CPU/disk priority. If the Mac slept
+through it, launchd runs one backup on wake; after a restart the next one is at
+the next quarter past. With the shared catalog on, the backup closes both
+services while it runs, so it stays nightly at `PILOT_BACKUP_HOUR` (default
+3 am).
 
-1. #50 consistent backup: the write gate pauses saves (they return "try again
-   shortly"), in-flight writes drain via the operator port, then a PostgreSQL
-   dump plus the exact transcript object versions and a checksummed manifest.
+1. A PostgreSQL dump plus the exact transcript object versions and a
+   checksummed manifest, copied **while people keep saving**: the dump and the
+   inventory share one snapshot, and stored versions never change. If something
+   is deleted before it is copied, the backup fails and is retried. Only the
+   backup taken during `update`, when the services are stopped, takes the
+   write gate.
 2. Packed and **encrypted on the Mac** (AES-256-GCM, 1 MB authenticated chunks,
    per-file key from the master key). Tampering, truncation, reordering or the
    wrong key is detected; nothing is restored from a damaged file.
@@ -666,9 +695,13 @@ Nightly at `PILOT_BACKUP_HOUR` (default 3 am), with reduced CPU/disk priority:
    replacing an existing file, with the folder entry flushed to disk, then
    **re-read and fully verified** at the destination before anything is
    pruned.
-4. Retention: newest 3, plus one per day for 14 days, one per ISO week for 8
-   weeks and one per month for 12 months. Only exact backup file names are
-   ever deleted.
+4. Retention: the newest 24, plus the newest of each of the last 24 hours, 30
+   days, 8 ISO weeks and 12 months that have a backup. Time asleep does not
+   shorten that history. Known limit (#1256): a manual backup made before that
+   hour's scheduled one counts as that hour's backup, so the oldest hourly
+   backup can be deleted early, normally less than an hour before the next
+   scheduled run would delete it. The daily, weekly and monthly backups are not
+   shortened. Only exact backup file names are ever deleted.
 5. A failure is recorded, shown first in `status`, and pops a macOS
    notification. Nothing fails silently.
 
@@ -678,7 +711,23 @@ the newest off-device backup, restores it into a brand-new
 (dump checksum, every pinned object hash, table counts and digests), then
 deletes both. The drill reports the number of Library audio files verified,
 and `status` retains that number in the last successful drill record.
-`status` flags a backup older than 36 h or a drill older than 8 days.
+`status` flags a backup older than 3 h (36 h with the shared catalog) or a drill
+older than 8 days.
+
+**Space:** about 70 files are kept, so allow 70 times the newest backup's size in
+the destination (9.4 MB each on December 29, 2026: about 0.7 GB). Each hourly
+upload is a full copy, about 0.23 GB a day at that size.
+
+An install made before hourly backups stays nightly until `update` installs a
+release that has this change. `install` checks the installed release, not the
+checkout: an older one pauses saving for each backup, so `install` keeps it
+nightly and says so. Until then `status` may report the nightly backup as old.
+`install` without `--load` only rewrites the files, and `install --load` never
+stops a restore drill.
+If a backup is running it leaves that backup and its old schedule alone and says
+so: run it again when the backup finishes. The drill's newest restored backup is
+never pruned. Check the schedule with
+`launchctl print gui/$(id -u)/com.vera-research.pilot.backup`.
 
 ### The backup key (Producer action)
 

@@ -7,13 +7,26 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { loadConfig } from "../../packages/config/src/index.ts";
+import {
+  smtpAddressSetting,
+  smtpPasswordSetting,
+  smtpRegistrationMail,
+} from "../../apps/cloud-api/src/registration-smtp.ts";
 import {
   changeAccess,
   createPermissionGuard,
@@ -41,7 +54,11 @@ import {
   PILOT_JOBS,
   SHARED_JOBS,
   labelFor,
+  loadSchedules,
+  backsUpLive,
+  isRunningJob,
   renderPlist,
+  runPilotLaunchctl,
   type PilotJob,
   type LaunchdSettings,
   type ServiceJob,
@@ -130,6 +147,15 @@ import { activateShared } from "./shared-opening.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
+import {
+  checkEnvironment,
+  missingService,
+  within,
+} from "./testing/mac-check-safety.ts";
+import {
+  requireRehearsalResearch,
+  verifyReleaseLinks,
+} from "./testing/mac-check-release.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -141,12 +167,21 @@ const agentsDir = join(homedir(), "Library/LaunchAgents");
 const DEV_API_PORT = 43_111;
 
 async function loadEnv() {
+  const check = checkEnvironment();
   const envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile;
+  if (check && (await realpath(envFile)) !== envFile)
+    throw new Error(
+      "Mac check refused: pilot env file resolves outside its recorded path",
+    );
   const fileEnv = await readPrivateEnvFile(envFile);
   const env: Record<string, string> = {
     PILOT_HOME: dirname(envFile),
     ...fileEnv,
   };
+  if (check && env.PILOT_HOME !== join(check.root, "pilot"))
+    throw new Error(
+      "Mac check refused: pilot home is outside its scratch directory",
+    );
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
@@ -429,12 +464,17 @@ export async function supervise(options: {
   return stopping && !unhealthy ? 0 : code || 1;
 }
 
-const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: homedir(),
-  LANG: process.env.LANG ?? "en_US.UTF-8",
-  ...env,
-});
+function childEnvFrom(env: Record<string, string>): Record<string, string> {
+  const child: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: homedir(),
+    LANG: process.env.LANG ?? "en_US.UTF-8",
+    ...env,
+  };
+  delete child[smtpAddressSetting];
+  delete child[smtpPasswordSetting];
+  return child;
+}
 
 const SHARED_STOP_MS = 120_000;
 
@@ -461,6 +501,7 @@ async function runApi(): Promise<number> {
     pilotPermission(settings.home, "api", note);
   if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
+  childEnv.PILOT_ENV_FILE = loaded.envFile;
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
   for (const key of Object.keys(childEnv))
@@ -718,7 +759,7 @@ async function runTunnel(): Promise<number> {
 }
 
 async function launchctl(args: string[]) {
-  await run("launchctl", args);
+  await runPilotLaunchctl(args);
 }
 const domain = () => `gui/${process.getuid?.() ?? 0}`;
 const plistPath = (job: PilotJob) => join(agentsDir, `${labelFor(job)}.plist`);
@@ -732,9 +773,12 @@ async function load(job: PilotJob) {
   );
 }
 async function isLoaded(job: PilotJob): Promise<boolean> {
-  return run("launchctl", ["print", `${domain()}/${labelFor(job)}`]).then(
+  return runPilotLaunchctl(["print", `${domain()}/${labelFor(job)}`]).then(
     () => true,
-    () => false,
+    (error: unknown) => {
+      if (checkEnvironment() && !missingService(error)) throw error;
+      return false;
+    },
   );
 }
 /** Stops a job and proves it is gone; only "was not loaded" is tolerated. */
@@ -771,6 +815,23 @@ const accessLaunchd = {
   unload: (job: PilotJob) => unload(job),
   setEnabled,
 };
+async function loadBackupAndDrill() {
+  const refreshed = await loadSchedules({
+    ...accessLaunchd,
+    running: (job) =>
+      runPilotLaunchctl(["print", `${domain()}/${labelFor(job)}`]).then(
+        ({ stdout }) => isRunningJob(stdout),
+        (error: unknown) => {
+          if (checkEnvironment() && !missingService(error)) throw error;
+          return false;
+        },
+      ),
+  });
+  if (!refreshed)
+    process.stdout.write(
+      "A backup is running, so its schedule was left as it was. Run `npm run pilot -- install --load` again when it finishes.\n",
+    );
+}
 /** Shared services may take their whole 150 seconds, and a little more. */
 const sharedLaunchd = {
   ...accessLaunchd,
@@ -786,8 +847,7 @@ const pilotPermission = (
     home,
     job,
     async () =>
-      (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
-        .stdout,
+      (await runPilotLaunchctl(["print-disabled", domain()], 2000)).stdout,
     readAccessIntent,
     note,
   );
@@ -860,6 +920,7 @@ export async function sharedContext(
   return {
     settings,
     shared,
+    authoringHome: homedir(),
     launchd: sharedLaunchd,
     writePlists: (record) => writeSharedPlists(launchd, record),
     waitForApi: (commit, timeoutMs) =>
@@ -876,6 +937,16 @@ async function writeSharedPlists(
   launchd: Omit<LaunchdSettings, "repoRoot">,
   record: SharedRecord,
 ) {
+  if (checkEnvironment()) {
+    const library = dirname(agentsDir);
+    if ((await realpath(library)) !== library)
+      throw new Error("Mac check refused: Library resolves outside scratch");
+    await ensurePrivateDir(agentsDir);
+    if ((await realpath(agentsDir)) !== agentsDir)
+      throw new Error(
+        "Mac check refused: LaunchAgents directory resolves outside scratch",
+      );
+  }
   for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
     await writeAtomicFile(
       plistPath(job),
@@ -1001,12 +1072,14 @@ async function install(flags: Set<string>) {
   await assertNoPendingUpdate(context.settings.home);
   if (isShared(context)) return installShared(context, flags);
   const release = await activeRelease(context.settings.home);
+  const root = release?.root ?? repoRoot;
   const launchd = {
     ...(await launchdSettings(
       context,
       release ? await stablePilotNode(repoRoot) : process.execPath,
     )),
-    repoRoot: release?.root ?? repoRoot,
+    repoRoot: root,
+    liveBackup: await backsUpLive(root),
   };
   if (flags.has("--dry-run")) {
     for (const job of PILOT_JOBS)
@@ -1048,11 +1121,15 @@ async function install(flags: Set<string>) {
     for (const { job, contents } of plists)
       await writeAtomicFile(plistPath(job), contents, 0o644);
     process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
+    if (!launchd.liveBackup)
+      process.stdout.write(
+        "The installed release pauses saving during a backup, so backups stay nightly. Run `npm run pilot -- update` for hourly backups.\n",
+      );
     if (flags.has("--load")) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
       if (context.settings.transcriptionEnabled)
         await enableAccessJob(accessLaunchd, "worker");
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await loadBackupAndDrill();
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
   });
@@ -1088,7 +1165,7 @@ async function installShared(context: SharedLoaded, flags: Set<string>) {
     if (flags.has("--load")) {
       await changeAccess(settings.home, accessLaunchd, "start");
       await enableSharedServices(context);
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await loadBackupAndDrill();
     }
   });
 }
@@ -1495,6 +1572,8 @@ async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   const node = await stablePilotNode(repoRoot);
   const prepared = loaded.env.PILOT_AUTHORING_RELEASE;
   const commit = prepared && (await readReleaseCommit(prepared));
+  if (checkEnvironment() && !commit)
+    throw new Error("Mac check requires an already prepared Authoring release");
   const authoring = commit
     ? { root: prepared, commit }
     : await stagePilotRelease(
@@ -1510,6 +1589,26 @@ async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
+  if (
+    checkEnvironment() &&
+    ![
+      "run-api",
+      "run-worker",
+      "run-broker",
+      "run-authoring",
+      "install",
+      "start",
+      "stop",
+      "shared-activate",
+      "shared-recover",
+      "status",
+      "backup",
+      "drill",
+      "restore",
+      "update",
+    ].includes(command ?? "")
+  )
+    throw new Error("Mac check refused: command is outside the rehearsal");
   switch (command) {
     case "run-worker": {
       const loaded = await loadEnv();
@@ -1557,6 +1656,38 @@ export async function main(argv: string[]): Promise<number> {
         throw new Error(
           "Pilot worker failed to start. Check the Producer, database and local provider settings.",
         );
+      }
+      return 0;
+    }
+    case "test-email": {
+      if (rest.length || !process.stdin.isTTY)
+        throw new Error("Run npm run pilot -- test-email in a terminal.");
+      const mail = smtpRegistrationMail(
+        await readPrivateEnvFile(process.env.PILOT_ENV_FILE ?? defaultEnvFile),
+      );
+      if (!mail)
+        throw new Error(
+          "Set VERA_SMTP_ADDRESS and VERA_SMTP_APP_PASSWORD in the private pilot.env.",
+        );
+      const terminal = createInterface({
+        input: process.stdin,
+        terminal: true,
+      });
+      try {
+        process.stderr.write(
+          "Enter the VERA account owner’s email address (input hidden): ",
+        );
+        const to = await terminal.question("");
+        process.stderr.write("\n");
+        await mail.send({
+          id: randomBytes(16).toString("hex"),
+          to,
+          subject: "VERA test email",
+          text: "VERA can send email from the pilot Mac.",
+        });
+        process.stdout.write("The mail server accepted the test email.\n");
+      } finally {
+        terminal.close();
       }
       return 0;
     }
@@ -1731,9 +1862,17 @@ export async function main(argv: string[]): Promise<number> {
       await install(flags);
       return 0;
     case "update": {
+      const check = checkEnvironment();
+      const prebuilt =
+        check && rest.length === 3 && rest[0] === "--mac-check-releases";
+      if (check && !prebuilt && rest.length === 0)
+        throw new Error(
+          "Mac check updates require two already prepared releases",
+        );
       if (
-        rest.length > 1 ||
-        (rest.length === 1 && !["--recover", "--undo"].includes(rest[0]!))
+        !prebuilt &&
+        (rest.length > 1 ||
+          (rest.length === 1 && !["--recover", "--undo"].includes(rest[0]!)))
       )
         throw new Error("Usage: npm run pilot -- update [--recover|--undo]");
       const context = await loadEnv();
@@ -1751,7 +1890,32 @@ export async function main(argv: string[]): Promise<number> {
         const live = context.record?.identity.database.databaseName;
         await sharedUpdate(
           host,
-          () => stagePair(context),
+          async () => {
+            if (!prebuilt) return stagePair(context);
+            const releases = join(context.settings.home, "releases");
+            const read = async (
+              path: string,
+              product: "research" | "authoring",
+            ) => {
+              const root = await realpath(path);
+              if (root !== path || !within(releases, root))
+                throw new Error(
+                  "Mac check refused: update paths must be staged in scratch",
+                );
+              await verifyReleaseLinks(root);
+              if (product === "research") await requireRehearsalResearch(root);
+              const commit = await readReleaseCommit(root);
+              if (!commit)
+                throw new Error("Mac check release manifest is missing");
+              return { root, commit };
+            };
+            const pair = {
+              research: await read(rest[1]!, "research"),
+              authoring: await read(rest[2]!, "authoring"),
+            };
+            await assertReleasesLoad(pair, await stablePilotNode(repoRoot));
+            return pair;
+          },
           (from, to) => rehearsal(context, live!)(from.roots, to),
         );
         return 0;
@@ -1893,7 +2057,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|test-email|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }
