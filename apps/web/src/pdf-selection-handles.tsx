@@ -63,7 +63,7 @@ export function PdfSelectionHandles({
   }, [reader]);
   useEffect(() => () => stop.current?.(), []);
 
-  function drag(moving: "start" | "end") {
+  function drag(moving: "start" | "end", pointer: PointerEvent) {
     const pane = reader.current;
     const selection = pane?.ownerDocument.getSelection();
     if (!pane || !selection?.rangeCount) return;
@@ -73,27 +73,78 @@ export function PdfSelectionHandles({
         ? [range.endContainer, range.endOffset]
         : [range.startContainer, range.startOffset];
     const { ownerDocument } = pane;
-    const move = (event: PointerEvent) => {
-      const box = pane.getBoundingClientRect();
-      if (event.clientY < box.top + 16) pane.scrollTop -= 24;
-      else if (event.clientY > box.bottom - 16) pane.scrollTop += 24;
-      const place = pdfTextAtPoint(pane, event.clientX, event.clientY);
+    const view = ownerDocument.defaultView!;
+    let point = pointer;
+    let frame: number | undefined;
+    let lastTime: number | undefined;
+    const extend = (x: number, y: number) => {
+      const place = pdfTextAtPoint(pane, x, y);
       // The other end stays put, also when this one passes it.
       if (place && !(place.node === node && place.offset === offset))
         selection.setBaseAndExtent(node, offset, place.node, place.offset);
     };
+    const edge = () => {
+      const bounds = pane.getBoundingClientRect();
+      const left = bounds.left + pane.clientLeft;
+      const paneTop = bounds.top + pane.clientTop;
+      const top = Math.max(0, paneTop);
+      const bottom = Math.min(view.innerHeight, paneTop + pane.clientHeight);
+      let direction = 0;
+      if (point.clientX >= left && point.clientX < left + pane.clientWidth) {
+        if (point.clientY < top + 16) direction = -1;
+        else if (point.clientY >= bottom - 16) direction = 1;
+      }
+      return { top, bottom, direction };
+    };
+    const scroll = (time: number) => {
+      frame = undefined;
+      const { top, bottom, direction } = edge();
+      if (!direction) return;
+      const previous = pane.scrollTop;
+      pane.scrollTop +=
+        direction * Math.max(1, Math.min(32, time - (lastTime ?? time - 16)));
+      lastTime = time;
+      extend(point.clientX, Math.max(top, Math.min(bottom - 1, point.clientY)));
+      if (pane.scrollTop !== previous)
+        frame = view.requestAnimationFrame(scroll);
+    };
+    const cancelFrame = () => {
+      if (frame !== undefined) view.cancelAnimationFrame(frame);
+      frame = undefined;
+      lastTime = undefined;
+    };
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== pointer.pointerId) return;
+      point = event;
+      extend(event.clientX, event.clientY);
+      if (edge().direction) {
+        if (frame === undefined) frame = view.requestAnimationFrame(scroll);
+      } else {
+        cancelFrame();
+      }
+    };
+    const release = (event: PointerEvent) => {
+      if (event.pointerId === pointer.pointerId) end();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") end();
+    };
     const end = () => {
+      cancelFrame();
       ownerDocument.removeEventListener("pointermove", move);
-      ownerDocument.removeEventListener("pointerup", end);
-      ownerDocument.removeEventListener("pointercancel", end);
+      ownerDocument.removeEventListener("pointerup", release);
+      ownerDocument.removeEventListener("pointercancel", release);
+      ownerDocument.removeEventListener("keydown", keydown, true);
       stop.current = undefined;
     };
     stop.current?.();
     stop.current = end;
     ownerDocument.addEventListener("pointermove", move);
-    ownerDocument.addEventListener("pointerup", end);
-    ownerDocument.addEventListener("pointercancel", end);
+    ownerDocument.addEventListener("pointerup", release);
+    ownerDocument.addEventListener("pointercancel", release);
+    ownerDocument.addEventListener("keydown", keydown, true);
     pane.focus({ preventScroll: true });
+    if (edge().direction) frame = view.requestAnimationFrame(scroll);
   }
 
   if (!ends) return null;
@@ -111,7 +162,7 @@ export function PdfSelectionHandles({
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        drag(side);
+        drag(side, event.nativeEvent);
       }}
       // A native press here would start a new selection.
       onMouseDown={(event) => event.preventDefault()}

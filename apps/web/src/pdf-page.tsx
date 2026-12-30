@@ -545,10 +545,13 @@ export function PdfPage({
   return (
     <>
       {caption && (
-        <span className="pdf-page-caption" aria-hidden="true">
-          {caption}
-          {current && status === "image" && " · image-only"}
-        </span>
+        <span
+          className="pdf-page-caption"
+          data-caption={
+            caption + (current && status === "image" ? " · image-only" : "")
+          }
+          aria-hidden="true"
+        />
       )}
       {keywordNotice && <p role="status">{keywordNotice}</p>}
       {!current && !currentError && <p role="status">Rendering page…</p>}

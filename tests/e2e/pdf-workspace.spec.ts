@@ -88,7 +88,8 @@ async function pdfWorkspaceScenario(
     | "cross-page"
     | "preparing"
     | "first-hit"
-    | "handles",
+    | "handles"
+    | "selection-edges",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const catalog = new SharedProjectCatalog(
@@ -377,7 +378,8 @@ async function pdfWorkspaceScenario(
         : readerCheck === "keyboard" ||
             readerCheck === "review" ||
             readerCheck === "first-hit" ||
-            readerCheck === "handles"
+            readerCheck === "handles" ||
+            readerCheck === "selection-edges"
           ? longPdfFixture(4, readerCheck === "review")
           : followup === "restricted"
             ? restrictedPdfFixture()
@@ -456,6 +458,148 @@ async function pdfWorkspaceScenario(
       expect(quotePosts).toBe(0);
       return;
     }
+    if (readerCheck === "selection-edges") {
+      const reader = workspace.getByLabel("PDF page reader", { exact: true });
+      const last = page1.locator(".pdf-text-layer span", {
+        hasText: "Section 29 ",
+      });
+      const next = workspace
+        .locator('[data-pdf-page="2"] .pdf-text-layer span')
+        .first();
+      await expect(next).toHaveText("Report page 2: finding");
+      await last.click({ position: { x: 2, y: 6 } });
+      const nativeSelection = () =>
+        reader.evaluate(() => {
+          const selection = window.getSelection()!;
+          const pageNumber = (node: Node | null) =>
+            node?.parentElement?.closest<HTMLElement>("[data-pdf-page]")
+              ?.dataset.pdfPage;
+          return {
+            anchor: pageNumber(selection.anchorNode),
+            focus: pageNumber(selection.focusNode),
+            text: selection.toString(),
+          };
+        });
+      for (let i = 0; i < 16; i++) {
+        await page.keyboard.press("Shift+ArrowRight");
+        const selected = await nativeSelection();
+        expect(selected.focus).toMatch(/^[12]$/);
+        expect(selected.text).not.toContain("PDF page");
+        if (selected.text.includes("Report")) break;
+      }
+      expect(await nativeSelection()).toMatchObject({
+        anchor: "1",
+        focus: "2",
+        text: /supporting details\.\s+Report/,
+      });
+
+      const zoom = workspace.getByRole("combobox", {
+        name: "Zoom",
+        exact: true,
+      });
+      await zoom.selectOption("2");
+      await expect(page1).toHaveAttribute("data-pdf-ready", "true");
+      const scrollTop = () => reader.evaluate((el) => el.scrollTop);
+      const still = () =>
+        reader.evaluate(async (el) => {
+          const before = el.scrollTop;
+          await new Promise<void>((resolve) => setTimeout(resolve, 120));
+          return el.scrollTop - before;
+        });
+      const handle = workspace.locator(".pdf-selection-handle.end");
+      const holdAtBottom = async () => {
+        await last.dblclick({ position: { x: 25, y: 10 } });
+        await expect(handle).toBeVisible();
+        const knob = (await handle.boundingBox())!;
+        const edge = await reader.evaluate(
+          (el) =>
+            Math.min(
+              window.innerHeight,
+              el.getBoundingClientRect().top + el.clientTop + el.clientHeight,
+            ) - 4,
+        );
+        const words = (await next.boundingBox())!;
+        await page.mouse.move(
+          knob.x + knob.width / 2,
+          knob.y + knob.height + 5,
+        );
+        await page.mouse.down();
+        await page.mouse.move(words.x + 40, edge);
+        return { x: words.x + 40, y: edge };
+      };
+      const edge = await holdAtBottom();
+      const start = await scrollTop();
+      await expect.poll(scrollTop).toBeGreaterThan(start + 50);
+      await page.mouse.move(edge.x, edge.y - 40);
+      expect(await still()).toBe(0);
+      await page.mouse.move(edge.x, edge.y);
+      await expect.poll(nativeSelection).toMatchObject({
+        anchor: "1",
+        focus: "2",
+        text: /Report/,
+      });
+      await page.mouse.up();
+      expect(await still()).toBe(0);
+      expect(
+        await reader.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      ).toBeGreaterThan(0);
+
+      await holdAtBottom();
+      const beforeEscape = await scrollTop();
+      await expect.poll(scrollTop).toBeGreaterThan(beforeEscape + 50);
+      await page.keyboard.press("Escape");
+      expect(await still()).toBe(0);
+      expect((await nativeSelection()).text).toBe("");
+      await page.mouse.up();
+
+      // Exercise native bidi layout in the rendered text layer with Hebrew.
+      await zoom.selectOption("fit");
+      await expect(page1).toHaveAttribute("data-pdf-ready", "true");
+      const hebrew = page1.locator(".pdf-text-layer span", {
+        hasText: "Section 4 ",
+      });
+      await hebrew.scrollIntoViewIfNeeded();
+      await hebrew.evaluate((span) => {
+        span.setAttribute("dir", "rtl");
+        span.textContent = "אלף בית גמל";
+      });
+      const rtl = page1.locator(".pdf-text-layer span", {
+        hasText: "אלף בית גמל",
+      });
+      const atOffset = (offset: number) =>
+        rtl.evaluate((span, offset) => {
+          const caret = document.createRange();
+          caret.setStart(span.firstChild!, offset);
+          caret.collapse(true);
+          const box = caret.getBoundingClientRect();
+          return { x: box.x, y: box.y + box.height / 2 };
+        }, offset);
+      const middle = await atOffset(5);
+      await page.mouse.dblclick(middle.x, middle.y);
+      expect((await nativeSelection()).text).toBe("בית");
+      for (const [side, offset, text] of [
+        ["start", 0, "אלף בית"],
+        ["end", 11, "אלף בית גמל"],
+      ] as const) {
+        const active = workspace.locator(`.pdf-selection-handle.${side}`);
+        await expect(active).toBeVisible();
+        const knob = (await active.boundingBox())!;
+        const target = await atOffset(offset);
+        await page.mouse.move(
+          knob.x + knob.width / 2,
+          side === "start" ? knob.y - 5 : knob.y + knob.height + 5,
+        );
+        await page.mouse.down();
+        await page.mouse.move(target.x + (side === "start" ? -1 : 1), target.y);
+        await page.mouse.up();
+        await expect
+          .poll(async () => (await nativeSelection()).text)
+          .toBe(text);
+      }
+      return;
+    }
     if (readerCheck === "handles") {
       const rail = workspace.getByLabel("PDF quote rail");
       const excerpt = rail.locator("blockquote");
@@ -469,7 +613,7 @@ async function pdfWorkspaceScenario(
       };
       await expect(line("Section 4 ")).toBeVisible();
       await expect(
-        workspace.getByText("PDF page 1", { exact: true }),
+        workspace.locator('.pdf-page-caption[data-caption="PDF page 1"]'),
       ).toBeVisible();
       await expect(handles).toHaveCount(0);
       const select = async (from: string, to: string) => {
@@ -2388,5 +2532,20 @@ test("#1005 either end of a selection moves by its handle, and logged quotes sta
     false,
     false,
     "handles",
+  );
+});
+
+test("#1005 Shift+Right and a held handle cross the PDF page break", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "selection-edges",
   );
 });

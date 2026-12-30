@@ -352,13 +352,21 @@ export function PdfCaptureForm({
               <span className="pdf-rail-field-heading">
                 Caption <small>· optional</small>
               </span>
-              <input {...field("caption")} aria-label="Caption" maxLength={500} />
+              <input
+                {...field("caption")}
+                aria-label="Caption"
+                maxLength={500}
+              />
             </label>
             <label>
               <span className="pdf-rail-field-heading">
                 Credit <small>· optional</small>
               </span>
-              <input {...field("credit")} aria-label="Credit" maxLength={2000} />
+              <input
+                {...field("credit")}
+                aria-label="Credit"
+                maxLength={2000}
+              />
             </label>
           </>
         ) : (

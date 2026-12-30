@@ -1591,9 +1591,11 @@ export function PdfWorkspace({
                 ).map((number) =>
                   preparation?.pages[number - 1]?.state === "skipped" ? (
                     <Fragment key={number}>
-                      <span className="pdf-page-caption" aria-hidden="true">
-                        {pageCaption(number)} · unavailable
-                      </span>
+                      <span
+                        className="pdf-page-caption"
+                        data-caption={`${pageCaption(number)} · unavailable`}
+                        aria-hidden="true"
+                      />
                       <div
                         data-pdf-page={number}
                         className="pdf-unavailable-sheet"

@@ -274,8 +274,9 @@ export function readPdfSelectionEnds(
   if (kind !== "valid" && kind !== "cross-page") return undefined;
   const range = reader.ownerDocument.getSelection()!.getRangeAt(0);
   const part = reader.ownerDocument.createRange();
-  let first: DOMRect | undefined;
-  let last: DOMRect | undefined;
+  type TextEnd = { node: Node; offset: number; rect: DOMRect };
+  let first: TextEnd | undefined;
+  let last: TextEnd | undefined;
   for (const layer of reader.querySelectorAll(
     ".pdf-page[data-pdf-ready=true] .pdf-text-layer",
   )) {
@@ -297,16 +298,23 @@ export function readPdfSelectionEnds(
       );
       for (const rect of part.getClientRects()) {
         if (!rect.width || !rect.height) continue;
-        first ??= rect;
-        last = rect;
+        first ??= { node, offset: part.startOffset, rect };
+        last = { node, offset: part.endOffset, rect };
       }
     }
   }
+  // Native caret positions follow the text's direction, including RTL runs.
+  const caret = ({ node, offset, rect }: TextEnd, side: "left" | "right") => {
+    part.setStart(node, offset);
+    part.collapse(true);
+    const position = part.getBoundingClientRect();
+    // A quarter-turn can leave the caret with no vertical extent.
+    return position.height > position.width
+      ? { x: position.x, top: position.top, bottom: position.bottom }
+      : { x: rect[side], top: rect.top, bottom: rect.bottom };
+  };
   return first && last
-    ? {
-        start: { x: first.left, top: first.top, bottom: first.bottom },
-        end: { x: last.right, top: last.top, bottom: last.bottom },
-      }
+    ? { start: caret(first, "left"), end: caret(last, "right") }
     : undefined;
 }
 

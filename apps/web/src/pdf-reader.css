@@ -581,6 +581,11 @@
     sans-serif;
   text-align: center;
   white-space: nowrap;
+  user-select: none;
+}
+/* Keep native word movement from stopping in the caption. */
+.pdf-page-caption::before {
+  content: attr(data-caption);
 }
 .pdf-page-caption:not(:first-child) {
   margin-block-start: 12px;
