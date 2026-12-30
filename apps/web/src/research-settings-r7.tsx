@@ -18,7 +18,7 @@ import {
   type SourceCaptionsScope,
 } from "./project-source-captions-settings.ts";
 import { ProjectAuthoringSettingCards } from "./project-authoring-setting-cards.tsx";
-import { ProjectPaidServiceCards } from "./project-paid-service-cards.tsx";
+import { ProjectPaidServiceSettings } from "./project-paid-service-cards.tsx";
 import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
@@ -753,107 +753,115 @@ export function ResearchSettingsR7({
               </div>
             ))}
           </nav>
-          {sectionId === "members" ? (
-            members
-          ) : (
-            <div className="ps-body" ref={body} data-set-body="1">
-              <div className="ps-heading">
-                <span className="ps-section">{section.label}</span>
-                <span className="ps-about">{section.about}</span>
-              </div>
-              {section.cards.map(([id, label, reason, deferred]) =>
-                id === "svc-asr" ? (
-                  <ProjectPaidServiceCards
-                    key={JSON.stringify([
-                      source.projectId,
-                      source.selfUserId,
-                      source.auth.authorization,
-                      source.auth.csrfToken,
-                      role,
-                    ])}
-                    source={source}
-                    role={role}
-                  />
-                ) : id === "pace" || id === "still" ? (
-                  <ProjectAuthoringSettingCards
-                    key={JSON.stringify([
-                      id,
-                      source.projectId,
-                      source.selfUserId,
-                      source.auth.csrfToken,
-                      source.authoringSettings,
-                      role,
-                    ])}
-                    source={source}
-                    role={role}
-                    ids={
-                      id === "pace"
-                        ? ["pace"]
-                        : ["still", "motion", "bg", "bars"]
-                    }
-                  />
-                ) : drawnWithAnother.has(id) ? null : id === "transcripts" &&
-                  role ? (
-                  <SourceCaptionsCard
-                    key={source.projectId}
-                    source={source}
-                    role={role}
-                  />
-                ) : id === "rights" && role ? (
-                  <ProjectRightsBasisCard
-                    key={`${id}:${source.projectId}`}
-                    source={source}
-                    role={role}
-                    producerNames={producerNames}
-                  />
-                ) : id === "keywords" ? (
-                  <ProjectKeywordsCard
-                    key={source.projectId}
-                    source={source}
-                    role={role}
-                  />
-                ) : id === "name" ? (
-                  <ProjectNameCard
-                    key={source.projectId}
-                    source={source}
-                    role={role}
-                    onSaved={onProjectSaved}
-                  />
-                ) : id === "desc" ? (
-                  <ProjectDescriptionCard
-                    key={JSON.stringify([source.projectId, source.selfUserId])}
-                    source={source}
-                    role={role}
-                    onSaved={onProjectSaved}
-                  />
-                ) : (
-                  <section
-                    key={id}
-                    className="ps-card"
-                    data-sub={id}
-                    tabIndex={-1}
-                  >
-                    <div className="ps-head">
-                      <span className="ps-title">{label}</span>
-                      {deferred && <span className="ps-later">Later</span>}
-                    </div>
-                    <UnavailableControls
-                      id={id}
-                      role={role}
-                      reason={
-                        reason ||
-                        "Unavailable until project membership is verified."
-                      }
-                    />
-                    <span className="ps-note">
-                      {reason ||
-                        "Unavailable until project membership is verified."}
-                    </span>
-                  </section>
-                ),
-              )}
-            </div>
-          )}
+          <ProjectPaidServiceSettings
+            key={JSON.stringify([
+              source.projectId,
+              source.selfUserId,
+              source.auth.authorization,
+              source.auth.csrfToken,
+              role,
+            ])}
+            source={source}
+            role={role}
+            visible={sectionId === "paid"}
+          >
+            {(paidServiceCards) =>
+              sectionId === "members" ? (
+                members
+              ) : (
+                <div className="ps-body" ref={body} data-set-body="1">
+                  <div className="ps-heading">
+                    <span className="ps-section">{section.label}</span>
+                    <span className="ps-about">{section.about}</span>
+                  </div>
+                  {section.cards.map(([id, label, reason, deferred]) =>
+                    id === "svc-asr" ? (
+                      paidServiceCards
+                    ) : id === "pace" || id === "still" ? (
+                      <ProjectAuthoringSettingCards
+                        key={JSON.stringify([
+                          id,
+                          source.projectId,
+                          source.selfUserId,
+                          source.auth.csrfToken,
+                          source.authoringSettings,
+                          role,
+                        ])}
+                        source={source}
+                        role={role}
+                        ids={
+                          id === "pace"
+                            ? ["pace"]
+                            : ["still", "motion", "bg", "bars"]
+                        }
+                      />
+                    ) : drawnWithAnother.has(id) ? null : id ===
+                        "transcripts" && role ? (
+                      <SourceCaptionsCard
+                        key={source.projectId}
+                        source={source}
+                        role={role}
+                      />
+                    ) : id === "rights" && role ? (
+                      <ProjectRightsBasisCard
+                        key={`${id}:${source.projectId}`}
+                        source={source}
+                        role={role}
+                        producerNames={producerNames}
+                      />
+                    ) : id === "keywords" ? (
+                      <ProjectKeywordsCard
+                        key={source.projectId}
+                        source={source}
+                        role={role}
+                      />
+                    ) : id === "name" ? (
+                      <ProjectNameCard
+                        key={source.projectId}
+                        source={source}
+                        role={role}
+                        onSaved={onProjectSaved}
+                      />
+                    ) : id === "desc" ? (
+                      <ProjectDescriptionCard
+                        key={JSON.stringify([
+                          source.projectId,
+                          source.selfUserId,
+                        ])}
+                        source={source}
+                        role={role}
+                        onSaved={onProjectSaved}
+                      />
+                    ) : (
+                      <section
+                        key={id}
+                        className="ps-card"
+                        data-sub={id}
+                        tabIndex={-1}
+                      >
+                        <div className="ps-head">
+                          <span className="ps-title">{label}</span>
+                          {deferred && <span className="ps-later">Later</span>}
+                        </div>
+                        <UnavailableControls
+                          id={id}
+                          role={role}
+                          reason={
+                            reason ||
+                            "Unavailable until project membership is verified."
+                          }
+                        />
+                        <span className="ps-note">
+                          {reason ||
+                            "Unavailable until project membership is verified."}
+                        </span>
+                      </section>
+                    ),
+                  )}
+                </div>
+              )
+            }
+          </ProjectPaidServiceSettings>
         </div>
       </div>
     </div>

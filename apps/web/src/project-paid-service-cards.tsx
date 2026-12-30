@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   PaidServicePolicySchema,
   type PaidService,
@@ -36,17 +36,23 @@ const roleReason = "Only Producers can change project settings.";
 type Intent = { service: PaidService; policy: PaidServicePolicy };
 const limitText = (amount: number | null) =>
   amount === null ? "No limit" : `$${dollars(amount)} a month`;
-export function ProjectPaidServiceCards({
+/** Lives with the Settings panel, even when the paid service cards are hidden. */
+export function ProjectPaidServiceSettings({
   source,
   role,
+  visible,
+  children,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  visible: boolean;
+  children: (cards: ReactNode) => ReactNode;
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
   const scopeRef = useRef<SourceCaptionsScope | undefined>(undefined);
   const running = useRef(false);
+  const started = useRef(false);
   const [snapshot, setSnapshot] = useState<ProjectPaidServices>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<{
@@ -93,6 +99,7 @@ export function ProjectPaidServiceCards({
       },
       signal: controller.signal,
       isCurrent: () =>
+        !controller.signal.aborted &&
         latest.current.source.projectId === source.projectId &&
         latest.current.source.selfUserId === source.selfUserId &&
         latest.current.source.auth.authorization ===
@@ -103,15 +110,24 @@ export function ProjectPaidServiceCards({
       currentRole: () => latest.current.role,
     };
     scopeRef.current = scope;
-    void load(scope);
     return () => {
       controller.abort();
       scopeRef.current = undefined;
       running.current = false;
+      started.current = false;
     };
     // The parent keys this component by identity, authorization and role.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    const scope = scopeRef.current;
+    if (scope && visible && !started.current) {
+      started.current = true;
+      void load(scope);
+    }
+    // The read shares the keyed scope above and starts on the first visit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
   async function apply(intent: Intent) {
     const scope = scopeRef.current;
     const entry = snapshot?.services.find(
@@ -181,13 +197,14 @@ export function ProjectPaidServiceCards({
       const result = await saveMonthlyLimit(scope, snapshot, limitMicros);
       if (!valid(scope)) return;
       setSnapshot(result.current);
-      setAmount(undefined);
       if (result.kind === "conflict") setLimitConflict({ limitMicros });
-      else setSaved("limit");
+      else {
+        setAmount(undefined);
+        setSaved("limit");
+      }
     } catch {
       if (valid(scope)) {
         setSnapshot(undefined);
-        setAmount(undefined);
         setError({
           service: "limit",
           message:
@@ -230,7 +247,8 @@ export function ProjectPaidServiceCards({
   const capped = amount !== undefined || typeof limit?.limitMicros === "number";
   const savedAmount =
     typeof limit?.limitMicros === "number" ? dollars(limit.limitMicros) : "";
-  return (
+  if (!visible) return children(null);
+  const content = (
     <>
       {cards.map(([id, label, service]) => {
         const entry = snapshot?.services.find(
@@ -465,7 +483,10 @@ export function ProjectPaidServiceCards({
             <div className="ps-actions">
               <button
                 className="ps-btn"
-                onClick={() => setLimitConflict(undefined)}
+                onClick={() => {
+                  setAmount(undefined);
+                  setLimitConflict(undefined);
+                }}
               >
                 Keep current
               </button>
@@ -489,4 +510,5 @@ export function ProjectPaidServiceCards({
       </section>
     </>
   );
+  return children(content);
 }

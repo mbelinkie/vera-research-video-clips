@@ -7,7 +7,7 @@ import {
   type ProjectPaidServices,
   type ProjectRole,
 } from "@research-video/contracts";
-import { ProjectPaidServiceCards } from "./project-paid-service-cards.tsx";
+import { ProjectPaidServiceSettings } from "./project-paid-service-cards.tsx";
 import { savePaidService } from "./project-paid-service-settings.ts";
 import { deferredResponse, renderPanel } from "./test-support/render-panel.ts";
 
@@ -72,8 +72,15 @@ afterEach(async () => {
   panel = undefined;
   vi.unstubAllGlobals();
 });
-const render = (id = project, role: ProjectRole = "owner") => (
-  <ProjectPaidServiceCards key={id + role} source={source(id)} role={role} />
+const render = (id = project, role: ProjectRole = "owner", visible = true) => (
+  <ProjectPaidServiceSettings
+    key={id + role}
+    source={source(id)}
+    role={role}
+    visible={visible}
+  >
+    {(cards) => cards}
+  </ProjectPaidServiceSettings>
 );
 const ids = ["svc-asr", "svc-mt", "svc-tts"] as const;
 function select(id: string) {
@@ -498,15 +505,57 @@ describe("monthly limit", () => {
     serve(20_000_000);
     panel = await renderPanel(render());
     const read = globalThis.fetch;
+    const pending = deferredResponse();
     vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-      if (init.method === "PUT") throw new TypeError("connection lost");
+      if (init.method === "PUT") return pending.promise;
       return read(path, init);
     });
     await type("25");
     await leave();
+    await panel.rerender(render(project, "owner", false));
+    await act(async () => pending.resolve(new Response(null, { status: 403 })));
+    await panel.rerender(render());
     expect(card().textContent).toContain("Could not confirm the change.");
     expect(card().textContent).not.toContain("Saved");
+    expect(amount().value).toBe("25");
     await press("Retry read");
-    expect(amount().value).toBe("20.00");
+    expect(amount().value).toBe("25");
+    expect(card().textContent).toContain(
+      "The monthly limit is $20.00 a month.",
+    );
   });
+
+  it.each(["close", "switch projects"])(
+    "keeps the submitted limit write scoped to the original project on %s",
+    async (exit) => {
+      const { monthlyLimit } = serve(20_000_000);
+      const read = globalThis.fetch;
+      const pending = deferredResponse();
+      const fetch = vi.fn(async (path: string, init: RequestInit) => {
+        if (path === base(other)) {
+          expect(init.method).toBe("GET");
+          return Response.json({
+            ...fixture(),
+            monthlyLimit: { ...monthlyLimit, limitMicros: 5_000_000 },
+          });
+        }
+        if (init.method === "PUT") await pending.promise;
+        init.signal?.throwIfAborted();
+        return read(path, init);
+      });
+      vi.stubGlobal("fetch", fetch);
+      panel = await renderPanel(render());
+      await type("25");
+      await leave();
+      expect(fetch.mock.calls[1]?.[0]).toBe(
+        `/cloud-api/api/projects/${project}/paid-service-limit`,
+      );
+      await panel.rerender(exit === "close" ? <></> : render(other));
+      await act(async () => pending.resolve(new Response()));
+      expect(monthlyLimit.limitMicros).toBe(25_000_000);
+      if (exit === "switch projects") expect(amount().value).toBe("5.00");
+      await panel.rerender(render());
+      expect(amount().value).toBe("25.00");
+    },
+  );
 });

@@ -135,6 +135,9 @@ export async function saveMonthlyLimit(
   });
   let refused = false;
   let version = before.version + 1;
+  // A submitted write belongs to the original project even after Settings
+  // closes. The scoped readback and UI updates still require an open scope.
+  const writeSignal = new AbortController().signal;
   try {
     const receipt = MonthlyPaidServiceLimitSchema.parse(
       await requestProjectSettings(
@@ -142,7 +145,7 @@ export async function saveMonthlyLimit(
         "/paid-service-limit",
         { method: "PUT", body: JSON.stringify(request) },
         scope.auth,
-        scope.signal,
+        writeSignal,
         scope.isCurrent,
       ),
     );
