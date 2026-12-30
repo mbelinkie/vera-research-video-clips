@@ -83,9 +83,9 @@ test("a sticky header and a floating menu appear once", async ({ lab }) => {
         'top: "auto",\n        bottom',
         'top: "0px",\n        bottom',
       ],
-      ["page-agent.js", "if (!first) hide(fixed);", ""],
+      ["page-agent.js", "hide(leaveOut);", ""],
       ["page-agent.js", "      hide(late.fixed);\n", ""],
-      ["page-agent.js", "heldBoxes().fixed.length > 0", "false"],
+      ["page-agent.js", "held.fixed.length > 0", "false"],
       [
         "src/page-match.mjs",
         'return bad < 0.12 ? "match" : "mismatch"',

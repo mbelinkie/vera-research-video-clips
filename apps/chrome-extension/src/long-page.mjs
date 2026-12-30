@@ -1,5 +1,5 @@
 import {
-  agreesAround,
+  agreedAbove,
   chooseJoin,
   compareRows,
   compareWords,
@@ -615,21 +615,24 @@ export async function captureLongPage({
       }
       if (overlap === "unsure" && compared.verdict === "match")
         return { screen, differs: join.near >= 0.02 };
-      // The page rests: this picture came out the same twice. Where both agree
-      // at the join, only something beside it has changed since the last one.
-      if (
-        unjoined &&
+      // Whether the page rests: this picture came out the same twice.
+      const rests =
+        unjoined !== undefined &&
         samePlace(unjoined, image, [], scale) &&
-        join.near < 0.02 &&
-        !fixed.length &&
-        sameWordPixels(unjoined, image, still, scale) &&
-        agreesAround(rows, join.row - start, scale)
-      )
-        return { screen };
+        sameWordPixels(unjoined, image, still, scale);
       unjoined = image;
+      // Both show the same place, and something changed further down since the
+      // last one. Join above that, so that all of it is from this picture.
+      const agreed = fixed.length ? undefined : agreedAbove(rows, scale);
+      if (agreed && (rests || compared.verdict === "match")) {
+        screen.from = chooseJoin(agreed, start, spans, scale).row;
+        return { screen };
+      }
       // The words match this picture, but the one above has since changed.
       differing =
         compared.verdict === "match" ? { screen, differs: true } : undefined;
+      // Another photograph would only show the same again.
+      if (differing && rests) break;
     }
     return differing ?? { stopped: "mismatch" };
   }

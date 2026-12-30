@@ -280,7 +280,9 @@ for (const name of [
     const saved = accepted(await lab.capture(page));
     expect(codes(saved)).not.toContain("page_covered");
     expect(codes(saved)).not.toContain("stopped_early");
-    expect(saved.raster.height).toBeGreaterThan(3000);
+    expect(saved.raster.height).toBeGreaterThanOrEqual(
+      Math.min(8000, saved.documentHeight - 2),
+    );
     const box = page.locator("#box");
     await expect(box).toBeVisible();
     expect(
@@ -402,13 +404,7 @@ test("a panel that changes once doesn't stop the save", async ({ lab }) => {
 
 test("control: unless both pictures agree at the join, it stops there", async () => {
   await withFaults(
-    [
-      [
-        "src/long-page.mjs",
-        "agreesAround(rows, join.row - start, scale)",
-        "false",
-      ],
-    ],
+    [["src/long-page.mjs", "agreedAbove(rows, scale)", "undefined"]],
     async (broken) => {
       const saved = accepted(
         await broken.capture(await broken.open("a-changing-panel")),

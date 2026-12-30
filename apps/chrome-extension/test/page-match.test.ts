@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  agreesAround,
+  agreedAbove,
   chooseJoin,
   compareRows,
   compareWords,
@@ -111,27 +111,23 @@ describe("two pictures of a scrolled page", () => {
     expect(chooseJoin(rows, 360, [], 1).row).toBeLessThanOrEqual(420);
   });
 
-  it("are of one place when they agree at the join, whatever changed below", () => {
+  it("are of one place when they agree far enough, whatever changed below", () => {
     const changed = { ...second, data: second.data.slice() };
     changed.data.fill(120, 4 * width * 60, 4 * width * 120);
     const rows = compareRows(first, changed, place);
     expect(judgeOverlap(rows)).toBe("mismatch");
-    const { row } = chooseJoin(rows, 360, [], 1);
-    expect(agreesAround(rows, row - 360, 1)).toBe(true);
-    // Not beside what changed, nor with too little left to go by.
-    expect(agreesAround(rows, 90, 1)).toBe(false);
+    expect(agreedAbove(rows, 1)).toHaveLength(60);
+    // Too little left to go by, or a change right at the top.
     changed.data.fill(120, 4 * width * 30, 4 * width * 60);
-    expect(agreesAround(compareRows(first, changed, place), 10, 1)).toBe(false);
+    expect(agreedAbove(compareRows(first, changed, place), 1)).toBeUndefined();
+    changed.data.fill(120, 0, 4 * width);
+    expect(agreedAbove(compareRows(first, changed, place), 1)).toBeUndefined();
   });
 
   it("prove nothing by agreeing only where the page is empty, or elsewhere", () => {
-    const empty = {
-      data: new Uint8ClampedArray(second.data.length).fill(255),
-      width,
-      height: 480,
-    };
-    expect(agreesAround(compareRows(empty, empty, place), 60, 1)).toBe(false);
-    expect(agreesAround(compareRows(first, first, place), 60, 1)).toBe(false);
+    const empty = { ...first, data: first.data.slice().fill(255) };
+    expect(agreedAbove(compareRows(empty, empty, place), 1)).toBeUndefined();
+    expect(agreedAbove(compareRows(first, first, place), 1)).toBeUndefined();
   });
 
   it("ignore a video, and are unsure about an empty overlap", () => {

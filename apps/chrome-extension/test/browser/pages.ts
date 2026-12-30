@@ -321,8 +321,8 @@ Object.assign(pages, {
   // The third line only reaches two points into the second screen.
   "a-edge-line": () =>
     shell(
-      `${[85, 130, 175].map((at) => `<p style="top:calc(${at}vh - 2px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
-      `body>p{position:absolute;margin:0;line-height:30px;font-size:16px;white-space:nowrap}`,
+      `${[85, 130, 175].map((at) => `<p class="line" style="top:calc(${at}vh - 2px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
+      `.line{position:absolute;margin:0;line-height:30px;font-size:16px;white-space:nowrap}`,
     ),
   // Most of the first screen's words are under a bar along the bottom.
   "a-tall-bottom-bar": () =>
@@ -342,7 +342,7 @@ Object.assign(pages, {
       `<h1>Harbor lights</h1><div id="panel"></div>${article(3)}<script>
        let visits=0,below=false; addEventListener("scroll",()=>{ const now=scrollY>250; if(now&&!below&&++visits===2) panel.className="next"; below=now; });</script>`,
       `#panel{height:1500px;background:repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}
-       #panel.next{background:linear-gradient(#0000 0 600px,#a30 600px),repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}`,
+       #panel.next::after{content:"";position:absolute;top:87vh;left:0;right:0;height:900px;background:#a30}`,
     ),
   "a-center-cookies": () =>
     shell(

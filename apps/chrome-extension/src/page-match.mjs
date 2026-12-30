@@ -273,17 +273,16 @@ export function chooseJoin(rows, from, spans, scale) {
 }
 
 /**
- * Whether the rows around a join agree, without a break, and show enough to
- * prove that both pictures are of the same place. What differs further off has
- * then changed on the page itself, as a slideshow does.
+ * The rows above the first difference, when they show enough to prove that
+ * both pictures are of the same place. What differs further down has then
+ * changed on the page itself, as a slideshow does. Otherwise nothing.
  */
-export function agreesAround(rows, index, scale) {
-  let start = Math.min(index, rows.length);
-  let end = start;
-  while (start > 0 && rows[start - 1].differ <= 0.02) start--;
-  while (end < rows.length && rows[end].differ <= 0.02) end++;
-  const run = rows.slice(start, end);
-  return run.length >= 40 * scale && judgeOverlap(run) === "match";
+export function agreedAbove(rows, scale) {
+  const changed = rows.findIndex(({ differ }) => differ > 0.02);
+  const agreed = changed < 0 ? rows : rows.slice(0, changed);
+  return agreed.length >= 40 * scale && judgeOverlap(agreed) === "match"
+    ? agreed
+    : undefined;
 }
 
 /** A few thousand of a photograph's pixels: enough to know it again. */
