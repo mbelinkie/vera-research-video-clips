@@ -120,11 +120,12 @@ function workspace(
   canWrite: boolean,
   openSelection?: AudioSelectionTarget,
   onLogged = vi.fn(),
+  version = source.version,
 ) {
   return (
     <AudioWorkspace
       request={request}
-      source={source}
+      source={{ ...source, version }}
       canWrite={canWrite}
       userId={userId}
       file={undefined}
@@ -302,6 +303,38 @@ describe("approved Sound layout values", () => {
       );
     } finally {
       await panel.unmount();
+    }
+  });
+  it("keeps an audio note protected across a citation revision", async () => {
+    const request = fakeRead(async () => Response.json({ transcript: null }));
+    const registry = new ProjectDraftRegistry();
+    const view = (version: number) => (
+      <ProjectDraftContext.Provider value={registry}>
+        {workspace(request, true, undefined, undefined, version)}
+      </ProjectDraftContext.Provider>
+    );
+    const panel = await renderPanel(view(1));
+    try {
+      await act(async () =>
+        panel.type(
+          panel.find<HTMLTextAreaElement>('textarea[name="note"]'),
+          "Audio note",
+        ),
+      );
+      expect(registry.hasUnsaved()).toBe(true);
+      await panel.rerender(view(2));
+      expect(registry.hasUnsaved()).toBe(true);
+      registry.retainForNavigation();
+    } finally {
+      await panel.unmount();
+    }
+    const restored = await renderPanel(view(3));
+    try {
+      expect(
+        restored.find<HTMLTextAreaElement>('textarea[name="note"]').value,
+      ).toBe("Audio note");
+    } finally {
+      await restored.unmount();
     }
   });
   it("rejects a wrong range receipt, retaining the same retry key until a verified save", async () => {

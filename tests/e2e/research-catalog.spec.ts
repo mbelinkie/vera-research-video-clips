@@ -7006,6 +7006,63 @@ test("#1217 Back to Sources keeps a note until saved, then reload is quiet", asy
   await expect(note).toHaveValue("Unfinished note");
 });
 
+test("#1217 switching quote editors keeps both drafts", async ({
+  page,
+}, info) => {
+  const { edit, note } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  const type = page.getByRole("button", { name: "Type a quote", exact: true });
+  const text = page.locator('[data-f="tq-text"]');
+  await type.press("Enter");
+  await text.fill("New quotation");
+  await edit.press("Enter");
+  await expect(note).toHaveValue("Unfinished note");
+  await type.press("Enter");
+  await expect(text).toHaveValue("New quotation");
+});
+
+for (const mode of ["new", "existing"]) {
+  test(`#1217 saving a citation preserves the ${mode} quote draft`, async ({
+    page,
+  }, info) => {
+    const { open, note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const field = mode === "new" ? page.locator('[data-f="tq-text"]') : note;
+    if (mode === "new") {
+      await note.fill("Original note");
+      await page
+        .getByRole("button", { name: "Type a quote", exact: true })
+        .press("Enter");
+      await field.fill("Unfinished note");
+    }
+    await page
+      .locator("summary")
+      .filter({ hasText: "Citation" })
+      .press("Enter");
+    await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+    await page.getByRole("button", { name: "Save citation" }).press("Enter");
+    await expect(page.getByText("Citation saved.")).toBeVisible();
+    await expect(field).toHaveValue("Unfinished note");
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: "Back to Sources", exact: true })
+      .press("Enter");
+    await open.click();
+    await expect(field).toHaveValue("Unfinished note");
+  });
+}
+
 test("#1217 a newer quote requires review before saving a returning draft", async ({
   page,
 }, info) => {
@@ -7576,6 +7633,29 @@ async function selectArticlePassage(
     selection.addRange(range);
   }, quote);
 }
+
+test("article selection and note survive a citation revision while away", async ({
+  page,
+}) => {
+  const { sources } = await research(page);
+  const open = page.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await open.click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  await expect(text).toContainText("Literal");
+  await selectArticlePassage(text, "Literal");
+  const form = page.locator(".research-quote-form");
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await note.fill("My article note");
+  await page.locator('[data-f="back"]').click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === articleId)!.version++;
+  await open.click();
+  await expect(form.locator("blockquote")).toHaveText("Literal");
+  await expect(note).toHaveValue("My article note");
+});
 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
