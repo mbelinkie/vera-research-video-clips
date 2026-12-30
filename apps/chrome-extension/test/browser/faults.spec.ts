@@ -173,7 +173,7 @@ async function boxOnTheWay(page: Page) {
       const box = document.createElement("div");
       box.textContent = "Subscribe";
       box.hidden = true;
-      box.style.cssText = "position:fixed;inset:10% 5%;background:#fff";
+      box.style.cssText = "position:fixed;inset:0;background:#fff";
       document.body.append(box);
       window.lowest = 0;
       addEventListener("scroll", () => {

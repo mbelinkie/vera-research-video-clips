@@ -169,6 +169,19 @@
     return stops.length > 0 && stops.every((stop) => rgba(stop)[3] > 0.9);
   }
 
+  /** A fade, from see-through to solid: some of what is under it shows. */
+  function fades(element) {
+    const { backgroundImage, visibility } = getComputedStyle(element);
+    return (
+      visibility === "visible" &&
+      /gradient\(/u.test(backgroundImage) &&
+      (backgroundImage.match(/[a-z]+\([^()]+\)/gu) ?? []).some(
+        (stop) => rgba(stop)[3] > 0.9,
+      ) &&
+      opacityOf(element) > 0.9
+    );
+  }
+
   function change(element, properties, changed = state.changed) {
     let entry = changed.get(element);
     if (!entry) {
@@ -339,14 +352,43 @@
     });
   }
 
+  /** Nothing of the page shows past this box, however far you scroll. */
+  function hidesAll(element, parts) {
+    if (
+      !parts.some(
+        (part) =>
+          (part.right - part.left) * (part.bottom - part.top) >
+          0.95 * innerWidth * innerHeight,
+      )
+    )
+      return false;
+    for (const x of [0.02, 0.3, 0.5, 0.7, 0.98])
+      for (const y of [0.02, 0.3, 0.5, 0.7, 0.98]) {
+        const solid = document
+          .elementsFromPoint(innerWidth * x, innerHeight * y)
+          .some(
+            (hit) =>
+              contains(element, hit) &&
+              rgba(getComputedStyle(hit).backgroundColor)[3] * opacityOf(hit) >
+                0.9,
+          );
+        if (!solid) return false;
+      }
+    return true;
+  }
+
   /**
-   * Everything held to the window, and whether any of it is in the way. The
+   * Everything held to the window. `over` lists what is in the way of reading
+   * but lets the page scroll, as many banners do: those are left out of the
+   * picture. `blocked` means a box that can't be scrolled past, as when
+   * signing in or paying comes first. That one is never taken away. The
    * same walk can list the pictures into `pictures`, for `picturesReady`.
    * Without `search`, only whether the page is locked is looked at again.
    */
   function heldBoxes(pictures, search = true) {
     const fixed = [];
     const sticky = [];
+    const over = [];
     let blocked = false;
     for (const element of search ? composed(document.body) : []) {
       if (element.nodeType !== 1) continue;
@@ -368,10 +410,16 @@
       if (!pinnedToWindow(element)) continue;
       const parts = visibleParts(element);
       if (!parts.length || isBackdrop(element, parts)) continue;
-      if (inTheWay(element, parts)) blocked = true;
+      if (inTheWay(element, parts)) {
+        if (element.matches("dialog:modal") || hidesAll(element, parts))
+          blocked = true;
+        else over.push(element);
+      }
       fixed.push(element);
     }
-    return { fixed, sticky, blocked: blocked || scrollLocked() };
+    // A page can also be locked by giving it nothing to scroll.
+    if (over.length && pageHeight() <= viewHeight() + 4) blocked = true;
+    return { fixed, sticky, over, blocked: blocked || scrollLocked() };
   }
 
   /** The reader can't scroll the page: a sign-in or payment box, usually. */
@@ -437,6 +485,7 @@
     let waiting = false;
     let y = null;
     const looks = [];
+    const coming = [];
     for (const element of state.pictures) {
       if (!element.isConnected) continue;
       const box = element.getBoundingClientRect();
@@ -444,11 +493,19 @@
         box.width < 3 ||
         box.height < 3 ||
         box.bottom < -20 ||
-        box.top > innerHeight + 20
+        box.top > innerHeight + 20 ||
+        // The other slides of a slideshow wait beside the window.
+        box.right < -20 ||
+        box.left > innerWidth + 20
       )
         continue;
-      if (element.tagName === "IMG" && !element.complete) {
+      if (
+        element.tagName === "IMG" &&
+        !element.complete &&
+        !state.late.has(element)
+      ) {
         waiting = true;
+        coming.push(element);
         y ??= Math.max(0, box.top + scrollY);
       }
       let look = `${Math.round(box.top)},${Math.round(box.height)},${element.currentSrc ?? ""}`;
@@ -458,7 +515,7 @@
       }
       looks.push(look);
     }
-    return { waiting, y, look: looks.join(";") };
+    return { waiting, y, coming, look: looks.join(";") };
   }
 
   /** Waits until the pictures here have arrived and stopped changing. */
@@ -471,7 +528,11 @@
       stillMine(mine);
       const now = pictureState();
       if (!now.waiting && now.look === before.look) return { ready: true };
-      if (performance.now() > end) return { ready: false, y: now.y ?? scrollY };
+      if (performance.now() > end) {
+        // It had its chance. The next screens don't wait for it as well.
+        for (const element of now.coming) state.late.add(element);
+        return { ready: false, y: now.y ?? scrollY };
+      }
       before = now;
     }
   }
@@ -741,6 +802,7 @@
             Math.max(0, (seen.top + seen.bottom) / 2),
           );
           let covered = false;
+          let veiled = false;
           // Nearly always the word's own element is in front. Listing all that
           // lies here takes far longer, so only when something else is.
           const front = document.elementFromPoint(x, y);
@@ -756,6 +818,7 @@
               covered = element;
               break;
             }
+            veiled ||= own && fades(element);
           }
           if (covered) {
             if (isHeld(covered)) underTop = Math.min(underTop, seen.top);
@@ -779,6 +842,7 @@
             look.opacity,
           ]);
           words.push({
+            veiled,
             node: textId(node),
             offset: from,
             order,
@@ -914,6 +978,7 @@
       hidden: new Map(),
       paused: [],
       pictures: [],
+      late: new WeakSet(),
       live: [],
       selection: null,
       panel: null,
@@ -1025,7 +1090,7 @@
     stillMine(mine);
     const began = performance.now();
     const found = [];
-    const { fixed, sticky, blocked } = heldBoxes(found);
+    const { fixed: held, sticky, over, blocked } = heldBoxes(found);
     const covered = !state.panel && blocked;
     if (covered && !first)
       return { ...identity(), covered: true, words: [], moving: [] };
@@ -1037,7 +1102,10 @@
         left: "auto",
         right: "auto",
       });
-    if (!first) hide(fixed);
+    // The first screen keeps its bars, but not a banner over the words.
+    const leaveOut = !first ? held : covered || state.panel ? [] : over;
+    hide(leaveOut);
+    const fixed = held.filter((element) => !leaveOut.includes(element));
     // From here on, only what the page itself changes.
     mine.stale = false;
     mine.observer?.disconnect();
@@ -1134,7 +1202,12 @@
       )
         moved.push(index);
     });
-    const late = fading || (!first && heldBoxes().fixed.length > 0);
+    const held = heldBoxes();
+    const late =
+      fading ||
+      (first
+        ? !state.panel && !held.blocked && held.over.length > 0
+        : held.fixed.length > 0);
     return { ...identity(), moved, late };
   }
 

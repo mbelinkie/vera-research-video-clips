@@ -288,6 +288,22 @@ describe("the save window", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("doesn't offer to try again for a picture that never finished", async () => {
+    const send = vi.fn(async () => ({}));
+    const { whole, save, says, again } = setUp(send);
+    whole.result = {
+      warnings: [
+        { code: "pictures_loading", y: 4942 },
+        { code: "page_longer_than_capture", y: 8000 },
+      ],
+    };
+    whole.attach(save);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(says()).toBe("✓ Top of the page captured");
+    expect(again.get("whole-page-again").hidden).toBe(true);
+  });
+
   it("says so when VERA can't take the part, and closes the next time", async () => {
     const send = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
     const { whole, save, says } = setUp(send);

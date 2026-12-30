@@ -268,12 +268,151 @@ for (const name of WHOLE)
     expect(saved.words.length).toBeGreaterThan(name === "gallery" ? 11 : 200);
   });
 
+/** The page still scrolls: the box is left out, and put back afterwards. */
+for (const name of [
+  "signin-soft-shade",
+  "corner-signin",
+  "center-cookies",
+  "later-signin",
+])
+  test(`goes on past the box: ${name}`, async ({ lab }) => {
+    const page = await lab.open(`a-${name}`);
+    const saved = accepted(await lab.capture(page));
+    expect(codes(saved)).not.toContain("page_covered");
+    expect(codes(saved)).not.toContain("stopped_early");
+    expect(saved.raster.height).toBeGreaterThan(3000);
+    const box = page.locator("#box");
+    await expect(box).toBeVisible();
+    expect(
+      await box.evaluate((element) => {
+        let opacity = 1;
+        for (let at: Element | null = element; at; at = at.parentElement)
+          opacity *= Number(getComputedStyle(at).opacity);
+        return opacity;
+      }),
+    ).toBe(1);
+    // Neither its words nor a gap where it stood.
+    const text = textOf(saved);
+    expect(text).not.toContain("Members only");
+    expect(text).not.toContain("Accept cookies");
+    await box.evaluate((element) =>
+      (element.closest("#shade") ?? element).remove(),
+    );
+    await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    const words = await wordsOn(page);
+    const { wrong, missing } = await judge(onColor(saved, words), words);
+    expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+  });
+
+test("slides waiting beside the window are not waited for", async ({ lab }) => {
+  const outcome = await lab.capture(await lab.open("a-slides-beside"));
+  const saved = accepted(outcome);
+  expect(codes(saved)).not.toContain("pictures_loading");
+  expect(outcome.timings!.pagePictures).toBeLessThan(2_500);
+});
+
+test("a picture that never arrives is waited for once", async ({ lab }) => {
+  const outcome = await lab.capture(await lab.open("a-stuck-picture"));
+  const saved = accepted(outcome);
+  expect(codes(saved)).toContain("pictures_loading");
+  expect(codes(saved)).not.toContain("stopped_early");
+  expect(outcome.timings!.pagePictures).toBeLessThan(5_000);
+});
+
+test("control: unremembered, it is waited for on every screen", async () => {
+  await withFaults(
+    [["page-agent.js", "!state.late.has(element)", "true"]],
+    async (broken) => {
+      const outcome = await broken.capture(
+        await broken.open("a-stuck-picture"),
+      );
+      expect(outcome.timings!.pagePictures).toBeGreaterThan(5_000);
+    },
+  );
+});
+
+test("a line at the window's edge is judged on the screen it is on", async ({
+  lab,
+}) => {
+  const page = await lab.open("a-edge-line");
+  const outcome = await lab.capture(page);
+  const saved = accepted(outcome);
+  expect(codes(saved)).toEqual([]);
+  expect(outcome.timings!.recoveries).toBe(0);
+  const { wrong, missing } = await judge(saved, await wordsOn(page));
+  expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
+});
+
+test("control: judged where it only reaches in, it ends the save", async () => {
+  await withFaults(
+    [
+      [
+        "src/long-page.mjs",
+        "return !moved.has(index) && middle >= 0 && middle < bitmap.height;",
+        "return !moved.has(index) || middle < 0;",
+      ],
+    ],
+    async (broken) => {
+      const saved = accepted(
+        await broken.capture(await broken.open("a-edge-line")),
+      );
+      expect(codes(saved)).toContain("stopped_early");
+    },
+  );
+});
+
+test("captions faded out under a read-more box don't stop the save", async ({
+  lab,
+}) => {
+  const page = await lab.open("a-read-more");
+  const outcome = await lab.capture(page);
+  const saved = accepted(outcome);
+  expect(codes(saved)).toEqual([]);
+  expect(outcome.timings!.recoveries).toBe(0);
+});
+
+test("control: counted as missing, they end it there", async () => {
+  await withFaults(
+    [["page-agent.js", "veiled ||= own && fades(element);", ""]],
+    async (broken) => {
+      const saved = accepted(
+        await broken.capture(await broken.open("a-read-more")),
+      );
+      expect(codes(saved)).toContain("stopped_early");
+    },
+  );
+});
+
+test("a panel that changes once doesn't stop the save", async ({ lab }) => {
+  const page = await lab.open("a-changing-panel");
+  const saved = accepted(await lab.capture(page));
+  await expect(page.locator("#panel.next")).toBeVisible();
+  expect(codes(saved)).toEqual([]);
+  expect(saved.raster.height).toBeGreaterThanOrEqual(saved.documentHeight - 2);
+});
+
+test("control: unless both pictures agree at the join, it stops there", async () => {
+  await withFaults(
+    [
+      [
+        "src/long-page.mjs",
+        "agreesAround(rows, join.row - start, scale)",
+        "false",
+      ],
+    ],
+    async (broken) => {
+      const saved = accepted(
+        await broken.capture(await broken.open("a-changing-panel")),
+      );
+      expect(codes(saved)).toContain("stopped_early");
+    },
+  );
+});
+
 /** Stopped at the box, which stays. Nothing below it was scrolled to. */
 for (const [name, least, most] of [
-  ["signin-soft-shade", 0, 800],
-  ["corner-signin", 0, 800],
-  ["center-cookies", 0, 800],
-  ["later-signin", 1000, 2600],
+  ["signin-locked", 0, 800],
+  ["solid-wall", 0, 800],
   ["later-dialog", 1000, 2600],
 ] as const)
   test(`stops at the box: ${name}`, async ({ lab }) => {
@@ -288,16 +427,12 @@ for (const [name, least, most] of [
 test("control: without the rule for boxes, a sign-in box is passed", async () => {
   await withFaults(
     [
-      [
-        "page-agent.js",
-        "if (inTheWay(element, parts)) blocked = true;",
-        "void inTheWay;",
-      ],
+      ["page-agent.js", "blocked: blocked || scrollLocked()", "blocked: false"],
       ["page-agent.js", "read.under > 20 &&", "false &&"],
     ],
     async (broken) => {
       const outcome = await broken.capture(
-        await broken.open("a-signin-soft-shade"),
+        await broken.open("a-signin-locked"),
       );
       expect(outcome.page!.raster.height).toBeGreaterThan(3000);
     },

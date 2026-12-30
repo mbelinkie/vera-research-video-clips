@@ -272,6 +272,20 @@ export function chooseJoin(rows, from, spans, scale) {
   return best;
 }
 
+/**
+ * Whether the rows around a join agree, without a break, and show enough to
+ * prove that both pictures are of the same place. What differs further off has
+ * then changed on the page itself, as a slideshow does.
+ */
+export function agreesAround(rows, index, scale) {
+  let start = Math.min(index, rows.length);
+  let end = start;
+  while (start > 0 && rows[start - 1].differ <= 0.02) start--;
+  while (end < rows.length && rows[end].differ <= 0.02) end++;
+  const run = rows.slice(start, end);
+  return run.length >= 40 * scale && judgeOverlap(run) === "match";
+}
+
 /** A few thousand of a photograph's pixels: enough to know it again. */
 export function fingerprint({ data, width, height }) {
   const step = 4 * 97;

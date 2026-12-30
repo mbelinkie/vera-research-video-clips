@@ -1,8 +1,10 @@
 import {
+  agreesAround,
   chooseJoin,
   compareRows,
   compareWords,
   fingerprint,
+  hasInk,
   judgeOverlap,
   samePicture,
 } from "./page-match.mjs";
@@ -436,6 +438,8 @@ export async function captureLongPage({
   async function takeScreen(requested, first) {
     const previous = kept.at(-1);
     let differing;
+    /** The last picture that didn't join, to see whether the page rests now. */
+    let unjoined;
     for (let attempt = 0; attempt < TRIES; attempt++) {
       if (attempt) {
         timings.retries++;
@@ -478,7 +482,16 @@ export async function captureLongPage({
       );
       if (old) continue;
       photographs.push({ scrollY: read.scrollY, print });
-      const still = read.words.filter((_word, index) => !moved.has(index));
+      // A line that only reaches into the window is not in this picture. It is
+      // read, checked and saved with the screen its middle is on.
+      const inPicture = read.words.filter((word, index) => {
+        const middle = (word.y + word.height / 2) * scale;
+        return !moved.has(index) && middle >= 0 && middle < bitmap.height;
+      });
+      // Nor is one that has faded out under "Read more".
+      const still = inPicture.filter(
+        (word) => !word.veiled || hasInk(word, scale, image),
+      );
       const compared = compareWords(still, scale, image);
       if (compared.verdict === "mismatch") continue;
       // Words that moved, or have faded from the picture, aren't on it.
@@ -602,6 +615,18 @@ export async function captureLongPage({
       }
       if (overlap === "unsure" && compared.verdict === "match")
         return { screen, differs: join.near >= 0.02 };
+      // The page rests: this picture came out the same twice. Where both agree
+      // at the join, only something beside it has changed since the last one.
+      if (
+        unjoined &&
+        samePlace(unjoined, image, [], scale) &&
+        join.near < 0.02 &&
+        !fixed.length &&
+        sameWordPixels(unjoined, image, still, scale) &&
+        agreesAround(rows, join.row - start, scale)
+      )
+        return { screen };
+      unjoined = image;
       // The words match this picture, but the one above has since changed.
       differing =
         compared.verdict === "match" ? { screen, differs: true } : undefined;

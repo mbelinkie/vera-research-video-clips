@@ -136,7 +136,7 @@ const pages: Record<string, () => string> = {
        #shade { position: fixed; inset: 0; background: rgba(0,0,0,.6); }
        #box { position: fixed; left: 20%; right: 20%; bottom: 30%; background: #fff; }`,
     ),
-  // The same box, but only once the reader is further down, and page unlocked.
+  // The same box, but only once the reader is further down. Then it locks.
   "late-paywall": () =>
     shell(
       `${article(24)}<div id="box" hidden>${span("Subscribe")}</div>
@@ -144,7 +144,7 @@ const pages: Record<string, () => string> = {
        let visits = 0, below = false;
        addEventListener("scroll", () => {
          const now = scrollY > 1500;
-         if (now && !below && ++visits === 2) box.hidden = false;
+         if (now && !below && ++visits === 2) { box.hidden = false; document.body.style.overflow = "hidden"; }
          below = now;
        });
        </script>`,
@@ -294,6 +294,49 @@ Object.assign(pages, {
     shell(
       `${article(24)}<div id="shade"><div id="box"><h2>Sign in to keep reading</h2><p>Members only.</p></div></div>`,
       `#shade{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center} #box{width:380px;background:#fff;padding:24px}`,
+    ),
+  // The same box, over a page that can't be scrolled until you sign in.
+  "a-signin-locked": () =>
+    shell(
+      `${article(24)}<div id="shade"><div id="box"><h2>Sign in to keep reading</h2><p>Members only.</p></div></div>`,
+      `body{overflow:hidden} #shade{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center} #box{width:380px;background:#fff;padding:24px}`,
+    ),
+  // The page scrolls, but nothing of it can be seen.
+  "a-solid-wall": () =>
+    shell(
+      `${article(24)}<div id="box"><h2>Subscribe to keep reading</h2><p>Members only.</p></div>`,
+      `#box{position:fixed;inset:0;background:#fff;padding:24px}`,
+    ),
+  // The other slides wait beside the window, where Chrome never loads them.
+  "a-slides-beside": () =>
+    shell(
+      `${article(3)}<div id="slides">${rows(4, (i) => `<img loading="lazy" width="700" height="300" src="/stuck.svg?${i}" style="left:${i * 4000 + 4000}px">`)}</div>${article(14)}`,
+      `body{overflow-x:clip} #slides{position:relative;height:300px} #slides img{position:absolute;top:0}`,
+    ),
+  // A picture that never arrives, tall enough to be on several screens.
+  "a-stuck-picture": () =>
+    shell(
+      `${article(3)}<img loading="lazy" width="600" height="1500" style="display:block" src="/stuck.svg">${article(26)}`,
+    ),
+  // The third line only reaches two points into the second screen.
+  "a-edge-line": () =>
+    shell(
+      `${[85, 130, 175].map((at) => `<p style="top:calc(${at}vh - 2px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
+      `body>p{position:absolute;margin:0;line-height:30px;font-size:16px;white-space:nowrap}`,
+    ),
+  // Captions faded out under "Read more", as on many news sites.
+  "a-read-more": () =>
+    shell(
+      `${article(6)}<div id="teaser">${rows(12, (i) => `<p>${plain(9, i)}</p>`)}<div id="fade"></div></div>${article(8)}`,
+      `#teaser{position:relative;height:420px;overflow:hidden} #teaser p{margin:0 0 8px} #fade{position:absolute;inset:0;background:linear-gradient(rgba(255,255,255,.05) 2%,#fff 12%,#fff)}`,
+    ),
+  // A tall panel that changes once, after its top was photographed.
+  "a-changing-panel": () =>
+    shell(
+      `<h1>Harbor lights</h1><div id="panel"></div>${article(3)}<script>
+       let visits=0,below=false; addEventListener("scroll",()=>{ const now=scrollY>250; if(now&&!below&&++visits===2) panel.className="next"; below=now; });</script>`,
+      `#panel{height:1500px;background:repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}
+       #panel.next{background:linear-gradient(#0000 0 600px,#a30 600px),repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}`,
     ),
   "a-center-cookies": () =>
     shell(
@@ -606,6 +649,8 @@ export async function servePages(): Promise<PageServer> {
       });
       return;
     }
+    // Never answered. The connection ends with the server.
+    if (url.pathname === "/stuck.svg") return;
     if (url.pathname === "/slow.svg") {
       setTimeout(() => {
         response.writeHead(200, { "content-type": "image/svg+xml" });

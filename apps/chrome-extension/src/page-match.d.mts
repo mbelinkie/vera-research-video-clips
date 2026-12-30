@@ -44,6 +44,11 @@ export function chooseJoin(
   spans: [number, number][],
   scale: number,
 ): { row: number; near: number; crossing: number };
+export function agreesAround(
+  rows: Row[],
+  index: number,
+  scale: number,
+): boolean;
 export type Print = {
   colors: Uint8Array;
   width: number;
