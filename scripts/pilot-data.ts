@@ -443,7 +443,14 @@ export async function backupPilot(
   sourceUrl: string,
   objectRoot: string,
   destination: string,
-  options: { offline: boolean; apiOrigin: string },
+  options: {
+    offline: boolean;
+    apiOrigin: string;
+    /** #1237: copy while the API and worker keep saving. The dump and the
+     * inventory share one exported snapshot and stored versions never change;
+     * one deleted before it is copied fails the backup, which is retried. */
+    live?: boolean;
+  },
 ) {
   if (!isAbsolute(objectRoot) || !isAbsolute(destination))
     throw new Error("Absolute private paths required");
@@ -461,7 +468,8 @@ export async function backupPilot(
   // API startup waits for an active gate to clear. Check that the operator
   // endpoint is listening before taking the gate, then confirm quiescence
   // again with the gate held.
-  if (!options.offline) await readDrainStatus(options.apiOrigin);
+  if (!options.offline && !options.live)
+    await readDrainStatus(options.apiOrigin);
   const gate = pilotBackupGatePath(objectRoot);
   const stage = destination + ".incomplete-" + randomUUID();
   const pool = new Pool({
@@ -469,11 +477,13 @@ export async function backupPilot(
     max: 2,
     connectionTimeoutMillis: 5000,
   });
-  await mkdir(gate, { mode: 0o700 });
+  if (!options.live) await mkdir(gate, { mode: 0o700 });
   try {
-    await syncDir(objectRoot);
-    await drain(options.apiOrigin, options.offline, pool);
-    await drainPilotWorker(pool);
+    if (!options.live) {
+      await syncDir(objectRoot);
+      await drain(options.apiOrigin, options.offline, pool);
+      await drainPilotWorker(pool);
+    }
     const dump = join(stage, "catalog.dump");
     const snapshot = await readSnapshot(
       pool,
@@ -491,9 +501,7 @@ export async function backupPilot(
       },
     );
     const store = new LocalTranscriptObjectStore(objectRoot);
-    const references = await resolveReferences(snapshot.references, store);
     const objects = new Map<string, ObjectEntry>();
-    const heads: BackupManifest["visibleHeads"] = [];
     const copy = async (
       key: string,
       versionId: string,
@@ -529,13 +537,11 @@ export async function backupPilot(
         file,
       });
     };
-    for (const ref of references)
-      await copy(ref.object_key, ref.object_version_id, ref);
-    for (const key of new Set(references.map((ref) => ref.object_key))) {
-      const current = await store.get(key);
-      if (current) await copy(key, current.versionId);
-      heads.push({ key, versionId: current?.versionId ?? null });
-    }
+    const { references, heads } = await copyReferencedObjects(
+      snapshot.references,
+      store,
+      copy,
+    );
     const manifest: BackupManifest = {
       format: currentFormat,
       completed: true,
@@ -565,7 +571,7 @@ export async function backupPilot(
   } finally {
     await pool.end();
     // Only a successfully created gate by this invocation is removed.
-    await rmdir(gate);
+    if (!options.live) await rmdir(gate);
   }
 }
 
@@ -1103,12 +1109,39 @@ export async function verifySharedPilotCandidate(input: SharedCandidateInput) {
   });
 }
 
+/** Copies every referenced version, then each key's visible head. */
+export async function copyReferencedObjects(
+  catalog: CatalogObjectReference[],
+  store: LocalTranscriptObjectStore,
+  copy: (
+    key: string,
+    versionId: string,
+    ref?: PilotObjectReference,
+  ) => Promise<void>,
+) {
+  const contentHeads = new Map<string, StoredObjectMetadata>();
+  const references = await resolveReferences(catalog, store, contentHeads);
+  for (const ref of references)
+    await copy(ref.object_key, ref.object_version_id, ref);
+  const heads: BackupManifest["visibleHeads"] = [];
+  for (const key of new Set(references.map((ref) => ref.object_key))) {
+    // A content-addressed reference was resolved from the head, and a live
+    // save of the same bytes may have moved it since. Restore rechecks that
+    // the head is the version in the inventory, so keep that one (#1237).
+    const versionId =
+      contentHeads.get(key)?.versionId ?? (await store.get(key))?.versionId;
+    if (versionId) await copy(key, versionId);
+    heads.push({ key, versionId: versionId ?? null });
+  }
+  return { references, heads };
+}
+
 async function resolveReferences(
   references: CatalogObjectReference[],
   store: LocalTranscriptObjectStore,
+  heads = new Map<string, StoredObjectMetadata>(),
 ): Promise<PilotObjectReference[]> {
   const resolved: PilotObjectReference[] = [];
-  const heads = new Map<string, StoredObjectMetadata>();
   for (const ref of references) {
     if (ref.object_version_id !== null) {
       resolved.push(ref);
