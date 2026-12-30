@@ -66,7 +66,7 @@ import {
   AccountRegistrationPage,
   ChooseRegistrationPasswordPage,
   RegistrationWelcome,
-  useAccountRegistrationEnabled,
+  useAccountRegistrationCapability,
   useRegistrationFirstVisit,
 } from "./account-registration.tsx";
 import {
@@ -217,6 +217,7 @@ import {
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
 import {
+  memberProjectId,
   ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
@@ -3423,15 +3424,15 @@ function App() {
     atHome && session?.authenticated && session.registered
       ? session.csrfToken
       : undefined;
-  const registrationEnabled = useAccountRegistrationEnabled(
+  const registration = useAccountRegistrationCapability(
     homeSession !== undefined,
   );
   const registrationVisit = useRegistrationFirstVisit(
-    registrationEnabled,
+    registration?.enabled,
     homeSession,
   );
   const accountRequests = useAccountRequests(
-    registrationEnabled,
+    registration?.reviewEnabled,
     homeSession,
     reviewRequestId,
   );
@@ -3646,7 +3647,7 @@ function App() {
           ownerEntry,
           session,
           !explicitFixture && !signInPaused && projectRequestCurrent()
-            ? activeProject.id
+            ? memberProjectId(activeProject)
             : undefined,
         )}
         projectSwitcher={{
@@ -4066,7 +4067,7 @@ function App() {
           accountRequests.reviewing
             ? () => (
                 <AccountRequestsReview
-                  requests={accountRequests.waiting}
+                  requests={accountRequests.requests}
                   projects={accountRequests.projects}
                   csrf={session.csrfToken}
                   onRefresh={accountRequests.refresh}
@@ -4125,7 +4126,8 @@ function App() {
             {youtubeComments.overlay}
             {!accountRequests.reviewing && (
               <AccountRegistrationNotice
-                count={accountRequests.waiting.length}
+                count={accountRequests.waitingCount}
+                mailProblem={accountRequests.mailProblem}
                 onReview={accountRequests.review}
               />
             )}
