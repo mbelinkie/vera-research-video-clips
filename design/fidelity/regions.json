@@ -4036,7 +4036,8 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. What still differs is 92 pixels at the notice's four rounded corners, where the page behind shows through. The lock is #1077."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. What still differs is 92 pixels at the notice's four rounded corners, where the page behind shows through. #1077 approves blanking only the page behind the notice on both sides, without masking its border or corners. Measure at both sizes before locking.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.signin-unavailable",

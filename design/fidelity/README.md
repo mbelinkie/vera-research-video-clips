@@ -335,7 +335,7 @@ before capture, both sides replace the page behind the floating panel with one
 flat colour and square off the design's simulated window, because both show in
 the pixels around the panel's rounded corners. The panel, its corners, border
 and shadow are still compared exactly. `validateRegionMap` limits the setting to
-these panels.
+these panels and the separately approved session-expired notice (#1077).
 
 Six stay `pending`, each for words or privacy the Producer has not accepted:
 `members-editor-view`, `members-researcher-view`, `members-viewer`,
@@ -573,8 +573,11 @@ drafts live in one tab. The Producer approved those four lines on #903, and
 `session-expired-research-words` accepts exactly them. Expiry stays pending for
 one other reason: 92 pixels at the notice's four rounded corners, where the page
 behind shows through. The design draws a bare Authoring page there; the app draws
-the person's own Sources page, dimmed by the open Add a source window. Its lock
-is #1077. Welcome and returning were locked by #616;
+the person's own Sources page, dimmed by the open Add a source window. For
+#1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
+notice alone. The existing wording exceptions remain unchanged. Measure
+both sizes before locking; report any residual differences rather than masking
+them. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 

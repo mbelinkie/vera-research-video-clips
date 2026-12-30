@@ -2867,9 +2867,30 @@ test("735 and 516 the fifteen Members views are locked against r7 at both sizes"
   }
 });
 
-test("632 plain backdrop is limited to the locked Members panels", () => {
+test("632 and 1077 plain backdrop is limited to Members panels and the expiry notice", () => {
   const map = clone(inputs.regions);
   const find = (id) => map.regions.find((r) => r.id === id);
+  const expiry = find("research.account.signin-session-expired");
+  assert.equal(expiry.plainBackdrop, true);
+  assert.doesNotThrow(() => validateRegionMap(map, inputs.references));
+  for (const mutate of [
+    (r) => {
+      r.plainBackdrop = false;
+    },
+    (r) => {
+      r.app.selector = "[data-signin]";
+    },
+    (r) => {
+      r.design.selector = "[data-app]";
+    },
+  ]) {
+    const changed = clone(map);
+    mutate(changed.regions.find((r) => r.id === expiry.id));
+    assert.throws(
+      () => validateRegionMap(changed, inputs.references),
+      /plainBackdrop requires/,
+    );
+  }
   find("research.account.onb-new-account").plainBackdrop = true;
   assert.throws(
     () => validateRegionMap(map, inputs.references),
@@ -3789,6 +3810,48 @@ test("903 the expiry notice accepts only the four approved Research lines", () =
   }
 });
 
+test("1077 expiry corner and border differences survive the approved wording exceptions", () => {
+  const id = "research.account.signin-session-expired";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const { rectangles } = exceptionsFor(inputs.exceptions, id, viewport);
+    const design = {
+      width: 560,
+      height: 230,
+      data: Buffer.alloc(560 * 230 * 4, 255),
+    };
+    for (const [x, y] of [
+      [0, 0],
+      [559, 0],
+      [0, 229],
+      [559, 229],
+      [280, 0],
+      [280, 229],
+      [0, 115],
+      [559, 115],
+    ]) {
+      const app = { ...design, data: Buffer.from(design.data) };
+      app.data[(y * design.width + x) * 4] = 0;
+      const pixels = compareRgba(
+        maskRectangles(design, rectangles),
+        maskRectangles(app, rectangles),
+      );
+      assert.equal(pixels.changedPixels, 1);
+      assert.equal(
+        blockingFailures([
+          {
+            region: id,
+            viewport,
+            status: "locked",
+            selfCheck: { pass: true },
+            app: { pass: pixels.pixelIdentical },
+          },
+        ]).length,
+        1,
+      );
+    }
+  }
+});
+
 test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
   for (const mutate of [
     (r) => {
@@ -3811,11 +3874,12 @@ test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
     },
   ]) {
     const map = clone(inputs.regions);
-    mutate(
-      map.regions.find(
-        (r) => r.id === "research.account.signin-session-expired",
-      ),
+    const region = map.regions.find(
+      (r) => r.id === "research.account.signin-session-expired",
     );
+    // Isolate the original #772 geometry guard from the #1077 backdrop guard.
+    delete region.plainBackdrop;
+    mutate(region);
     assert.throws(
       () => validateRegionMap(map, inputs.references),
       /browserViewport|requires the expiry notice/,
