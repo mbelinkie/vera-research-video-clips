@@ -13,6 +13,95 @@ import { renderPanel } from "./test-support/render-panel.ts";
 import { keywordId, keywordProject } from "./test-support/keyword-fixtures.ts";
 
 describe("mounted Sources keyword controls", () => {
+  it.each([429, 503])(
+    "recovers an initial %s after Retry-After with the existing error and Try again",
+    async (status) => {
+      vi.useFakeTimers();
+      let reads = 0;
+      const request = async (path: string, init?: RequestInit) => {
+        if (path.endsWith("/source-counts"))
+          return Response.json({ visible: 1, hidden: 0 });
+        if (!path.endsWith("/sources/keyword-hits")) return Response.json([]);
+        if (++reads <= 2)
+          return Response.json({}, { status, headers: { "retry-after": "9" } });
+        const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+          JSON.parse(String(init?.body)),
+        );
+        return Response.json(
+          keywordPageDelta(
+            SourceKeywordHitsPageSchema.parse({
+              projectId: keywordProject,
+              keywordSetVersion: 1,
+              query,
+              revision: "a".repeat(64),
+              visibleSourceCount: 1,
+              visiblePendingSourceCount: 1,
+              visibleErrorSourceCount: 0,
+              matchedSourceCount: 1,
+              totals: [],
+              rows: [
+                {
+                  source: {
+                    id: keywordId(101),
+                    projectId: keywordProject,
+                    version: 1,
+                    kind: "web_page",
+                    bibliography: {},
+                    details: {},
+                    hidden: false,
+                    loggedCounts: [],
+                  },
+                  hits: {
+                    state: "pending",
+                    total: null,
+                    counts: [],
+                    identity: null,
+                  },
+                },
+              ],
+            }),
+            known,
+          ),
+        );
+      };
+      const panel = await renderPanel(
+        <ResearchCatalog
+          request={request}
+          projectId={keywordProject}
+          tab="sources"
+          active
+          refresh={0}
+          canWrite
+          canHide
+          onOpenSource={vi.fn()}
+        />,
+      );
+      try {
+        expect(
+          panel.find(".research-sources-message [role=alert]").textContent,
+        ).toContain("Try again");
+        await act(async () => vi.advanceTimersByTimeAsync(8999));
+        expect(reads).toBe(1);
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(reads).toBe(2);
+        // A second refusal still offers recovery. A manual refresh cannot
+        // spend another request before the new wait expires.
+        await act(async () => panel.click(panel.button("Try again")));
+        await act(async () => vi.advanceTimersByTimeAsync(8999));
+        expect(reads).toBe(2);
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(reads).toBe(3);
+        expect(
+          panel.host.querySelector(".research-sources-message [role=alert]"),
+        ).toBeNull();
+        expect(panel.host.querySelectorAll("[data-srow]")).toHaveLength(1);
+      } finally {
+        await panel.unmount();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps the last list and keyword row through a dropped refresh, and clears them on a refusal", async () => {
     const id = keywordId(10);
     const source = LibrarySourceSchema.parse({

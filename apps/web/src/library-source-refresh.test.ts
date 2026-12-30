@@ -307,3 +307,165 @@ it("shares mounted state across equal row sets and suppresses old scope data and
     await panel.unmount();
   }
 });
+
+it("refreshes a page of distinct Library sources in one scoped read and clears missing rows", async () => {
+  vi.useFakeTimers();
+  const ids = Array.from(
+    { length: 30 },
+    (_, i) => first.slice(0, -2) + (i + 1).toString(16).padStart(2, "0"),
+  );
+  let rows = ids.map((id) => source(id, "Current"));
+  const request = vi.fn<ResearchRequest>(async () => Response.json(rows));
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(
+        request.mock.calls[0]![0],
+        "https://fixture.invalid",
+      ).searchParams.get("ids"),
+    ).toBe(ids.join(","));
+    expect(publish).toHaveBeenCalledWith(first, {
+      data: source(first, "Current"),
+      loaded: true,
+    });
+    rows = rows.filter((row) => row.id !== first);
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledWith(first, {
+      refused: true,
+      error: expect.any(String),
+    });
+    rows = [source(first, "Wrong", 1, second)];
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    expect(
+      publish.mock.calls.filter(([id]) => id === first).at(-1)?.[1],
+    ).toMatchObject({ refused: true });
+  } finally {
+    reader.stop();
+  }
+});
+
+it("loads thumbnail sources independently of batched text sources on a mixed page", async () => {
+  const textIds = [second, first.slice(0, -1) + "5", first.slice(0, -1) + "6"];
+  const pending = deferredResponse();
+  const request = vi.fn<ResearchRequest>(async (path) =>
+    path.endsWith(first)
+      ? Response.json(source(first, "Image"))
+      : pending.promise,
+  );
+  const scope = {};
+  function Fixture() {
+    const reads = useLibrarySourceReads(
+      request,
+      project,
+      scope,
+      true,
+      [
+        ...[first, ...textIds].map((sourceId) => ({ sourceId, kind: "quote" })),
+        { sourceId: first, kind: "still" },
+      ],
+      undefined,
+      0,
+    );
+    return createElement(
+      "div",
+      null,
+      reads?.get(first)?.data?.bibliography.title?.value,
+    );
+  }
+  const panel = await renderPanel(createElement(Fixture));
+  try {
+    expect(panel.host.textContent).toBe("Image");
+    expect(request).toHaveBeenCalledTimes(2);
+    const batch = request.mock.calls.find(([path]) => path.includes("?ids="));
+    expect(
+      new URL(batch![0], "https://fixture.invalid").searchParams.get("ids"),
+    ).toBe(textIds.join(","));
+    await act(async () =>
+      pending.resolve(Response.json(textIds.map((id) => source(id, "Text")))),
+    );
+  } finally {
+    await panel.unmount();
+  }
+});
+
+it("remembers a rejected ids query and polls individual sources independently on an older API", async () => {
+  vi.useFakeTimers();
+  const third = first.slice(0, -1) + "5";
+  const ids = [first, second, third];
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path.includes("?ids=")) return Response.json({}, { status: 400 });
+    const id = path.split("/").at(-1)!;
+    return id === second
+      ? Response.json({}, { status: 403 })
+      : Response.json(source(id, "Saved PDF"));
+  });
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    for (const id of [first, third])
+      expect(publish).toHaveBeenCalledWith(id, {
+        data: source(id, "Saved PDF"),
+        loaded: true,
+      });
+    expect(publish).toHaveBeenCalledWith(second, {
+      refused: true,
+      error: expect.any(String),
+    });
+    await vi.advanceTimersByTimeAsync(researchRefreshMs);
+    reader.setIds([...ids, first.slice(0, -1) + "6"]);
+    await settle();
+    expect(
+      request.mock.calls.filter(([path]) => path.includes("?ids=")),
+    ).toHaveLength(1);
+    expect(
+      request.mock.calls.filter(([path]) => path.endsWith(first)),
+    ).toHaveLength(2);
+    expect(request).toHaveBeenCalledTimes(8);
+  } finally {
+    reader.stop();
+  }
+});
+
+it("does not fan out a refused batch", async () => {
+  vi.useFakeTimers();
+  const ids = [first, second, first.slice(0, -1) + "5"];
+  const request = vi.fn<ResearchRequest>(async () =>
+    Response.json({}, { status: 403 }),
+  );
+  const publish = vi.fn();
+  const reader = startLibrarySourceReads(
+    request,
+    project,
+    ids,
+    publish,
+    environment(),
+  );
+  try {
+    await settle();
+    expect(request).toHaveBeenCalledTimes(1);
+    for (const id of ids)
+      expect(publish).toHaveBeenCalledWith(id, {
+        refused: true,
+        error: expect.any(String),
+      });
+  } finally {
+    reader.stop();
+  }
+});

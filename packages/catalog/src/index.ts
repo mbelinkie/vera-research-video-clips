@@ -4813,10 +4813,45 @@ export class SharedProjectCatalog {
        WHERE m.user_id=$1 AND p.id=$2`,
       [actor.userId, projectId],
     );
-    await this.recordOwnObservedShellMode(actor, projectId, {
+    const observed = ObservedShellModeSchema.parse({
       mode,
       admissionEpoch,
       revision: rows[0]?.revision ?? null,
+    });
+    // This writes only the reader's own state. Take shared authority locks
+    // in governance order before locking that row. A Library write can hold
+    // the member for share and then need a project FK check. Taking both
+    // for update here would wait for that writer while blocking its check.
+    await this.transaction(async () => {
+      const tx = this.database;
+      const project = await tx.query(
+        "SELECT id FROM projects WHERE id=$1 AND state <> 'closed' FOR SHARE",
+        [projectId],
+      );
+      const user = await tx.query(
+        "SELECT id FROM users WHERE id=$1 AND external_subject=$2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
+        [actor.userId, actor.externalSubject],
+      );
+      if (!project.rows.length || !user.rows.length)
+        throw new AuthorizationError("You do not have access to this project.");
+      const member = await tx.query<{ role: ProjectRole }>(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
+        [projectId, actor.userId],
+      );
+      requirePermission(member.rows[0]?.role, "read");
+      // Read the epoch after any concurrent removal/re-admission has settled.
+      const access = await this.getOwnProjectAccess(actor, projectId);
+      if (access.membership.admissionEpoch !== observed.admissionEpoch)
+        throw new AuthorizationError("You do not have access to this project.");
+      await tx.query(
+        `INSERT INTO project_member_shell_state
+           (project_id, user_id, last_mode, research_seen_revision)
+         VALUES ($1,$2,'research',$3)
+         ON CONFLICT (project_id,user_id) DO UPDATE SET
+           last_mode=excluded.last_mode,
+           research_seen_revision=GREATEST(project_member_shell_state.research_seen_revision,excluded.research_seen_revision)`,
+        [projectId, actor.userId, observed.revision],
+      );
     });
   }
 

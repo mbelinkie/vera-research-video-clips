@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { openingAttempt } from "./browser-api.ts";
 import { z } from "zod";
 import {
   ResearchRequestError,
@@ -52,7 +53,11 @@ export function researchReadFailure<T>(
 }
 
 type ReadPolling<T> =
-  boolean | { intervalMs: number; while: (data: T) => boolean };
+  | boolean
+  | {
+      intervalMs: number;
+      while: (data: T) => boolean;
+    };
 
 type ReadEnvironment = {
   document: Pick<
@@ -68,7 +73,8 @@ type ReadEnvironment = {
 
 /**
  * A single scoped reader. Hiding cancels the in-flight read and all pagination.
- * A canceled loader that ignores its signal must settle before a new read starts.
+ * Ordinary polls wait for canceled loaders. Source opening attempts have
+ * a deadline even if the transport ignores cancellation.
  * Only the current visible generation may publish, including error results.
  * A conditional wait survives dropped reads: it asks again more slowly, and only
  * a refusal or an unreadable record ends it.
@@ -79,6 +85,7 @@ export function startResearchRead<T>(
   onData: (data: T) => void,
   onError: (error: unknown) => void,
   env: ReadEnvironment,
+  mode?: "opening" | "sources",
 ) {
   let current: AbortController | undefined;
   let disposed = false;
@@ -87,17 +94,21 @@ export function startResearchRead<T>(
   const intervalMs =
     typeof poll === "boolean" ? researchRefreshMs : poll.intervalMs;
   let interval: number | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
   let waiting = false;
+  let initial = mode === "opening";
   let failures = 0;
   let wasVisible = env.document.visibilityState === "visible";
   const visible = () => env.document.visibilityState === "visible";
   function run(force = false) {
     if (disposed || !visible() || current) return;
+    if (mode === "sources" && retryTimer !== undefined) return;
     const gapMs = failures
       ? Math.max(intervalMs, researchRefreshMs)
       : intervalMs;
     if (!force && env.now() - lastStarted < gapMs) return;
+    clearTimeout(retryTimer);
     const controller = new AbortController();
     current = controller;
     pending = false;
@@ -106,8 +117,18 @@ export function startResearchRead<T>(
       !disposed && !controller.signal.aborted && visible();
     void (async () => {
       try {
-        const data = await load(controller.signal);
+        const data =
+          mode === "sources"
+            ? await openingAttempt(load, controller.signal, "sources")
+            : initial && failures < 2
+              ? await openingAttempt(
+                  load,
+                  controller.signal,
+                  failures === 1 ? "retry" : "first",
+                )
+              : await load(controller.signal);
         if (mayPublish()) {
+          initial = false;
           failures = 0;
           if (typeof poll !== "boolean") {
             waiting = poll.while(data);
@@ -118,6 +139,40 @@ export function startResearchRead<T>(
       } catch (error) {
         if (mayPublish()) {
           failures += 1;
+          // Respect the Sources read's own wait across polls, focus and
+          // refresh. Without a server hint, keep the usual polling cadence.
+          if (
+            mode === "sources" &&
+            error instanceof ResearchRequestError &&
+            error.retryAfterMs !== undefined &&
+            !isLastingFailure(error)
+          ) {
+            retryTimer = setTimeout(
+              () => {
+                retryTimer = undefined;
+                pending = true;
+                run(true);
+              },
+              Math.max(1000, error.retryAfterMs),
+            );
+          }
+          if (
+            initial &&
+            (isLastingFailure(error) ||
+              (error instanceof Error && error.name === "AbortError") ||
+              (error instanceof ResearchRequestError && error.status < 500))
+          )
+            initial = false;
+          if (initial && failures === 1) {
+            // Retry a lost connection immediately. For a returned HTTP error,
+            // show the existing manual retry while scheduling one automatic
+            // attempt. A manual refresh or a scope change cancels that timer.
+            if (!(error instanceof ResearchRequestError)) {
+              pending = true;
+              return;
+            }
+            retryTimer = setTimeout(() => run(true), 1_000);
+          }
           if (typeof poll !== "boolean") {
             const lasting = isLastingFailure(error);
             setPolling(!lasting);
@@ -172,6 +227,7 @@ export function startResearchRead<T>(
     },
     stop() {
       disposed = true;
+      clearTimeout(retryTimer);
       current?.abort();
       setPolling(false);
       env.document.removeEventListener("visibilitychange", visibilityChanged);
@@ -185,6 +241,7 @@ export function useResearchRead<T>(
   enabled = true,
   refresh = 0,
   poll: ReadPolling<T> = false,
+  mode?: "opening" | "sources",
 ): ResearchReadState<T> {
   const [result, setResult] = useState<{
     load: typeof load;
@@ -218,13 +275,14 @@ export function useResearchRead<T>(
           },
         })),
       { document, window, now: () => performance.now() },
+      mode,
     );
     reader.current = active;
     return () => {
       active.stop();
       if (reader.current === active) reader.current = undefined;
     };
-  }, [enabled, load, poll]);
+  }, [enabled, load, poll, mode]);
   useEffect(() => {
     if (lastRefresh.current === refresh) return;
     lastRefresh.current = refresh;
