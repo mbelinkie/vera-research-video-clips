@@ -209,12 +209,12 @@ it.each([false, true])(
         `
       import { drainProbe } from ${JSON.stringify(probe.href)};
       const probe = drainProbe(${JSON.stringify(base)});
+      const finish = Promise.withResolvers();
+      process.once("message", finish.resolve);
       process.once("SIGTERM", async () => {
         await probe.delay();
-        const [finish, complete] = Promise.withResolvers();
-        process.once("message", complete);
         process.send("delayed");
-        await finish;
+        await finish.promise;
         probe.complete();
         process.disconnect();
       });
@@ -228,7 +228,7 @@ it.each([false, true])(
       if (verb === "stop") {
         const delayed = once(child, "message");
         child.kill("SIGTERM");
-        expect(await delayed).toEqual(["delayed"]);
+        expect((await delayed)[0]).toBe("delayed");
         if (killed) child.kill("SIGKILL");
         else child.send("finish");
         expect(await exited).toEqual(killed ? [null, "SIGKILL"] : [0, null]);
@@ -236,7 +236,7 @@ it.each([false, true])(
       return { code: 0, output: verb };
     });
     try {
-      expect(await once(child, "message")).toEqual(["ready"]);
+      expect((await once(child, "message"))[0]).toBe("ready");
       const result = stopCheck(
         {
           at,
