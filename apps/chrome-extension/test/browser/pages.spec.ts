@@ -188,12 +188,9 @@ test("mixed directions get a box per word, and faded text is left out", async ({
 
   const saved = accepted(await lab.capture(page));
   const line = wordsIn(await letters("mixed"), saved);
-  expect(
-    line
-      .map((word) => word.before + word.text)
-      .join("")
-      .trim(),
-  ).toBe("Call Noor نور الدين at pier 9 غدا مساء before noon.");
+  expect(line.map((word) => word.before + word.text).join("")).toBe(
+    "\nCall Noor نور الدين at pier 9 غدا مساء before noon.",
+  );
   expect(line.map(({ rtl }) => rtl)).toEqual(
     line.map(({ text }) => /\p{Script=Arabic}/u.test(text)),
   );

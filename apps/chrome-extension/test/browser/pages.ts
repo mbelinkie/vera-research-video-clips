@@ -296,6 +296,12 @@ Object.assign(pages, {
       `${article(24)}<div id="shade"><div id="box"><h2>Sign in to keep reading</h2><p>Members only.</p></div></div>`,
       `#shade{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center} #box{width:380px;background:#fff;padding:24px}`,
     ),
+  // The same box, over a lightly tinted blur: the page still shows through.
+  "a-signin-blurred": () =>
+    shell(
+      `${article(24)}<div id="shade"><div id="box"><h2>Sign in to keep reading</h2><p>Members only.</p></div></div>`,
+      `#shade{position:fixed;inset:0;background:rgba(0,0,0,.2);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center} #box{width:380px;background:#fff;padding:24px}`,
+    ),
   // The same box, over a page that can't be scrolled until you sign in.
   "a-signin-locked": () =>
     shell(

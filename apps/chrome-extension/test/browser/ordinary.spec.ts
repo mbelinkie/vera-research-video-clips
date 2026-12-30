@@ -271,6 +271,7 @@ for (const name of WHOLE)
 /** The page still scrolls: the box is left out, and put back afterwards. */
 for (const name of [
   "signin-soft-shade",
+  "signin-blurred",
   "corner-signin",
   "center-cookies",
   "later-signin",
@@ -449,7 +450,7 @@ test("control: judged by its color alone, a painted wall is passed", async () =>
     [
       [
         "page-agent.js",
-        "paints(hit, { opacity: 0.9, tint: 0.9 })",
+        "paints(hit, { opacity: 0.9, tint: 0.9, blur: false })",
         "rgba(getComputedStyle(hit).backgroundColor)[3] > 0.9",
       ],
     ],
@@ -458,6 +459,18 @@ test("control: judged by its color alone, a painted wall is passed", async () =>
         const outcome = await broken.capture(await broken.open(name));
         expect(outcome.page!.raster.height).toBeGreaterThan(3000);
       }
+    },
+  );
+});
+
+test("control: with a blur taken for solid, the save ends at the box", async () => {
+  await withFaults(
+    [["page-agent.js", "tint: 0.9, blur: false }", "tint: 0.9 }"]],
+    async (broken) => {
+      const saved = accepted(
+        await broken.capture(await broken.open("a-signin-blurred")),
+      );
+      expect(codes(saved)).toContain("page_covered");
     },
   );
 });

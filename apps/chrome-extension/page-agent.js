@@ -154,14 +154,14 @@
   }
 
   /** The element itself paints something you can't see through. */
-  function paints(element, { opacity = 0.1, tint = 0.45 } = {}) {
+  function paints(element, { opacity = 0.1, tint = 0.45, blur = true } = {}) {
     const style = getComputedStyle(element);
     if (style.visibility !== "visible" || opacityOf(element) < opacity)
       return false;
     if (/^(IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$/u.test(element.tagName))
       return true;
     if (rgba(style.backgroundColor)[3] > tint) return true;
-    if (/blur/u.test(style.backdropFilter ?? "")) return true;
+    if (blur && /blur/u.test(style.backdropFilter ?? "")) return true;
     if (style.backgroundImage === "none") return false;
     if (/url\(/u.test(style.backgroundImage)) return true;
     // A gradient hides what is under it only when no stop is see-through.
@@ -369,7 +369,8 @@
           .some(
             (hit) =>
               contains(element, hit) &&
-              paints(hit, { opacity: 0.9, tint: 0.9 }),
+              // The page still shows, softly, through a blur alone.
+              paints(hit, { opacity: 0.9, tint: 0.9, blur: false }),
           );
         if (!solid) return false;
       }
