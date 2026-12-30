@@ -198,7 +198,10 @@ test("611 uses a scoped roster for writers-first display and never infers roles 
       (row) => row.id === "own",
     )!.readers,
   ).toBe("+1");
-  expect(veraHomeValues(input({ rosters })).rows[0]!.writers).toEqual([]);
+  expect(
+    veraHomeValues(input({ rosters })).rows.find((row) => row.id === "view")!
+      .writers,
+  ).toEqual([]);
 });
 
 test("980 retains the release marker and menu slot without changing open order", () => {
