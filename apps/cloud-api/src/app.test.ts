@@ -84,6 +84,7 @@ import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-mu
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
+import { remakeClipFootage } from "./clip-footage.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -1131,6 +1132,20 @@ describe("cloud API", () => {
         ],
       });
 
+      // The person who started the cut confirmed the source for it (#1189).
+      const confirmed = await database.query(
+        `SELECT clip_id, range_revision, made_by, confirmed_by
+         FROM clip_footage_confirmations`,
+      );
+      expect(confirmed.rows).toEqual([
+        {
+          clip_id: revised.id,
+          range_revision: 2,
+          made_by: "authoring_cut",
+          confirmed_by: owner.userId,
+        },
+      ]);
+
       // Every role may read the clip; only the ones that can edit may cut it.
       for (const [role, status] of [
         ["administrator", 422],
@@ -1281,6 +1296,38 @@ exec sleep 100
       privateUrl = await privateResearch.listen({ host: "127.0.0.1", port: 0 });
       const again = await cutClip(leftClip, await mint(owner));
       expect(again.status, await again.clone().text()).toBe(200);
+
+      // Footage made again after timing goes where Authoring looks for it, and
+      // what is already there is left alone.
+      const downloaded = acquireAuthorizedVideo.mock.calls.length;
+      const remakeAt = (clipVersion: number) =>
+        remakeClipFootage(
+          catalog,
+          {
+            projectId: project.id,
+            clipId: thirdClip.id,
+            clipVersion,
+            rangeRevision: 1,
+            confirmedBy: owner,
+          },
+          {
+            ...media,
+            exportDirectory: privateExports,
+            acquirer: { acquireAuthorizedVideo },
+          },
+          new AbortController().signal,
+        );
+      const inPlace = (clip: ClipCandidate) =>
+        join(privateExports, `${clip.id}-v${clip.version}`, `${clip.id}.mp4`);
+      const kept = await hashMediaFile(inPlace(leftClip));
+      await expect(remakeAt(thirdClip.version + 1)).rejects.toThrow(
+        "no longer matches",
+      );
+      await remakeAt(thirdClip.version);
+      await remakeAt(thirdClip.version);
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(downloaded + 1);
+      expect((await stat(inPlace(thirdClip))).size).toBeGreaterThan(0);
+      expect(await hashMediaFile(inPlace(leftClip))).toBe(kept);
     } finally {
       await privateResearch?.close();
       await local?.close();

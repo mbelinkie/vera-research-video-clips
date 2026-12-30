@@ -190,6 +190,7 @@ async function fixture() {
     publishCaptions,
     read,
     advance: (ms: number) => (clock += ms),
+    now: () => new Date(clock),
   };
 }
 
@@ -757,5 +758,175 @@ describe("timing the words of logged clips (#1180)", () => {
       "editor",
     );
     expect(await f.catalog.claimWordTimingJob(other, 120)).toBeDefined();
+  });
+});
+
+describe("making a timed clip's footage again (#1189)", () => {
+  const night = (f: Fixture) => f.now();
+  const remake = (f: Fixture, retryBefore = night(f)) =>
+    f.catalog.claimClipFootageRemake(f.worker, retryBefore);
+  const confirmBasis = async (
+    f: Fixture,
+    basis: "fair_use" | "permission_on_file",
+  ) =>
+    f.catalog.updateProjectRightsBasis(f.worker, f.project.id, {
+      basis,
+      expectedVersion: (
+        await f.catalog.getProjectRightsBasis(f.worker, f.project.id)
+      ).version,
+      idempotencyKey: randomUUID(),
+    });
+  /** A clip whose footage an editor made, confirming the source. */
+  const madeFootage = async (f: Fixture) => {
+    await f.publishCaptions();
+    await confirmBasis(f, "fair_use");
+    const editor: AuthenticatedActor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:editor",
+    };
+    await f.catalog.registerUser(editor, "Editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.worker,
+      f.project.id,
+      editor.userId,
+      "editor",
+    );
+    const logged = await log(f, 1);
+    await f.catalog.recordAuthoringFootage(
+      editor,
+      f.project.id,
+      logged,
+      f.now(),
+    );
+    return { editor, logged };
+  };
+
+  it("asks nobody once only the words were timed, and does it once", async () => {
+    const f = await fixture();
+    const { editor, logged } = await madeFootage(f);
+    expect(
+      (
+        await f.database.query(
+          `SELECT clip_id, range_revision, made_by, confirmed_by,
+                  rights_basis_version FROM clip_footage_confirmations`,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        clip_id: logged.id,
+        range_revision: 1,
+        made_by: "authoring_cut",
+        confirmed_by: editor.userId,
+        rights_basis_version: 1,
+      },
+    ]);
+    // Nothing to do until the timing changes the clip.
+    expect(await remake(f)).toBeUndefined();
+    await time(f);
+    const due = (await remake(f))!;
+    expect(due).toEqual({
+      projectId: f.project.id,
+      clipId: logged.id,
+      clipVersion: logged.version + 1,
+      rangeRevision: 2,
+      confirmedBy: editor,
+    });
+    f.advance(60_000);
+    await f.catalog.completeClipFootageRemake(f.worker, due);
+    expect(await remake(f)).toBeUndefined();
+  });
+
+  it("never makes footage for a clip that had none, or none on record", async () => {
+    const f = await fixture();
+    await f.publishCaptions();
+    await confirmBasis(f, "fair_use");
+    const [exported] = [await log(f), await log(f, 1)];
+    await f.database.query(
+      "UPDATE clip_candidates SET export_status = 'complete' WHERE id = $1",
+      [exported!.id],
+    );
+    await time(f);
+    expect((await clip(f, exported!.id)).rangeRevision).toBe(2);
+    expect(await remake(f)).toBeUndefined();
+  });
+
+  it("asks a person again when anything but the timing changed", async () => {
+    const reasons: Record<
+      string,
+      (f: Fixture, made: Awaited<ReturnType<typeof madeFootage>>) => unknown
+    > = {
+      "the range was saved again after timing": async (f, { logged }) => {
+        const { clip: words } = await clipFrom(f, 0);
+        await f.catalog.reviseClipRange(f.worker, f.project.id, logged.id, {
+          expectedVersion: (await clip(f, logged.id)).version,
+          selection: words.selection,
+          languageEvidence: words.languageEvidence,
+        });
+      },
+      "the rights basis changed": (f) => confirmBasis(f, "permission_on_file"),
+      "the source changed": (f, { logged }) =>
+        f.database.query(
+          "UPDATE clip_candidates SET youtube_video_id = 'OtherVideo1' WHERE id = $1",
+          [logged.id],
+        ),
+      "the confirmer may no longer export": (f, { editor }) =>
+        f.database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
+          [editor.userId],
+        ),
+      "the confirmer left the project": (f, { editor }) =>
+        f.database.query("DELETE FROM project_members WHERE user_id = $1", [
+          editor.userId,
+        ]),
+      "someone made this range's footage already": async (f, { logged }) =>
+        f.catalog.recordAuthoringFootage(
+          f.worker,
+          f.project.id,
+          await clip(f, logged.id),
+          f.now(),
+        ),
+      "a person is exporting it now": (f, { logged }) =>
+        f.database.query(
+          "UPDATE clip_candidates SET export_status = 'queued' WHERE id = $1",
+          [logged.id],
+        ),
+    };
+    for (const [reason, change] of Object.entries(reasons)) {
+      const f = await fixture();
+      const made = await madeFootage(f);
+      await time(f);
+      await change(f, made);
+      expect(await remake(f), reason).toBeUndefined();
+    }
+  }, 120_000);
+
+  it("asks again when the range was edited between the footage and the timing", async () => {
+    const f = await fixture();
+    const { logged } = await madeFootage(f);
+    const { clip: words } = await clipFrom(f, 0);
+    await f.catalog.reviseClipRange(f.worker, f.project.id, logged.id, {
+      expectedVersion: logged.version,
+      selection: words.selection,
+      languageEvidence: words.languageEvidence,
+    });
+    await time(f);
+    expect((await clip(f, logged.id)).rangeRevision).toBe(3);
+    expect(await remake(f)).toBeUndefined();
+  });
+
+  it("tries failed footage once a night, three nights", async () => {
+    const f = await fixture();
+    await madeFootage(f);
+    await time(f);
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      f.advance(60_000);
+      const fourAm = night(f);
+      f.advance(60_000);
+      expect(await remake(f, fourAm)).toBeDefined();
+      expect(await remake(f, fourAm)).toBeUndefined();
+    }
+    f.advance(60_000);
+    expect(await remake(f)).toBeUndefined();
   });
 });

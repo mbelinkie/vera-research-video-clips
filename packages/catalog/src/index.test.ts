@@ -9622,6 +9622,24 @@ describe("player-range clip authority and export eligibility", () => {
     await expect(
       catalog.reconcileLoggedExportSuccess(owner, reconcileCommand),
     ).resolves.toEqual(completed);
+    // Who confirmed the source for this exported range (#1189), once.
+    const { rows: confirmations } = await database.query(
+      `SELECT made.clip_id, made.range_revision, made.made_by,
+              made.confirmed_by, made.confirmed_at = er.created_at AS then,
+              made.rights_basis_version = er.rights_basis_version AS basis
+       FROM clip_footage_confirmations made
+       JOIN export_requests er ON er.clip_id = made.clip_id`,
+    );
+    expect(confirmations).toEqual([
+      {
+        clip_id: created.id,
+        range_revision: 1,
+        made_by: "library_export",
+        confirmed_by: owner.userId,
+        then: true,
+        basis: true,
+      },
+    ]);
     const exportNotifications = await catalog.listNotificationFeed(owner, {
       limit: 25,
     });

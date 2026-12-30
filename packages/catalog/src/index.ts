@@ -1257,6 +1257,14 @@ const clipCanBeRetimed = `(c.export_status NOT IN ('queued', 'processing')
            OR (c.export_status = 'failed' AND er.batch_item_id IS NOT NULL)))
   AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
                   WHERE e.clip_id = c.id AND e.role = 'preferred'))`;
+/** A timed clip whose footage is made again, as the person who confirmed it. */
+export type ClipFootageRemake = {
+  projectId: string;
+  clipId: string;
+  clipVersion: number;
+  rangeRevision: number;
+  confirmedBy: AuthenticatedActor;
+};
 const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
@@ -3985,6 +3993,20 @@ export class SharedProjectCatalog {
           "The exact logged clip is no longer queued for completion.",
         );
       }
+      // Whoever asked for the export confirmed the source then (#1189). A range
+      // can't be saved while its export runs, so this is the exported range.
+      await this.database.query(
+        `INSERT INTO clip_footage_confirmations
+           (id, project_id, clip_id, range_revision, source_media_id, made_by,
+            confirmed_by, confirmed_at, rights_basis_version)
+         SELECT $1, c.project_id, c.id, c.range_revision, c.youtube_video_id,
+                'library_export', er.requested_by, er.created_at,
+                er.rights_basis_version
+         FROM export_requests er JOIN clip_candidates c ON c.id = er.clip_id
+         WHERE er.id = $2 AND c.source_provider = 'youtube'
+           AND er.rights_basis_version IS NOT NULL`,
+        [randomUUID(), delivery.id],
+      );
       await this.database.query(
         `INSERT INTO sync_events
            (project_id, event_type, entity_id, server_version, payload, created_at)
@@ -21014,6 +21036,134 @@ export class SharedProjectCatalog {
       ]);
       return { outcome: "published" };
     });
+  }
+
+  /** Records that a person confirmed the source when Authoring made this saved
+   * range's footage (#1189). */
+  async recordAuthoringFootage(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clip: Pick<ClipCandidate, "id" | "rangeRevision">,
+    confirmedAt: Date,
+  ): Promise<void> {
+    await this.authorize(actor, projectId, "write");
+    await this.database.query(
+      `INSERT INTO clip_footage_confirmations
+         (id, project_id, clip_id, range_revision, source_media_id, made_by,
+          confirmed_by, confirmed_at, rights_basis_version)
+       SELECT $1, c.project_id, c.id, $4, c.youtube_video_id, 'authoring_cut',
+              $5, $6, p.rights_basis_version
+       FROM clip_candidates c JOIN projects p ON p.id = c.project_id
+       WHERE c.project_id = $2 AND c.id = $3 AND c.source_provider = 'youtube'
+         AND p.rights_basis_version > 0`,
+      [
+        randomUUID(),
+        projectId,
+        clip.id,
+        clip.rangeRevision ?? 1,
+        actor.userId,
+        confirmedAt.toISOString(),
+      ],
+    );
+  }
+
+  /** The next clip whose words were timed after its footage was made, and whose
+   * footage may be made again on the same confirmation (#1189). Anything but
+   * timing since then means a person is asked, as before: another saved range,
+   * another source, a new rights basis, or a confirmer who can no longer export
+   * in the project. A failed attempt waits for the next `retryBefore`. */
+  async claimClipFootageRemake(
+    actor: AuthenticatedActor,
+    retryBefore: Date,
+  ): Promise<ClipFootageRemake | undefined> {
+    await this.requireRegistered(actor);
+    return this.transaction(async () => {
+      const { rows } = await this.database.query<DbRow>(
+        `SELECT c.id, c.project_id, c.version, c.range_revision,
+                made.id AS confirmation_id, member.id AS member_id,
+                member.external_subject, COALESCE(again.attempt, 0) AS attempt
+         FROM clip_candidates c
+         JOIN projects p ON p.id = c.project_id
+         JOIN project_members pm
+           ON pm.project_id = c.project_id AND pm.user_id = $1
+         JOIN clip_footage_confirmations made
+           ON made.clip_id = c.id
+          AND made.range_revision = c.range_revision - 1
+          AND made.source_media_id = c.youtube_video_id
+          AND made.rights_basis_version = p.rights_basis_version
+         JOIN users member
+           ON member.id = made.confirmed_by AND NOT member.admission_disabled
+         JOIN project_members confirmer
+           ON confirmer.project_id = c.project_id
+          AND confirmer.user_id = made.confirmed_by
+          AND confirmer.role IN ('owner', 'administrator', 'editor', 'researcher')
+         LEFT JOIN clip_footage_remakes again
+           ON again.clip_id = c.id AND again.range_revision = c.range_revision
+         WHERE ${timingWorkerMay} AND c.source_provider = 'youtube'
+           AND c.export_status NOT IN ('queued', 'processing')
+           AND EXISTS (
+             SELECT 1 FROM jobs timing
+             WHERE timing.kind = 'word_timing' AND timing.state = 'complete'
+               AND timing.project_id = c.project_id
+               AND timing.payload->'clips' @> jsonb_build_array(
+                     jsonb_build_object('id', c.id::text,
+                                        'rangeRevision', c.range_revision - 1),
+                     jsonb_build_object('id', c.id::text,
+                                        'rangeRevision', c.range_revision)))
+           AND NOT EXISTS (
+             SELECT 1 FROM clip_footage_confirmations current
+             WHERE current.clip_id = c.id
+               AND current.range_revision = c.range_revision)
+           AND (again.clip_id IS NULL
+                OR (again.made_at IS NULL AND again.attempt < $3
+                    AND again.attempted_at <= $2))
+         ORDER BY c.range_revised_at, c.id, made.confirmed_at DESC
+         LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,
+        [actor.userId, retryBefore.toISOString(), maximumWordTimingAttempts],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const attempt = Number(row.attempt) + 1;
+      await this.database.query(
+        `INSERT INTO clip_footage_remakes
+           (clip_id, range_revision, project_id, confirmation_id, attempt,
+            attempted_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (clip_id, range_revision) DO UPDATE
+         SET confirmation_id = EXCLUDED.confirmation_id,
+             attempt = EXCLUDED.attempt, attempted_at = EXCLUDED.attempted_at`,
+        [
+          row.id,
+          row.range_revision,
+          row.project_id,
+          row.confirmation_id,
+          attempt,
+          this.now().toISOString(),
+        ],
+      );
+      return {
+        projectId: String(row.project_id),
+        clipId: String(row.id),
+        clipVersion: Number(row.version),
+        rangeRevision: Number(row.range_revision),
+        confirmedBy: {
+          userId: String(row.member_id),
+          externalSubject: String(row.external_subject),
+        },
+      };
+    });
+  }
+
+  async completeClipFootageRemake(
+    actor: AuthenticatedActor,
+    { clipId, projectId, rangeRevision }: ClipFootageRemake,
+  ): Promise<void> {
+    await this.authorize(actor, projectId, "write");
+    await this.database.query(
+      `UPDATE clip_footage_remakes SET made_at = $1
+       WHERE clip_id = $2 AND range_revision = $3 AND made_at IS NULL`,
+      [this.now().toISOString(), clipId, rangeRevision],
+    );
   }
 
   /** Saves a foreign video's own transcript and leaves its job waiting for a
