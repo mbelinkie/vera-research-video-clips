@@ -268,15 +268,16 @@ export async function startSyntheticMac(
     const frontDoor = resume
       ? await savedSecret("front-door.secret")
       : randomBytes(32).toString("base64url");
-    const intakeToken = resume
-      ? await savedSecret("intake.token")
-      : "synthetic_" + randomBytes(24).toString("hex");
+    // Only the report fixture installs a fake GitHub for Authoring's readiness probe.
+    const intakeToken = options.prepareAuthoring
+      ? "synthetic_" + randomBytes(24).toString("hex")
+      : undefined;
     if (!resume)
       for (const [name, value] of [
         ...Object.entries(passwords).map(([k, v]) => [k + ".password", v]),
         ["operator.password", operatorPassword],
         ["front-door.secret", frontDoor],
-        ["intake.token", intakeToken],
+        ...(intakeToken ? [["intake.token", intakeToken]] : []),
       ])
         await writeFile(at("secrets", name!), value + "\n", { mode: 0o600 });
     const [api, operatorPort, metrics, owner, authoringPort] = check
@@ -844,7 +845,7 @@ export async function startSyntheticMac(
         ...Object.values(passwords),
         operatorPassword,
         frontDoor,
-        intakeToken,
+        ...(intakeToken ? [intakeToken] : []),
       ],
       first,
       release,
