@@ -83,6 +83,35 @@ Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore o
 same Mac finds them, because they never change. A new Mac would not have them, so
 people keep their own copies.
 
+## The journal without a second disk (#1238)
+
+`SHARED_JOURNAL_SAME_DISK=on` in `shared.env` lets both journal folders sit on this Mac's own
+disk. They must still be private, separate, and outside iCloud Drive, Desktop, Documents, the
+pilot home and the backup folder. Nothing else about the journal changes.
+
+VERA then also writes an encrypted copy of the whole journal, a `vera-journal-….verabk` file,
+to `PILOT_BACKUP_DESTINATION`: at the first opening, after every membership change and project
+deletion, after every backup, and after `restore-lost`. The same `backup.key` opens it. A copy
+is never changed afterwards. One that fails is tried again every minute, and never holds up the
+change itself. Old copies are removed only once a newer one is known to be uploaded.
+VERA keeps at least 24, and each grows by about 1 KB per backup: after a year of hourly backups
+roughly 10 MB each.
+
+`status` says which copy is newest and whether iCloud has uploaded it. It warns when a change
+is not copied after 15 minutes, or a copy has waited 24 hours for its upload.
+
+**What can still be lost.** VERA cannot make iCloud upload. If the Mac is lost while it is
+asleep, offline, or iCloud Drive is full, these are gone, and that can be **days** of them:
+
+- every script, edit, picture and row saved since the newest backup that was uploaded. The
+  journal never holds any of these;
+- the record of who was removed, whose role changed and which projects were deleted since the
+  newest uploaded copy. `restore-lost` cannot see that they are missing, so it asks about
+  every account and every project. **A deleted project opens again if you name an Owner for
+  it, and a removed person can be invited again by mistake.**
+
+With two disks, only a loss of both disks loses that record.
+
 ## If the database itself is gone
 
 A dead disk, a new Mac, or a database damaged beyond use. The
@@ -97,16 +126,21 @@ Mac.** Everything saved after the backup is lost, and only the Owners you name g
    put back `backup.key` from its recovery copy.
 4. Find the **newest** copy of the second journal folder. Never edit or empty it.
 5. Look: `npm run pilot -- restore-lost /path/vera-shared-….verabk --journal /old/second/folder`.
-   Without that folder use `--journal-lost`. A new server first asks for the four
+   If the journal was on the lost disk (`SHARED_JOURNAL_SAME_DISK=on`), first put every
+   `vera-shared-…` and `vera-journal-…` file from iCloud Drive in one folder, let them all
+   finish downloading, and use `--journal-snapshot` instead. It uses the newest copy or
+   refuses. It never falls back to an older one: it names a file that is damaged, unfinished or
+   conflicting, and moving that file away is your decision. With neither, use `--journal-lost`. A new server first asks for the four
    passwords. This stops both services and opens nothing.
 6. Check what it prints: when the backup was taken, newer backups, projects and people.
    Without the journal it cannot say which other backup is newer: look at each. Nor can it
    say which projects were deleted since: answer `nobody` for those, or they open again.
 7. Point `SHARED_JOURNAL_PRIMARY` and `SHARED_JOURNAL_SECOND` in `shared.env` at two new,
-   empty folders on two disks. Look once more if anything else changed.
+   empty folders on two disks, or on one with `SHARED_JOURNAL_SAME_DISK=on`. Look once more if anything else changed.
 8. Repeat step 5 with `--confirm FINGERPRINT --old-host-stopped` and, for every project,
    `--owner PROJECT=USER` or `--owner PROJECT=nobody`. Projects it lists as deleted need
-   none. Without the journal, also `--keep`
+   none. Without the journal, or from
+   a snapshot, also `--keep`
    or `--shut-out` for every account it lists. **Shutting someone out cannot be undone yet.**
 9. If it says that nothing was started or a schedule is not loaded, as on a new Mac, run
    `npm run pilot -- install --load`.
@@ -152,7 +186,8 @@ the cutover (#287, #288), with the Producer present.
    the quote-picture folder. Read only.
 2. Choose two separate disks for the authority journal. One folder on each,
    private (0700), outside the pilot home, the object folder and every backup.
-   The code refuses two folders on the same disk.
+   The code refuses two folders on the same disk, unless `SHARED_JOURNAL_SAME_DISK=on`.
+   With that setting, do the practice below before the switch.
 3. Take a normal backup of both current databases and pass a restore drill.
 4. Stop both services. Copy the old Authoring records with
    `relocateAuthoringArchive` (Script to Timeline); it only reads the old
@@ -191,6 +226,30 @@ With all of that in place and the catalog provisioned, the switch is
 `PILOT_SHARED_CATALOG=on`, then `shared-activate`, `install --load` and `check`. It
 cannot be set back to `off` after the first opening.
 
+### Practice: losing the Mac
+
+Needed before the switch when `SHARED_JOURNAL_SAME_DISK=on`. Use a throwaway installation with
+test data, its own PostgreSQL server, backup key and iCloud Drive folder. Nothing live.
+
+1. Set the setting, open the shared catalog, and add a second person and a second project.
+   Save the backup key where you would really keep it.
+2. Run `backup`. Then remove the person and delete the project. Wait until `status` says the
+   journal copy is uploaded.
+3. Pretend the Mac is gone: stop everything, and use none of its folders again. Best is another
+   Mac. Otherwise make a new pilot home, new empty folders and a new, empty PostgreSQL server.
+4. Download the backup and every `vera-journal-…` file from iCloud.com into a new folder. Take
+   the backup key from where you saved it. Use nothing else.
+5. Run `restore-lost … --journal-snapshot`, look, then confirm.
+6. Check: the script, its history and its pictures are as in the backup; the removed person
+   cannot get in; the deleted project is closed; `status` shows a new journal copy.
+7. Check that it refuses, and names the file: with the newest copy cut short, with a file
+   called `… 2.verabk`, and with no `vera-journal-…` file at all.
+8. Do steps 1 to 5 again, but turn Wi-Fi off after the backup is uploaded and before removing
+   the person and deleting the project. The look must say that later decisions are unknown and
+   ask about the person. It cannot know about the deletion: answer `nobody` for that project.
+9. Write down how long uploads took and what step 8 lost. Matthew accepts that, or the switch
+   waits.
+
 ### Short check on the Mac, before the switch
 
 Linux tests used a small stand-in for launchd. With test data, a copy of the pilot home
@@ -220,7 +279,7 @@ the stand-in.
 `shared-opening-faults.postgres.test.ts` stops the first opening at every step, and
 needs only this repository.
 
-`shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
+`shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-snapshot.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
 `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
 LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24, so they

@@ -9,11 +9,12 @@ import {
   copyFile,
   mkdir,
   readdir,
+  realpath,
   rename,
   rm,
   rmdir,
 } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   readDatabaseLocale,
@@ -43,6 +44,7 @@ import {
   syncDirectory,
   writeState,
 } from "./files.ts";
+import { openSnapshot } from "./journal-snapshot.ts";
 import {
   SharedAdmissionGate,
   type AdmissionFence,
@@ -97,7 +99,7 @@ import {
   provisionSharedRoles,
 } from "./shared-provisioning.ts";
 import type { ReleasePair } from "./shared-release.ts";
-import { versionProblems } from "./shared-start.ts";
+import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
   beginOperation,
@@ -147,7 +149,14 @@ export type LostReport = {
   newerBackups: string[];
   /** Without the journal nothing says which of these is newer or older. */
   otherBackups: string[];
-  journal: { changedAt: string; later: LaterChange[] } | "lost";
+  journal:
+    | {
+        changedAt: string;
+        later: LaterChange[];
+        /** #1238: read from iCloud Drive. More may have happened after it. */
+        snapshot?: { file: string; madeAt: string };
+      }
+    | "lost";
   /** Removed or shut out since, but not in this copy: block them at sign-in. */
   unknownAccounts: string[];
 };
@@ -159,8 +168,9 @@ export type LostChoices = {
 };
 export type LostInput = LostChoices & {
   file: string;
-  /** The surviving second journal folder. */
-  journal: string | "lost";
+  /** The surviving second journal folder, "lost", or "snapshot": the newest
+   * copy beside the backup (#1238). */
+  journal: string;
   /** Absent: look only. */
   confirm?: string;
   oldHostStopped: boolean;
@@ -259,16 +269,18 @@ export function lostChoiceProblems(
       problems.push(`${id} is not an account in this backup`);
   for (const id of keep)
     if (shutOut.includes(id)) problems.push(`${id} is both kept and shut out`);
-  if (report.journal === "lost")
+  // A snapshot may be days old, so what it does not say proves nothing.
+  if (report.journal === "lost" || report.journal.snapshot)
     for (const account of report.accounts)
       if (
         !account.disabled &&
+        !closedSince.has(account.id) &&
         !Object.values(owners).includes(account.id) &&
         !keep.includes(account.id) &&
         !shutOut.includes(account.id)
       )
         problems.push(
-          `Without the journal nobody can tell whether ${account.handle} (${account.id}) was shut out since: use --keep or --shut-out`,
+          `${report.journal === "lost" ? "Without the journal" : "From a snapshot"} nobody can tell whether ${account.handle} (${account.id}) was shut out since: use --keep or --shut-out`,
         );
   return problems;
 }
@@ -453,6 +465,8 @@ async function applyLostAuthority(input: {
   deployment: string;
   /** Undefined when the journal is lost. */
   journalCeiling: number | undefined;
+  /** From a snapshot: the old installation may have gone on after it. */
+  mayBeOld: boolean;
   later: readonly LaterChange[];
   choices: LostChoices;
 }): Promise<number> {
@@ -480,10 +494,9 @@ async function applyLostAuthority(input: {
         before.pending !== 0
       )
         throw refuse();
-      const floor =
-        input.journalCeiling === undefined
-          ? floorWithoutJournal(before.ceiling)
-          : Math.max(before.ceiling, input.journalCeiling);
+      const known = Math.max(before.ceiling, input.journalCeiling ?? 0);
+      const unsure = input.journalCeiling === undefined || input.mayBeOld;
+      const floor = unsure ? floorWithoutJournal(known) : known;
       const ceiling = floor + generationBlock;
       if (ceiling > maxGeneration) throw refuse();
       await db.query(
@@ -517,11 +530,7 @@ async function applyLostAuthority(input: {
           "INSERT INTO public.project_members(project_id,user_id,role,version) VALUES($1,$2,'owner',1)",
           [project, user],
         );
-      await blockRemovedFromJoining(
-        db,
-        removed,
-        input.journalCeiling === undefined,
-      );
+      await blockRemovedFromJoining(db, removed, unsure);
       await db.query(
         "UPDATE public.project_invitations SET state='revoked',version=version+1,updated_at=now() WHERE state='pending'",
       );
@@ -644,6 +653,10 @@ async function finish(
   await rm(pendingReleasePath(to.roots.research), { force: true });
   await writeRecord(home, record);
   await ctx.writePlists(record);
+  // Its follows.json also says that the old installation's snapshots are used up.
+  const journal = journalOf(ctx.shared, fence.deployment);
+  await journal.captureSnapshot();
+  await journal.publishSnapshot();
   if (operation.oldJournal)
     await markJournalReplaced(operation.oldJournal, fence.deployment).catch(
       () =>
@@ -752,8 +765,10 @@ export async function restoreLost(
       manifest,
       manifestDigest,
       signed,
+      { keyFile: ctx.settings.keyFile, into: join(staging, "journal") },
     );
-    const { surviving, later, newerBackups, otherBackups, others } = evidence;
+    const { surviving, snapshot, later, newerBackups, otherBackups, others } =
+      evidence;
     const system = await assertOriginalIsGone(shared, home, manifest.fence);
     await readyServer(shared, manifest);
     const to = confirmed
@@ -767,7 +782,7 @@ export async function restoreLost(
       kind: "rebuild",
       ...(to && { to }),
       ...(confirmed &&
-        input.journal !== "lost" && { oldJournal: input.journal }),
+        isAbsolute(input.journal) && { oldJournal: input.journal }),
     });
     await disableAccessJob(ctx.launchd, "tunnel");
     await stopServices(ctx);
@@ -787,7 +802,11 @@ export async function restoreLost(
         newerBackups,
         otherBackups,
         journal: surviving
-          ? { changedAt: surviving.changedAt.toISOString(), later }
+          ? {
+              changedAt: surviving.changedAt.toISOString(),
+              later,
+              ...(snapshot && { snapshot }),
+            }
           : ("lost" as const),
         unknownAccounts: leftOut(
           later.flatMap(({ actions }) => actions.map(({ action }) => action)),
@@ -831,17 +850,14 @@ export async function restoreLost(
       from: manifest.fence.deployment,
       deployment,
       journalCeiling: surviving?.latest.ceiling,
+      mayBeOld: snapshot !== undefined,
       later,
       choices: input,
     });
     // Newer than this copy, and "everyone signs in again" must be true.
     await rm(signInsPath(home), { force: true });
     await setAside(ctx, own);
-    const paths = {
-      primary: shared.journalPrimary,
-      independent: shared.journalSecond,
-      deployment,
-    };
+    const paths = journalPathsOf(shared, deployment);
     await initializeAuthorityJournal(paths, input.journalKey, ceiling);
     await writeState(join(shared.journalSecond, followsNote), {
       replaces: manifest.fence.deployment,
@@ -876,35 +892,46 @@ async function readEvidence(
   manifest: HistoricalSharedManifest,
   manifestDigest: string,
   signed: Parameters<SurvivingJournal["verifyBaseline"]>[0],
+  { keyFile, into }: { keyFile: string; into: string },
 ) {
   const own = manifest.fence.operation;
   const folder = dirname(input.file);
   const others = (await readdir(folder)).flatMap(
     (name) => backupFile.exec(name)?.[1] ?? [],
   );
+  if (!isAbsolute(input.journal) && (await pathExists(join(configured, "key"))))
+    throw new Error(
+      `${configured} still holds a journal. Use --journal ${configured}.`,
+    );
   if (input.journal === "lost") {
-    if (await pathExists(join(configured, "key")))
-      throw new Error(
-        `${configured} still holds a journal. Use --journal ${configured}.`,
-      );
     // File dates change when a file is copied, so they cannot say which is newer.
     const otherBackups = others
       .map((id) => `vera-shared-${id}.verabk`)
       .filter((name) => name !== basename(input.file));
     return {
       surviving: undefined,
+      snapshot: undefined,
       later: [],
       newerBackups: [],
       otherBackups,
       others,
     };
   }
-  const surviving = await readSurvivingJournal(input.journal);
+  const snapshot =
+    input.journal === "snapshot"
+      ? await openSnapshot(folder, keyFile, manifest.fence.deployment, into)
+      : undefined;
+  const journal = snapshot ? await realpath(into) : input.journal;
+  const surviving = await readSurvivingJournal(journal);
   const stage = await surviving.stage(own);
   if (stage?.stage !== "verified" || stage.manifestDigest !== manifestDigest)
-    throw new Error("This journal does not vouch for this backup.");
+    throw new Error(
+      snapshot
+        ? `The newest journal snapshot, ${snapshot.file}, does not vouch for this backup: it is older. Let iCloud finish downloading. If nothing newer comes, restore this backup with --journal-lost: that snapshot knows nothing this backup does not.`
+        : "This journal does not vouch for this backup.",
+    );
   surviving.verifyBaseline(signed, manifestDigest);
-  const follows = await readState<Follows>(join(input.journal, followsNote));
+  const follows = await readState<Follows>(join(journal, followsNote));
   const newerBackups = [];
   for (const id of others) {
     if (follows?.backups.includes(id)) continue;
@@ -920,6 +947,7 @@ async function readEvidence(
   }
   return {
     surviving,
+    snapshot,
     later: changesSince(manifest.checkpoint, surviving.latest),
     newerBackups,
     otherBackups: [],

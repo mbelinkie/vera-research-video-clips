@@ -362,6 +362,7 @@ It holds places, never secrets:
 | `SHARED_PG_PORT`, `SHARED_OPERATOR_LOGIN`         | The local PostgreSQL port, and its superuser's name         |
 | `SHARED_SECRETS_DIR`                              | One private folder (0700) with the six files below          |
 | `SHARED_JOURNAL_PRIMARY`, `SHARED_JOURNAL_SECOND` | The two journal folders, on two disks                       |
+| `SHARED_JOURNAL_SAME_DISK` (optional)             | `on`: one disk, and an encrypted copy in iCloud (#1238)     |
 | `SHARED_ASSETS_ROOT`                              | Files of databases opened by an update or a restore         |
 | `SHARED_COUNTDOWN_ROOT`                           | Authoring's countdown clips                                 |
 | `SHARED_AUTHORING_PORT`                           | Authoring's loopback port                                   |

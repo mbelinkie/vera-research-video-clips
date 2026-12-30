@@ -10,7 +10,7 @@ import {
   openAuthorityPermitDatabase,
 } from "./authority-broker.ts";
 import { listenSharedAuthorityBroker } from "./authority-broker-ipc.ts";
-import { AuthorityJournal } from "./authority-journal.ts";
+import { AuthorityJournal, type JournalPaths } from "./authority-journal.ts";
 import { ownerStillRunning, type GateOwner } from "./operations.ts";
 import { readState, writeState } from "./files.ts";
 import { secretForms } from "./log-redaction.ts";
@@ -288,12 +288,17 @@ async function clearLeftoverSocket(settings: SharedSettings) {
   await rm(settings.brokerSocket);
 }
 
+export const journalPathsOf = (
+  settings: SharedSettings,
+  deployment: string,
+): JournalPaths => ({
+  primary: settings.journalPrimary,
+  independent: settings.journalSecond,
+  deployment,
+  ...(settings.journalSnapshot && { snapshot: settings.journalSnapshot }),
+});
 export const journalOf = (settings: SharedSettings, deployment: string) =>
-  new AuthorityJournal({
-    primary: settings.journalPrimary,
-    independent: settings.journalSecond,
-    deployment,
-  });
+  new AuthorityJournal(journalPathsOf(settings, deployment));
 
 /** The journal broker, in this very process. Returns how to stop it. */
 export async function startBroker(
@@ -332,6 +337,9 @@ export async function startBroker(
       "PostgreSQL did not accept the broker login: check that it runs, and broker.password",
     )(error);
   });
+  // Nobody can write yet: copy whatever a crash or a full disk left uncopied.
+  await journal.captureSnapshot();
+  void journal.publishSnapshot();
   await writeState(brokerOwner(settings.home), thisProcess());
   const listener = await listenSharedAuthorityBroker(
     settings.brokerSocket,
@@ -341,5 +349,14 @@ export async function startBroker(
     permits.close,
   );
   await noteStart(settings.home, "broker", []);
-  return () => listener.close();
+  const retry = setInterval(() => void journal.publishSnapshot(), 60_000);
+  return async () => {
+    clearInterval(retry);
+    await listener.close();
+    // A folder that hangs must not keep the services from stopping.
+    await Promise.race([
+      journal.publishSnapshot(),
+      sleep(5_000, undefined, { ref: false }),
+    ]);
+  };
 }

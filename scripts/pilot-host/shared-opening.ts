@@ -42,7 +42,7 @@ import {
   type ReleaseDigests,
   type ReleasePair,
 } from "./shared-release.ts";
-import { journalOf, versionProblems } from "./shared-start.ts";
+import { journalOf, journalPathsOf, versionProblems } from "./shared-start.ts";
 import {
   assertNoSharedOperation,
   beginOperation,
@@ -210,11 +210,7 @@ export async function activateShared(
       journal: {
         initialize: async (ceiling) => {
           await initializeAuthorityJournal(
-            {
-              primary: shared.journalPrimary,
-              independent: shared.journalSecond,
-              deployment: opening.deployment,
-            },
+            journalPathsOf(shared, opening.deployment),
             input.journalKey,
             ceiling,
           );
@@ -296,6 +292,9 @@ async function finish(
   };
   await writeRecord(home, record);
   await ctx.writePlists(record);
+  const journal = journalOf(ctx.shared, deployment);
+  await journal.captureSnapshot();
+  await journal.publishSnapshot();
   const problems = await startServices(ctx, record);
   await clearOperation(home);
   return problems;

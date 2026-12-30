@@ -7,6 +7,7 @@ import {
 } from "./operations.ts";
 import type { HostSettings } from "./operations.ts";
 import type { SharedSettings } from "./shared-config.ts";
+import { snapshotStatus } from "./journal-snapshot.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { authoringAnswer, describeBackups } from "./shared-host.ts";
 import { gateProblem, versionProblems } from "./shared-start.ts";
@@ -95,6 +96,15 @@ export async function addSharedStatus(
     )
       problems.push("Research cannot reach Authoring's port.");
   }
+  const snapshot =
+    record && !operation && shared.journalSnapshot
+      ? await snapshotStatus(
+          shared.journalSnapshot,
+          shared.journalSecond,
+          record.identity.deployment,
+        ).catch(tell)
+      : undefined;
+  problems.push(...(snapshot?.problems ?? []));
   const backups = await describeBackups(home).catch(tell);
   // First: these explain most of what the ordinary checks then report.
   status.problems.unshift(...problems);
@@ -118,6 +128,7 @@ export async function addSharedStatus(
     `Shared catalog: ${fence?.mode ?? "never opened"}${operation ? ` (${operation.kind} ${running ? "running" : "unfinished"})` : ""}`,
     `Journal broker running: ${yes(broker.running)}; Authoring running: ${yes(authoring.running)}, answers Research: ${answer}`,
     `Releases open together: Research ${record?.releases.research ?? "none"}, Authoring ${record?.releases.authoring ?? "none"}`,
+    ...(snapshot ? [snapshot.line] : []),
     "Backups of both that can be restored (newest first):",
     ...(backups?.length
       ? backups.slice(0, 5).map((b) => `  ${b.operation}  ${b.at}  ${b.kind}`)

@@ -10,6 +10,12 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
+import {
+  captureJournal,
+  publishSnapshot,
+  type JournalCapture,
+  type SnapshotTarget,
+} from "./journal-snapshot.ts";
 import type { CanonicalAuthority } from "./shared-canonical-baseline.ts";
 import type { AdmissionFence } from "./shared-admission-fence.ts";
 
@@ -391,6 +397,9 @@ export type JournalPaths = {
   primary: string;
   independent: string;
   deployment: string;
+  /** #1238: keep an encrypted copy in iCloud Drive. Only with it may both
+   * folders be on one disk: a dead disk then takes both. */
+  snapshot?: SnapshotTarget;
 };
 
 async function validatePaths(p: JournalPaths) {
@@ -400,11 +409,68 @@ async function validatePaths(p: JournalPaths) {
   ]);
   // Separate directories are not independent durability. Require different
   // mounted devices; provisioning and backup-root exclusion remain operator duties.
-  if (a.dev === b.dev || p.primary === p.independent) throw refuse();
+  // One device needs the explicit setting, and folders that do not overlap.
+  const holds = (x: string, y: string) => (y + "/").startsWith(x + "/");
+  if (
+    p.primary === p.independent ||
+    (a.dev === b.dev &&
+      (!p.snapshot ||
+        a.ino === b.ino ||
+        holds(p.primary, p.independent) ||
+        holds(p.independent, p.primary)))
+  )
+    throw refuse();
 }
 
 export class AuthorityJournal {
+  private waiting: JournalCapture | undefined;
+  private publishing: Promise<void> = Promise.resolve();
   constructor(private readonly paths: JournalPaths) {}
+
+  // The local journal is the authority. A copy that fails never fails the
+  // change it follows: it is reported, tried again, and `status` shows its age.
+  private snapshotFailed(error: unknown) {
+    process.stderr.write(
+      `The journal copy for iCloud Drive was not written and will be tried again: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
+  /** Only under the writer or maintenance lock. */
+  private async captureLocked() {
+    if (!this.paths.snapshot) return;
+    try {
+      this.waiting = await captureJournal(this.paths.independent);
+    } catch (error) {
+      this.snapshotFailed(error);
+    }
+  }
+  /** While nobody writes: catches up on whatever a crash left uncopied. */
+  async captureSnapshot(): Promise<void> {
+    if (!this.paths.snapshot) return;
+    try {
+      const before = await this.verify();
+      const capture = await captureJournal(this.paths.independent);
+      if ((await this.verify()).head !== before.head) throw refuse();
+      this.waiting = capture;
+    } catch (error) {
+      this.snapshotFailed(error);
+    }
+  }
+  /** Writes the newest capture that is still waiting. One at a time, and never
+   * throws. Call it again to retry. */
+  publishSnapshot(): Promise<void> {
+    this.publishing = this.publishing.then(async () => {
+      const { snapshot, independent, deployment } = this.paths;
+      const next = this.waiting;
+      if (!snapshot || !next) return;
+      try {
+        await publishSnapshot(snapshot, independent, deployment, next);
+        if (this.waiting === next) this.waiting = undefined;
+      } catch (error) {
+        this.snapshotFailed(error);
+      }
+    });
+    return this.publishing;
+  }
 
   private async key() {
     await validatePaths(this.paths);
@@ -632,6 +698,11 @@ export class AuthorityJournal {
       mac: authenticate(key, "maintenance-stage-v1", next),
     };
     await this.writeCopies(paths, signed);
+    // The command that made the backup ends soon, so this one is waited for.
+    if (next.kind === "backup" && next.stage === "verified") {
+      await this.captureLocked();
+      await this.publishSnapshot();
+    }
   }
 
   /** The proof an opening was attempted with, or undefined if none was. */
@@ -750,11 +821,13 @@ export class AuthorityJournal {
       });
       await this.read(key);
       complete = true;
+      await this.captureLocked();
       return checkpoint;
     } finally {
       if (complete) {
         await rmdir(lock);
         await syncDirectory(this.paths.primary);
+        void this.publishSnapshot();
       }
     }
   }
