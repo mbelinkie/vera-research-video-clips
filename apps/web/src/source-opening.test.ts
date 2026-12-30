@@ -52,8 +52,8 @@ async function open(
     "en",
   );
   const hook = await renderRecordHook(
-    (refresh: number) => useResearchRead(read, true, refresh, true, "opening"),
-    0,
+    ({ refresh }) => useResearchRead(read, true, refresh, true, "opening"),
+    { refresh: 0 },
   );
   cleanup = hook.unmount;
   return { hook, fetch, onUnavailable };
@@ -156,7 +156,7 @@ it("keeps Try again available on an HTTP failure and lets it replace the schedul
   );
   expect(hook.current.error).toBeTruthy();
   expect(fetch).toHaveBeenCalledTimes(1);
-  await hook.rerender(1);
+  await hook.rerender({ refresh: 1 });
   expect(hook.current.data).toMatchObject({ kind: "online", source });
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   expect(fetch).toHaveBeenCalledTimes(2);
