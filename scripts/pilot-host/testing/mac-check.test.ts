@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { journalEntries } from "../shared-lost.ts";
 import { linuxJournalFolder } from "./mac-check-device.ts";
@@ -27,6 +28,7 @@ import {
   writeReleaseReceipt,
 } from "./mac-check-release.ts";
 import { createScratch, openScratch } from "./mac-check-safety.ts";
+import { writeSyntheticLaunchctl } from "./shared-mac.ts";
 
 let base: string;
 const at = (...parts: string[]) => join(base, ...parts);
@@ -35,6 +37,25 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(base, { recursive: true, force: true });
+});
+
+it("loads the generated launchctl guard from a scratch working directory", async () => {
+  const bin = at("bin");
+  await mkdir(bin);
+  await writeSyntheticLaunchctl(bin, base, true);
+
+  await expect(
+    promisify(execFile)(
+      join(bin, "launchctl"),
+      ["print", `gui/${process.getuid!()}/com.vera-research.pilot.tunnel`],
+      { cwd: base, env: { PATH: "/usr/bin:/bin" } },
+    ),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining(
+      "Mac check launchctl requires its own scratch",
+    ),
+  });
 });
 
 it("gives Linux activation an empty journal and keeps it for restart", async () => {

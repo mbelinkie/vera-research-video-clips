@@ -65,6 +65,30 @@ export const researchCheckout = resolve(
   "../../..",
 );
 const repo = researchCheckout;
+const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
+
+export async function writeSyntheticLaunchctl(
+  bin: string,
+  root: string,
+  guarded: boolean,
+) {
+  const shellQuote = (value: string) =>
+    "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  // The caller can run from a staged release or scratch with a clean environment.
+  const args = guarded
+    ? [
+        "--import",
+        import.meta.resolve("tsx"),
+        join(repo, "scripts/pilot-host/testing/mac-check-launchctl.ts"),
+      ]
+    : [fake, join(root, "launchd")];
+  await writeFile(
+    join(bin, "launchctl"),
+    `#!/bin/sh\nexec ${[process.execPath, ...args].map(shellQuote).join(" ")} "$@"\n`,
+    { flag: "wx", mode: 0o755 },
+  );
+}
+
 const issuer =
   "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_synthetic";
 export const producerSubject = `cognito:${issuer}#5b0f6a52-7f0e-4c57-9d5c-3f0e7a1c2b4d`;
@@ -197,21 +221,9 @@ export async function startSyntheticMac(
             { mode: 0o700 },
           );
         } else await symlink(join(bins, tool), join(bin, tool));
-    const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
-    const shellQuote = (value: string) =>
-      "'" + value.replaceAll("'", "'\"'\"'") + "'";
     const useFake = !check || process.platform !== "darwin";
     let launchd: ReturnType<typeof spawn> | undefined;
-    if (!resume && (check || useFake)) {
-      const args = check
-        ? [join(repo, "scripts/pilot-host/testing/mac-check-launchctl.ts")]
-        : [fake, at("launchd")];
-      await writeFile(
-        join(bin, "launchctl"),
-        `#!/bin/sh\nexec ${[process.execPath, ...args].map(shellQuote).join(" ")} "$@"\n`,
-        { flag: "wx", mode: 0o755 },
-      );
-    }
+    if (!resume) await writeSyntheticLaunchctl(bin, root, Boolean(check));
     if (useFake) {
       const daemon = spawn(process.execPath, [fake, at("launchd"), "serve"], {
         env: { HOME: root },
