@@ -38,6 +38,9 @@ Home shows who last changed Research and when. This includes notes and tags
 changed while an export is queued, and clip ranges you set by hand while word
 timing is pending. You can open a project while its last update is loading.
 If Home can’t refresh activity, it keeps showing any activity it already loaded.
+Times use your local clock, for example “Today 9:42 am”.
+**Sort: Last update** puts the most recent Research or available Authoring
+change first. Projects with no activity time appear last.
 
 Open the gear in Research and choose General to see the project description.
 Producers can edit it and select **Save description**. The saved description
