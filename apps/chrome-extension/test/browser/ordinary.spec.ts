@@ -341,7 +341,12 @@ test("a line at the window's edge is judged on the screen it is on", async ({
   const saved = accepted(outcome);
   expect(codes(saved)).toEqual([]);
   expect(outcome.timings!.recoveries).toBe(0);
-  const { wrong, missing } = await judge(saved, await wordsOn(page));
+  const words = await wordsOn(page);
+  const { wrong, missing } = await judge(onColor(saved, words), words);
+  const edge = 1.75 * (await page.evaluate(() => innerHeight));
+  expect(saved.words.filter(({ y }) => Math.abs(y - edge) < 12)).toHaveLength(
+    8,
+  );
   expect({ wrong, missing }).toEqual({ wrong: 0, missing: 0 });
 });
 
@@ -355,10 +360,8 @@ test("control: judged where it only reaches in, it ends the save", async () => {
       ],
     ],
     async (broken) => {
-      const saved = accepted(
-        await broken.capture(await broken.open("a-edge-line")),
-      );
-      expect(codes(saved)).toContain("stopped_early");
+      const outcome = await broken.capture(await broken.open("a-edge-line"));
+      expect(outcome.stopped).toBe("mismatch");
     },
   );
 });

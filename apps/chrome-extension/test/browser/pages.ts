@@ -318,10 +318,11 @@ Object.assign(pages, {
     shell(
       `${article(3)}<img loading="lazy" width="600" height="1500" style="display:block" src="/stuck.svg">${article(26)}`,
     ),
-  // The third line only reaches two points into the second screen.
+  // The third line's letters start just below the second screen, but the
+  // box around them starts just above its edge.
   "a-edge-line": () =>
     shell(
-      `${[85, 130, 175].map((at) => `<p class="line" style="top:calc(${at}vh - 2px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
+      `${[85, 130, 175].map((at) => `<p class="line" style="top:calc(${at}vh - 7px)">${plain(8)}</p>`).join("")}<div style="height:200vh"></div>${article(8)}`,
       `.line{position:absolute;margin:0;line-height:30px;font-size:16px;white-space:nowrap}`,
     ),
   // Most of the first screen's words are under a bar along the bottom.
@@ -336,13 +337,13 @@ Object.assign(pages, {
       `${article(6)}<div id="teaser">${rows(12, (i) => `<p>${plain(9, i)}</p>`)}<div id="fade"></div></div>${article(8)}`,
       `#teaser{position:relative;height:420px;overflow:hidden} #teaser p{margin:0 0 8px} #fade{position:absolute;inset:0;background:linear-gradient(rgba(255,255,255,.05) 2%,#fff 12%,#fff)}`,
     ),
-  // A tall panel that changes once, after its top was photographed.
+  // A tall panel that changes once, after the screen above was photographed.
   "a-changing-panel": () =>
     shell(
       `<h1>Harbor lights</h1><div id="panel"></div>${article(3)}<script>
-       let visits=0,below=false; addEventListener("scroll",()=>{ const now=scrollY>250; if(now&&!below&&++visits===2) panel.className="next"; below=now; });</script>`,
-      `#panel{height:1500px;background:repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}
-       #panel.next::after{content:"";position:absolute;top:87vh;left:0;right:0;height:900px;background:#a30}`,
+       let visits=0,below=false; addEventListener("scroll",()=>{ const now=scrollY>innerHeight*1.2; if(now&&!below&&++visits===2) panel.className="next"; below=now; });</script>`,
+      `#panel{height:2600px;background:repeating-linear-gradient(45deg,#024 0 9px,#8ac 9px 18px)}
+       #panel.next::after{content:"";position:absolute;top:162vh;left:0;right:0;height:900px;background:#a30}`,
     ),
   "a-center-cookies": () =>
     shell(
