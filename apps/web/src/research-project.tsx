@@ -639,7 +639,7 @@ export function ResearchProject({
       ? retainedTarget
       : undefined;
   const draftRegistry = useContext(ProjectDraftContext);
-  const editorKey = source && `source-editor:${source.id}:${source.version}`;
+  const editorKey = source && `source-editor:${source.id}`;
   const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
   const [editorRecoveryRetry, setEditorRecoveryRetry] = useState(0);
   type EditorIntent = {
@@ -1715,9 +1715,13 @@ export function ResearchProject({
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.
                 if (quote) {
+                  if (typeQuoteOpen)
+                    draftRegistry?.retainForNavigation("type-quote:");
                   setTypeQuote(undefined);
                   openManualQuote({ sourceId: source.id, quote });
                 } else {
+                  if (manualQuote)
+                    draftRegistry?.retainForNavigation("typed-quote:");
                   setManualQuote(undefined);
                   setTypeQuote({
                     request,

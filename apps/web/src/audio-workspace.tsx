@@ -385,7 +385,7 @@ export function AudioWorkspace({
   const savedPlayback = useRef<((range: AudioRange) => void) | null>(null);
   const [playbackReady, setPlaybackReady] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
-  const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
+  const audioDraftKey = `audio-selection:${source.id}`;
   const [selectionIntent, setSelectionIntent] = useExpiryField(
     audioDraftKey + ":intent",
     () => crypto.randomUUID(),
