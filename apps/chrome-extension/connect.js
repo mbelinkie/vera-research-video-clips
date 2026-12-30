@@ -401,26 +401,13 @@ export async function cancelEnrollment(scope) {
   await clearEnrollment(scope);
 }
 
-/** A fresh install has no permission to read tabs. An invitation URL pasted
- * by the person is explicit input, not a browser-history or tab discovery.
- * The fragment remains a browser-only invitation secret. */
-export function installationInvitation(value) {
-  try {
-    const url = new URL(value.trim());
-    const target = enrollmentTab(url.href);
-    if (
-      !target ||
-      url.search !== "?enrollment" ||
-      !enrollmentKeyPattern.test(url.hash.slice(1))
-    )
-      return;
-    return { ...target, href: url.href };
-  } catch {
-    return undefined;
-  }
-}
-
-async function permitInvitation(target) {
+/** Only the toolbar's explicit gesture can request this origin's permission.
+ * The raw status key stays in extension storage; the page receives only a
+ * one-use handoff and must independently prove its own enrollment. */
+export async function beginInvitation(tab) {
+  const target = enrollmentTab(tab?.url);
+  if (!target || !Number.isInteger(tab.id))
+    throw new Error("Open your VERA invitation first.");
   const url = new URL(target.origin);
   if (
     !(await chrome.permissions.request({
@@ -432,56 +419,13 @@ async function permitInvitation(target) {
     throw new Error("Disconnect your existing VERA connection first.");
   if (await pendingEnrollment())
     throw new Error("Finish or cancel the existing enrollment first.");
-  if (!(await enrollmentCapability(target.origin)))
-    throw new Error("The VERA invitation is no longer available.");
-}
-
-/** Explicit fresh-install continuation; no preexisting invitation tab needed.
- * Permission is requested before any network access or opening the link.
- * The normal toolbar flow uses the same receipt-bound handoff. */
-export async function beginInstalledInvitation(value) {
-  const target = installationInvitation(value);
-  if (!target) throw new Error("Paste the original VERA invitation link.");
-  await permitInvitation(target);
-  const tab = await chrome.tabs.create({ url: target.href, active: true });
-  if (!Number.isInteger(tab.id)) throw new Error("Open your invitation again.");
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const current = await chrome.tabs.get(tab.id);
-    const page = enrollmentTab(current.url);
-    if (
-      !current.active ||
-      (current.url && !page && current.status === "complete")
-    )
-      break;
-    if (
-      page?.origin === target.origin &&
-      page.search === target.search &&
-      current.status === "complete"
-    )
-      return handoffInvitation(target, tab.id);
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  throw new Error("Open your invitation again.");
-}
-
-/** Only an explicit user gesture can request this origin's permission.
- * The raw status key stays in extension storage; the page receives only a
- * one-use handoff and must independently prove its own enrollment. */
-export async function beginInvitation(tab) {
-  const target = enrollmentTab(tab?.url);
-  if (!target || !Number.isInteger(tab.id))
-    throw new Error("Open your VERA invitation first.");
-  await permitInvitation(target);
   const active = await chrome.tabs.get(tab.id);
-  if (active.url !== tab.url || !active.active)
+  if (
+    active.url !== tab.url ||
+    !active.active ||
+    !(await enrollmentCapability(target.origin))
+  )
     throw new Error("The VERA invitation is no longer available.");
-  return handoffInvitation(target, tab.id);
-}
-
-async function handoffInvitation(target, tabId) {
-  if ((await connection()) || (await pendingEnrollment()))
-    throw new Error("Finish or cancel the existing connection first.");
   const key = btoa(
     String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))),
   )
@@ -499,11 +443,11 @@ async function handoffInvitation(target, tabId) {
   });
   if (!enrollmentKeyPattern.test(handoff ?? ""))
     throw new Error("The invitation handoff could not be verified.");
-  const scope = { origin: target.origin, key, tabId };
+  const scope = { origin: target.origin, key, tabId: tab.id };
   await chrome.storage.local.set({ enrollment: scope });
   try {
     const [result] = await chrome.scripting.executeScript({
-      target: { tabId },
+      target: { tabId: tab.id },
       args: [target.origin, target.search, handoff],
       func: (origin, search, handoff) => {
         if (
@@ -516,7 +460,6 @@ async function handoffInvitation(target, tabId) {
         return new Promise((resolve) => {
           const finish = (accepted) => {
             clearTimeout(timer);
-            clearInterval(retry);
             window.removeEventListener("message", receive);
             resolve(accepted);
           };
@@ -531,13 +474,10 @@ async function handoffInvitation(target, tabId) {
           };
           const timer = setTimeout(() => finish(false), 8000);
           window.addEventListener("message", receive);
-          const send = () =>
-            window.postMessage(
-              { type: "vera.extension.enrollment", handoff },
-              origin,
-            );
-          const retry = setInterval(send, 300);
-          send();
+          window.postMessage(
+            { type: "vera.extension.enrollment", handoff },
+            origin,
+          );
         });
       },
     });

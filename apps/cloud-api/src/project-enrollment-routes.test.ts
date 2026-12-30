@@ -645,6 +645,21 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     expect(
       (await callback(await start(pending.token, handoff))).json().error.code,
     ).toBe("discord_wrong_account");
+    // In a browser, the same link comes back in the fragment so the person can
+    // switch Discord accounts. The server has not used it up.
+    const wrong = await start(pending.token);
+    const wrongPage = await browser.inject({
+      url: "/auth/discord/callback?code=fixture&state=" + wrong.state,
+      headers: {
+        host: "vera.example",
+        cookie: wrong.cookie,
+        accept: "text/html",
+      },
+    });
+    expect(wrongPage.headers.location).toBe(
+      "/?signin=discord_wrong_account#invitation=" + pending.token,
+    );
+    expect(wrongPage.headers["cache-control"]).toBe("no-store");
     expect(
       (await extensionPost("enrollment-status", { key: statusKey })).json(),
     ).toEqual({ state: "pending" });
@@ -853,4 +868,105 @@ it("admits email-free Discord identities through real invite, OAuth, request and
     await browser.close();
     await enrollment.close();
   }
+});
+
+it("cancels at once even when the invitation email went out after the Producer opened Members", async () => {
+  actor = producer;
+  const shown = (await invite("late-cancel@example.test")).json().invitation;
+  await drain();
+  const token = tokenFor("late-cancel@example.test");
+  expect((await current(shown.id)).version).toBeGreaterThan(shown.version);
+  const cancelled = await post(path + "/" + shown.id + "/cancel", {});
+  expect(cancelled.statusCode).toBe(200);
+  expect(cancelled.json().state).toBe("cancelled");
+  expect((await setup(token, "late-cancel")).statusCode).toBe(410);
+  expect((await post("/auth/enrollment/inspect", { token })).json()).toEqual({
+    state: "unavailable",
+  });
+});
+
+it("tells a Producer when a member's email needs verifying again, and nothing about ambiguous ones", async () => {
+  actor = producer;
+  await db.query("DELETE FROM verified_member_emails WHERE user_id=$1", [
+    researcher.userId,
+  ]);
+  await db.query(
+    "INSERT INTO verified_member_emails(user_id,email,observed_at) VALUES($1,'away@example.test',$2)",
+    [researcher.userId, new Date(time - 25 * 3_600_000).toISOString()],
+  );
+  const response = await invite("away@example.test");
+  expect(response.statusCode).toBe(404);
+  expect(response.json().message).toBe(
+    "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+  );
+});
+
+it("clears a Discord request once that person is in, and never strands a failed approval", async () => {
+  const proof = {
+    subject: "discord:9007199254740998" as const,
+    username: "asked.first",
+    observedAt: new Date(time).toISOString(),
+  };
+  const requested = await catalog.accountRegistrationRequests.submitDiscord(
+    proof,
+    "asked-first",
+  );
+  if (requested.kind !== "new") throw new Error("Expected a new request");
+  const listed = async () =>
+    (await catalog.accountRegistrationRequests.listEnrollmentReview(owner))
+      .map((item) => item.request.id)
+      .includes(requested.id);
+  expect(await listed()).toBe(true);
+  // The same person is let in through an invitation from the owner's project.
+  const invited = await catalog.inviteEnrollmentByDiscord(
+    producer,
+    projectId,
+    {
+      target: { kind: "discord", username: proof.username },
+      role: "viewer",
+      idempotencyKey: randomUUID(),
+    },
+    () => {},
+  );
+  if (invited.kind !== "discord_invitation" || !invited.token)
+    throw new Error("Expected a Discord link");
+  await catalog.decideProjectEnrollment(
+    owner,
+    invited.invitation.id,
+    { expectedVersion: invited.invitation.version },
+    true,
+  );
+  expect(
+    (await catalog.claimDiscordEnrollment(invited.token, proof)).state,
+  ).toBe("joined");
+  expect(await listed()).toBe(false);
+  await expect(
+    catalog.approveDiscordRegistration(owner, requested.id, {
+      projects: [],
+      canStartProjects: true,
+    }),
+  ).rejects.toMatchObject({ statusCode: 410 });
+  expect(
+    (
+      await db.query(
+        "SELECT state FROM discord_registration_requests WHERE id=$1",
+        [requested.id],
+      )
+    ).rows[0]!.state,
+  ).toBe("pending");
+  expect(
+    (
+      await catalog.accountRegistrationRequests.declineDiscord(
+        owner,
+        requested.id,
+      )
+    ).state,
+  ).toBe("declined");
+  expect(
+    (
+      await db.query("SELECT id FROM users WHERE external_subject=$1", [
+        proof.subject,
+      ])
+    ).rows,
+  ).toHaveLength(1);
 });

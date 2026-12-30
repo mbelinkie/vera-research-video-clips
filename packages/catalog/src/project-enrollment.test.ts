@@ -26,9 +26,11 @@ async function fixture() {
   const sql = new PGlite();
   await sql.exec(`
     CREATE TABLE users(id uuid PRIMARY KEY, external_subject text NOT NULL UNIQUE,
+      display_name text NOT NULL DEFAULT 'Fixture person',
       admission_disabled boolean NOT NULL DEFAULT false, profile_pending boolean NOT NULL DEFAULT false,
       can_start_projects boolean NOT NULL DEFAULT false);
-    CREATE TABLE projects(id uuid PRIMARY KEY, kind text NOT NULL, state text NOT NULL);
+    CREATE TABLE projects(id uuid PRIMARY KEY, kind text NOT NULL, state text NOT NULL,
+      name text NOT NULL DEFAULT 'Fixture project');
     CREATE TABLE project_members(project_id uuid REFERENCES projects(id),
       user_id uuid REFERENCES users(id), role text NOT NULL, PRIMARY KEY(project_id,user_id));
     CREATE TABLE verified_member_emails(user_id uuid PRIMARY KEY REFERENCES users(id), email text);
@@ -227,7 +229,12 @@ it("persists fixed invitations and mail, fences live authority and policy, and n
       target: command.target,
     });
     expect(await requests.listEnrollmentReview(owner)).toEqual([
-      { kind: "invitation", request: created.invitation },
+      {
+        kind: "invitation",
+        request: created.invitation,
+        inviterName: "Fixture person",
+        projectName: "Fixture project",
+      },
     ]);
     await expect(requests.listEnrollmentReview(producer)).rejects.toMatchObject(
       { statusCode: 403 },
@@ -469,19 +476,13 @@ it("binds Discord proof exactly once, rolls back partial grants, consumes once a
           producer,
           f.foreignProject,
           cancelled.invitation.id,
-          1,
         ),
       ),
     ).rejects.toMatchObject({ statusCode: 410 });
     expect(
       (
         await db.transaction(() =>
-          enrollment.cancelLocked(
-            producer,
-            projectId,
-            cancelled.invitation.id,
-            1,
-          ),
+          enrollment.cancelLocked(producer, projectId, cancelled.invitation.id),
         )
       ).state,
     ).toBe("cancelled");
@@ -538,7 +539,7 @@ it("discriminates standalone Discord requests from legacy email and freezes owne
         { ...proof, username: "renamed", observedAt: now().toISOString() },
         "discord-source",
       ),
-    ).toEqual({ kind: "waiting" });
+    ).toEqual({ kind: "waiting", id: created.id });
     expect(await requests.list(owner)).toHaveLength(1);
     expect(await requests.listEnrollmentReview(owner)).toEqual(
       expect.arrayContaining([

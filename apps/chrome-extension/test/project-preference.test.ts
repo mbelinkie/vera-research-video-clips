@@ -11,8 +11,6 @@ import {
   registrationLink,
   enrollmentTab,
   beginInvitation,
-  beginInstalledInvitation,
-  installationInvitation,
   enrollmentStatus,
   clearEnrollment,
   // @ts-expect-error Extension modules are plain JavaScript.
@@ -103,67 +101,6 @@ it("starts only an explicit invitation tab and never hands its status key to the
   expect(await enrollmentStatus(scope)).toBe("unavailable");
   await clearEnrollment(scope);
   expect(store.enrollment).toEqual({ ...scope, key: "Z".repeat(43) });
-});
-
-it("continues a fresh installation without any preexisting invitation tab, only after consent", async () => {
-  const link = "https://vera.example/?enrollment#" + "T".repeat(43);
-  const handoff = "H".repeat(43);
-  const store: Record<string, unknown> = {};
-  const create = vi.fn(async () => ({ id: 42 }));
-  const get = vi.fn(async () => ({
-    id: 42,
-    active: true,
-    status: "complete",
-    url: "https://vera.example/?enrollment",
-  }));
-  const inject = vi.fn(async () => [{ result: true }]);
-  const request = vi.fn(async () => false);
-  vi.stubGlobal("chrome", {
-    permissions: { request },
-    tabs: { create, get },
-    scripting: { executeScript: inject },
-    storage: {
-      local: {
-        setAccessLevel: async () => {},
-        get: async (key: string) => ({ [key]: store[key] }),
-        set: async (values: Record<string, unknown>) =>
-          Object.assign(store, values),
-        remove: async (key: string) => {
-          delete store[key];
-        },
-      },
-    },
-  });
-  const fetcher = vi.fn(async (url: string) =>
-    Response.json(url.endsWith("capability") ? { enabled: true } : { handoff }),
-  );
-  vi.stubGlobal("fetch", fetcher);
-  expect(
-    installationInvitation("https://vera.example/?enrollment#bad"),
-  ).toBeUndefined();
-  expect(
-    installationInvitation(
-      "https://user@vera.example/?enrollment#" + "T".repeat(43),
-    ),
-  ).toBeUndefined();
-  await expect(beginInstalledInvitation(link)).rejects.toThrow("Permission");
-  expect(create).not.toHaveBeenCalled();
-  expect(fetcher).not.toHaveBeenCalled();
-  request.mockResolvedValue(true);
-  const scope = await beginInstalledInvitation(link);
-  expect(request).toHaveBeenLastCalledWith({
-    origins: ["https://vera.example/*"],
-  });
-  expect(create).toHaveBeenCalledWith({ url: link, active: true });
-  expect(get).toHaveBeenCalledWith(42);
-  expect(inject).toHaveBeenCalledWith(
-    expect.objectContaining({
-      target: { tabId: 42 },
-      args: ["https://vera.example", "?enrollment", handoff],
-    }),
-  );
-  expect(JSON.stringify(store)).not.toContain("T".repeat(43));
-  expect(JSON.stringify(inject.mock.calls)).not.toContain(scope.key);
 });
 
 it("remembers only a still-writable project within the same pairing", async () => {

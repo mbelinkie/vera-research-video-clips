@@ -133,7 +133,6 @@ export function registerProjectEnrollmentRoutes(
         await authenticate(request),
         projectId,
         id,
-        request.body,
       );
     },
   );

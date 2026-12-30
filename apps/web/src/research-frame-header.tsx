@@ -577,7 +577,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
         }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount || accountSettingsKey || props.newPeople ? (
+            props.nativeAccount || props.discordSettings || props.newPeople ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -585,7 +585,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 className="native-frame-account-menu"
                 onKeyDown={moveInMenu}
               >
-                {(accountSettingsKey || props.newPeople) && (
+                {(props.discordSettings || props.newPeople) && (
                   <div className="discord-menu-identity">
                     <strong>{values.who}</strong>
                     <span>

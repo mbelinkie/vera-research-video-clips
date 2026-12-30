@@ -332,7 +332,7 @@ export function EnrollmentMembers({
                       {
                         method: "POST",
                         signal: controller.signal,
-                        body: JSON.stringify({ expectedVersion: item.version }),
+                        body: "{}",
                       },
                     );
                     if (!controller.signal.aborted) {

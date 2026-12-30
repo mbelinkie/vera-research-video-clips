@@ -5331,6 +5331,11 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         proof={
           location.hash.startsWith("#proof=") ? location.hash.slice(7) : ""
         }
+        invitation={
+          location.hash.startsWith("#invitation=")
+            ? location.hash.slice(12)
+            : ""
+        }
       />
     ) : location.search === "?account-request" ? (
       <AccountRegistrationPage />

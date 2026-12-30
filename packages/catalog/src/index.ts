@@ -9637,6 +9637,16 @@ export class SharedProjectCatalog {
     );
     if (!rows.length) return undefined;
     if (
+      rows.length === 1 &&
+      !rows[0]!.fresh &&
+      !rows[0]!.admission_disabled &&
+      !rows[0]!.profile_pending
+    )
+      throw new CatalogMemberAccountUnavailableError(
+        "The email address needs to be verified again before an invitation can be sent. Ask the recipient to sign in to VERA, then invite again.",
+        "stale-verification",
+      );
+    if (
       rows.length !== 1 ||
       !rows[0]!.fresh ||
       rows[0]!.admission_disabled ||
@@ -9824,26 +9834,35 @@ export class SharedProjectCatalog {
       id,
       input,
     );
-    return this.accountRegistrationRequests.finishDiscordApproval(
-      actor,
-      id,
-      async (proof, approval) => {
-        const userId = await this.admitDiscordEnrollmentLocked(
-          this.database,
-          proof,
-          approval.canStartProjects,
-          false,
-        );
-        for (const grant of approval.projects)
-          await this.grantMember(
+    try {
+      return await this.accountRegistrationRequests.finishDiscordApproval(
+        actor,
+        id,
+        async (proof, approval) => {
+          const userId = await this.admitDiscordEnrollmentLocked(
             this.database,
-            grant.projectId,
-            userId,
-            grant.role,
+            proof,
+            approval.canStartProjects,
+            false,
           );
-        return userId;
-      },
-    );
+          for (const grant of approval.projects)
+            await this.grantMember(
+              this.database,
+              grant.projectId,
+              userId,
+              grant.role,
+            );
+          return userId;
+        },
+      );
+    } catch (error) {
+      // Nothing was committed. Free the frozen choices, as #875 does for email,
+      // so the request can be approved differently or declined.
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status !== undefined && [403, 404, 409, 410].includes(status))
+        await this.accountRegistrationRequests.reopenDiscord(actor, id);
+      throw error;
+    }
   }
 
   private async grantDiscordEnrollmentLocked(
@@ -10108,18 +10127,11 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     id: string,
-    input: unknown,
   ) {
-    const { expectedVersion } = EnrollmentInvitationDecisionSchema.parse(input);
     return this.memberWrite(actor, projectId, async (_tx, role) => {
       await this.requireRegistered(actor);
       requireProjectDecision({ operation: "manage_project", actorRole: role });
-      return this.enrollment.cancelLocked(
-        actor,
-        projectId,
-        id,
-        expectedVersion,
-      );
+      return this.enrollment.cancelLocked(actor, projectId, id);
     });
   }
 

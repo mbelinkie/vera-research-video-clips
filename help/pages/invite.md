@@ -20,12 +20,12 @@ In a shared project, the Owner can turn on **Open to join** under **Members**
 in **Project settings**. The Owner or another Producer can switch it off and
 confirm with **Turn off**. Members who already joined keep their access.
 
-When the new account enrollment feature is enabled, Producers can invite by
-email, or by Discord name if Discord sign-in is enabled. People who still need
-approval are listed separately from those approved but not yet joined.
+Inviting people who are new to VERA is not switched on yet. Once it is,
+Producers can invite anyone by email, or by Discord name if Discord sign-in is
+on. People who have not joined are listed under **Not in yet**, and **Cancel
+invitation** stops their link at once.
 
-After installing VERA for Chrome, paste your original invitation link into its
-welcome page and choose Continue invitation. If already installed, open its toolbar button on the invitation tab
-and choose Continue invitation. The extension can check that invitation's
-progress; connecting still requires signing in with the admitted account and
-confirming the connection code. You can also finish enrollment in the browser.
+A new person's invitation page asks them to add VERA to Chrome first. Once VERA
+is in Chrome, they open their invitation link again, press VERA's button in
+Chrome's toolbar and choose **Continue invitation**. They can also set up their
+account without the extension.

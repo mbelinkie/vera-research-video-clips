@@ -483,12 +483,9 @@ export class ProjectEnrollment {
     return view(result.rows[0]!);
   }
 
-  async cancelLocked(
-    actor: AuthenticatedActor,
-    projectId: string,
-    id: string,
-    version: number,
-  ) {
+  /** Cancelling means the same thing at every version. Sending the email or an
+   * arrival changes the version, and must not keep a link alive. */
+  async cancelLocked(actor: AuthenticatedActor, projectId: string, id: string) {
     const row = await this.locked(id);
     if (row.project_id !== projectId.toLowerCase())
       throw unavailableEnrollment();
@@ -498,20 +495,20 @@ export class ProjectEnrollment {
       row.role,
       actor.externalSubject,
     );
-    return this.cancelRowLocked(row, version);
+    return this.cancelRowLocked(row);
   }
 
   async declineLocked(actor: AuthenticatedActor, id: string, version: number) {
     await requireEnrollmentOwner(this.db, this.ownerSubject, actor);
     const row = await this.locked(id);
     if (row.state !== "awaiting_approval") throw unavailableEnrollment();
-    return this.cancelRowLocked(row, version);
+    this.requireVersion(row, version);
+    return this.cancelRowLocked(row);
   }
 
-  private async cancelRowLocked(row: InvitationRow, version: number) {
+  private async cancelRowLocked(row: InvitationRow) {
     const now = this.now();
     this.requireUsable(row, now);
-    this.requireVersion(row, version);
     const result = await this.db.query<InvitationRow>(
       `UPDATE project_enrollment_invitations SET state='cancelled',
        version=version+1,updated_at=$2 WHERE id=$1 RETURNING *`,

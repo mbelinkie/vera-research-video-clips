@@ -236,7 +236,11 @@ export class AccountRegistrationRequests {
         "SELECT * FROM account_registration_requests WHERE state IN ('pending','approving') OR (state='approved' AND NOT approval_mail_sent) ORDER BY created_at,id",
       );
       const discord = await this.db.query<DiscordRequestRow>(
-        "SELECT * FROM discord_registration_requests WHERE state IN ('pending','approving') ORDER BY created_at,id",
+        // Someone let in another way, such as an invitation, needs no decision.
+        `SELECT * FROM discord_registration_requests r WHERE state IN ('pending','approving')
+           AND NOT EXISTS (SELECT 1 FROM discord_account_identities d
+             WHERE 'discord:' || d.discord_id=r.discord_subject)
+         ORDER BY created_at,id`,
       );
       const invitations = await new ProjectEnrollment(
         this.db,

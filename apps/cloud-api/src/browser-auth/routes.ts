@@ -946,13 +946,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             discord_invitation_unavailable:
               "Ask the person who sent the invitation for a new one.",
           } as const;
-          const result = (code: keyof typeof messages, status = 400) => {
+          const result = (
+            code: keyof typeof messages,
+            status = 400,
+            fragment = "",
+          ) => {
             if (
               request.headers.accept
                 ?.split(",")
                 .some((v) => v.trim().split(";")[0] === "text/html")
             )
-              return reply.code(303).redirect("/?signin=" + code);
+              return reply.code(303).redirect("/?signin=" + code + fragment);
             return reply.code(status).send({
               error: {
                 code,
@@ -1198,8 +1202,16 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             if (
               (error as { code?: unknown })?.code ===
               "enrollment_wrong_discord_account"
-            )
-              return result("discord_wrong_account", 403);
+            ) {
+              // This browser opened the link moments ago. Handing it back in the
+              // fragment, which never reaches a server, lets the person switch.
+              reply.header("cache-control", "no-store");
+              return result(
+                "discord_wrong_account",
+                403,
+                "#invitation=" + pending.enrollmentToken,
+              );
+            }
             if (
               pending.purpose === "enrollment" &&
               ((error as { statusCode?: number })?.statusCode === 410 ||

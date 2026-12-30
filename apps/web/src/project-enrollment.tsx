@@ -71,6 +71,20 @@ async function post(path: string, body: object, signal?: AbortSignal) {
   });
 }
 
+/** Asks the server for Discord's sign-in page and goes there. Only HTTPS
+ * provider URLs, never javascript: or a user-entered redirect. */
+async function continueWithDiscord(body: { token: string; handoff?: string }) {
+  const response = await post("discord/enrollment", body);
+  if (!response.ok) throw new Error("Discord is unavailable");
+  const url = new URL(
+    z.object({ authorizeUrl: z.url() }).parse(await response.json())
+      .authorizeUrl,
+  );
+  if (url.protocol !== "https:" || url.username || url.password)
+    throw new Error("Invalid provider URL");
+  location.assign(url.href);
+}
+
 /** The extension explicitly starts this handshake from its toolbar on the
  * current VERA tab. The one-use handoff is not a capture key or an identity;
  * only a verified server receipt can bind it. Never persist it or put it in a URL. */
@@ -186,20 +200,10 @@ export function ProjectEnrollmentPage({
     try {
       if (projection.target.kind === "discord") {
         if (!capability.discordEnabled) return;
-        const response = await post("discord/enrollment", {
+        await continueWithDiscord({
           token: initialToken,
           ...(handoff.current ? { handoff: handoff.current } : {}),
         });
-        if (!response.ok) throw new Error("Discord is unavailable");
-        const value = z
-          .object({ authorizeUrl: z.url() })
-          .parse(await response.json());
-        const url = new URL(value.authorizeUrl);
-        // Only navigate to HTTPS provider URLs, never javascript: or a
-        // user-entered redirect. The server constructs the OAuth URL.
-        if (url.protocol !== "https:" || url.username || url.password)
-          throw new Error("Invalid provider URL");
-        location.assign(url.href);
       } else {
         const response = await post("enrollment/email-setup", {
           token: initialToken,
@@ -230,7 +234,8 @@ export function ProjectEnrollmentPage({
           <h1 role="status">You’re all set</h1>
           <p>We’ll email you when Matthew approves.</p>
           <p className="registration-quiet">
-            Nothing to do until then. You can close this tab.
+            Open the link in that email to finish. Nothing to do until then, so
+            you can close this tab.
           </p>
         </>
       ) : step === "joined" ? (
@@ -256,18 +261,13 @@ export function ProjectEnrollmentPage({
                 <button
                   type="button"
                   className="registration-button registration-button--main"
-                  onClick={() => {
-                    setInstallHelp(true);
-                  }}
+                  onClick={() => setInstallHelp(true)}
                 >
                   Add to Chrome
                 </button>
                 {installHelp && (
                   <p role="status">
-                    After installing VERA, paste the original invitation link
-                    into its welcome page and choose Continue invitation. If
-                    VERA is already installed, you can also continue from its
-                    toolbar. You can set up your account without it below.
+                    Ask the person who invited you for VERA’s Chrome extension.
                   </p>
                 )}
               </div>
@@ -276,7 +276,13 @@ export function ProjectEnrollmentPage({
               <span>2</span>
               <div>
                 <h2>Set up your account</h2>
-                <p>Continue after adding VERA to Chrome.</p>
+                <p>
+                  <strong>
+                    Once VERA is in Chrome, open your invitation link again.
+                  </strong>{" "}
+                  Then press VERA’s button in Chrome’s toolbar and choose
+                  Continue invitation.
+                </p>
               </div>
             </div>
           </section>
@@ -375,10 +381,13 @@ export function DiscordEnrollmentPage({
   result,
   proof,
   statusSelector = "",
+  invitation = "",
 }: {
   result: DiscordResult;
   proof: string;
   statusSelector?: string;
+  /** Only after the wrong Discord account: the link this browser just used. */
+  invitation?: string;
 }) {
   const capability = useEnrollmentCapability();
   const [sent, setSent] = useState(false);
@@ -457,6 +466,20 @@ export function DiscordEnrollmentPage({
     if (location.hash)
       history.replaceState(null, "", location.pathname + location.search);
   }, []);
+  async function switchAccount() {
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    setProblem("");
+    try {
+      await continueWithDiscord({ token: invitation });
+    } catch {
+      setProblem("That didn’t go through. Open your invitation link again.");
+    } finally {
+      setBusy(false);
+      operation.current = false;
+    }
+  }
   async function request() {
     if (
       !capability?.discordEnabled ||
@@ -500,8 +523,29 @@ export function DiscordEnrollmentPage({
         <>
           <h1>This invitation is for someone else</h1>
           <p>
-            Open the original invitation and use a different Discord account.
+            You signed in with a different Discord account. The invitation still
+            works for the account it names.
           </p>
+          {EnrollmentTokenSchema.safeParse(invitation).success ? (
+            <button
+              type="button"
+              className="registration-button enrollment-discord"
+              disabled={busy}
+              onClick={() => void switchAccount()}
+            >
+              Use a different Discord account
+            </button>
+          ) : (
+            <p>
+              Open your invitation link again to use a different Discord
+              account.
+            </p>
+          )}
+          {problem && (
+            <p role="alert" className="registration-problem">
+              {problem}
+            </p>
+          )}
           <p>
             If you should be on this project, ask the person who invited you for
             an invitation for your Discord name.
