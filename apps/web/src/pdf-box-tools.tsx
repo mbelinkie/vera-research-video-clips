@@ -197,7 +197,7 @@ export function PdfCaptureForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const key = `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`;
+  const key = `pdf-capture:${source.id}:${digest}:${page}:${mode}`;
   const [fields, setFields] = useExpiryField<Record<string, string>>(
     key,
     {},
@@ -228,7 +228,7 @@ export function PdfCaptureForm({
   >(key + ":attempt", undefined);
   useLayoutEffect(
     () => () => write.current?.abort(),
-    [request, source.id, source.version, digest, page, mode],
+    [request, source.projectId, source.id, digest, page, mode],
   );
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();

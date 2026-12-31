@@ -1446,6 +1446,9 @@ export function WebPageWorkspace({
                         : "Crop picture"}
                     </button>
                   )}
+                  {capture?.notes && (
+                    <p style={{ whiteSpace: "pre-wrap" }}>{capture.notes}</p>
+                  )}
                   {!showPageWorkspace && asset && capture && (
                     <>
                       <p>

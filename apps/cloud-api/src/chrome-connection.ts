@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   ExtensionDraftSchema,
+  CaptureAnnotationSchema,
   TopicsSchema,
   StillUploadSchema,
   SavedPageMaxRequestBytes,
@@ -286,11 +287,35 @@ export function registerChromeConnection(
         async (request) => {
           const { actor } = await authenticate(request);
           const { projectId } = captureProjectParams.parse(request.params);
-          const { search } = z
-            .strictObject({ search: z.string().trim().max(80) })
+          const { search, expanded } = z
+            .strictObject({
+              search: z.string().trim().max(80),
+              expanded: z.boolean().optional(),
+            })
             .parse(request.body);
           await catalog.authorizeSourceWrite(actor, projectId);
-          return catalog.library.captureTopics(actor, projectId, search);
+          return catalog.library.captureTopics(
+            actor,
+            projectId,
+            search,
+            expanded,
+          );
+        },
+      );
+      gateway.post(
+        "/projects/:projectId/captures/:captureId/annotation",
+        { bodyLimit: 256 * 1024 },
+        async (request) => {
+          const { actor } = await authenticate(request);
+          const { projectId, captureId } = savedPageParams.parse(
+            request.params,
+          );
+          return catalog.library.annotateExtensionCapture(
+            actor,
+            projectId,
+            captureId,
+            CaptureAnnotationSchema.parse(request.body),
+          );
         },
       );
       gateway.post("/disconnect", async (request) => {
