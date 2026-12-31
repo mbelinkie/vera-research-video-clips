@@ -80,6 +80,19 @@ jobs:
         env:
           CI: "true"
           PLAYWRIGHT_HTML_REPORT: playwright-report/help
+      - name: Verify 20 full Library reloads (#1277)
+        if: ${{ !cancelled() && (github.head_ref || github.ref_name) == 'codex/1277-library-reload-retries' }}
+        env:
+          CI: "true"
+        run: |
+          # Each Playwright invocation starts a fresh fixture so the shared
+          # account's write budget cannot carry over to the second batch.
+          for batch in 1 2; do
+            echo "Full Library reloads, batch $batch of 2"
+            npx --no-install playwright test -c playwright.auth.config.ts \
+              tests/e2e/browser-auth.spec.ts --grep '1052 full Library stays below the shared Research read limit' \
+              --workers=1 --repeat-each=10 --reporter=line --output="test-results/library-reloads-$batch"
+          done
       - name: Upload the Playwright reports
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
