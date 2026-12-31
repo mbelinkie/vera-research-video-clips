@@ -163,3 +163,45 @@
   gap: 8px;
   min-width: 0;
 }
+/* r7 text sizes for the parts the shared row leaves to its page. */
+.countdown-settings .countdown-actions > span {
+  font:
+    500 11.5px/1.2 ui-monospace,
+    Menlo,
+    monospace;
+  color: #9aa1ab;
+}
+.countdown-settings [data-wot-warn],
+.countdown-settings [data-wot-ref] {
+  font:
+    500 12px/1.45 Inter,
+    sans-serif;
+  text-wrap: pretty;
+}
+.countdown-settings [data-wot-ref] > strong {
+  font-weight: 600;
+  line-height: 1.4;
+}
+.countdown-settings [data-wot-keep] {
+  color: #f2efe8;
+  font-weight: 400;
+}
+.countdown-settings [data-wot-ref] > button {
+  justify-self: start;
+}
+.countdown-settings [data-wot-confirm] {
+  gap: 8px;
+  padding: 10px 12px;
+}
+.ps-dialog .countdown-settings [data-wot-confirm] > p {
+  color: #f2efe8;
+  font:
+    500 12px/1.45 Inter,
+    sans-serif;
+}
+.countdown-settings [data-wot-ok] {
+  padding: 0 12px;
+}
+.countdown-settings [data-wot-facts] {
+  margin: -6px 0;
+}
