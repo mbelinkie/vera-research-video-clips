@@ -1136,7 +1136,9 @@ describe("capture worker", () => {
     );
     const confirmation =
       await first.chrome.windows.create.mock.results.at(-1)?.value;
-    await readDraft(first, start, 100);
+    expect(await readDraft(first, start, 100)).toMatchObject({
+      title: source.title,
+    });
     const saved = Object.values(sessionStore)[0] as Record<string, any>;
     expect(saved.sampleContext.navigationKey).toBeUndefined();
     expect(JSON.stringify(saved)).not.toContain("authToken");
@@ -1149,6 +1151,13 @@ describe("capture worker", () => {
       },
     });
     await loadWorker(second.chrome);
+    expect(
+      await runtimeMessage(
+        second,
+        { type: "vera.capture.read", requestId: start.requestId },
+        confirmationSender(confirmation.tabs[0].url, 100),
+      ),
+    ).toMatchObject({ title: source.title });
     const sampled = await runtimeMessage(
       second,
       { type: "vera.capture.youtube-playhead", requestId: start.requestId },

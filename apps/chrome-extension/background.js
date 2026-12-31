@@ -209,6 +209,7 @@ async function captureContext(tabId, requireActive, windowId) {
     tabId: tab.id,
     windowId: tab.windowId,
     url,
+    title: textField(tab.title, 500),
     navigationKey: null,
     viewport: null,
     documentId: null,
@@ -476,6 +477,7 @@ function youtubeSessionValue(record) {
   return {
     requestId: record.payload.requestId,
     url: record.payload.url,
+    ...(record.payload.title && { title: record.payload.title }),
     ...(record.payload.initialMoment === true && { initialMoment: true }),
     binding: record.binding,
     expiresAt: record.expiresAt,
@@ -552,6 +554,7 @@ async function restoreYouTubeRecord(requestIdValue) {
       kind: "youtube",
       requestId: requestIdValue,
       url: stored.url,
+      ...(stored.title && { title: stored.title }),
       ...(stored.initialMoment === true && { initialMoment: true }),
     },
     binding: stored.binding,
@@ -812,6 +815,7 @@ async function captureYouTube(context) {
     kind: "youtube",
     requestId: context.requestId,
     url,
+    ...(context.title && { title: context.title }),
   };
 }
 
