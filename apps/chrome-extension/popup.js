@@ -596,7 +596,13 @@ for (const button of buttons) {
               projectId: project.value,
               ...currentFields(),
             }
-          : {}),
+          : tabState.kind === "youtube"
+            ? {
+                tabId: tabState.tabId,
+                urlDigest: tabState.urlDigest,
+                title: tabState.title,
+              }
+            : {}),
       };
       let response;
       if (button.dataset.kind === "quote" && canLogQuoteAfterPageSave()) {
