@@ -141,19 +141,48 @@ export const norm = (t: string) =>
     .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
-function keywordOccurrences(W: readonly Word[]) {
-  // Match the same terms as Sources, while keeping the rendered word indexes
-  // for highlighting and seeking (one displayed word can contain several terms).
-  const terms = W.flatMap((word, index) =>
-    word.gap ? [] : keywordTerms(word.t).map((term) => ({ term, index })),
-  );
+function keywordOccurrences({ W, VSENT }: TranscriptText) {
+  // Sources scans segment text. Display tokens can split a single term, so
+  // only use word-level highlights when the whole cue maps term for term.
+  const terms: { term: string; first: number; last: number; cue: number }[] =
+    [];
+  let cue = 0;
+  for (const sentence of VSENT) {
+    if (sentence.gap) continue;
+    const segmentTerms = keywordTerms(sentence.txt);
+    if (!segmentTerms.length) continue;
+    const words = W.slice(sentence.first, sentence.last + 1).flatMap(
+      (word, offset) =>
+        keywordTerms(word.t).map((term) => ({
+          term,
+          index: sentence.first + offset,
+        })),
+    );
+    const aligned =
+      words.length === segmentTerms.length &&
+      words.every(({ term }, i) => term === segmentTerms[i]);
+    segmentTerms.forEach((term, i) => {
+      terms.push({
+        term,
+        first: aligned ? words[i]!.index : sentence.first,
+        last: aligned ? words[i]!.index : sentence.last,
+        cue,
+      });
+    });
+    cue++;
+  }
   return (phrase: string) => {
     const wanted = keywordTerms(phrase);
     const matches: [number, number][] = [];
     if (!wanted.length) return matches;
     for (let i = 0; i + wanted.length <= terms.length; i++) {
-      if (wanted.every((term, offset) => terms[i + offset]?.term === term)) {
-        matches.push([terms[i]!.index, terms[i + wanted.length - 1]!.index]);
+      const first = terms[i]!;
+      const last = terms[i + wanted.length - 1]!;
+      if (
+        last.cue - first.cue < 20 &&
+        wanted.every((term, offset) => terms[i + offset]?.term === term)
+      ) {
+        matches.push([first.first, last.last]);
       }
     }
     return matches;
@@ -508,7 +537,7 @@ export function prepareVideoTranscript(
 ) {
   const { W, WC, VSENT } = input.text;
   const kwOcc = input.keywords.length
-    ? input.keywords.map(keywordOccurrences(W))
+    ? input.keywords.map(keywordOccurrences(input.text))
     : [];
   const isKw = new Array<boolean>(W.length).fill(false);
   kwOcc.forEach((os) =>
