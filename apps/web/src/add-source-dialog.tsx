@@ -63,7 +63,7 @@ import {
   addImage,
   addPdf,
   addWebPage,
-  needsAnotherPdf,
+  readPdfRefusal,
   copyKind,
   emptyAddDetails,
   fileTitle,
@@ -950,6 +950,8 @@ export function AddSourceDialog({
       };
     return addIntent.current!.key;
   }
+  const pdfRefusal =
+    kind === "pdf" || kind === "link" ? readPdfRefusal(error) : undefined;
   function chooseAnotherPdf() {
     setKind("pdf");
     setPdfMode("file");
@@ -1712,72 +1714,66 @@ export function AddSourceDialog({
                     onEnter={enter}
                   />
                 )}
-                {error.startsWith("This is not a PDF.") &&
-                  (kind === "pdf" || kind === "link") && (
+                {pdfRefusal && (
+                  <div className="research-add-refusal" role="alert">
+                    <strong>{pdfRefusal.title}</strong>
+                    <span>{pdfRefusal.advice}</span>
                     <div className="research-add-actions">
-                      {(kind === "link" || pdfMode === "url") && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy || !canWrite}
-                            onClick={() => {
-                              const link =
-                                kind === "link" ? url.trim() : pdfUrl.trim();
-                              void runAdd(
-                                ["web", link],
-                                undefined,
-                                "The page could not be added.",
-                                (write) =>
-                                  addWebPage(
-                                    write,
-                                    link,
-                                    kind === "link" ? why.trim() : "",
-                                    localImport,
-                                  ),
-                              );
-                            }}
-                          >
-                            Add as web page
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setError("");
-                              root.current
-                                ?.querySelector<HTMLElement>(
-                                  kind === "pdf"
-                                    ? '[name="addpdf-link"], [data-f="addpdf-link"]'
-                                    : '[data-f="add-link"]',
-                                )
-                                ?.focus();
-                            }}
-                          >
-                            Edit the link
-                          </button>
-                        </>
-                      )}
+                      {pdfRefusal.notPdf &&
+                        (kind === "link" || pdfMode === "url") && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || !canWrite}
+                              onClick={() => {
+                                const link =
+                                  kind === "link" ? url.trim() : pdfUrl.trim();
+                                void runAdd(
+                                  ["web", link],
+                                  undefined,
+                                  "The page could not be added.",
+                                  (write) =>
+                                    addWebPage(
+                                      write,
+                                      link,
+                                      kind === "link" ? why.trim() : "",
+                                      localImport,
+                                    ),
+                                );
+                              }}
+                            >
+                              Add as web page
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setError("");
+                                root.current
+                                  ?.querySelector<HTMLElement>(
+                                    kind === "pdf"
+                                      ? '[name="addpdf-link"], [data-f="addpdf-link"]'
+                                      : '[data-f="add-link"]',
+                                  )
+                                  ?.focus();
+                              }}
+                            >
+                              Edit the link
+                            </button>
+                          </>
+                        )}
                       <button
                         type="button"
                         disabled={busy}
                         onClick={chooseAnotherPdf}
                       >
-                        Choose a file
+                        {pdfRefusal.notPdf
+                          ? "Choose a file"
+                          : "Choose another file"}
                       </button>
                     </div>
-                  )}
-                {needsAnotherPdf(error) &&
-                  (kind === "pdf" || kind === "link") && (
-                    <div className="research-add-actions">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={chooseAnotherPdf}
-                      >
-                        Choose another file
-                      </button>
-                    </div>
-                  )}
+                  </div>
+                )}
                 {kind === "file" && copyOpen && (
                   <>
                     <AddCopyFile busy={busy} onFile={chooseCopy} />
@@ -1818,7 +1814,8 @@ export function AddSourceDialog({
                     )}
                   </div>
                 )}
-                {(error || (kind === "file" && fileState.error)) && (
+                {((error && !pdfRefusal) ||
+                  (kind === "file" && fileState.error)) && (
                   <p role="alert">{error || fileState.error}</p>
                 )}
                 {kind === "file" && fileState.pending && (
