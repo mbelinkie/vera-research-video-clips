@@ -35,6 +35,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-image.js": ["GET"],
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
+  "/next/youtube-logo.svg": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
   "/plain-research-card.js": ["GET"],
@@ -106,8 +107,9 @@ const patternCases: Record<
   [String.raw`^/next/fonts/([A-Za-z-]+)\.ttf$`]: [
     ["/next/fonts/Inter-Bold.ttf", ["GET"]],
   ],
-  "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$":
+  "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$":
     [
+      [`/projects/${id}/preview-plan/cached/audio/generated/${id}`, []],
       [`/projects/${id}/preview-narration/generated/${id}`, []],
       [`/projects/${id}/preview-narration/computer/${"a".repeat(64)}`, []],
     ],
@@ -210,6 +212,20 @@ it("applies the front-door rules to Authoring's address inventory", () => {
       ),
     );
   expect(mismatches).toEqual([]);
+});
+
+it("serves the YouTube logo and no other picture from Authoring's files", () => {
+  expect(matchAuthoringAddress("GET", "/next/youtube-logo.svg")).toEqual({
+    kind: "asset",
+    path: "/next/youtube-logo.svg",
+  });
+  for (const path of [
+    "/next/other.svg",
+    "/next/youtube-logo.svg.bak",
+    "/next/fonts/youtube-logo.svg",
+    "/youtube-logo.svg",
+  ])
+    expect(matchAuthoringAddress("GET", path), path).toBeUndefined();
 });
 
 it("checks every retained Authoring pattern against the front door", () => {
