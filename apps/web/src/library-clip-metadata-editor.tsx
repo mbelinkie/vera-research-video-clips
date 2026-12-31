@@ -175,7 +175,6 @@ export function LibraryClipMetadataEditor({
   if (!canWrite && !statusLabel && !message) return null;
   return (
     <section className="clip-edit-form" aria-label="Clip metadata">
-      {statusLabel && <p role="status">{statusLabel}</p>}
       {canWrite && !draft && (
         <button
           ref={editButton}
@@ -291,6 +290,8 @@ export function LibraryClipMetadataEditor({
           </div>
         </>
       )}
+      {/* A status response can arrive between pressing and releasing Edit. */}
+      {statusLabel && <p role="status">{statusLabel}</p>}
       {message && <p role="status">{message}</p>}
     </section>
   );
