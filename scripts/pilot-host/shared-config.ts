@@ -3,8 +3,10 @@
 // Off unless PILOT_SHARED_CATALOG is exactly "on". See docs/design/287-front-door.md.
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPrivateEnvFile } from "./files.ts";
+import { isInICloudDrive } from "./journal-snapshot.ts";
 
 export type SharedLogin = "research" | "authoring" | "broker" | "maintenance";
 export type SharedSecret =
@@ -16,6 +18,8 @@ export type SharedSettings = Readonly<{
   secretsDir: string;
   journalPrimary: string;
   journalSecond: string;
+  /** #1238: set when both journal folders may share a disk. */
+  journalSnapshot?: { folder: string; keyFile: string };
   assetsRoot: string;
   countdownRoot: string;
   authoringPort: number;
@@ -94,6 +98,15 @@ const NAMES = [
   "SHARED_AUTHORING_REPO",
 ] as const;
 
+const SAME_DISK = "SHARED_JOURNAL_SAME_DISK";
+/** Folders that macOS may sync. The live journal must never be in one. */
+const SYNCED = [
+  "Library/Mobile Documents",
+  "Library/CloudStorage",
+  "Desktop",
+  "Documents",
+];
+
 async function privateFolderProblem(path: string): Promise<string | undefined> {
   try {
     const info = await lstat(path);
@@ -127,7 +140,7 @@ export async function readSharedSettings(
   for (const name of NAMES)
     if (!env[name]) problems.push(`${name} is missing in shared.env`);
   for (const name of Object.keys(env))
-    if (!(NAMES as readonly string[]).includes(name))
+    if (name !== SAME_DISK && !(NAMES as readonly string[]).includes(name))
       problems.push(`${name} does not belong in shared.env`);
   for (const name of ["AUTHORING_PORT", "AUTHORING_FRONT_DOOR_SECRET_FILE"])
     if (pilotEnv[name] !== undefined)
@@ -145,6 +158,20 @@ export async function readSharedSettings(
       problems.push(`${name} must be a port from 1024 to 65535`);
     return number;
   };
+  const sameDisk = env[SAME_DISK] ?? "off";
+  if (sameDisk !== "on" && sameDisk !== "off")
+    problems.push(`${SAME_DISK} must be exactly on or off`);
+  const copyTo = pilotEnv.PILOT_BACKUP_DESTINATION;
+  const keyFile = pilotEnv.PILOT_BACKUP_KEY_FILE;
+  if (sameDisk === "on" && !(copyTo && keyFile))
+    problems.push(
+      `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION and PILOT_BACKUP_KEY_FILE in pilot.env`,
+    );
+  // Anywhere else, one dead disk could take the journal and every copy of it.
+  if (sameDisk === "on" && copyTo && !isInICloudDrive(copyTo))
+    problems.push(
+      `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION to be a folder in iCloud Drive`,
+    );
   const settings: SharedSettings = {
     home,
     pgPort: port("SHARED_PG_PORT", env.SHARED_PG_PORT),
@@ -152,6 +179,9 @@ export async function readSharedSettings(
     secretsDir: folder("SHARED_SECRETS_DIR"),
     journalPrimary: folder("SHARED_JOURNAL_PRIMARY"),
     journalSecond: folder("SHARED_JOURNAL_SECOND"),
+    ...(sameDisk === "on" &&
+      copyTo &&
+      keyFile && { journalSnapshot: { folder: copyTo, keyFile } }),
     assetsRoot: folder("SHARED_ASSETS_ROOT"),
     countdownRoot: folder("SHARED_COUNTDOWN_ROOT"),
     authoringPort: port("SHARED_AUTHORING_PORT", env.SHARED_AUTHORING_PORT),
@@ -206,6 +236,16 @@ export async function readSharedSettings(
   for (const [name, path] of folders.slice(1, 4))
     if (inside(home, path))
       problems.push(`${name} must be outside the pilot home`);
+  if (settings.journalSnapshot) {
+    const { journalPrimary: one, journalSecond: two } = settings;
+    if (inside(one, two) || inside(two, one))
+      problems.push("the two journal folders must not contain each other");
+    for (const [name, path] of folders.slice(1, 3))
+      if (SYNCED.some((place) => inside(join(homedir(), place), path)))
+        problems.push(
+          `${name} must be outside iCloud Drive, Desktop, Documents and other synced folders`,
+        );
+  }
   if (Buffer.byteLength(settings.brokerSocket) > SOCKET_BYTES)
     problems.push(
       `the pilot home's path is too long for the broker's socket (${SOCKET_BYTES} bytes)`,
@@ -215,8 +255,10 @@ export async function readSharedSettings(
       lstat(settings.journalPrimary),
       lstat(settings.journalSecond),
     ]);
-    if (a.dev === b.dev)
-      problems.push("the two journal folders must be on two separate disks");
+    if (a.dev === b.dev && !settings.journalSnapshot)
+      problems.push(
+        `the two journal folders must be on two separate disks, unless ${SAME_DISK}=on`,
+      );
   }
   if (problems.length) throw new SharedRefusal(problems);
   return settings;

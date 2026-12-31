@@ -262,22 +262,23 @@ export function leftOut(changes: readonly ExactAuthorityAction[]): string[] {
 export async function blockRemovedFromJoining(
   db: CatalogSession,
   later: readonly { project: string; user: string; generation: number }[],
-  /** The journal is lost: anyone may have been removed from anything since. */
+  /** The journal is lost, or only a snapshot: anyone may have been removed from anything since. */
   everyone = false,
 ) {
-  if (everyone)
-    await db.query(
-      `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
-       SELECT p.id,u.id,1,true FROM public.projects p CROSS JOIN public.users u
-       WHERE NOT EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=p.id AND m.user_id=u.id)
-       ON CONFLICT (project_id,user_id) DO NOTHING`,
-    );
   for (const { project, user, generation } of later)
     await db.query(
       `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
        SELECT p.id,u.id,$3,true FROM public.projects p CROSS JOIN public.users u WHERE p.id=$1 AND u.id=$2
        ON CONFLICT (project_id,user_id) DO NOTHING`,
       [project, user, generation],
+    );
+  // After the known ones, which keep the number they were removed under.
+  if (everyone)
+    await db.query(
+      `INSERT INTO public.revoked_project_member_versions(project_id,user_id,last_version,open_join_blocked)
+       SELECT p.id,u.id,1,true FROM public.projects p CROSS JOIN public.users u
+       WHERE NOT EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=p.id AND m.user_id=u.id)
+       ON CONFLICT (project_id,user_id) DO NOTHING`,
     );
   await db.query(
     `UPDATE public.revoked_project_member_versions r SET open_join_blocked=NOT EXISTS

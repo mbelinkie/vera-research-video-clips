@@ -796,6 +796,7 @@ export function ResearchCatalog({
     active && visible && sources,
     refresh + retry,
     true,
+    "sources",
   );
   // Never display previous records after a scope or query change, or a refusal.
   // The reader drops them itself then, and keeps them through a lost connection.
@@ -3211,7 +3212,18 @@ function LibraryDetail({
       panel.scrollIntoView({ block: "start" });
   }, [docked]);
   const expiryRegistry = useContext(ProjectDraftContext);
-  const personEditorKey = `person-editor:${item.id}:${item.version}:${source?.id}:${source?.version}`;
+  // A detail is keyed by item. Keep its editor before the child unmounts
+  // when the next row opens, including keyboard navigation.
+  useLayoutEffect(
+    () => () =>
+      expiryRegistry?.retainForNavigation(
+        "clip-metadata:",
+        "person-editor:",
+        "typed-quote:",
+      ),
+    [expiryRegistry],
+  );
+  const personEditorKey = `person-editor:${item.id}:${source?.id}:${source?.version}`;
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -3543,6 +3555,7 @@ function LibraryDetail({
                   source={source}
                   canWrite={canWrite}
                   authorization={desktopExportAuthorization}
+                  original={original}
                 />
               )}
               {webClipExports && source?.kind === "youtube" && (

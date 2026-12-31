@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
 import {
   getResearchSource,
+  listSources,
+  ResearchRequestError,
+  ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
 import {
@@ -10,7 +13,7 @@ import {
   type ResearchReadState,
 } from "./research-refresh.ts";
 
-type SourceRef = { sourceId: string };
+type SourceRef = { sourceId: string; kind?: string };
 type SourceRead = ResearchReadState<LibrarySource>;
 type SourceReads = ReadonlyMap<string, SourceRead>;
 
@@ -24,8 +27,8 @@ export function librarySourceIds(
 }
 
 /**
- * A single view owns the distinct source readers. Each settles independently:
- * a slow sibling must not delay clearing an authoritative source refusal.
+ * One view owns the distinct sources of its page plus the selected detail.
+ * A missing source clears its own data without discarding its siblings.
  * startResearchRead owns polling, cancellation and non-overlapping refresh.
  */
 export function startLibrarySourceReads(
@@ -35,43 +38,98 @@ export function startLibrarySourceReads(
   publish: (id: string, state: SourceRead) => void,
   env: Parameters<typeof startResearchRead>[4],
 ) {
-  const readers = new Map<
-    string,
-    ReturnType<typeof startResearchRead<LibrarySource>>
-  >();
-  function start(id: string) {
-    let state: SourceRead = {};
+  const readers = new Map<string, ReturnType<typeof startResearchRead>>();
+  let supportsIds = true;
+  const states = new Map<string, SourceRead>();
+  function update(id: string, state: SourceRead) {
+    states.set(id, state);
+    publish(id, state);
+  }
+  function failed(id: string, error: unknown) {
+    update(id, researchReadFailure(states.get(id) ?? {}, error));
+  }
+  function start(key: string, group: string[]) {
     readers.set(
-      id,
+      key,
       startResearchRead(
         async (signal) => {
           // Let StrictMode dispose its throwaway mount before dispatch.
           await Promise.resolve();
           signal.throwIfAborted();
-          return getResearchSource(request, projectId, id, signal);
+          if (group.length === 1)
+            return [
+              await getResearchSource(request, projectId, group[0]!, signal),
+            ];
+          const rows = await listSources(
+            request,
+            projectId,
+            new URLSearchParams({ ids: group.join(",") }),
+            signal,
+          );
+          if (
+            new Set(rows.map((row) => row.id)).size !== rows.length ||
+            rows.some((row) => !group.includes(row.id))
+          )
+            throw new ResearchScopeError("Invalid Library source page.");
+          return rows;
         },
         true,
-        (data) => {
-          state = { data, loaded: true };
-          publish(id, state);
+        (rows) => {
+          const current = new Map(rows.map((row) => [row.id, row]));
+          for (const id of group) {
+            const data = current.get(id);
+            if (data) update(id, { data, loaded: true });
+            else
+              failed(id, new ResearchScopeError("Library source not found."));
+          }
         },
         (error) => {
-          state = researchReadFailure(state, error);
-          publish(id, state);
+          // Pre-batch APIs reject the sole query parameter, ids. Replace
+          // only this live group, keeping independent thumbnail reads intact.
+          if (
+            group.length > 1 &&
+            error instanceof ResearchRequestError &&
+            error.status === 400
+          ) {
+            supportsIds = false;
+            readers.get(key)?.stop();
+            readers.delete(key);
+            for (const id of group) start(id, [id]);
+            return;
+          }
+          group.forEach((id) => failed(id, error));
         },
         env,
       ),
     );
   }
-  function setIds(next: readonly string[]) {
+  function setIds(
+    next: readonly string[],
+    independent: readonly string[] = [],
+  ) {
     const wanted = new Set(next);
-    for (const [id, reader] of readers) {
-      if (!wanted.has(id)) {
+    for (const id of states.keys()) if (!wanted.has(id)) states.delete(id);
+    // The exact source read gates each thumbnail. Allow those to settle
+    // independently (#1052), even when the same source also has text rows.
+    const distinct = [...wanted].sort();
+    const batch = distinct.filter((id) => !independent.includes(id));
+    const groups =
+      supportsIds && batch.length > 2
+        ? [
+            batch,
+            ...distinct
+              .filter((id) => independent.includes(id))
+              .map((id) => [id]),
+          ]
+        : distinct.map((id) => [id]);
+    const keys = new Map(groups.map((group) => [group.join(","), group]));
+    for (const [key, reader] of readers) {
+      if (!keys.has(key)) {
         reader.stop();
-        readers.delete(id);
+        readers.delete(key);
       }
     }
-    for (const id of wanted) if (!readers.has(id)) start(id);
+    for (const [key, group] of keys) if (!readers.has(key)) start(key, group);
   }
   setIds(ids);
   return {
@@ -80,6 +138,7 @@ export function startLibrarySourceReads(
     stop() {
       readers.forEach((reader) => reader.stop());
       readers.clear();
+      states.clear();
     },
   };
 }
@@ -96,6 +155,14 @@ export function useLibrarySourceReads(
 ): SourceReads | undefined {
   const idsKey = JSON.stringify(enabled ? librarySourceIds(rows, detail) : []);
   const ids = useMemo(() => JSON.parse(idsKey) as string[], [idsKey]);
+  const thumbnail = (row: SourceRef) =>
+    row.kind === "still" || row.kind === "clip";
+  const independentKey = JSON.stringify(
+    librarySourceIds(
+      rows?.filter(thumbnail),
+      detail && thumbnail(detail) ? detail : undefined,
+    ),
+  );
   const scope = useMemo(
     () => ({ request, projectId }),
     [request, projectId, visitScope, enabled],
@@ -136,7 +203,7 @@ export function useLibrarySourceReads(
   }, [enabled, scope]);
   useEffect(() => {
     if (!enabled) return;
-    reader.current?.setIds(ids);
+    reader.current?.setIds(ids, JSON.parse(independentKey) as string[]);
     // Drop removed sources but keep still-visible ones, particularly a detail
     // that remains open while the surrounding page changes.
     setResult((previous) => {
@@ -149,7 +216,7 @@ export function useLibrarySourceReads(
         reads: new Map([...previous.reads].filter(([id]) => wanted.has(id))),
       };
     });
-  }, [enabled, scope, ids]);
+  }, [enabled, scope, ids, independentKey]);
   useEffect(() => {
     if (lastRefresh.current === refresh) return;
     lastRefresh.current = refresh;

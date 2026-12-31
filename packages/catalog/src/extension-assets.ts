@@ -72,6 +72,42 @@ export type ExtensionCaptureAssetReceipt = {
   provenance: z.infer<typeof SuppliedPictureProvenance>;
 };
 
+/** Only advertise a passage when its geometry fits the pinned image. */
+export function hasPassageRectangles({
+  width,
+  height,
+  normalizedRectangles,
+  pixelRectangles,
+}: Pick<
+  ExtensionCaptureAssetReceipt,
+  "width" | "height" | "normalizedRectangles" | "pixelRectangles"
+>) {
+  const fits = (rectangle: NormalizedCaptureRectangle, w: number, h: number) =>
+    rectangle &&
+    Number.isFinite(rectangle.x) &&
+    Number.isFinite(rectangle.y) &&
+    Number.isFinite(rectangle.width) &&
+    Number.isFinite(rectangle.height) &&
+    rectangle.x >= 0 &&
+    rectangle.y >= 0 &&
+    rectangle.width > 0 &&
+    rectangle.height > 0 &&
+    rectangle.x + rectangle.width <= w &&
+    rectangle.y + rectangle.height <= h;
+  return (
+    normalizedRectangles.length > 0 &&
+    normalizedRectangles.length === pixelRectangles.length &&
+    normalizedRectangles.every((rectangle) => fits(rectangle, 1, 1)) &&
+    pixelRectangles.every(
+      (rectangle) =>
+        fits(rectangle, width, height) &&
+        [rectangle.x, rectangle.y, rectangle.width, rectangle.height].every(
+          Number.isInteger,
+        ),
+    )
+  );
+}
+
 export type ExtensionCaptureReceipt = {
   captureId: string;
   kind: ExtensionCaptureRequest["kind"];
@@ -79,6 +115,7 @@ export type ExtensionCaptureReceipt = {
   sourceDisposition?: SourceDisposition;
   itemId?: string;
   pageUrl?: string;
+  notes?: string;
   assets: ExtensionCaptureAssetReceipt[];
   missingPictures: ExtensionCaptureAssetRole[];
   /** Present only when a long page was saved with this capture (#904). */
@@ -295,7 +332,7 @@ export async function readExtensionCaptureReceipt(
   captureId: string,
 ): Promise<ExtensionCaptureReceipt> {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,
+    `SELECT c.capture_id,c.kind,c.source_id,c.item_id,c.page_url,c.source_disposition,c.page_note,
        a.role,a.revision_id,a.object_version_id,a.sha256,a.byte_size,a.mime_type,a.width,a.height,
        a.normalized_rectangles,a.pixel_rectangles,a.provenance,
        p.saved_page_id,p.word_count,p.strip_count
@@ -322,6 +359,7 @@ export async function readExtensionCaptureReceipt(
       : {}),
     ...(first.item_id ? { itemId: String(first.item_id) } : {}),
     ...(first.page_url ? { pageUrl: String(first.page_url) } : {}),
+    ...(typeof first.page_note === "string" ? { notes: first.page_note } : {}),
     assets,
     missingPictures: expected.filter(
       (role) => !assets.some((asset) => asset.role === role),

@@ -23,12 +23,22 @@ export function retainOutagePresentation(
   const dot = root
     .querySelector("[data-sync]")
     ?.previousElementSibling?.getBoundingClientRect();
+  // Unsaved edits hide the success indicator. Its layout still gives us
+  // the position of the failed-sync dot, even when no green box was drawn.
+  const frame = boxes.filter(
+    (box) => !dot || box.x !== dot.x || box.y !== dot.y || box.w !== dot.width,
+  );
+  if (dot?.width && dot.height)
+    frame.push({
+      x: dot.x,
+      y: dot.y,
+      w: dot.width,
+      h: dot.height,
+      borderRadius: "50%",
+      backgroundColor: "#e07a7a",
+    });
   return {
-    boxes: boxes.map((box) =>
-      dot && box.x === dot.x && box.y === dot.y && box.w === dot.width
-        ? { ...box, backgroundColor: "#e07a7a" }
-        : box,
-    ),
+    boxes: frame,
     headerBottom: Math.max(0, header?.getBoundingClientRect().bottom ?? 0),
   };
 }

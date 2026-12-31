@@ -1005,6 +1005,169 @@ it("tells the extension whether this account can start projects, as the account 
   expect(await allowed()).toBe(true);
 });
 
+it("keeps page notes on exact captures and safely annotates only the original author's save", async () => {
+  const alice = await user("Page note Alice");
+  const bob = await user("Page note Bob");
+  const owned = await project(alice.headers, "Page notes");
+  const other = await project(alice.headers, "Other page notes");
+  const { client } = await connect(alice.headers);
+  const bobConnection = await connect(bob.headers);
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const base = gateway + "/projects/" + owned.id;
+  const input = {
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://fixture.example/page-note",
+    metadata: {},
+    notes: "Original note",
+    topics: ["One"],
+  };
+  const saved = await post(base + "/captures", client, input);
+  expect(saved.statusCode, saved.body).toBe(201);
+  expect(saved.json()).toMatchObject({
+    captureId: input.requestId,
+    notes: "Original note",
+  });
+  const repeat = await post(base + "/captures", client, {
+    ...input,
+    requestId: randomUUID(),
+    notes: "Separate note",
+  });
+  expect(repeat.statusCode, repeat.body).toBe(201);
+  expect(repeat.json()).toMatchObject({
+    sourceId: saved.json().sourceId,
+    notes: "Separate note",
+  });
+  const annotation = base + "/captures/" + input.requestId + "/annotation";
+  const change = {
+    note: { expected: "Original note", value: "Changed" },
+    topics: ["Two"],
+  };
+  expect(
+    (await post(annotation, bobConnection.client, change)).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await post(
+        gateway +
+          "/projects/" +
+          other.id +
+          "/captures/" +
+          input.requestId +
+          "/annotation",
+        client,
+        change,
+      )
+    ).statusCode,
+  ).toBe(404);
+  expect((await post(annotation, client, change)).json()).toEqual({
+    notes: "Changed",
+  });
+  expect((await post(annotation, client, change)).json()).toEqual({
+    notes: "Changed",
+  });
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Original note", value: "Stale" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await post(base + "/captures", client, input)).json()).toMatchObject({
+    notes: "Changed",
+  });
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: input.url,
+      })
+    ).json().topics,
+  ).toEqual(["One", "Two"]);
+  expect(
+    (
+      await post(base + "/capture-topics", client, {
+        search: "",
+        expanded: true,
+      })
+    ).json(),
+  ).toEqual(expect.arrayContaining(["One", "Two"]));
+});
+
+it("annotates the exact quote without overwriting its newer note or exceeding its topic cap", async () => {
+  const alice = await user("Quote annotation Alice");
+  const owned = await project(alice.headers, "Quote annotations");
+  const { client } = await connect(alice.headers);
+  const base = gateway + "/projects/" + owned.id;
+  const capture = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/quote-annotation",
+    metadata: {},
+    quote: { text: "Exact quote" },
+    notes: "Original note",
+    topics: ["One"],
+  };
+  const saved = await post(base + "/captures", client, capture);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const other = await post(base + "/captures", client, {
+    ...capture,
+    requestId: randomUUID(),
+    quote: { text: "Separate quote" },
+    notes: "Separate note",
+  });
+  expect(other.statusCode, other.body).toBe(201);
+  const annotation = base + "/captures/" + capture.requestId + "/annotation";
+  const updated = await post(annotation, client, {
+    note: { expected: "Original note", value: "Changed" },
+    topics: ["Two"],
+  });
+  expect(updated.statusCode, updated.body).toBe(200);
+  expect(updated.json()).toEqual({ notes: "Changed" });
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Original note", value: "Stale" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Changed", value: "Overflow" },
+        topics: Array.from({ length: 49 }, (_, index) => `Extra ${index}`),
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Changed" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, other.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Separate note" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT t.name FROM library_item_topics it JOIN clip_tags t ON t.id=it.tag_id WHERE it.project_id=$1 AND it.item_id=$2 ORDER BY t.name",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ name: "One" }, { name: "Two" }]);
+});
+
 it("replays offline captures once with their original author and time, refusing a different paired writer", async () => {
   const alice = await user("Offline Alice");
   const bob = await user("Offline Bob");

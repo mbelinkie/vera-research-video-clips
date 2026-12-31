@@ -50,7 +50,10 @@ export function isAuthoringAnswer(
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export type AuthoringAnswer = "ok" | "refused" | "unreachable";
+export type AuthoringAnswer = {
+  authoring: "ok" | "refused" | "unreachable";
+  problemReportsConfigured?: boolean;
+};
 /** Is the program on this port Authoring, and does it hold our secret? Asks for
  * one public page file, for nobody. */
 export function askAuthoring(
@@ -85,12 +88,22 @@ export function askAuthoring(
           statement,
           response.headers[ANSWER_HEADER],
         );
+        const readiness = response.headers["x-vera-problem-reports-configured"];
         response.destroy();
-        done(known && response.statusCode === 200 ? "ok" : "refused");
+        if (!known || response.statusCode !== 200) {
+          done({ authoring: "refused" });
+          return;
+        }
+        done({
+          authoring: "ok",
+          ...((readiness === "true" || readiness === "false") && {
+            problemReportsConfigured: readiness === "true",
+          }),
+        });
       },
     );
     outgoing.on("timeout", () => outgoing.destroy());
-    outgoing.on("error", () => done("unreachable"));
+    outgoing.on("error", () => done({ authoring: "unreachable" }));
     outgoing.end();
   });
 }

@@ -574,6 +574,36 @@ export function PdfWorkspace({
     saved?.content.highlight?.page ?? saved?.content.pdfTypedPage?.page;
   const pdf = mayOpen ? view?.pdf : undefined;
   const sha256 = view?.sha256;
+  useLayoutEffect(() => {
+    if (!registry || !canWrite || !pdf || !sha256 || !preparation) return;
+    const key = pdfKey + ":capture";
+    const saved = registry.peek<{
+      capture: NonNullable<typeof capture>;
+      box?: PdfBox;
+    }>(key)?.value;
+    if (!saved) return;
+    registry.consume(key);
+    const target = saved.capture;
+    if (
+      target.digest !== sha256 ||
+      target.scope !== pdfKey ||
+      !pdfCaptureAllowed(
+        canWrite,
+        sha256,
+        preparation,
+        target.page,
+        target.mode,
+      )
+    )
+      return;
+    setPage(target.page);
+    setCapture(target);
+    setBox(saved.box);
+  }, [registry, canWrite, pdf, sha256, preparation, pdfKey, setPage]);
+  useLayoutEffect(() => {
+    if (canWrite && capture)
+      return registry?.bind(pdfKey + ":capture", { capture, box });
+  }, [registry, canWrite, pdfKey, capture, box]);
   const activeCapture =
     canWrite &&
     capture &&

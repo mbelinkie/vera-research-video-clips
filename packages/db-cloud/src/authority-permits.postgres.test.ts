@@ -270,19 +270,34 @@ it.skipIf(!hasPostgres)(
         canStartProjects: true,
       };
       const subject = `cognito:fixture#${randomUUID()}`;
-      await requests.prepareApproval(ownerActor, submitted.id, choices);
+      const intent = await requests.prepareApproval(
+        ownerActor,
+        submitted.id,
+        choices,
+      );
       await expect(
         catalog.finishAccountRegistration(
           ownerActor,
           submitted.id,
+          intent.revision,
           `cognito:fixture#${owner}`,
         ),
       ).rejects.toMatchObject({ statusCode: 403 });
       await expect(
-        catalog.finishAccountRegistration(ownerActor, submitted.id, subject),
+        catalog.finishAccountRegistration(
+          ownerActor,
+          submitted.id,
+          intent.revision,
+          subject,
+        ),
       ).resolves.toMatchObject({ state: "approved" });
       await expect(
-        catalog.finishAccountRegistration(ownerActor, submitted.id, subject),
+        catalog.finishAccountRegistration(
+          ownerActor,
+          submitted.id,
+          intent.revision,
+          subject,
+        ),
       ).resolves.toMatchObject({ state: "approved" });
       const admitted = (
         await admin.query(
@@ -333,9 +348,18 @@ it.skipIf(!hasPostgres)(
         "source",
       );
       if (existing.kind !== "new") throw new Error("Expected new request");
-      await requests.prepareApproval(ownerActor, existing.id, choices);
+      const existingIntent = await requests.prepareApproval(
+        ownerActor,
+        existing.id,
+        choices,
+      );
       await expect(
-        catalog.finishAccountRegistration(ownerActor, existing.id, subject),
+        catalog.finishAccountRegistration(
+          ownerActor,
+          existing.id,
+          existingIntent.revision,
+          subject,
+        ),
       ).rejects.toMatchObject({ statusCode: 409 });
       expect(authorityBroker.begin).not.toHaveBeenCalled();
       expect(authorityBroker.complete).not.toHaveBeenCalled();

@@ -22,6 +22,17 @@ describe("browser captures", () => {
       capture.safeParse({ kind: "page", requestId, url, metadata: {} }).success,
     ).toBe(true);
   });
+  it("preserves an optional page note without changing legacy requests", () => {
+    const page = { kind: "page", requestId, url, metadata: {} };
+    expect(capture.parse(page)).toEqual(page);
+    expect(capture.parse({ ...page, notes: "Why\nnow" })).toEqual({
+      ...page,
+      notes: "Why\nnow",
+    });
+    expect(
+      capture.safeParse({ ...page, notes: "x".repeat(20001) }).success,
+    ).toBe(false);
+  });
   it("requires a passage image for supplied geometry", () => {
     const positioned = {
       ...quote,

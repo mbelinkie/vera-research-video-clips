@@ -150,6 +150,7 @@ const codes = [
   "reload810owner",
   "reload810member",
   "reload810other",
+  "home1060owner",
   "home611old",
   "home611new",
   "faults836owner",
