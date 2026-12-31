@@ -73,13 +73,13 @@ it("requires review when a returning Why draft predates the shared note", async 
   }
 });
 
-it("retries a PDF quote with the submitted key after losing the response and navigating", async () => {
+it("retries a PDF quote with the submitted key after navigating and a citation revision", async () => {
   const { drafts, mount } = editor();
   const bodies: string[] = [];
-  const form = (
+  const form = (version: number) => (
     <PdfCaptureForm
       mode="typed"
-      source={source}
+      source={{ ...source, version }}
       digest={"a".repeat(64)}
       page={1}
       box={undefined}
@@ -94,7 +94,7 @@ it("retries a PDF quote with the submitted key after losing the response and nav
     />
   );
   for (const text of ["Mine", "Mine", "Edited"]) {
-    const ui = await mount(form);
+    const ui = await mount(form(bodies.length ? 2 : 1));
     try {
       vi.stubGlobal(
         "FormData",
