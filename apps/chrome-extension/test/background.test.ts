@@ -726,8 +726,54 @@ describe("toolbar state", () => {
     expect(await readDraft(fixture, result, 100)).toMatchObject({
       kind: "youtube",
       initialMoment: true,
+      title: source.title,
     });
   });
+  it.each([
+    {
+      change: "video",
+      tab: { url: "https://www.youtube.com/watch?v=AAAAAAAAAAA" },
+      error: "The capture page changed. Reopen the menu.",
+    },
+    {
+      change: "tab",
+      tab: { id: 8 },
+      error: "The capture tab is no longer active",
+    },
+  ])(
+    "rejects a YouTube menu save after the $change changed",
+    async ({ tab, error }) => {
+      const activeTab = {
+        ...source,
+        url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      };
+      const fixture = createFixture({ activeTab });
+      await loadWorker(fixture.chrome);
+      const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+      const state = await runtimeMessage(
+        fixture,
+        { type: "vera.capture.toolbar-state", windowId: source.windowId },
+        popup,
+      );
+      expect(state.kind).toBe("youtube");
+      fixture.setActiveTab({ ...activeTab, ...tab });
+      expect(
+        await runtimeMessage(
+          fixture,
+          {
+            type: "vera.capture.start",
+            kind: "youtube-moment",
+            windowId: source.windowId,
+            tabId: state.tabId,
+            urlDigest: state.urlDigest,
+            title: state.title,
+          },
+          popup,
+        ),
+      ).toEqual({ ok: false, error });
+      expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("capture worker", () => {
@@ -1136,7 +1182,9 @@ describe("capture worker", () => {
     );
     const confirmation =
       await first.chrome.windows.create.mock.results.at(-1)?.value;
-    await readDraft(first, start, 100);
+    expect(await readDraft(first, start, 100)).toMatchObject({
+      title: source.title,
+    });
     const saved = Object.values(sessionStore)[0] as Record<string, any>;
     expect(saved.sampleContext.navigationKey).toBeUndefined();
     expect(JSON.stringify(saved)).not.toContain("authToken");
@@ -1149,6 +1197,13 @@ describe("capture worker", () => {
       },
     });
     await loadWorker(second.chrome);
+    expect(
+      await runtimeMessage(
+        second,
+        { type: "vera.capture.read", requestId: start.requestId },
+        confirmationSender(confirmation.tabs[0].url, 100),
+      ),
+    ).toMatchObject({ title: source.title });
     const sampled = await runtimeMessage(
       second,
       { type: "vera.capture.youtube-playhead", requestId: start.requestId },

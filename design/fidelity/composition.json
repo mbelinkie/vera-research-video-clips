@@ -349,7 +349,8 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members"
+        "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members",
+        "apps/web/src/project-countdown-card.test.tsx — Wall of Text countdown card wiring (https://github.com/mbelinkie/vera-research-video-clips/issues/1232)"
       ]
     }
   ],
@@ -679,18 +680,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"tplfile\", \"Add a template from a file\""
-        }
-      ]
-    },
-    {
-      "id": "settings.wot",
-      "area": "settings",
-      "control": "Project settings: Wall of Text countdown",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1232",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"wot\", \"Wall of Text countdown\""
         }
       ]
     },

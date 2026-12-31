@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createAuthoringResearchApi } from "../../apps/cloud-api/src/authoring-research.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { createOwnerEntry } from "../../apps/cloud-api/src/browser-auth/owner.ts";
 import { loginCookieName } from "../../apps/cloud-api/src/browser-auth/sessions.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import type { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
@@ -436,6 +437,40 @@ export async function startStack(
       call,
       edit,
       stop,
+      /** Real Producer launcher admission on a separate synthetic loopback listener. */
+      async openOwnerEntry() {
+        const ownerPort = await freePort();
+        const entry = createOwnerEntry({
+          catalog,
+          issuer: "synthetic",
+          subject: subjects.owner,
+          port: ownerPort,
+          publicPort: port,
+          operatorPort: 1,
+          authoringAvailable: true,
+          sessionAbsoluteMs: 3_600_000,
+          sessionIdleMs: 3_600_000,
+        });
+        const listener = createCloudApi({
+          catalog,
+          ...entry.auth,
+          authoring: {
+            port: authoringPort,
+            secret,
+            throughTunnel: false,
+            sessions: entry.frontDoor,
+          },
+        });
+        closers.push(() => listener.close());
+        if (web) await registerWebApp(listener, web);
+        await listener.listen({ host: "127.0.0.1", port: ownerPort });
+        const home = await mkdtemp(join(root, "producer-"));
+        await entry.writeLauncher(home);
+        return {
+          origin: `http://127.0.0.1:${ownerPort}`,
+          launcher: pathToFileURL(join(home, "VERA Research.html")).href,
+        };
+      },
       /** A project of this person's own, with a script, that nobody else is in. */
       async addProject(who: SignedIn) {
         const { id } = await expectOk(
