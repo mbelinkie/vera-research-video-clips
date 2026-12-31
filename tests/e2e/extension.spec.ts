@@ -341,9 +341,8 @@ async function triggerPopupCapture(
   article: Page,
   context: BrowserContext,
   id: string,
-  kind: "quote" | "page" | "youtube" = "quote",
+  kind: "youtube",
   projectName?: string,
-  savedPageHref?: string,
 ) {
   const helper = await context.newPage();
   const browserCdp = await context.browser()!.newBrowserCDPSession();
@@ -363,7 +362,7 @@ async function triggerPopupCapture(
       targetId: targetInfo.targetId,
     });
     await helper.waitForFunction(
-      ({ captureKind, projectName, savedPageHref }) => {
+      ({ captureKind, projectName }) => {
         const extension = (
           window as unknown as {
             chrome: {
@@ -389,39 +388,13 @@ async function triggerPopupCapture(
         const button = popup.document.querySelector<HTMLButtonElement>(
           `button[data-kind="${captureKind}"]`,
         );
-        if (savedPageHref) {
-          const open =
-            popup.document.querySelector<HTMLAnchorElement>("#open-source");
-          if (
-            !open ||
-            open.hidden ||
-            open.href !== savedPageHref ||
-            !button?.hidden
-          )
-            return false;
-          // A saved article has no Save page toolbar button. Exercise the
-          // deliberately requested repeat-page capture through the same worker
-          // handler used by the shortcut. Native keyboard dispatch is separate.
-          const runtime = (
-            popup as unknown as {
-              chrome: {
-                runtime: { sendMessage(message: object): Promise<unknown> };
-              };
-            }
-          ).chrome.runtime;
-          void runtime.sendMessage({
-            type: "vera.capture.start",
-            kind: "page",
-          });
-          return true;
-        }
         // The toolbar classifies the active tab asynchronously before enabling
         // its actions. A DOM click on a disabled button is silently ignored.
         if (!button || button.hidden || button.disabled) return false;
         button.click();
         return true;
       },
-      { captureKind: kind, projectName, savedPageHref },
+      { captureKind: kind, projectName },
     );
     try {
       return await waitForConfirmation(context, id);
@@ -449,6 +422,222 @@ async function triggerPopupCapture(
     await browserCdp.detach();
     await helper.close().catch(() => undefined);
   }
+}
+
+/** Native toolbar web actions close after durable acceptance; the service
+ * worker owns the request. Observe the context rather than a closing page. */
+async function webMenu(
+  article: Page,
+  context: BrowserContext,
+  id: string,
+  kind: "quote" | "page",
+  options: {
+    projectName?: string;
+    note?: string;
+    topic?: string;
+    dismiss?: boolean;
+    savedPageHref?: string;
+  } = {},
+) {
+  const helper = await context.newPage();
+  const cdp = await context.browser()!.newBrowserCDPSession();
+  try {
+    await helper.goto(`chrome-extension://${id}/popup.html`);
+    await article.bringToFront();
+    const before = new Set(context.pages());
+    const { targetInfos } = await cdp.send("Target.getTargets", {
+      filter: [{ type: "tab" }],
+    });
+    const targetId = targetInfos.find(
+      (target) => target.url === article.url(),
+    )?.targetId;
+    if (!targetId) throw new Error("Missing article tab");
+    await cdp.send("Extensions.triggerAction", { id, targetId });
+    // Never make this predicate async: a promise is truthy, so the wait would
+    // end before the popup opens.
+    await helper.waitForFunction(
+      ({ kind, options, expectedQuote }) => {
+        const api = (window as any).chrome;
+        const popup = api.extension.getViews({ type: "popup" })[0] as
+          Window | undefined;
+        if (popup?.document.readyState !== "complete") return false;
+        const doc = popup.document;
+        const select = doc.querySelector<HTMLSelectElement>("#project");
+        if (!select?.value && !options.projectName) return false;
+        if (options.projectName) {
+          const option = Array.from(select?.options ?? []).find(
+            (entry) => entry.textContent === options.projectName,
+          );
+          if (!select || !option) return false;
+          if (select.value !== option.value) {
+            select.value = option.value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            return false;
+          }
+        }
+        const button = doc.querySelector<HTMLButtonElement>(
+          `button[data-kind="${kind}"]`,
+        );
+        if (options.savedPageHref) {
+          const link = doc.querySelector<HTMLAnchorElement>("#open-source");
+          if (
+            !link ||
+            link.hidden ||
+            link.href !== options.savedPageHref ||
+            !button?.hidden
+          )
+            return false;
+          return true;
+        }
+        if (!button || button.hidden || button.disabled) return false;
+        if (kind === "quote") {
+          const selection = doc.querySelector<HTMLElement>("#selected-words");
+          if (
+            !selection ||
+            selection.hidden ||
+            (selection.textContent !== expectedQuote && options.note)
+          )
+            return false;
+          if (doc.querySelector("#speaker, #speaker-title"))
+            throw new Error("Unexpected speaker controls");
+        }
+        if (options.dismiss) {
+          popup.close();
+          return true;
+        }
+        if (options.topic) {
+          const chosen = Array.from(
+            doc.querySelectorAll<HTMLButtonElement>("#toolbar-topics button"),
+          ).some(
+            (entry) =>
+              entry.textContent === options.topic &&
+              entry.getAttribute("aria-pressed") === "true",
+          );
+          if (!chosen) {
+            const existing = Array.from(
+              doc.querySelectorAll<HTMLButtonElement>("#toolbar-topics button"),
+            ).find((entry) => entry.textContent === options.topic);
+            if (existing) existing.click();
+            else {
+              const field = doc.querySelector<HTMLInputElement>(
+                "#toolbar-topic-search",
+              );
+              const panel = doc.querySelector<HTMLElement>(
+                "#toolbar-topic-panel",
+              );
+              if (!field || panel?.hidden) {
+                const add = Array.from(
+                  doc.querySelectorAll<HTMLButtonElement>(
+                    "#toolbar-topics button",
+                  ),
+                ).find((entry) => entry.textContent === "+ New topic");
+                if (!add) return false;
+                add.click();
+                return false;
+              }
+              field.value = options.topic;
+              field.dispatchEvent(new Event("input", { bubbles: true }));
+              const add =
+                doc.querySelector<HTMLButtonElement>("#toolbar-topic-add");
+              if (!add || add.disabled) return false;
+              add.click();
+            }
+            return false;
+          }
+        }
+        if (options.note) {
+          const note = doc.querySelector<HTMLTextAreaElement>("#toolbar-note");
+          if (!note || note.closest("[hidden]")) return false;
+          note.value = options.note;
+          note.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        button.click();
+        return true;
+      },
+      { kind, options, expectedQuote: FIXTURE_QUOTE },
+      { polling: 100, timeout: 20_000 },
+    );
+    if (options.savedPageHref)
+      // The saved-page toolbar hides its repeat button. Exercise the
+      // intentional repeat through the same scoped start handler.
+      await helper.evaluate(async (kind) => {
+        const popup = (window as any).chrome.extension.getViews({
+          type: "popup",
+        })[0];
+        const { runtime, windows } = popup.chrome;
+        const { id: windowId } = await windows.getCurrent();
+        const state = await runtime.sendMessage({
+          type: "vera.capture.toolbar-state",
+          windowId,
+        });
+        const result = await runtime.sendMessage({
+          type: "vera.capture.start",
+          kind,
+          windowId,
+          projectId: popup.document.querySelector("#project").value,
+          tabId: state.tabId,
+          urlDigest: state.urlDigest,
+          selection: state.selection,
+        });
+        if (!result.ok) throw new Error(result.error);
+        popup.close();
+      }, kind);
+    await helper.waitForFunction(
+      () =>
+        (window as any).chrome.extension.getViews({ type: "popup" }).length ===
+        0,
+      undefined,
+      { polling: 100, timeout: 20_000 },
+    );
+    expect(context.pages().filter((page) => !before.has(page))).toEqual([]);
+    expect(
+      context
+        .pages()
+        .some((page) =>
+          page.url().startsWith(`chrome-extension://${id}/confirm.html`),
+        ),
+    ).toBe(false);
+  } finally {
+    await cdp.detach();
+    await helper.close();
+  }
+}
+
+async function saveWeb(
+  article: Page,
+  context: BrowserContext,
+  id: string,
+  kind: "quote" | "page",
+  options: Parameters<typeof webMenu>[4] = {},
+) {
+  const pending = context.waitForEvent("response", {
+    predicate: (result) =>
+      result.request().method() === "POST" &&
+      result.url().endsWith("/captures"),
+    timeout: 30_000,
+  });
+  // Always consume the pending observer on failure, too.
+  const [response] = await Promise.all([
+    pending,
+    webMenu(article, context, id, kind, options),
+  ]);
+  const worker = context
+    .serviceWorkers()
+    .find((worker) => worker.url().startsWith(`chrome-extension://${id}/`))!;
+  await expect
+    .poll(
+      () =>
+        worker.evaluate(async (url) => {
+          const api = (globalThis as any).chrome;
+          const [tab] = (await api.tabs.query({})).filter(
+            (tab: { url?: string }) => tab.url === url,
+          );
+          return tab ? api.action.getBadgeText({ tabId: tab.id }) : "";
+        }, article.url()),
+      { timeout: 30_000 },
+    )
+    .toBe("✓");
+  return response;
 }
 
 async function pairThroughOptions(
@@ -701,99 +890,23 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       });
 
       await article.locator('[data-fixture="quote"]').selectText();
-      const cancelled = await triggerPopupCapture(
-        article,
-        context,
-        id,
-        "quote",
+      await webMenu(article, context, id, "quote", {
         projectName,
-      );
-      await expect(
-        cancelled.getByText(FIXTURE_QUOTE, { exact: true }),
-      ).toBeVisible();
-      await cancelConfirmation(cancelled);
-      await cancelled
-        .waitForEvent("close", { timeout: 5_000 })
-        .catch(() => undefined);
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+        dismiss: true,
+      });
+      await article.waitForTimeout(300);
       expect(capturePosts).toBe(0);
 
       await article.locator('[data-fixture="quote"]').selectText();
-      const confirmation = await triggerPopupCapture(
-        article,
-        context,
-        id,
-        "quote",
+      const response = await saveWeb(article, context, id, "quote", {
         projectName,
-      );
-      const confirmationUrl = new URL(confirmation.url());
-      expect(confirmationUrl.protocol).toBe("chrome-extension:");
-      expect(confirmationUrl.hostname).toBe(id);
-      expect(confirmationUrl.pathname).toBe("/confirm.html");
-      expect(confirmationUrl.hash.length > 1).toBe(true);
-      await expect(
-        confirmation.getByText(FIXTURE_QUOTE, { exact: true }),
-      ).toBeVisible();
-
-      await chooseProject(confirmation, projectName);
-      await confirmation.locator("#speaker").fill("Avery Example");
-      await confirmation.locator("#speaker-title").fill("Field editor");
-      await confirmation.getByRole("button", { name: "More…" }).click();
-      await confirmation.locator("#topic-search").fill("Synthetic research");
-      await confirmation.locator("#add-topic").click();
-      await confirmation.locator("#notes").fill("Disposable fixture quote");
-      await expect(confirmation.locator("#picture-view")).toBeHidden();
-      await confirmation
-        .getByRole("button", { name: "View", exact: true })
-        .click();
-      await expect(confirmation.locator("#picture-view")).toBeVisible();
-      await confirmation
-        .getByRole("button", { name: "Back", exact: true })
-        .click();
-      await expect(confirmation.locator("#notes")).toHaveValue(
-        "Disposable fixture quote",
-      );
-
-      // Reload the same actual extension document before submitting (#970).
-      const selectedProject = await confirmation
-        .locator("#project")
-        .inputValue();
-      expect(selectedProject).not.toBe("");
-      await confirmation.reload();
-      await expect(confirmation.locator("#fields")).toBeEnabled();
-      await expect(
-        confirmation.getByText(FIXTURE_QUOTE, { exact: true }),
-      ).toBeVisible();
-      await expect(confirmation.locator("#project")).toHaveValue(
-        selectedProject,
-      );
-      await expect(confirmation.locator("#speaker")).toHaveValue(
-        "Avery Example",
-      );
-      await expect(confirmation.locator("#speaker-title")).toHaveValue(
-        "Field editor",
-      );
-      await expect(confirmation.locator("#topics")).toHaveValue(
-        '["Synthetic research"]',
-      );
-      await expect(confirmation.locator("#notes")).toHaveValue(
-        "Disposable fixture quote",
-      );
-      expect(capturePosts).toBe(0);
-
-      const requestPromise = confirmation.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          request.url().includes("/extension/v1/projects/") &&
-          request.url().endsWith("/captures"),
-      );
-      await confirmation
-        .getByRole("button", { name: "Log quote", exact: true })
-        .click();
-      const request = await requestPromise;
+        topic: "Synthetic research",
+        note: "Disposable fixture quote",
+      });
+      const request = response.request();
       const requestBody = record(request.postDataJSON());
-      const response = await request.response();
-      expect(response?.status()).toBe(201);
+      expect(response.status()).toBe(201);
+      expect(requestBody.notes).toBe("Disposable fixture quote");
 
       const quote = record(requestBody.quote);
       const surroundingWords = record(quote.surroundingWords);
@@ -804,8 +917,8 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       expect(requestBody.kind).toBe("quote");
       expect(requestBody.topics).toEqual(["Synthetic research"]);
       expect(quote.text === FIXTURE_QUOTE).toBe(true);
-      expect(quote.speaker).toBe("Avery Example");
-      expect(quote.speakerTitle).toBe("Field editor");
+      expect(quote).not.toHaveProperty("speaker");
+      expect(quote).not.toHaveProperty("speakerTitle");
       expect(
         typeof surroundingWords.before === "string" &&
           surroundingWords.before.includes(FIXTURE_BEFORE),
@@ -821,7 +934,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       expect(validatePicture(passage)).toBe(true);
       expect(validateRectangles(highlight.rectangles)).toBe(true);
 
-      const receipt = await response!.json();
+      const receipt = await response.json();
       const projectId = new URL(request.url()).pathname.split("/")[4];
       const readBase =
         destinationUrl.origin +
@@ -898,44 +1011,22 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         (element) => element.scrollTop,
       );
       expect(Math.abs(endingScrollY - originalScrollY)).toBeLessThanOrEqual(1);
-      await expect.poll(() => confirmation.isClosed()).toBe(true);
       expect(
         await article.evaluate(() => window.getSelection()?.toString()),
       ).toBe(FIXTURE_QUOTE);
       await article.evaluate(() => window.getSelection()?.removeAllRanges());
-      const pageConfirmation = await triggerPopupCapture(
-        article,
-        context,
-        id,
-        "page",
+      const pageResponse = await saveWeb(article, context, id, "page", {
         projectName,
-        `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
-      );
-      await chooseProject(pageConfirmation, projectName);
-      const savedPage = pageConfirmation.waitForResponse(
-        (result) =>
-          result.request().method() === "POST" &&
-          result.url().endsWith("/captures"),
-      );
-      const pageShown = shownWhenSaved(pageConfirmation);
-      await pageConfirmation
-        .getByRole("button", { name: "Save page", exact: true })
-        .click();
-      const pageResponse = await savedPage;
+        savedPageHref: `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
+      });
       expect(pageResponse.status()).toBe(201);
       const pageReceipt = await pageResponse.json();
       expect(pageReceipt.sourceId).toBe(receipt.sourceId);
       expect(pageReceipt.sourceDisposition).toBe("reused");
-      const { status: pageStatus, href: pageHref } = await pageShown;
-      expect(pageStatus).toContain("existing source citation retained");
-      expect(pageHref).toBe(
-        `${destinationUrl.origin}/?projectId=${projectId}&sourceId=${receipt.sourceId}`,
-      );
       expect(pageReceipt.itemId).toBeUndefined();
       expect(
         pageReceipt.assets.map((asset: { role: string }) => asset.role).sort(),
       ).toEqual(["passage", "top"]);
-      await expect.poll(() => pageConfirmation.isClosed()).toBe(true);
 
       const watchUrl = `https://www.youtube.com/watch?v=${FIXTURE_YOUTUBE_ID}`;
       const wave = syntheticWave();
@@ -1490,15 +1581,13 @@ test.describe("Research #95 taller top image in real Chrome", () => {
     };
   }
 
-  async function imageFromConfirmation(
-    page: Page,
-    role: "Top of article" | "Passage view",
+  async function imageFromCapture(
+    capture: RecordValue,
+    role: "top" | "passage",
   ) {
-    const image = page.locator(`#images img[alt="${role}"]`);
-    await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/);
-    const src = await image.getAttribute("src");
-    if (!src) throw new Error(`Missing ${role} screenshot`);
-    const bytes = Buffer.from(src.split(",")[1]!, "base64");
+    const image = record(capture[role]);
+    expect(validatePicture(image)).toBe(true);
+    const bytes = Buffer.from(String(image.data), "base64");
     const { data, info } = await sharp(bytes)
       .removeAlpha()
       .raw()
@@ -1507,7 +1596,7 @@ test.describe("Research #95 taller top image in real Chrome", () => {
   }
 
   function colorAt(
-    image: Awaited<ReturnType<typeof imageFromConfirmation>>,
+    image: Awaited<ReturnType<typeof imageFromCapture>>,
     x: number,
     y: number,
   ) {
@@ -1517,7 +1606,7 @@ test.describe("Research #95 taller top image in real Chrome", () => {
   }
 
   function countColor(
-    image: Awaited<ReturnType<typeof imageFromConfirmation>>,
+    image: Awaited<ReturnType<typeof imageFromCapture>>,
     expected: number[],
     fromY = 0,
   ) {
@@ -1590,13 +1679,13 @@ test.describe("Research #95 taller top image in real Chrome", () => {
           );
           document.body.classList.remove("shifted");
         });
-      const confirmation = await triggerPopupCapture(
-        article,
-        chrome.context,
-        chrome.id,
-        "page",
+      const before = fixture.captures.length;
+      await saveWeb(article, chrome.context, chrome.id, "page");
+      expect(fixture.captures).toHaveLength(before + 1);
+      const top = await imageFromCapture(
+        record(fixture.captures.at(-1)),
+        "top",
       );
-      const top = await imageFromConfirmation(confirmation, "Top of article");
       const scale = top.info.width / 1280;
       const viewportPixels = 720 * scale;
       expect([1280, 2560]).toContain(top.info.width);
@@ -1642,7 +1731,6 @@ test.describe("Research #95 taller top image in real Chrome", () => {
           ? await scroller.evaluate((element) => element.scrollTop)
           : await article.evaluate(() => window.scrollY);
       expect(ending).toBe(original);
-      await cancelConfirmation(confirmation);
     } finally {
       await chrome.close();
     }
@@ -1671,28 +1759,21 @@ test.describe("Research #95 taller top image in real Chrome", () => {
       const original = await scroller.evaluate((element) => element.scrollTop);
       expect(original).toBeGreaterThan(500);
       await quote.selectText();
-      const confirmation = await triggerPopupCapture(
-        article,
-        chrome.context,
-        chrome.id,
-        "quote",
-      );
-      const top = await imageFromConfirmation(confirmation, "Top of article");
+      const before = fixture.captures.length;
+      await saveWeb(article, chrome.context, chrome.id, "quote", {
+        projectName: "Synthetic project",
+      });
+      expect(fixture.captures).toHaveLength(before + 1);
+      const saved = record(fixture.captures.at(-1));
+      const top = await imageFromCapture(saved, "top");
       const viewportPixels = (720 * top.info.width) / 1280;
       expect(top.info.height).toBeGreaterThan(viewportPixels);
       expect(countColor(top, [0, 140, 240], viewportPixels)).toBeGreaterThan(
         1000,
       );
-      const passage = await imageFromConfirmation(confirmation, "Passage view");
+      const passage = await imageFromCapture(saved, "passage");
       expect(passage.info.height).toBe(viewportPixels);
       expect(countColor(passage, [0, 255, 0])).toBe(0);
-      await chooseProject(confirmation, "Synthetic project");
-      const before = fixture.captures.length;
-      await confirmation
-        .getByRole("button", { name: "Log quote", exact: true })
-        .click();
-      await expect.poll(() => fixture.captures.length).toBe(before + 1);
-      const saved = record(fixture.captures.at(-1));
       const rectangles = array(
         record(record(saved.quote).highlight).rectangles,
       );
@@ -1807,13 +1888,12 @@ test.describe("Research #95 taller top image in real Chrome", () => {
       expect(access.permissions).not.toContain("debugger");
       expect(access.permissions).not.toContain("printing");
 
-      const confirmation = await triggerPopupCapture(
-        article,
-        chrome.context,
-        chrome.id,
-        "quote",
-      );
-      const passage = await imageFromConfirmation(confirmation, "Passage view");
+      // The new two-click flow registers exactly the explicit quote, never a PDF.
+      await saveWeb(article, chrome.context, chrome.id, "quote");
+      expect(fixture.captures).toHaveLength(captureCount + 1);
+      const capture = record(fixture.captures.at(-1));
+      expect(capture.kind).toBe("quote");
+      const passage = await imageFromCapture(capture, "passage");
       expect(passage.info.height).toBe(
         (screen.viewport.height * passage.info.width) / screen.viewport.width,
       );
@@ -1834,7 +1914,6 @@ test.describe("Research #95 taller top image in real Chrome", () => {
         }
       }
       expect(colored).toBeGreaterThan(0);
-      await confirmation.close();
       await article.bringToFront();
       expect(
         await article.evaluate(() => ({
@@ -1903,7 +1982,7 @@ test.describe("Research #95 taller top image in real Chrome", () => {
       const { verifySeparatePdfImport } =
         await import("./pdf-spotlight-import.ts");
       await verifySeparatePdfImport(bytes);
-      expect(fixture.captures).toHaveLength(captureCount);
+      expect(fixture.captures).toHaveLength(captureCount + 1);
     } finally {
       await chrome.close();
     }

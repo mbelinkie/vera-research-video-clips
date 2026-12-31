@@ -3548,6 +3548,7 @@ function LibraryDetail({
                   source={source}
                   canWrite={canWrite}
                   authorization={desktopExportAuthorization}
+                  original={original}
                 />
               )}
               {webClipExports && source?.kind === "youtube" && (

@@ -226,6 +226,7 @@ it("backfills exact canonical keys without changing records and enforces project
       "0129_provider_reservation_pricing",
       "0130_registration_mail_attempts",
       "0131_registration_approval_revision",
+      "0136_extension_page_notes",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(await runCloudMigrations(db)).toEqual([]);
