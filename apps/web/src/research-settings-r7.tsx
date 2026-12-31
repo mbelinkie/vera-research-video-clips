@@ -23,6 +23,7 @@ import { ProjectPaidServiceSettings } from "./project-paid-service-cards.tsx";
 import { ProjectKeywordsCard } from "./project-keywords-card.tsx";
 import { ProjectRightsBasisCard } from "./project-rights-basis-card.tsx";
 import { ProjectNameCard } from "./project-name-card.tsx";
+import { ProjectCountdownCard } from "./project-countdown-card.tsx";
 import { ProjectDescriptionCard } from "./project-description-card.tsx";
 import { fill } from "./lifted/lift-runtime.generated.tsx";
 import type { ProjectSettingsSource } from "./research-project-settings.tsx";
@@ -126,7 +127,7 @@ export const R7_SECTIONS: readonly SectionSpec[] = [
         "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above.",
         true,
       ],
-      ["wot", "Wall of Text countdown", notYet],
+      ["wot", "Wall of Text countdown", ""],
       ["images", "Images", "How stills behave when nothing else sets it."],
       ["still", "Still length", ""],
       ["motion", "Image motion", ""],
@@ -539,8 +540,6 @@ function UnavailableControls({
       );
     case "tplfile":
       return button("Add from file…");
-    case "wot":
-      return writable && button("Choose folder…");
     case "grade":
       return button("Set up recordings…");
     case "color":
@@ -629,6 +628,14 @@ export function ResearchSettingsR7({
           return;
         event.preventDefault();
         event.stopPropagation();
+        const cancelCountdown =
+          dialog.current?.querySelector<HTMLButtonElement>(
+            "[data-wot-confirm]:not([hidden]) [data-wot-cancel]",
+          );
+        if (cancelCountdown) {
+          cancelCountdown.click();
+          return;
+        }
         const cancelRights =
           dialog.current?.querySelector<HTMLButtonElement>("[data-rt-cancel]");
         if (cancelRights) {
@@ -824,6 +831,20 @@ export function ResearchSettingsR7({
                         source={source}
                         role={role}
                         onSaved={onProjectSaved}
+                      />
+                    ) : id === "wot" ? (
+                      <ProjectCountdownCard
+                        key={JSON.stringify([
+                          source.projectId,
+                          source.selfUserId,
+                          source.auth.authorization,
+                          source.auth.csrfToken,
+                          source.authoringSettings,
+                          source.archived,
+                          role,
+                        ])}
+                        source={source}
+                        role={role}
                       />
                     ) : id === "desc" ? (
                       <ProjectDescriptionCard

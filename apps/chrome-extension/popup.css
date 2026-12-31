@@ -57,7 +57,7 @@ label {
   font-size: 12px;
   color: #c3c8d0;
 }
-input,
+input:where(:not([type="radio"])),
 textarea,
 select,
 button,
@@ -73,13 +73,22 @@ button,
   background: var(--control);
   border: 1px solid var(--border);
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 textarea,
 select {
   min-width: 0;
   max-width: 100%;
   background: var(--field);
   border-color: #2f3540;
+}
+#time-label label {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+}
+#time-label input[type="radio"] {
+  flex: none;
+  margin: 0;
 }
 textarea {
   min-height: 58px;
