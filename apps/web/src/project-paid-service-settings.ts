@@ -1,6 +1,8 @@
 import {
+  MonthlyPaidServiceLimitSchema,
   PaidServiceEntrySchema,
   ProjectPaidServicesSchema,
+  UpdatePaidServiceLimitSchema,
   UpdatePaidServicePolicySchema,
   type PaidService,
   type PaidServiceEntry,
@@ -98,6 +100,73 @@ export async function savePaidService(
     throw new Error("Could not verify the saved policy.");
   return {
     kind: persisted.version === receipt.version ? "saved" : "conflict",
+    current,
+  };
+}
+
+const micros = 1_000_000;
+/** Whole dollars and cents, with more places only when the amount has them. */
+export const dollars = (amount: number) =>
+  `${Math.floor(amount / micros)}.${String(amount % micros)
+    .padStart(6, "0")
+    .replace(/0{1,4}$/u, "")}`;
+/** Reads the digits themselves, so no amount is rounded on the way. */
+export function parseDollars(text: string): number | undefined {
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/u.exec(text.trim());
+  if (!match) return undefined;
+  const amount = Number(match[1]! + (match[2] ?? "").padEnd(6, "0"));
+  return Number.isSafeInteger(amount) ? amount : undefined;
+}
+
+/** Null is no limit. The save counts only once it has been read back. */
+export async function saveMonthlyLimit(
+  scope: SourceCaptionsScope,
+  snapshot: ProjectPaidServices,
+  limitMicros: number | null,
+): Promise<{ kind: "saved" | "conflict"; current: ProjectPaidServices }> {
+  if (scope.signal.aborted || !scope.isCurrent())
+    throw new Error("Settings closed.");
+  const before = snapshot.monthlyLimit;
+  if (!before?.canEdit || !canEditSourceCaptions(scope.currentRole()))
+    throw new Error("This setting cannot be changed.");
+  const request = UpdatePaidServiceLimitSchema.parse({
+    limitMicros,
+    expectedVersion: before.version,
+  });
+  let refused = false;
+  let version = before.version + 1;
+  // A submitted write belongs to the original project even after Settings
+  // closes. The scoped readback and UI updates still require an open scope.
+  const writeSignal = new AbortController().signal;
+  try {
+    const receipt = MonthlyPaidServiceLimitSchema.parse(
+      await requestProjectSettings(
+        scope.projectId,
+        "/paid-service-limit",
+        { method: "PUT", body: JSON.stringify(request) },
+        scope.auth,
+        writeSignal,
+        scope.isCurrent,
+      ),
+    );
+    if (receipt.limitMicros !== limitMicros || receipt.version !== version)
+      throw new Error("Could not verify the monthly limit save.");
+    version = receipt.version;
+  } catch (error) {
+    if (!(error instanceof Error && "status" in error && error.status === 409))
+      throw error;
+    refused = true;
+  }
+  const current = await readPaidServices(scope);
+  const now = current.monthlyLimit;
+  if (
+    !now ||
+    now.version < version ||
+    (!refused && now.version === version && now.limitMicros !== limitMicros)
+  )
+    throw new Error("Could not verify the saved monthly limit.");
+  return {
+    kind: !refused && now.version === version ? "saved" : "conflict",
     current,
   };
 }

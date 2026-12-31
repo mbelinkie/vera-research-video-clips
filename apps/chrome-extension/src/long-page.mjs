@@ -1,8 +1,10 @@
 import {
+  agreedAbove,
   chooseJoin,
   compareRows,
   compareWords,
   fingerprint,
+  hasInk,
   judgeOverlap,
   samePicture,
 } from "./page-match.mjs";
@@ -228,6 +230,8 @@ async function base64(blob) {
  * @param onTimeLimit tells the save window that the deadline left a partial page.
  * @param onQuoteMoved tells the save window that the quote was missed because it
  *   moved down the page after the length to save was chosen.
+ * @param onPicturesComing tells the save window that a picture it stopped
+ *   waiting for has begun to arrive, so another try can have it.
  * @param onRestored says the page is back with the reader; only encoding is left.
  * @param timings is filled with how long each stage took, numbers only.
  *   `screens` is made up of `read` (waiting for the page), `slot` (waiting for
@@ -243,6 +247,7 @@ export async function captureLongPage({
   onProgress = () => {},
   onTimeLimit = () => {},
   onQuoteMoved = () => {},
+  onPicturesComing = () => {},
   onRestored = () => {},
   timings = {},
 }) {
@@ -436,6 +441,8 @@ export async function captureLongPage({
   async function takeScreen(requested, first) {
     const previous = kept.at(-1);
     let differing;
+    /** The last picture that didn't join, to see whether the page rests now. */
+    let unjoined;
     for (let attempt = 0; attempt < TRIES; attempt++) {
       if (attempt) {
         timings.retries++;
@@ -478,7 +485,16 @@ export async function captureLongPage({
       );
       if (old) continue;
       photographs.push({ scrollY: read.scrollY, print });
-      const still = read.words.filter((_word, index) => !moved.has(index));
+      // A line that only reaches into the window is not in this picture. It is
+      // read, checked and saved with the screen its middle is on.
+      const inPicture = read.words.filter((word, index) => {
+        const middle = (word.y + word.height / 2) * scale;
+        return !moved.has(index) && middle >= 0 && middle < bitmap.height;
+      });
+      // Nor is one that has faded out under "Read more".
+      const still = inPicture.filter(
+        (word) => !word.veiled || hasInk(word, scale, image),
+      );
       const compared = compareWords(still, scale, image);
       if (compared.verdict === "mismatch") continue;
       // Words that moved, or have faded from the picture, aren't on it.
@@ -602,9 +618,24 @@ export async function captureLongPage({
       }
       if (overlap === "unsure" && compared.verdict === "match")
         return { screen, differs: join.near >= 0.02 };
+      // Whether the page rests: this picture came out the same twice.
+      const rests =
+        unjoined !== undefined &&
+        samePlace(unjoined, image, [], scale) &&
+        sameWordPixels(unjoined, image, still, scale);
+      unjoined = image;
+      // Both show the same place, and something changed further down since the
+      // last one. Join above that, so that all of it is from this picture.
+      const agreed = fixed.length ? undefined : agreedAbove(rows, scale);
+      if (agreed && (rests || compared.verdict === "match")) {
+        screen.from = chooseJoin(agreed, start, spans, scale).row;
+        return { screen };
+      }
       // The words match this picture, but the one above has since changed.
       differing =
         compared.verdict === "match" ? { screen, differs: true } : undefined;
+      // Another photograph would only show the same again.
+      if (differing && rests) break;
     }
     return differing ?? { stopped: "mismatch" };
   }
@@ -735,11 +766,12 @@ export async function captureLongPage({
   );
 
   // Finalize the screens already checked, even after capture time runs out.
-  const { orders, quoteBottom } = await timed("restore", async () => {
+  const { orders, quoteBottom, coming } = await timed("restore", async () => {
     const found = await within(page.call("order"), TIMES.page);
     await within(page.call("restore"), TIMES.page);
     return found;
   });
+  if (coming) onPicturesComing();
   onRestored();
   const encodingFrom = Date.now();
 

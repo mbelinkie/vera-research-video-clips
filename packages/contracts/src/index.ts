@@ -3854,18 +3854,28 @@ export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
   const published = PublishedClipEvidenceTracksSchema.parse(
     shared ? withoutOriginal : input,
   );
+  return encodeVerifiedCompactClipEvidence(
+    shared ? { ...published, original: published.english } : published,
+  );
+}
+
+/** Packs a publication whose tracks have already passed schema validation. */
+export function encodeVerifiedCompactClipEvidence({
+  english,
+  original,
+  preferred,
+  ...publication
+}: PublishedClipEvidenceTracks) {
   return {
-    ...published,
+    ...publication,
     form: "compact" as const,
-    english: compactTrack(published.english),
-    ...(shared
+    english: compactTrack(english),
+    ...(original === english
       ? { original: "english" as const }
-      : published.original
-        ? { original: compactTrack(published.original) }
+      : original
+        ? { original: compactTrack(original) }
         : {}),
-    ...(published.preferred
-      ? { preferred: compactTrack(published.preferred) }
-      : {}),
+    ...(preferred ? { preferred: compactTrack(preferred) } : {}),
   };
 }
 

@@ -20,6 +20,7 @@ import {
 } from "@research-video/media/still-images";
 
 import type { CloudApiDependencies } from "./app.ts";
+import { QuotePicturePin } from "./pdf-import.ts";
 import type { CaptureSlots } from "./extension-capture.ts";
 import { onWorkEnd, UsageLimitError } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
@@ -88,7 +89,7 @@ export async function saveChromePage(
 
 export function registerSavedPageRoutes(
   app: FastifyInstance,
-  { catalog, authenticate }: CloudApiDependencies,
+  { catalog, authenticate, authoringPassagePictures }: CloudApiDependencies,
   enterSlot: CaptureSlots["savedPage"],
 ) {
   app.post(
@@ -185,12 +186,23 @@ export function registerSavedPageRoutes(
   });
   app.get(stripPath, async (request, reply) => {
     const { projectId, savedPageId, index } = StripParams.parse(request.params);
-    const object = await catalog.library.getSavedPageStrip(
-      await admitDownload(request),
-      projectId,
-      savedPageId,
-      index,
-    );
+    const actor = await admitDownload(request);
+    const query = request.query as Record<string, unknown>;
+    const object =
+      authoringPassagePictures && Object.keys(query).length
+        ? await catalog.library.getQuotePassageStrip(
+            actor,
+            projectId,
+            savedPageId,
+            index,
+            QuotePicturePin.parse(query),
+          )
+        : await catalog.library.getSavedPageStrip(
+            actor,
+            projectId,
+            savedPageId,
+            index,
+          );
     return reply
       .header("cache-control", "private, no-store")
       .header("x-content-type-options", "nosniff")

@@ -2,6 +2,7 @@ import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   AccountRegistrationPage,
+  ChooseRegistrationPasswordPage,
   RegistrationWelcome,
 } from "./account-registration.tsx";
 import {
@@ -298,4 +299,43 @@ it("875 says when someone asked", () => {
   expect(askedAt(at.toISOString(), new Date(2026, 11, 29, 9))).toBe(
     "Dec 28 at 2:15 pm",
   );
+});
+
+it("tells applicants how long to wait when saving a password is throttled", async () => {
+  vi.stubGlobal("location", {
+    hash: "#" + "a".repeat(43),
+    pathname: "/",
+    search: "?choose-registration-password",
+  });
+  vi.stubGlobal("history", { replaceState: vi.fn() });
+  vi.stubGlobal(
+    "FormData",
+    class {
+      get() {
+        return "synthetic-password";
+      }
+    },
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url.includes("registration-capability")
+        ? new Response(JSON.stringify({ enabled: true }))
+        : new Response(null, {
+            status: 429,
+            headers: { "Retry-After": "180" },
+          }),
+    ),
+  );
+  const ui = await renderPanel(<ChooseRegistrationPasswordPage />);
+  try {
+    await act(async () => {
+      ui.find("form").dispatchEvent(
+        new window.Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(ui.find("[role=alert]").textContent).toContain("Wait 3 minutes");
+  } finally {
+    await ui.unmount();
+  }
 });

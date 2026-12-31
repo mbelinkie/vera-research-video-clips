@@ -1,3 +1,4 @@
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import { offReason, waitReason } from "./off-reason.ts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
@@ -11,6 +12,8 @@ import {
 import { BatchReadOrder } from "./batch-read-order.ts";
 import { z } from "zod";
 import {
+  useContext,
+  useLayoutEffect,
   useCallback,
   useEffect,
   useMemo,
@@ -150,6 +153,24 @@ export function BatchWorkspace({
   useEffect(() => {
     if (allowLegacyBatchUI) onDraftChange?.(inputsText);
   }, [allowLegacyBatchUI, inputsText, onDraftChange]);
+  const registry = useContext(ProjectDraftContext);
+  const [submitted, setSubmitted] = useState({
+    batchName: "Research batch",
+    inputsText: "",
+  });
+  useLayoutEffect(() => {
+    if (
+      !allowLegacyBatchUI ||
+      !registry ||
+      (batchName === submitted.batchName && inputsText === submitted.inputsText)
+    )
+      return;
+    return registry.bind(
+      "batch:inputs",
+      { batchName, inputsText },
+      "Bulk source inputs",
+    );
+  }, [allowLegacyBatchUI, registry, batchName, inputsText, submitted]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
   const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
@@ -645,6 +666,7 @@ export function BatchWorkspace({
         currentSnapshot.current.scope !== snapshot.scope
       )
         return;
+      setSubmitted({ batchName, inputsText });
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setPreflight(undefined);

@@ -210,11 +210,16 @@ export async function createSyntheticExtensionFixture(): Promise<SyntheticFixtur
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        captures.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        captures.push(body);
         write(
           response,
           200,
-          JSON.stringify({ captureId: "synthetic-capture" }),
+          JSON.stringify({
+            captureId: body.requestId,
+            sourceId: "33333333-3333-4333-8333-333333333333",
+            missingPictures: [],
+          }),
           "application/json",
         );
       });

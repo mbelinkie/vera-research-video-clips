@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "VERA",
   "version": "0.1.0",
-  "description": "Send deliberately selected research captures to a signed-in VERA project.",
+  "description": "Save quotes, pages, pictures and video moments to your VERA research project, with the source attached.",
   "action": {
     "default_title": "Capture in VERA",
     "default_popup": "popup.html",

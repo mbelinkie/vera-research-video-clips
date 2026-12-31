@@ -1,3 +1,7 @@
+import {
+  useExpiryField,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   PlannedDowntimeRequestSchema,
@@ -25,6 +29,7 @@ export function visibleNotice(
 /** Account identity and server-authorized projection; never infer host authority from a project role. */
 export type PlannedDowntimeSource = Readonly<{
   scopeKey: string;
+  drafts?: ProjectDraftRegistry | undefined;
   projection: PlannedDowntimeProjection;
   save(command: PlannedDowntimeRequest | null): Promise<void>;
 }>;
@@ -142,11 +147,17 @@ export function PlannedDowntimeDialog({
   const messageInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const pending = useRef(false);
-  const [message, setMessage] = useState(
+  const [message, setMessage] = useExpiryField(
+    "downtime:message",
     () => activeNotice(projection.notice, Date.now())?.message ?? "",
+    projection.canManage,
+    "Planned downtime notice",
   );
-  const [until, setUntil] = useState(
+  const [until, setUntil] = useExpiryField(
+    "downtime:until",
     () => activeNotice(projection.notice, Date.now())?.endsAt ?? "",
+    projection.canManage,
+    "Planned downtime notice",
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
