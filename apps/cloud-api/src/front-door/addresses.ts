@@ -21,10 +21,8 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
   {
     kind: "asset",
     methods: ["GET"],
-    path: /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf)$/u,
+    path: /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf|youtube-logo\.svg)$/u,
   },
-  // Authoring serves this one bundled SVG, not arbitrary SVG files.
-  { kind: "asset", methods: ["GET"], path: /^\/next\/youtube-logo\.svg$/u },
   {
     kind: "asset",
     methods: ["GET"],

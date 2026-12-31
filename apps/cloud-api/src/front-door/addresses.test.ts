@@ -224,6 +224,20 @@ it("applies the front-door rules to Authoring's address inventory", () => {
   expect(mismatches).toEqual([]);
 });
 
+it("serves the YouTube logo and no other picture from Authoring's files", () => {
+  expect(matchAuthoringAddress("GET", "/next/youtube-logo.svg")).toEqual({
+    kind: "asset",
+    path: "/next/youtube-logo.svg",
+  });
+  for (const path of [
+    "/next/other.svg",
+    "/next/youtube-logo.svg.bak",
+    "/next/fonts/youtube-logo.svg",
+    "/youtube-logo.svg",
+  ])
+    expect(matchAuthoringAddress("GET", path), path).toBeUndefined();
+});
+
 it("checks every retained Authoring pattern against the front door", () => {
   expect(Object.keys(patternCases).sort()).toEqual(
     addresses.filter((address) => address.startsWith("^")),
