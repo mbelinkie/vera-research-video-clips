@@ -3223,7 +3223,7 @@ function LibraryDetail({
       ),
     [expiryRegistry],
   );
-  const personEditorKey = `person-editor:${item.id}:${source?.id}:${source?.version}`;
+  const personEditorKey = `person-editor:${item.id}:${source?.id}`;
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -3249,18 +3249,11 @@ function LibraryDetail({
     if (
       !expiryRegistry ||
       !editingPerson ||
-      editingPerson.item.version !== item.version ||
-      editingPerson.source.version !== source?.version
+      editingPerson.item.version !== item.version
     )
       return;
     return expiryRegistry.bind(personEditorKey, true);
-  }, [
-    expiryRegistry,
-    editingPerson,
-    personEditorKey,
-    item.version,
-    source?.version,
-  ]);
+  }, [expiryRegistry, editingPerson, personEditorKey, item.version]);
   const restoreEditFocus = useRef(false);
   function closePersonEdit() {
     restoreEditFocus.current = true;

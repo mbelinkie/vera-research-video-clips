@@ -1935,6 +1935,40 @@ test("#914 every dialog here takes focus and gives it back to its opener", async
   );
 });
 
+test("#1263 a local clip note survives citation save, reload and close warnings, and Back to Sources", async ({
+  page,
+}) => {
+  await research(page, { localVideo: true });
+  const open = page.getByRole("button", {
+    name: "Fixture local_video",
+    exact: true,
+  });
+  await open.click();
+  const note = page.getByRole("textbox", { name: "Notes", exact: true });
+  await note.fill("Keep this local clip note");
+  await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+  await page.getByRole("button", { name: "Save citation" }).click();
+  await expect(page.getByText("Citation saved.")).toBeVisible();
+
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await page.evaluate(() => window.setTimeout(() => location.reload(), 0));
+  await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+  await expect(note).toHaveValue("Keep this local clip note");
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => dialogs).toEqual(["beforeunload", "beforeunload"]);
+  await expect(note).toHaveValue("Keep this local clip note");
+
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await open.click();
+  await expect(note).toHaveValue("Keep this local clip note");
+});
+
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
 }) => {
@@ -7086,6 +7120,47 @@ test("a typed note returns after another member revises the source while away", 
   await expect(
     page.getByRole("button", { name: "Save changes", exact: true }),
   ).toBeEnabled();
+});
+
+test("#1263 Library reopens a parked person draft after a citation revision", async ({
+  page,
+}) => {
+  const { items, sources } = await research(page);
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(1263),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "Words with a person draft", speaker: "Witness" },
+    notes: "Original note",
+  });
+  items.push(quote);
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  const row = page.locator(`[data-row="${quote.id}"]`);
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  const speaker = detail.getByRole("textbox", { name: "Speaker name" });
+  await nav.locator(LIBRARY_TAB).click();
+  await row.click();
+  await detail.getByRole("button", { name: "Edit", exact: true }).click();
+  await speaker.fill("Parked speaker name");
+
+  await nav.locator(SOURCES_TAB).click();
+  await expect(speaker).toHaveCount(0);
+  const source = sources.find(({ id }) => id === quote.sourceId)!;
+  source.version++;
+  source.bibliography.publisher = confirmed("Revised Press");
+
+  await nav.locator(LIBRARY_TAB).click();
+  await row.click();
+  await expect(detail).toContainText("Revised Press");
+  await expect(speaker).toHaveValue("Parked speaker name");
+  await detail.getByRole("button", { name: "Save changes" }).click();
+  await expect(speaker).toHaveCount(0);
+  expect(items.find(({ id }) => id === quote.id)).toMatchObject({
+    version: quote.version + 1,
+    content: { speaker: "Parked speaker name" },
+    notes: "Original note",
+  });
 });
 
 test("#1217 a newer quote requires review before saving a returning draft", async ({

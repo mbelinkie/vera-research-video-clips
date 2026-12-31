@@ -84,7 +84,13 @@ async function pdfWorkspaceScenario(
   viewerCopy = false,
   longReport = false,
   readerCheck?:
-    "keyboard" | "review" | "cross-page" | "preparing" | "first-hit" | "ocr",
+    | "keyboard"
+    | "review"
+    | "cross-page"
+    | "preparing"
+    | "first-hit"
+    | "citation"
+    | "ocr",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const catalog = new SharedProjectCatalog(
@@ -496,6 +502,42 @@ async function pdfWorkspaceScenario(
       ).toBeVisible({ timeout: 60_000 });
       await expect(blank).toBeEnabled();
       expect(quotePosts).toBe(1);
+      return;
+    }
+    if (readerCheck === "citation") {
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        firstPdfLine,
+      );
+      const passage = `${firstPdfLine}\n${secondPdfLine}`;
+      expect(await selectText(page1)).toBe(passage);
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      await expect(form.locator("blockquote")).toHaveJSProperty(
+        "textContent",
+        passage,
+      );
+      await form.getByRole("button", { name: "Add topics or note" }).click();
+      const note = "Verify this passage before the edit.";
+      const noteField = form.getByRole("textbox", {
+        name: "Note",
+        exact: true,
+      });
+      await noteField.fill(note);
+
+      await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+      await page.getByRole("button", { name: "Save citation" }).click();
+      await expect(page.getByText("Citation saved.")).toBeVisible();
+      await expect(noteField).toHaveValue(note);
+      await expect(form.locator("blockquote")).toHaveJSProperty(
+        "textContent",
+        passage,
+      );
+      await form.getByRole("button", { name: "Log quote · Q" }).click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(savedQuotes).toMatchObject([
+        { notes: note, content: { text: passage, highlight: { page: 1 } } },
+      ]);
       return;
     }
     if (readerCheck === "first-hit") {
@@ -2244,6 +2286,20 @@ async function pdfWorkspaceScenario(
     await database.close();
   }
 }
+
+test("#1263 a PDF citation save keeps the note on its selected passage", async ({
+  page,
+}) => {
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "citation",
+  );
+});
 
 test("rejects PDF boundary selections with accessible feedback and saves exact recovery", async ({
   page,
