@@ -16527,6 +16527,31 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         const flash = async (i: number, phrase: string) => {
           const cue = f.cue(i);
           await cue.click();
+          // The amber phase lasts only 650 ms. Sample the text and geometry
+          // together, before unrelated player assertions, so a fade between
+          // separate browser calls cannot masquerade as a failed scroll.
+          await expect
+            .poll(
+              () =>
+                f.amber.evaluateAll((runs) => {
+                  const view = runs[0]
+                    ?.closest('[role="document"]')
+                    ?.parentElement?.getBoundingClientRect();
+                  return {
+                    phrase: runs.map((run) => run.textContent).join(""),
+                    visible:
+                      !!view &&
+                      runs.every((run) => {
+                        const rect = run.getBoundingClientRect();
+                        return (
+                          rect.top >= view.top && rect.bottom <= view.bottom
+                        );
+                      }),
+                  };
+                }),
+              { intervals: [20, 50, 100] },
+            )
+            .toEqual({ phrase, visible: true });
           await expect(cue).toBeFocused();
           await expect(
             f.rail.getByRole("button", { name: "Play", exact: true }),
@@ -16534,21 +16559,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
           await expect
             .poll(() => seeks(page).then((calls) => calls.at(-1)))
             .toBe(momentTimes[i]! / 1000);
-          await expect
-            .poll(() => f.amber.allTextContents().then((runs) => runs.join("")))
-            .toBe(phrase);
-          expect(
-            await f.amber.evaluateAll((runs) => {
-              if (!runs.length) return false;
-              const view = runs[0]!
-                .closest('[role="document"]')!
-                .parentElement!.getBoundingClientRect();
-              return runs.every((run) => {
-                const rect = run.getBoundingClientRect();
-                return rect.top >= view.top && rect.bottom <= view.bottom;
-              });
-            }),
-          ).toBe(true);
         };
         await resetScroll();
         await flash(0, timed ? "one" : expected(300));
@@ -16560,6 +16570,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         ).toBe("auto");
         // The same moment restarts its flash, and the user may read elsewhere.
         await expect(f.amber).toHaveCount(0);
+        await resetScroll();
         await flash(0, timed ? "one" : expected(300));
         await resetScroll();
         await expect(f.amber).toHaveCount(0);
@@ -17051,9 +17062,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         page.getByRole("region", { name: "Transcript" }),
       ).toContainText("Trying again automatically.");
       ready = true;
+      // A failed publication read backs off to the four-second refresh
+      // cadence, plus the polling tick and rendering. Keep the actual arrival
+      // and all draft assertions, but allow multiple retry ticks on a busy host.
       await expect(
         page.getByRole("document", { name: /^Transcript\./ }),
-      ).toContainText("Line number0 shade cover");
+      ).toContainText("Line number0 shade cover", { timeout: 12_000 });
       await expect(
         tools.getByRole("textbox", { name: /^In time/ }),
       ).toHaveValue("0:00.0");
