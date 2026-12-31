@@ -16385,7 +16385,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     // silent gap, and room before/after the spoken transcript in the player.
     const longPublication = (timed: boolean) => {
       const publication = publish(timed);
-      const track = publication.english.track;
+      const track = timed
+        ? publication.english.track
+        : { ...publication.english.track, timingPrecision: "cue" };
       const words = (i: number) => [
         `caption${i}`,
         "one",
@@ -16510,7 +16512,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       test(`saved moment transcript: late paused cue, gap and endpoints (${timed ? "word" : "caption"} timing)`, async ({
         page,
       }) => {
-        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.emulateMedia({
+          reducedMotion: timed ? "reduce" : "no-preference",
+        });
         const f = await openMomentTranscript(page, timed);
         await expect(f.text).toContainText("caption0");
         const scrollTop = () => f.scroller.evaluate((node) => node.scrollTop);
@@ -16535,6 +16539,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             .toBe(phrase);
           expect(
             await f.amber.evaluateAll((runs) => {
+              if (!runs.length) return false;
               const view = runs[0]!
                 .closest('[role="document"]')!
                 .parentElement!.getBoundingClientRect();
@@ -16589,12 +16594,20 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
       await expect(input).toBeVisible();
       await expect(output).toBeVisible();
-      const selection = await blue.allTextContents();
-      expect(selection.join("").trim()).not.toBe("");
+      const selection = (await blue.allTextContents()).join("");
+      expect(selection.trim()).not.toBe("");
       const marks = [await input.inputValue(), await output.inputValue()];
       await f.cue(0).click();
       await expect(f.amber).toHaveText("one");
-      expect(await blue.allTextContents()).toEqual(selection);
+      expect((await blue.allTextContents()).join("")).toBe(selection);
+      // Before the first word cues the entire first caption, including the
+      // selected words. Preserve blue and show the amber edge on that overlap.
+      await f.cue(4).click();
+      await expect
+        .poll(() => f.amber.allTextContents().then((runs) => runs.join("")))
+        .toBe("caption0 one two three four five six seven eight nine");
+      await expect(blue.first()).toHaveCSS("box-shadow", /inset/);
+      expect((await blue.allTextContents()).join("")).toBe(selection);
       await expect(input).toHaveValue(marks[0]!);
       await expect(output).toHaveValue(marks[1]!);
       await expect(

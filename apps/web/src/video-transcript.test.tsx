@@ -254,6 +254,37 @@ it("reveals only a ready column, preserves the selected range and restarts its f
   expect(runs("#f4e1b9")).toBe("");
 });
 
+it("unregisters a ready moment callback during loading and does not replay it", async () => {
+  const load = {
+    state: "ready" as const,
+    transcript: captions,
+    text: transcriptText(captions),
+  };
+  const cue = { current: undefined as ((ms: number) => void) | undefined };
+  const view = (
+    current: import("./lifted/video-transcript-values.ts").TranscriptLoad,
+  ) => (
+    <VideoTranscript
+      load={current}
+      momentCueRef={cue}
+      keywords={[]}
+      clips={undefined}
+      ph={0}
+      playing={false}
+      onSeek={vi.fn()}
+    />
+  );
+  const panel = await renderPanel(view(load));
+  cleanup = panel.unmount;
+  expect(cue.current).toBeTypeOf("function");
+  await panel.rerender(view({ state: "loading" }));
+  expect(cue.current).toBeUndefined();
+  await act(async () => cue.current?.(2_000));
+  await panel.rerender(view(load));
+  expect(cue.current).toBeTypeOf("function");
+  expect(panel.host.querySelector('[data-c][style*="#f4e1b9"]')).toBeNull();
+});
+
 it("draws a late moment before measuring it once, not again on a paused tick or fade", async () => {
   const segments = Array.from({ length: 400 }, (_, ordinal) => ({
     id: id(1000 + ordinal),
