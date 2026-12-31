@@ -230,8 +230,9 @@ folders, the assets folder and the countdown folder. The secrets folder holds
 one on a command line.
 
 - For "Report a problem" also save the intake token Authoring uses today as
-  `intake.token` (0600) in the secrets folder. Without it people are told that reports
-  are not set up; everything else works. `check` names a file that is not usable.
+  `intake.token` (0600) in the secrets folder. The `Report a problem` line in
+  `status` says whether the running Authoring service can read the GitHub intake repository.
+  Restart both services after changing it. `check` names a file that is unusable.
 - PostgreSQL must check passwords on 127.0.0.1 (`scram-sha-256`). Postgres.app trusts
   local connections until `pg_hba.conf` is changed.
 - `PILOT_PG_BIN` must hold `initdb` and `pg_ctl` of the server's own version, and Node

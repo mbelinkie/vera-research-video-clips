@@ -29,6 +29,16 @@ export const libraryImportRoute = "/api/projects/:projectId/library/imports";
 
 const changes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Research sends these automatically on visits and refreshes. Keep the
+// same rolling ceilings for them without spending a person's or project's
+// save allowance. Storage and running places stay shared.
+const backgroundPosts = new Set([
+  "/api/projects/:projectId/opened",
+  "/api/projects/:projectId/library/seen",
+]);
+// POST carries the query and known revisions. This is the Sources page read.
+const sourcesList = "/api/projects/:projectId/sources/keyword-hits";
+
 export class UsageLimitError extends Error {
   readonly statusCode = 429;
   constructor(
@@ -96,6 +106,8 @@ export class UsageControl {
   private readonly charges = new WeakMap<FastifyRequest, Charge>();
   private readonly running = new InFlightLimit();
   private readonly counts: Record<"person" | "project", RollingLimit>;
+  private readonly listCounts: Record<"person" | "project", RollingLimit>;
+  private readonly backgroundCounts: Record<"person" | "project", RollingLimit>;
   private readonly bytes: Record<"person" | "project", RollingLimit>;
   private readonly typing: RollingLimit;
   private readonly importLookups: RollingLimit;
@@ -111,6 +123,8 @@ export class UsageControl {
       project: new RollingLimit(limit.perProject, limit.windowMs, now),
     });
     this.counts = pair(limits.count);
+    this.backgroundCounts = pair(limits.count);
+    this.listCounts = pair(limits.count);
     this.bytes = pair(limits.bytes);
     this.importLookups = new RollingLimit(
       limits.count.perPerson,
@@ -126,9 +140,16 @@ export class UsageControl {
     key: string,
     writes: number,
     bytes: number,
+    counts = this.counts,
   ) {
     const who = scope === "person" ? "You have" : "This project has";
-    const countWait = this.counts[scope].waitMs(key, writes);
+    const countWait = counts[scope].waitMs(key, writes);
+    if (countWait > 0 && counts === this.listCounts)
+      throw new UsageLimitError(
+        `${scope}_read_limit`,
+        "Too many requests are still running. Try again shortly.",
+        Math.ceil(countWait / 1000),
+      );
     if (countWait > 0)
       throw new UsageLimitError(
         `${scope}_write_limit`,
@@ -178,6 +199,14 @@ export class UsageControl {
   ) {
     const { person, project, deferredImport = false } = input;
     const bytes = input.bytes ?? 0;
+    const post =
+      request.method === "POST" ? request.routeOptions.url : undefined;
+    const counts =
+      post === sourcesList
+        ? this.listCounts
+        : post && backgroundPosts.has(post)
+          ? this.backgroundCounts
+          : this.counts;
     const scopes: (readonly ["person" | "project", string])[] = [
       ["person", person],
       ...(project ? [["project", project] as const] : []),
@@ -191,7 +220,8 @@ export class UsageControl {
           Math.ceil(wait / 1000),
         );
     } else {
-      for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+      for (const [scope, key] of scopes)
+        this.check(scope, key, 1, bytes, counts);
     }
     this.enter(
       request,
@@ -203,7 +233,7 @@ export class UsageControl {
     if (deferredImport) this.importLookups.add(person);
     else
       for (const [scope, key] of scopes) {
-        this.counts[scope].add(key);
+        counts[scope].add(key);
         this.bytes[scope].add(key, bytes);
       }
     this.charges.set(request, {

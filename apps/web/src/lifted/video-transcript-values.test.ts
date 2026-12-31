@@ -913,3 +913,30 @@ describe("prepared capture transcript words", () => {
     expect(captureTranscriptText(undefined, prepared)).toBeUndefined();
   });
 });
+
+it("does not rescan a long transcript for every clip when preparing logged highlights", () => {
+  const text = transcriptText(wordTimed());
+  let reads = 0;
+  text.W = Array.from({ length: 30000 }, (_, i) => ({
+    t: "word",
+    n: "word",
+    get s() {
+      reads++;
+      return i;
+    },
+    e: i + 1,
+  }));
+  const clips = Array.from({ length: 400 }, (_, i) => ({
+    id: String(i),
+    startMs: i * 50000,
+    endMs: i * 50000 + 1000,
+    createdBy: "reader",
+    createdAt: "2026-12-29",
+    notes: "",
+  }));
+  prepareVideoTranscript(
+    { text, keywords: [], clips, userId: "reader" },
+    initialTranscript,
+  );
+  expect(reads).toBeLessThan(text.W.length * 5);
+});
