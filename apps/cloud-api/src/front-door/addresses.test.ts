@@ -27,6 +27,7 @@ const dictionaryDeletion = "/authoring/projects/:id/dictionary/words/:id";
 const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/authoring/projects/:id/document/page-authoring/article-presentation":
     dataMethods,
+  "/authoring/projects/:id/preview-plan/cached": dataMethods,
   "/authoring/projects/:id/preview-plan/cached/from/:id": dataMethods,
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
@@ -35,6 +36,12 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-image.js": ["GET"],
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
+  "/next/youtube-comments-client.js": ["GET"],
+  "/next/youtube-comments-model.js": ["GET"],
+  "/next/youtube-comments-settings.js": ["GET"],
+  "/next/youtube-comments.css": ["GET"],
+  "/next/youtube-comments.js": ["GET"],
+  "/next/youtube-logo.svg": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
   "/plain-research-card.js": ["GET"],
@@ -106,10 +113,15 @@ const patternCases: Record<
   [String.raw`^/next/fonts/([A-Za-z-]+)\.ttf$`]: [
     ["/next/fonts/Inter-Bold.ttf", ["GET"]],
   ],
-  "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$":
+  "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$":
     [
       [`/projects/${id}/preview-narration/generated/${id}`, []],
       [`/projects/${id}/preview-narration/computer/${"a".repeat(64)}`, []],
+      [`/projects/${id}/preview-plan/cached/audio/generated/${id}`, []],
+      [
+        `/projects/${id}/preview-plan/cached/audio/computer/${"a".repeat(64)}`,
+        [],
+      ],
     ],
   "^/v1": [
     ["/v1/problem-reports", []],
@@ -212,6 +224,20 @@ it("applies the front-door rules to Authoring's address inventory", () => {
   expect(mismatches).toEqual([]);
 });
 
+it("serves the YouTube logo and no other picture from Authoring's files", () => {
+  expect(matchAuthoringAddress("GET", "/next/youtube-logo.svg")).toEqual({
+    kind: "asset",
+    path: "/next/youtube-logo.svg",
+  });
+  for (const path of [
+    "/next/other.svg",
+    "/next/youtube-logo.svg.bak",
+    "/next/fonts/youtube-logo.svg",
+    "/youtube-logo.svg",
+  ])
+    expect(matchAuthoringAddress("GET", path), path).toBeUndefined();
+});
+
 it("checks every retained Authoring pattern against the front door", () => {
   expect(Object.keys(patternCases).sort()).toEqual(
     addresses.filter((address) => address.startsWith("^")),
@@ -224,6 +250,41 @@ it("checks every retained Authoring pattern against the front door", () => {
       }),
   );
   expect(mismatches).toEqual([]);
+});
+
+it("admits only the named YouTube SVG as a page asset", () => {
+  const path = "/next/youtube-logo.svg";
+  expect(matchAuthoringAddress("GET", path)).toEqual({ kind: "asset", path });
+  for (const refused of [
+    "/next/other.svg",
+    "/next/youtube-logo-copy.svg",
+    "/next/icons/youtube-logo.svg",
+    "/next/%79outube-logo.svg",
+    "/youtube-logo.svg",
+  ]) {
+    expect(methodMismatches(refused, [])).toEqual([]);
+  }
+});
+
+it("keeps cached preview plans and both narration audio paths project-scoped", () => {
+  for (const suffix of [
+    "preview-plan/cached",
+    `preview-plan/cached/audio/generated/${id}`,
+    `preview-plan/cached/audio/computer/${"a".repeat(64)}`,
+    `preview-narration/generated/${id}`,
+    `preview-narration/computer/${"a".repeat(64)}`,
+  ]) {
+    const path = `/authoring/projects/${id}/${suffix}`;
+    expect(matchAuthoringAddress("GET", path)).toEqual({
+      kind: "data",
+      project: id,
+      path,
+    });
+    expect(methodMismatches(path, dataMethods)).toEqual([]);
+    expect(
+      methodMismatches(`/authoring/projects/not-a-project/${suffix}`, []),
+    ).toEqual([]);
+  }
 });
 
 const script = fileURLToPath(

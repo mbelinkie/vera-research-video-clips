@@ -284,6 +284,38 @@ describe("PDF search index", () => {
     expect(progress).toEqual([]);
   });
 
+  it("cancels an oversized live text stream with a PDF.js-compatible reason", async () => {
+    const cancellationReasons: unknown[] = [];
+    const pdf: PdfTextDocument = {
+      numPages: 1,
+      async getPage() {
+        return {
+          streamTextContent() {
+            return new ReadableStream({
+              start(controller) {
+                controller.enqueue({ items: [item("x".repeat(200_001))] });
+              },
+              cancel(reason) {
+                cancellationReasons.push(reason);
+              },
+            });
+          },
+        };
+      },
+    };
+    const index = await collectPdfPages(
+      pdf,
+      new AbortController().signal,
+      () => {},
+      immediate,
+    );
+    expect(index.pages).toEqual([
+      { page: 1, kind: "unavailable", reason: "limit" },
+    ]);
+    expect(cancellationReasons).toHaveLength(1);
+    expect(cancellationReasons[0]).toBeInstanceOf(Error);
+  });
+
   it("indexes 300 fake pages serially, yielding and checking exact whole-PDF totals", async () => {
     let active = 0;
     let highWater = 0;
