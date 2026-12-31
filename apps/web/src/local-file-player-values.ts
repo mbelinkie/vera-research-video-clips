@@ -52,6 +52,25 @@ export function failLocalAttempt(
   };
 }
 
+// A registered local video can decode its audio while Chromium silently
+// rejects the picture codec. Only check an actually playing original, not
+// an unloaded element, a paused seek, or a shared/converted stream.
+export function originalPlayingWithoutPicture(
+  mode: LocalMediaMode,
+  media: Pick<
+    HTMLVideoElement,
+    "readyState" | "paused" | "seeking" | "videoWidth"
+  >,
+) {
+  return (
+    mode === "original" &&
+    media.readyState >= 2 &&
+    !media.paused &&
+    !media.seeking &&
+    media.videoWidth === 0
+  );
+}
+
 export function retryLocalAttempt(
   attempt: LocalAttempt,
   checks: number,

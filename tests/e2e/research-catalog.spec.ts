@@ -2363,6 +2363,7 @@ async function installLocalVideoStub(
         "loadedmetadata",
         "canplay",
         "durationchange",
+        "playing",
         "timeupdate",
       ];
       for (const name of events)
@@ -2550,6 +2551,41 @@ async function openLocalVideo(
 }
 
 for (const caller of ["Sources", "Library"] as const) {
+  test(`local converted video: ${caller} falls back when a playing original has no picture`, async ({
+    page,
+  }) => {
+    const { path, checks } = await stubLocalVideo(page, "available");
+    await openLocalVideo(page, caller);
+    const original = page.getByLabel("Original video", { exact: true });
+    const converted = page.getByLabel("Converted original video", {
+      exact: true,
+    });
+    await expect(original).toHaveAttribute("src", path + "/original");
+    const initialChecks = await checks();
+    await videoMetadata(original, 40);
+    await original.evaluate((element: HTMLVideoElement) => {
+      Object.defineProperties(element, {
+        readyState: { value: 2 },
+        videoWidth: { value: 0, configurable: true },
+        seeking: { value: false },
+      });
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect(original).toBeVisible();
+    await original.evaluate(async (element: HTMLVideoElement, caller) => {
+      await element.play();
+      if (caller === "Sources") {
+        element.dispatchEvent(new Event("playing"));
+      } else {
+        element.currentTime = 1;
+        element.dispatchEvent(new Event("timeupdate"));
+      }
+    }, caller);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    await expect(original).toHaveCount(0);
+    expect(await checks()).toBe(initialChecks);
+  });
+
   test(`local converted video: ${caller} plays 31s saved range on relative clock`, async ({
     page,
   }) => {
@@ -2889,6 +2925,13 @@ test("local converted video: working original retains absolute clock and does no
   await openLocalVideo(page, "Library");
   const original = page.getByLabel("Original video", { exact: true });
   await videoMetadata(original, 32);
+  await original.evaluate((element: HTMLVideoElement) => {
+    Object.defineProperties(element, {
+      readyState: { value: 2 },
+      videoWidth: { value: 640 },
+      seeking: { value: false },
+    });
+  });
   const initialChecks = await checks();
   await page.getByRole("button", { name: "Play saved range" }).click();
   expect(
