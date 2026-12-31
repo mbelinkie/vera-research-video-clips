@@ -197,7 +197,7 @@ export function PdfCaptureForm({
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const key = `pdf-capture:${source.id}:${source.version}:${digest}:${page}:${mode}`;
+  const key = `pdf-capture:${source.id}:${digest}:${page}:${mode}`;
   const [fields, setFields] = useExpiryField<Record<string, string>>(
     key,
     {},
@@ -228,7 +228,7 @@ export function PdfCaptureForm({
   >(key + ":attempt", undefined);
   useLayoutEffect(
     () => () => write.current?.abort(),
-    [request, source.id, source.version, digest, page, mode],
+    [request, source.projectId, source.id, digest, page, mode],
   );
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -252,7 +252,12 @@ export function PdfCaptureForm({
             notes: get("notes"),
             topics,
           }
-        : { crop: box, title, ...(credit ? { credit } : {}), topics };
+        : {
+            crop: box,
+            ...(title ? { title } : {}),
+            ...(credit ? { credit } : {}),
+            topics,
+          };
     const body = { ...metadata, page, documentSha256: digest };
     const serialized = JSON.stringify(body);
     const idempotencyKey =
@@ -286,7 +291,11 @@ export function PdfCaptureForm({
         if (!matchesTypedPdfReceipt(item, page, text))
           throw new Error("The saved quote does not match this PDF page.");
       } else {
-        if (item.kind !== "still" || item.content.title !== title || !box)
+        if (
+          item.kind !== "still" ||
+          (item.content.title ?? "") !== title ||
+          !box
+        )
           throw new Error("The saved still does not match this PDF page.");
         const manifest = await readResearch(
           request,
@@ -340,12 +349,24 @@ export function PdfCaptureForm({
               />
             )}
             <label>
-              Caption
-              <input {...field("caption")} required maxLength={500} />
+              <span className="pdf-rail-field-heading">
+                Caption <small>· optional</small>
+              </span>
+              <input
+                {...field("caption")}
+                aria-label="Caption"
+                maxLength={500}
+              />
             </label>
             <label>
-              Credit
-              <input {...field("credit")} maxLength={2000} />
+              <span className="pdf-rail-field-heading">
+                Credit <small>· optional</small>
+              </span>
+              <input
+                {...field("credit")}
+                aria-label="Credit"
+                maxLength={2000}
+              />
             </label>
           </>
         ) : (

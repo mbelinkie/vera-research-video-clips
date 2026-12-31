@@ -308,7 +308,8 @@ type PreparedPdfCropPage = {
 };
 
 type StillPublication = {
-  metadata: StillUpload;
+  /** A still cut from a PDF page may go without a caption. */
+  metadata: Omit<StillUpload, "title"> & { title?: string | undefined };
   source: { create: CreateSourceRequest } | { id: string };
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
@@ -318,7 +319,7 @@ type StillPublication = {
 
 // Keep the pre-existing serialization order, including omitted optional fields.
 function stillCreateRetry(
-  metadata: StillUpload,
+  metadata: StillPublication["metadata"],
   provenance: StillPublication["provenance"],
   sourceId?: string,
 ) {
@@ -2880,7 +2881,7 @@ export class ProjectLibrary {
     tx: Session,
     actor: Actor,
     projectId: string,
-    metadata: StillUpload,
+    metadata: StillPublication["metadata"],
     url: string,
   ) {
     const receipt = await findCreateReceipt(
