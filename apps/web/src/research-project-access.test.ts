@@ -6,6 +6,7 @@ import {
   researchEntry,
   sameResearchEntry,
   linkedProjectAccess,
+  admittedLibraryAddress,
   projectAccessFrom,
   scopedProjectAccess,
   type ProjectAccessScope,
@@ -94,6 +95,54 @@ describe("projectAccessFrom (TL1104 r2 Not a member)", () => {
     expect(linkedProjectAccess("member", "unknown", true)).toBe("unknown");
     expect(linkedProjectAccess("denied", "unknown", false)).toBe("unknown");
   });
+});
+
+it("admits Library intent only with the exact current active account/project grant (#293)", () => {
+  const address = { projectId: scope.projectId, itemId: scope.userId };
+  const project = { id: scope.projectId };
+  const admission = { ...scope, admissionEpoch: 1 };
+  expect(
+    admittedLibraryAddress(address, project, admission, scope.userId, true),
+  ).toBe(address);
+  expect(
+    admittedLibraryAddress(address, project, undefined, scope.userId, true),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(address, project, admission, scope.userId, false),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(address, project, admission, undefined, true),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(address, project, admission, "other-account", true),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(
+      address,
+      { ...project, state: "archived" },
+      admission,
+      scope.userId,
+      true,
+    ),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(
+      address,
+      project,
+      { ...admission, projectId: "wrong" },
+      scope.userId,
+      true,
+    ),
+  ).toBeUndefined();
+  expect(
+    admittedLibraryAddress(
+      { ...address, projectId: "wrong" },
+      project,
+      admission,
+      scope.userId,
+      true,
+    ),
+  ).toBeUndefined();
 });
 
 describe("administrator Research entry separate from membership", () => {

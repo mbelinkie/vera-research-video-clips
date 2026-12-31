@@ -11,6 +11,7 @@ import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrate
 import {
   readLibraryItemChanges,
   readLibraryItemRow,
+  readLibraryImportOrigin,
   listLibraryItems,
   searchMemberResearch,
 } from "./library-queries.ts";
@@ -93,7 +94,77 @@ it("returns historical provenance for copied items after origin deletion and omi
         [target, origin, original, copy, user, importedAt, operationId],
       );
     }
+    // Historical fields are optional for old copies, but a new snapshot may
+    // never store whitespace-only names or half of the original attribution.
+    for (const invalid of [
+      "importer_display_name='   '",
+      "original_logger_display_name='   ', original_logged_at=now()",
+      "original_logger_display_name='Logger', original_logged_at=NULL",
+      "original_logger_display_name=NULL, original_logged_at=now()",
+    ]) {
+      await expect(
+        db.query(
+          `UPDATE library_import_provenance SET ${invalid} WHERE project_id=$1 AND target_item_id=$2`,
+          [target, copied],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
+    const identity = {
+      projectId: target,
+      itemId: copied,
+      originProjectId: origin,
+      originItemId,
+      originVersion: 2,
+    };
+    // The origin item is already absent. Members still get the project link.
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "member",
+      currentProjectName: "Old name",
+    });
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:import-outsider",
+    };
+    await catalog.registerUser(outsider, "Outside both");
+    // Exercise the query's own defense in depth, independently of the API's
+    // project authorization.
+    await expect(
+      readLibraryImportOrigin(db, outsider.userId, target, copied),
+    ).rejects.toThrow("Library item import not found");
+    await db.query("UPDATE projects SET name='New name' WHERE id=$1", [origin]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "member",
+      currentProjectName: "New name",
+    });
+    await db.query("UPDATE projects SET state='archived' WHERE id=$1", [
+      origin,
+    ]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "archived",
+    });
+    await db.query("UPDATE projects SET state='active' WHERE id=$1", [origin]);
+    await expect(
+      catalog.library.resolveImportOrigin(actor, origin, copied),
+    ).rejects.toThrow("Library item import not found");
+    await expect(
+      catalog.library.resolveImportOrigin(actor, target, ordinary),
+    ).rejects.toThrow("Library item import not found");
     await db.query("DELETE FROM projects WHERE id=$1", [origin]);
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copied),
+    ).toEqual({
+      ...identity,
+      access: "unavailable",
+    });
     const expected = {
       originProjectId: origin,
       originProjectName: "Old name",
@@ -104,6 +175,13 @@ it("returns historical provenance for copied items after origin deletion and omi
     };
     const result = await readLibraryItemRow(db, target, copied);
     expect(result.item.importProvenance).toMatchObject(expected);
+    expect(result.item.importProvenance).not.toHaveProperty(
+      "importerDisplayName",
+    );
+    expect(result.item.importProvenance).not.toHaveProperty(
+      "originalLoggerDisplayName",
+    );
+    expect(result.item.importProvenance).not.toHaveProperty("originalLoggedAt");
     expect(
       new Date(result.item.importProvenance!.importedAt).toISOString(),
     ).toBe(importedAt);
@@ -142,6 +220,15 @@ it("returns historical provenance for copied items after origin deletion and omi
     expect(
       changes.find((item) => item.id === copied)?.row?.importProvenance,
     ).toMatchObject(expected);
+    // Historical rows may outlive the copy itself; an orphan is never a
+    // resolvable target, even for a member of the target project.
+    await db.query("DELETE FROM library_items WHERE project_id=$1 AND id=$2", [
+      target,
+      copied,
+    ]);
+    await expect(
+      readLibraryImportOrigin(db, user, target, copied),
+    ).rejects.toThrow("Library item import not found");
   } finally {
     await db.close();
   }

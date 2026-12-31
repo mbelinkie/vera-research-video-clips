@@ -11,18 +11,29 @@ import {
   readItemSnapshot,
   readResearch,
   ResearchScopeError,
+  ResearchRequestError,
   type ResearchRequest,
 } from "./research-library-data.ts";
-import type { LibraryClip } from "./library-clip-metadata.ts";
+import type { LibraryAddress } from "./project-address.ts";
 import type { QuoteItem } from "./typed-quote-model.ts";
 
 /** What a source can open in Library: a quote, or a clip it just logged. */
-export type LibraryTargetItem =
-  QuoteItem | LibraryClip | Extract<LibraryItem, { kind: "still" }>;
+export type LibraryTargetItem = LibraryItem;
 export type LibraryItemTarget = {
   request: ResearchRequest;
   item: LibraryTargetItem;
 };
+
+export type LibraryNavigationTarget =
+  | LibraryItemTarget
+  | {
+      request: ResearchRequest;
+      address: LibraryAddress;
+    };
+
+export function libraryTargetProject(target: LibraryNavigationTarget) {
+  return "address" in target ? target.address.projectId : target.item.projectId;
+}
 
 export type LibraryQuoteTarget = {
   request: ResearchRequest;
@@ -100,7 +111,9 @@ async function locateLibraryClip(
   const hidden = latest.hidden === true;
   const place = order
     .filter((row) => row.hidden === hidden)
-    .findIndex((row) => row.id === latest.id);
+    .findIndex(
+      (row) => row.id === latest.id && row.sourceId === latest.sourceId,
+    );
   if (place < 0)
     throw new ResearchScopeError("This item is no longer in Library.");
   return { item: latest, hidden, page: Math.floor(place / libraryPageSize) };
@@ -113,4 +126,31 @@ export async function locateLibraryItem(
   return item.kind === "quote"
     ? locateLibraryQuote({ request, item }, signal)
     : locateLibraryClip({ request, item }, signal);
+}
+
+/** Resolve a bookmarked exact ID only after the destination workspace is admitted.
+ * A missing original is ordinary Library navigation, not a source/neighbor lookup. */
+export async function locateLibraryNavigation(
+  target: LibraryNavigationTarget,
+  signal: AbortSignal,
+) {
+  if ("item" in target) return locateLibraryItem(target, signal);
+  const { request, address } = target;
+  try {
+    const item = await readResearch(
+      request,
+      `${projectPath(address.projectId)}/items/${encodeURIComponent(address.itemId)}`,
+      LibraryItemSchema,
+      { signal },
+    );
+    if (item.projectId !== address.projectId || item.id !== address.itemId)
+      throw new ResearchScopeError(
+        "Library address did not match the requested item.",
+      );
+    return await locateLibraryItem({ request, item }, signal);
+  } catch (error) {
+    if (error instanceof ResearchRequestError && error.status === 404)
+      return null;
+    throw error;
+  }
 }

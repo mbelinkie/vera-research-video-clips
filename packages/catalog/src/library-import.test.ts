@@ -135,8 +135,13 @@ it("copies ordinary records and legacy clips with durable receipts, version sele
         originProjectId: origin,
         originItemId: quote.id,
         originVersion: quote.version,
+        importerDisplayName: "Importer",
+        originalLoggerDisplayName: "Importer",
       },
     });
+    expect(
+      new Date(importedQuote.importProvenance!.originalLoggedAt!).toISOString(),
+    ).toBe(quote.createdAt);
     expect(importedQuote.id).not.toBe(quote.id);
     expect(
       (await catalog.library.getSource(actor, target, existing.id))
@@ -167,6 +172,25 @@ it("copies ordinary records and legacy clips with durable receipts, version sele
       version: 1,
     });
     const targetClip = mapping(legacy.id).targetItemId;
+    const originalLegacy = await catalog.library.getItem(
+      actor,
+      origin,
+      legacy.id,
+    );
+    const importedLegacy = await catalog.library.getItem(
+      actor,
+      target,
+      targetClip,
+    );
+    expect(importedLegacy.importProvenance).toMatchObject({
+      importerDisplayName: "Importer",
+      originalLoggerDisplayName: "Importer",
+    });
+    expect(
+      new Date(
+        importedLegacy.importProvenance!.originalLoggedAt!,
+      ).toISOString(),
+    ).toBe(originalLegacy.createdAt);
     expect(
       (await catalog.listAuthoringClipCatalog(actor, target, { limit: 50 }))
         .clips,
