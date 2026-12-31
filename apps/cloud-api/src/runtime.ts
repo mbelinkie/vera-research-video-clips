@@ -100,10 +100,8 @@ import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
 import { readPrivateEnvFile } from "../../../scripts/pilot-host/files.ts";
 import { deliverRegistrationMail } from "./registration-mail.ts";
 import { smtpRegistrationMail } from "./registration-smtp.ts";
-import {
-  authoringCutMedia,
-  createAuthoringResearchApi,
-} from "./authoring-research.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
+import { clipFootageMedia } from "./clip-footage.ts";
 
 type SharedResearchProcess = Awaited<
   ReturnType<typeof startSharedResearchProcess>
@@ -643,7 +641,7 @@ async function startCloudApiRuntime(
           ...(apiDependencies.localArtifacts && {
             localArtifacts: apiDependencies.localArtifacts,
           }),
-          cutMedia: authoringCutMedia(config),
+          cutMedia: clipFootageMedia(config),
         })
       : undefined;
   const app = createCloudApi({

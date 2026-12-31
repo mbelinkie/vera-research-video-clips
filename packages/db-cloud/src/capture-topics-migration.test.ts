@@ -74,6 +74,7 @@ it("adds topic associations without changing historical sources, moments or Libr
       "0131_registration_approval_revision",
       "0135_library_import_attribution",
       "0136_extension_page_notes",
+      "0137_clip_footage_confirmations",
     ]);
     expect(await snapshot()).toEqual(before);
     expect(
