@@ -36,6 +36,12 @@ import {
   ExportPreflightMessageLine,
   type ExportPreflightMessage,
 } from "./export-preflight-message.tsx";
+import {
+  LocalOriginalStatus,
+  localFilePath,
+  registeredFile,
+  type useLocalOriginal,
+} from "./local-file-player.tsx";
 import { LiftedLibraryDetailExport } from "./lifted/library-detail-export.generated.tsx";
 import { libraryDetailExportValues } from "./lifted/library-detail-values.ts";
 import "./library-detail-export.css";
@@ -370,9 +376,16 @@ function storageSize(bytes: number) {
 export function LibraryDetailExport({
   controller,
   status,
+  localOriginal,
 }: {
   controller: LibraryDetailExportController;
   status: string;
+  localOriginal?:
+    | {
+        original: ReturnType<typeof useLocalOriginal>;
+        canWrite: boolean;
+      }
+    | undefined;
 }) {
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -400,7 +413,10 @@ export function LibraryDetailExport({
     status,
     onToggle: () => {
       if (state.open) close();
-      else void controller.open();
+      else {
+        localOriginal?.original.refresh();
+        void controller.open();
+      }
     },
     onPresetPicker: controller.togglePreset,
     onDestinationPicker: controller.changeDestination,
@@ -430,9 +446,17 @@ export function LibraryDetailExport({
     >
       <LiftedLibraryDetailExport
         {...values}
+        d={{
+          ...values.d,
+          exSummary:
+            !state.open && localOriginal?.original.status === "relink_required"
+              ? "Relink required on this Mac"
+              : values.d.exSummary,
+        }}
         webActions={null}
         review={
           <div className="library-export-review">
+            {localOriginal && <LocalOriginalStatus {...localOriginal} />}
             {state.message && (
               <ExportPreflightMessageLine message={state.message} fallback="" />
             )}
@@ -561,12 +585,14 @@ export function DesktopLibraryDetailExport({
   source,
   canWrite,
   authorization,
+  original,
 }: {
   request: ResearchRequest;
   item: LibraryClip;
   source: LibrarySource | undefined;
   canWrite: boolean;
   authorization: string;
+  original?: ReturnType<typeof useLocalOriginal> | undefined;
 }) {
   const bridge = desktopBridge();
   const chooseDestination = useMemo(
@@ -693,6 +719,16 @@ export function DesktopLibraryDetailExport({
   return (
     <LibraryDetailExport
       controller={controller}
+      localOriginal={
+        authorization &&
+        source?.kind === "local_video" &&
+        source.projectId === item.projectId &&
+        source.id === item.sourceId &&
+        registeredFile(source) &&
+        original?.path === localFilePath(item.projectId, item.sourceId)
+          ? { original, canWrite }
+          : undefined
+      }
       status={
         candidate
           ? `Export status: ${clipExportStatusLabel(candidate.exportStatus)}`
