@@ -10,7 +10,7 @@ import {
   openAuthorityPermitDatabase,
 } from "./authority-broker.ts";
 import { listenSharedAuthorityBroker } from "./authority-broker-ipc.ts";
-import { AuthorityJournal } from "./authority-journal.ts";
+import { AuthorityJournal, type JournalPaths } from "./authority-journal.ts";
 import { ownerStillRunning, type GateOwner } from "./operations.ts";
 import { readState, writeState } from "./files.ts";
 import { secretForms } from "./log-redaction.ts";
@@ -288,12 +288,17 @@ async function clearLeftoverSocket(settings: SharedSettings) {
   await rm(settings.brokerSocket);
 }
 
+export const journalPathsOf = (
+  settings: SharedSettings,
+  deployment: string,
+): JournalPaths => ({
+  primary: settings.journalPrimary,
+  independent: settings.journalSecond,
+  deployment,
+  ...(settings.journalSnapshot && { snapshot: settings.journalSnapshot }),
+});
 export const journalOf = (settings: SharedSettings, deployment: string) =>
-  new AuthorityJournal({
-    primary: settings.journalPrimary,
-    independent: settings.journalSecond,
-    deployment,
-  });
+  new AuthorityJournal(journalPathsOf(settings, deployment));
 
 /** The journal broker, in this very process. Returns how to stop it. */
 export async function startBroker(
@@ -333,13 +338,20 @@ export async function startBroker(
     )(error);
   });
   await writeState(brokerOwner(settings.home), thisProcess());
+  const stopSnapshots = await journal.startSnapshots();
   const listener = await listenSharedAuthorityBroker(
     settings.brokerSocket,
     record.identity,
     gate,
     new AuthorityBroker(record.identity, gate, journal, permits.database),
     permits.close,
-  );
+  ).catch((error: unknown) => {
+    stopSnapshots();
+    throw error;
+  });
   await noteStart(settings.home, "broker", []);
-  return () => listener.close();
+  return async () => {
+    stopSnapshots();
+    await listener.close();
+  };
 }
