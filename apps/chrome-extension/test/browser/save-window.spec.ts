@@ -465,10 +465,20 @@ test("the quick picture is accepted before the whole page", async ({
     );
   await expect.poll(sample).toBeDefined();
   const { milestones, wholePage } = (await sample())!;
-  expect(milestones.longStart).toBeGreaterThanOrEqual(milestones.quickReceipt);
-  expect(milestones.tabRestored).toBeGreaterThanOrEqual(milestones.longStart);
-  expect(milestones.longSend).toBeGreaterThanOrEqual(milestones.tabRestored);
-  expect(milestones.longReceipt).toBeGreaterThanOrEqual(milestones.longSend);
+  const phases = [
+    "quickReceipt",
+    "longStart",
+    "tabRestored",
+    "longReady",
+    "longSend",
+    "longReceipt",
+  ];
+  const elapsed = phases.map((phase) => {
+    const ms = milestones[phase];
+    if (ms === undefined) throw new Error(`Missing timing for ${phase}`);
+    return ms;
+  });
+  expect(elapsed).toEqual([...elapsed].sort((a, b) => a - b));
   expect(wholePage.screenCount).toBeGreaterThan(0);
   expect(wholePage.restore).toBeGreaterThanOrEqual(0);
   expect(savedPages(real)).toHaveLength(1);
