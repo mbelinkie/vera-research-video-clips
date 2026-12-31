@@ -1060,8 +1060,14 @@ describe("paid job recovery by source and service (#1281)", () => {
         job: { jobId: item.jobId },
       });
       expect((await stale()).status).toBe(409);
-      await expect(work()).resolves.toBe("processed");
+      // The new job paid for French speech, but did not authorize English
+      // translation. The worker keeps its original and asks for a decision.
+      await expect(work()).resolves.toBe("actionable");
       await expect(work()).resolves.toBe("idle");
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        blocksStart: true,
+        job: { id: item.id, jobId: item.jobId, state: "ready_for_review" },
+      });
       expect(paid.translation).toBe(1);
       expect(await charged(item, "translation")).toEqual([translationMicros]);
       expect(paid.transcription).toBe(1);
