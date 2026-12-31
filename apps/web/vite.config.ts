@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
+import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type UserConfig } from "vite";
+import { defineConfig, type Plugin, type UserConfig } from "vite";
 import { helpFolder, loadHelp } from "./help-source.ts";
 import { hostedYouTubeCspPlugin } from "./hosted-csp.ts";
 import {
@@ -27,6 +28,34 @@ const proxySettings = {
   webPort,
 };
 
+// Keep Vite's regular imports and preloads for the first attempt. A retry
+// needs the same built chunk at a fresh module URL in older browsers.
+const retryableScreens = {
+  __VERA_WEB_PAGE_CHUNK__: "web-page-workspace.tsx",
+  __VERA_ADD_SOURCE_CHUNK__: "add-source-dialog.tsx",
+};
+
+function deferredScreenUrls(): Plugin {
+  return {
+    name: "vera-deferred-screen-urls",
+    apply: "build",
+    renderChunk(code, chunk, _options, { chunks }) {
+      let output = code;
+      for (const [marker, screen] of Object.entries(retryableScreens)) {
+        if (!output.includes(marker)) continue;
+        const fileName = chunk.dynamicImports.find((file) =>
+          chunks[file]?.facadeModuleId?.endsWith(`/src/${screen}`),
+        );
+        if (!fileName)
+          this.error(`Missing deferred screen chunk for ${screen}`);
+        const path = posix.relative(posix.dirname(chunk.fileName), fileName);
+        output = output.replaceAll(marker, path);
+      }
+      return output === code ? null : { code: output, map: null };
+    },
+  };
+}
+
 export function webConfig(
   target: "hosted" | "desktop",
   command: "build" | "serve",
@@ -44,9 +73,14 @@ export function webConfig(
     // Hosted pages live below `/p/<project>/`, so their files need the root.
     base: target === "hosted" ? "/" : "./",
     // The approved help text, or null: the app never holds a placeholder.
-    define: { __VERA_HELP__: JSON.stringify(help) },
+    define: {
+      __VERA_HELP__: JSON.stringify(help),
+      // Let the build discard the panel import and its styles when Help is off.
+      "import.meta.env.VERA_HELP_ENABLED": JSON.stringify(help !== null),
+    },
     plugins: [
       react(),
+      deferredScreenUrls(),
       {
         // Changed help text shows without restarting by hand.
         name: "vera-help-text",
@@ -118,8 +152,25 @@ export function webConfig(
     build: {
       outDir: target === "hosted" ? "../../dist/web" : "../../dist/desktop-web",
       emptyOutDir: true,
+      // A single hosted stylesheet lets gzip compress across feature styles.
+      cssCodeSplit: target === "desktop",
       // The performance runner opts in with --manifest; release builds omit it.
       manifest: false,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                // The screen entry itself can be fetched again by URL. Its
+                // small shared dependencies must already be in the app graph.
+                name: "source-screen-shared",
+                test: /\/src\/(?:dialog-focus|audio-original|saved-page-reveal|lifted\/web-page-body-values)\.ts$/,
+                includeDependenciesRecursively: false,
+              },
+            ],
+          },
+        },
+      },
     },
   };
 }

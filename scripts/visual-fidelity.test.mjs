@@ -65,7 +65,10 @@ test("the committed designs match the handoff note and their locked hashes", asy
     "tl1104-shell-r2-research-632",
     "tl1104-shell-r2-research-802",
     "tl1104-shell-r2-research-848",
+    "tl1104-shell-r2-research-1170",
     "tl1106-settings-r7",
+    "rs248-pdf-sources-r3",
+    "tl1258-import-r3",
   ]);
 });
 
@@ -224,15 +227,14 @@ test("references must name the handoff, the Producer's acceptance and locked ent
 test("region map enforces scope of authority and never locks an overview", () => {
   const { references, regions } = inputs;
   assert.ok(regions.regions.length >= 3);
-  // The Sources row is the first locked region (RS-DF-03, #251); every
-  // overview stays pending.
+  // Every overview stays pending. So do the Sources list, row and hidden row
+  // for now: Matthew, December 28, 2026, "Yes, accept the recommendation."
+  // (#1046; each region's note has the details).
   assert.deepEqual(
     regions.regions
       .filter((region) => region.status === "locked")
       .map((region) => region.id),
     [
-      "research.sources.row",
-      "research.sources.list",
       "research.source.video.head",
       "research.source.video.transport",
       "research.source.video.capture-tools",
@@ -240,7 +242,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.local-files.web",
       "research.source.web-page.article",
       "research.source.web-page.failed",
-      "research.sources.hidden-row",
       "research.frame.row1",
       "research.frame.row2",
       "research.frame.row1.home",
@@ -251,13 +252,36 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.signin-welcome",
       "research.account.signin-returning",
       "research.account.signin-failed",
+      "research.account.signin-session-expired",
       "research.account.signin-unavailable",
       "research.account.onb-no-project",
+      "research.account.members-owner",
+      "research.account.members-producer-view",
+      "research.account.members-20",
+      "research.account.members-long",
+      "research.account.members-owner-long",
+      "research.account.members-pending",
       "research.account.members-no-account-admin",
       "research.account.members-no-account-producer",
+      "research.account.members-make-producer",
+      "research.account.members-remove",
       "research.account.members-self-demote",
       "research.account.members-leave",
+      "research.account.members-owner-protected",
+      "research.account.members-hand-ownership",
       "research.account.members-first-invite",
+    ],
+  );
+  assert.deepEqual(
+    regions.regions
+      .filter((region) =>
+        region.note?.includes("rs1046-sources-picture-checks"),
+      )
+      .map((region) => region.id),
+    [
+      "research.sources.row",
+      "research.sources.list",
+      "research.sources.hidden-row",
     ],
   );
   for (const region of regions.regions)
@@ -634,7 +658,9 @@ test("the VERA header is locked with only the original five and #644 differences
               region.id,
             )
           ? "tl1104-shell-r2-research-848"
-          : "tl1104-shell-r2",
+          : region.id === "research.frame.account-menu"
+            ? "tl1104-shell-r2-research-1170"
+            : "tl1104-shell-r2",
       region.id,
     );
   }
@@ -650,7 +676,6 @@ test("the VERA header is locked with only the original five and #644 differences
       "tl1104-subpixel-offset",
       "tl1104-sample-data",
       "authoring-gated-in-research",
-      "account-menu-downtime",
       "rs-644-refusal-accessibility",
     ],
   );
@@ -1590,10 +1615,10 @@ test("the web page source regions are locked with only the accepted differences 
       ]),
     ],
     "review-frame-corners": [
-      part(article, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(failed, wide, [rect(0, 660, 9, 9), rect(1271, 660, 9, 9)]),
-      part(article, compact, [rect(0, 630, 9, 9), rect(1015, 630, 9, 9)]),
-      part(failed, compact, [rect(0, 599, 9, 9), rect(1015, 599, 9, 9)]),
+      part(article, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(failed, wide, [rect(0, 598, 9, 9), rect(1271, 598, 9, 9)]),
+      part(article, compact, [rect(0, 564, 9, 9), rect(1015, 564, 9, 9)]),
+      part(failed, compact, [rect(0, 533, 9, 9), rect(1015, 533, 9, 9)]),
     ],
     "rs-644-refusal-accessibility": [
       part(
@@ -1725,7 +1750,57 @@ test("the web page source regions are locked with only the accepted differences 
       "1280x800": "#F1280",
       "1024x768": "#F1024",
     });
+    assert.deepEqual(region.design.frameHeight, {
+      "1280x800": 737.9375,
+      "1024x768": 701.9375,
+    });
+    assert.equal(regionAt(region, "1280x800").design.frameHeight, 737.9375);
+    assert.equal(regionAt(region, "1024x768").design.frameHeight, 701.9375);
   }
+});
+
+test("#1009 design frame heights are restricted to the approved r14 web-page locks", () => {
+  const { regions, references } = inputs;
+  const id = "research.source.web-page.article";
+  const heights = { "1280x800": 737.9375, "1024x768": 701.9375 };
+  assert.doesNotThrow(() => validateRegionMap(regions, references));
+  assert.deepEqual(
+    regions.regions
+      .filter((r) => r.design.frameHeight !== undefined)
+      .map((r) => r.id),
+    [id, "research.source.web-page.failed"],
+  );
+  for (const invalid of [
+    738,
+    null,
+    { "1280x800": 737.9375 },
+    { ...heights, "1024x768": 768 },
+    { "1280x800": 738, "1024x768": 702 },
+    { ...heights, "1280x800": "737.9375" },
+    { ...heights, extra: 1 },
+  ]) {
+    const map = clone(regions);
+    map.regions.find((r) => r.id === id).design.frameHeight = invalid;
+    assert.throws(
+      () => validateRegionMap(map, references),
+      /frameHeight requires/,
+    );
+  }
+  const wrongRegion = clone(regions);
+  wrongRegion.regions.find(
+    (r) => r.id === "research.source.video.head",
+  ).design.frameHeight = heights;
+  assert.throws(
+    () => validateRegionMap(wrongRegion, references),
+    /frameHeight requires/,
+  );
+  const wrongFrame = clone(regions);
+  wrongFrame.regions.find((r) => r.id === id).design.frame["1024x768"] =
+    "#F1280";
+  assert.throws(
+    () => validateRegionMap(wrongFrame, references),
+    /frameHeight requires/,
+  );
 });
 
 test("the still detail's design frame sits on a whole pixel at both sizes (RS-DF-17, #260)", () => {
@@ -1921,6 +1996,8 @@ test("the design frame is moved to the nearest whole pixel, never further", asyn
   });
   assert.deepEqual(frameShift({ x: 10.75, y: 1760.5 }), { x: 0.25, y: 0.5 });
   assert.deepEqual(frameShift({ x: 0, y: 0 }), { x: 0, y: 0 });
+  assert.equal(frameShift({ x: 0, y: 737.9375 }).y, 0.0625);
+  assert.equal(frameShift({ x: 0, y: 701.9375 }).y, 0.0625);
 });
 
 test("VERA Web's File panel is locked at both sizes (RS-DF-21, #264)", () => {
@@ -2138,7 +2215,7 @@ test("a select step needs the option value", () => {
   );
 });
 
-test("the source-audio opener waits for the interview's audio card", async () => {
+test("the source-audio opener waits for the interview's live Sound form", async () => {
   const { APP_STATE_OPENERS } = await import("./visual-fidelity-capture.mjs");
   const page = recordingPage();
   await APP_STATE_OPENERS["source-audio"](page, {
@@ -2146,18 +2223,19 @@ test("the source-audio opener waits for the interview's audio card", async () =>
   });
   assert.equal(
     page.waited.at(-1),
-    'role=region {"name":"Audio workspace"} >> #card-audio',
+    'role=region {"name":"Audio workspace"} >> .audio-form',
   );
 });
 
-test("the audio card is measured in the app's source-audio state", () => {
+test("the historical pending audio card reference maps to the live Sound form", () => {
   const region = inputs.regions.regions.find(
     (entry) => entry.id === "research.source.audio.selection",
   );
   assert.ok(region);
   assert.equal(region.design.selector, "#card-audio");
   assert.equal(region.app?.state, "source-audio");
-  assert.equal(region.app.selector, "#card-audio");
+  assert.equal(region.app.selector, ".audio-form");
+  assert.equal(region.status, "pending");
   assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
 });
 
@@ -2519,8 +2597,7 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
     const id = "research.account." + state;
     const region = inputs.regions.regions.find((r) => r.id === id);
     assert.ok(region, id);
-    // Pending until CI's fidelity job shows these states match (#605 → #516).
-    assert.equal(region.status, "pending", id);
+    assert.equal(region.status, "locked", id);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     // Compared with the approved r7 Project settings window (#918).
     assert.equal(region.authority, "tl1106-settings-r7");
@@ -2558,8 +2635,11 @@ test("605 long-list fidelity retains exact state, crop, sizes and lock semantics
         selfCheck: { pass: true, summary: "0 px" },
         app: { pass: false },
       };
-      assert.deepEqual(blockingFailures([result]), []);
-      assert.deepEqual(blockingFailures([{ ...result, status: "locked" }]), [
+      assert.deepEqual(
+        blockingFailures([{ ...result, status: "pending" }]),
+        [],
+      );
+      assert.deepEqual(blockingFailures([result]), [
         `${id} at ${viewport}: locked region no longer matches its design`,
       ]);
       assert.deepEqual(
@@ -2756,15 +2836,25 @@ test("632 design correction is one property on the invite row", async () => {
   );
 });
 
-test("735 the five Members views are locked against r7 at both sizes", () => {
+test("735 and 516 the fifteen Members views are locked against r7 at both sizes", () => {
   const locked = inputs.regions.regions.filter(
     (r) => r.authority === "tl1106-settings-r7" && r.status === "locked",
   );
   assert.deepEqual(locked.map((r) => r.id).sort(), [
+    "research.account.members-20",
     "research.account.members-first-invite",
+    "research.account.members-hand-ownership",
     "research.account.members-leave",
+    "research.account.members-long",
+    "research.account.members-make-producer",
     "research.account.members-no-account-admin",
     "research.account.members-no-account-producer",
+    "research.account.members-owner",
+    "research.account.members-owner-long",
+    "research.account.members-owner-protected",
+    "research.account.members-pending",
+    "research.account.members-producer-view",
+    "research.account.members-remove",
     "research.account.members-self-demote",
   ]);
   for (const region of locked) {
@@ -2778,9 +2868,31 @@ test("735 the five Members views are locked against r7 at both sizes", () => {
   }
 });
 
-test("632 plain backdrop is limited to the locked Members panels", () => {
+test("632 and 1077 plain backdrop is limited to Members panels and the expiry notice", () => {
   const map = clone(inputs.regions);
   const find = (id) => map.regions.find((r) => r.id === id);
+  const expiry = find("research.account.signin-session-expired");
+  assert.equal(expiry.plainBackdrop, true);
+  assert.equal(expiry.status, "locked");
+  assert.doesNotThrow(() => validateRegionMap(map, inputs.references));
+  for (const mutate of [
+    (r) => {
+      r.plainBackdrop = false;
+    },
+    (r) => {
+      r.app.selector = "[data-signin]";
+    },
+    (r) => {
+      r.design.selector = "[data-app]";
+    },
+  ]) {
+    const changed = clone(map);
+    mutate(changed.regions.find((r) => r.id === expiry.id));
+    assert.throws(
+      () => validateRegionMap(changed, inputs.references),
+      /plainBackdrop requires/,
+    );
+  }
   find("research.account.onb-new-account").plainBackdrop = true;
   assert.throws(
     () => validateRegionMap(map, inputs.references),
@@ -2801,15 +2913,49 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.deepEqual(
     list.map((e) => [e.id.slice(8), e.applies.length]),
     [
-      ["632-invite-help", 10],
-      ["632-producer-description", 10],
-      ["735-editor-description", 8],
-      ["632-researcher-description", 8],
+      ["632-invite-help", 30],
+      ["632-producer-description", 30],
+      ["735-editor-description", 28],
+      ["632-researcher-description", 28],
       ["632-self-demote-wording", 2],
       ["632-account-creator-name", 2],
-      ["632-open-to-join-wording", 6],
+      ["632-open-to-join-wording", 10],
     ],
   );
+  const approvedText = {
+    "members-632-invite-help": {
+      design: "They get an email and show here as pending until they accept.",
+      app: "They show here as pending until they accept.",
+    },
+    "members-632-producer-description": {
+      design:
+        "Everything in both modes, including settings, managing members, approving and releasing.",
+      app: "Manage Research, settings and members; only the Owner can delete or transfer ownership.",
+    },
+    "members-735-editor-description": {
+      design:
+        "Write the script and do everything in Research. Can’t change settings or manage members.",
+      app: "Research and write the script. Can’t change shared settings or manage members.",
+    },
+    "members-632-researcher-description": {
+      design: "Everything in Research. In Authoring, read and comment only.",
+      app: "Read and write Research items. Can’t change shared settings or manage members.",
+    },
+    "members-632-self-demote-wording": {
+      design:
+        "Change your own role to Editor? You’ll no longer be able to change settings or members, and only another Producer could change it back.",
+      app: "Change your own role to Editor? You’ll no longer be able to manage members or change Producer-only settings. Another Producer would have to restore your role.",
+    },
+    "members-632-account-creator-name": {
+      design:
+        "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex, then invite again.",
+      app: "There’s no VERA account for jordan.pike@gmail.com, so no invitation was sent. Only Alex Rivera can create VERA accounts. Ask Alex Rivera, then invite again.",
+    },
+    "members-632-open-to-join-wording": {
+      design: "Off. Only the owner can change this.",
+      app: "Off. Only the owner can enable this.",
+    },
+  };
   for (const exception of list) {
     assert.equal(
       exception.approval.link,
@@ -2828,9 +2974,28 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
       for (const entry of part.structure.ignore) {
         assert.ok(entry.values, entry.path);
         assert.match(entry.properties.join(), /^(text|box\.width)$/);
+        if (entry.properties[0] === "text") {
+          assert.deepEqual(
+            entry.values,
+            [approvedText[exception.id]],
+            `${exception.id}: ${part.region} at ${part.viewport}`,
+          );
+        }
       }
+      // Two lines are cut off by the scrolling pane, so their masks are shorter.
+      const cutOff = {
+        "632-producer-description hand-ownership 1280x800": 10,
+        "632-researcher-description 20 1280x800": 1,
+        "632-researcher-description long 1280x800": 1,
+        "632-researcher-description owner-long 1280x800": 1,
+      };
+      const where = [
+        exception.id.replace("members-", ""),
+        part.region.replace("research.account.members-", ""),
+        part.viewport,
+      ].join(" ");
       for (const { height } of part.pixels?.rectangles ?? [])
-        assert.equal(height, 12);
+        assert.equal(height, cutOff[where] ?? 12, where);
     }
   }
   const { ignore } = exceptionsFor(
@@ -2859,6 +3024,21 @@ test("632 and 735 exceptions accept only the exact approved words", () => {
   assert.equal(differences(editor, [was, 10], [now, 10]), 0);
   assert.equal(differences(editor, [was, 10], [now + " Soon.", 10]), 1);
   assert.equal(differences(editor, [was, 10], [now, 11]), 1);
+});
+
+test("980 changes only General's words in the settings design", async () => {
+  const settings = inputs.references.designs.find(
+    (d) => d.id === "tl1106-settings-r7",
+  );
+  const read = (file) =>
+    readFile(path.join(REPOSITORY_ROOT, settings.source.root, file), "utf8");
+  const words = "Name, description, rights, archive";
+  const original = await read("TL1106 Project settings r7.dc.html");
+  assert.equal(original.split(words).length, 2);
+  assert.equal(
+    await read(settings.entries.default),
+    original.replace(words, "Name, description, rights"),
+  );
 });
 
 test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest", async () => {
@@ -2943,6 +3123,47 @@ test("631, 802 and 848 revisions are exact, and the sign-in pages use the newest
   assert.throws(
     () => validateRegionMap(map, inputs.references),
     /browserViewport/,
+  );
+});
+
+test("the 1170 revision changes only the account menu's Your settings row", async () => {
+  const design = (id) => inputs.references.designs.find((d) => d.id === id);
+  const lines = async (d) =>
+    (
+      await readFile(
+        path.join(REPOSITORY_ROOT, d.source.root, d.entries.default),
+        "utf8",
+      )
+    ).split("\n");
+  const menu = design("tl1104-shell-r2-research-1170");
+  const before = await lines(design("tl1104-shell-r2-research-848"));
+  const after = await lines(menu);
+  const row = after.findIndex((line) => line.includes('data-acct-ys="1"'));
+  const [added] = after.splice(row, 1);
+  const values = after.findIndex((line) => line.includes("hasSettings: true"));
+  const [script] = after.splice(values, 1);
+  assert.deepEqual(after, before);
+  assert.equal(
+    script.trim(),
+    "hasSettings: true, openYs: () => this.setState({ open: null }),",
+  );
+  // The row is r7's own, without the line that names sections the website
+  // does not have.
+  const approved = (await lines(design("tl1106-settings-r7"))).find((line) =>
+    line.includes('data-acct-ys="1"'),
+  );
+  assert.equal(
+    added,
+    `<sc-if value="{{ hasSettings }}" hint-placeholder-val="{{ true }}">${approved.replace(
+      '<span style="font:400 11.5px/1.4 Inter,sans-serif;color:#9aa1ab">Reading language, this computer, paid services you can use. Yours on every project.</span>',
+      "",
+    )}</sc-if>`,
+  );
+  assert.deepEqual(
+    inputs.regions.regions
+      .filter((r) => r.authority === menu.id || r.reference.design === menu.id)
+      .map((r) => r.id),
+    ["research.frame.account-menu"],
   );
 });
 
@@ -3184,7 +3405,7 @@ test("537 only the two profile onboarding roots retain the reduced content canva
   }
 });
 
-test("918 pending Members comparisons use the approved r7 harness without new exceptions", () => {
+test("918 Members comparisons use the approved r7 harness", () => {
   const byState = (state) =>
     inputs.regions.regions.find((r) => r.id === "research.account." + state);
   const click = (selector) => ({ action: "click", target: { selector } });
@@ -3232,12 +3453,21 @@ test("918 pending Members comparisons use the approved r7 harness without new ex
     "members-owner-long",
     "members-pending",
   ];
+  // These differ in words or privacy the Producer has not accepted (#516).
+  const stillPending = [
+    "members-editor-view",
+    "members-researcher-view",
+    "members-viewer",
+    "members-invite-sent",
+    "members-open-to-join",
+  ];
   for (const [state, actions] of Object.entries(states)) {
     const r = byState(state);
-    assert.equal(r.status, "pending");
+    const pending = stillPending.includes(state);
+    assert.equal(r.status, pending ? "pending" : "locked", state);
     assert.equal(r.reference.design, "tl1106-settings-r7");
     assert.equal(r.authority, "tl1106-settings-r7");
-    assert.equal(r.plainBackdrop, undefined);
+    assert.equal(r.plainBackdrop, pending ? undefined : true);
     assert.equal(
       r.design.membersRosterPreset,
       rosters.includes(state) ? state : undefined,
@@ -3426,6 +3656,62 @@ test("616 real app opener sizes the fresh signed-out context before clock and na
   }
 });
 
+test("hidden-row capture waits for each visibility write before the next click", async () => {
+  const { openApp } = await import("./visual-fidelity-capture.mjs");
+  const region = inputs.regions.regions.find(
+    (r) => r.id === "research.sources.hidden-row",
+  );
+  for (const viewport of region.viewports) {
+    let hidden = 0;
+    let pending = false;
+    let showing = false;
+    const page = {
+      on: () => {},
+      setViewportSize: async () => {},
+      clock: { install: async () => {} },
+      goto: async () => {},
+      mouse: { move: async () => {} },
+      close: async () => {},
+      locator: (selector) => ({
+        nth: () => ({
+          click: async () => {
+            assert.match(selector, /Hide source:/);
+            assert.equal(pending, false, "previous hide is still pending");
+            pending = true;
+          },
+        }),
+      }),
+      getByRole: (role, { name }) => ({
+        click: async () => {},
+        waitFor: async () => {},
+        nth: () => ({
+          waitFor: async ({ state }) => {
+            assert.equal(state, "visible");
+            assert.equal(role, "button");
+            assert.equal(pending, true);
+            pending = false;
+            hidden++;
+            assert.equal(name, `Show hidden (${hidden})`);
+          },
+          click: async () => {
+            assert.equal(pending, false, "last hide is still pending");
+            assert.equal(hidden, 2);
+            assert.equal(name, "Show hidden (2)");
+            showing = true;
+          },
+        }),
+      }),
+    };
+    await openApp(
+      { newPage: async () => page },
+      { origin: "http://127.0.0.1:1" },
+      regionAt(region, viewport),
+      viewport,
+    );
+    assert.equal(showing, true);
+  }
+});
+
 test("772 captures only the real in-project expiry notice at both nominal sizes", () => {
   const region = inputs.regions.regions.find(
     (r) => r.id === "research.account.signin-session-expired",
@@ -3447,6 +3733,125 @@ test("772 captures only the real in-project expiry notice at both nominal sizes"
   }
   assert.equal(region.app.state, "signin-session-expired");
   assert.equal(region.app.selector, '[data-notice="expired"]');
+});
+
+test("903 the expiry notice accepts only the four approved Research lines", () => {
+  const id = "research.account.signin-session-expired";
+  const applied = inputs.exceptions.exceptions.filter((e) =>
+    (e.applies ?? [e]).some((part) => part.region === id),
+  );
+  assert.deepEqual(
+    applied.map((e) => e.id),
+    ["session-expired-research-words"],
+  );
+  const [exception] = applied;
+  assert.equal(
+    exception.approval.link,
+    "https://github.com/mbelinkie/vera-research-video-clips/issues/903#issuecomment-8049382835",
+  );
+  assert.deepEqual(
+    exception.applies.map((part) => [part.region, part.viewport]),
+    [
+      [id, "1280x800"],
+      [id, "1024x768"],
+    ],
+  );
+  for (const part of exception.applies) {
+    assert.deepEqual(Object.keys(part).sort(), [
+      "pixels",
+      "region",
+      "structure",
+      "viewport",
+    ]);
+    assert.deepEqual(Object.keys(part.structure), ["ignore"]);
+    // Each words or width difference is accepted for one exact pair of values.
+    assert.deepEqual(
+      part.structure.ignore.map(({ path, properties, values, ...rest }) => {
+        assert.deepEqual(rest, {});
+        assert.equal(values.length, 1);
+        return [path, properties.join(), values[0].design, values[0].app];
+      }),
+      [
+        [
+          "div>div:1>span:0>span:0",
+          "text",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+          "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:",
+        ],
+        [
+          "div>div:1>ul:1>li:0>span:0",
+          "text",
+          "Row 4 · “The tide gauge has read high since spring”",
+          "Source address",
+        ],
+        ["div>div:1>ul:1>li:0>span:0", "box.width", 318.98, 96.38],
+        [
+          "div>div:1>ul:1>li:1>span:0",
+          "text",
+          "Row 9 · “Two readings a day, logged by hand until 2019”",
+          "Source reason",
+        ],
+        ["div>div:1>ul:1>li:1>span:0", "box.width", 345.25, 89.19],
+        [
+          "div>div:1>span:2>span:0",
+          "text",
+          "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+          "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project.",
+        ],
+        ["div>div:1>span:2>span:0", "box.width", 517.25, 473.84],
+      ],
+    );
+    // One mask per printed line of changed text; none reaches an edge or corner.
+    assert.deepEqual(part.pixels.rectangles, [
+      { x: 17, y: 67, width: 193, height: 11 },
+      { x: 35, y: 93, width: 319, height: 13 },
+      { x: 35, y: 114, width: 345, height: 13 },
+      { x: 117, y: 140, width: 417, height: 13 },
+      { x: 173, y: 159, width: 46, height: 13 },
+    ]);
+  }
+});
+
+test("1077 expiry corner and border differences survive the approved wording exceptions", () => {
+  const id = "research.account.signin-session-expired";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const { rectangles } = exceptionsFor(inputs.exceptions, id, viewport);
+    const design = {
+      width: 560,
+      height: 230,
+      data: Buffer.alloc(560 * 230 * 4, 255),
+    };
+    for (const [x, y] of [
+      [0, 0],
+      [559, 0],
+      [0, 229],
+      [559, 229],
+      [280, 0],
+      [280, 229],
+      [0, 115],
+      [559, 115],
+    ]) {
+      const app = { ...design, data: Buffer.from(design.data) };
+      app.data[(y * design.width + x) * 4] = 0;
+      const pixels = compareRgba(
+        maskRectangles(design, rectangles),
+        maskRectangles(app, rectangles),
+      );
+      assert.equal(pixels.changedPixels, 1);
+      assert.equal(
+        blockingFailures([
+          {
+            region: id,
+            viewport,
+            status: "locked",
+            selfCheck: { pass: true },
+            app: { pass: pixels.pixelIdentical },
+          },
+        ]).length,
+        1,
+      );
+    }
+  }
 });
 
 test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
@@ -3471,11 +3876,12 @@ test("772 rejects full-page or reduced-viewport expiry comparisons", () => {
     },
   ]) {
     const map = clone(inputs.regions);
-    mutate(
-      map.regions.find(
-        (r) => r.id === "research.account.signin-session-expired",
-      ),
+    const region = map.regions.find(
+      (r) => r.id === "research.account.signin-session-expired",
     );
+    // Isolate the original #772 geometry guard from the #1077 backdrop guard.
+    delete region.plainBackdrop;
+    mutate(region);
     assert.throws(
       () => validateRegionMap(map, inputs.references),
       /browserViewport|requires the expiry notice/,

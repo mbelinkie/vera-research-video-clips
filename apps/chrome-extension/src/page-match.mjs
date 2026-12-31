@@ -272,6 +272,19 @@ export function chooseJoin(rows, from, spans, scale) {
   return best;
 }
 
+/**
+ * The rows above the first difference, when they show enough to prove that
+ * both pictures are of the same place. What differs further down has then
+ * changed on the page itself, as a slideshow does. Otherwise nothing.
+ */
+export function agreedAbove(rows, scale) {
+  const changed = rows.findIndex(({ differ }) => differ > 0.02);
+  const agreed = changed < 0 ? rows : rows.slice(0, changed);
+  return agreed.length >= 40 * scale && judgeOverlap(agreed) === "match"
+    ? agreed
+    : undefined;
+}
+
 /** A few thousand of a photograph's pixels: enough to know it again. */
 export function fingerprint({ data, width, height }) {
   const step = 4 * 97;

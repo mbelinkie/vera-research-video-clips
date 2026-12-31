@@ -3,7 +3,7 @@
  * One store for the whole window: the ? button, the panel, the empty screens
  * and the screens themselves are far apart in the page.
  */
-import { useEffect, useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore, type RefObject } from "react";
 
 import type { HelpArea, HelpScreen, HelpText } from "./help-text.ts";
 
@@ -24,6 +24,8 @@ export type HelpState = Readonly<{
   query: string;
   area: HelpArea;
   screen: HelpScreen;
+  panelParent: HTMLElement | undefined;
+  buttonAnchor: HTMLElement | undefined;
   /** What takes the keyboard next; the number makes each request new. */
   focus: Readonly<{ on: HelpFocus; turn: number }>;
   /** How much of the window the panel has taken, 0 while it is closed. */
@@ -41,6 +43,8 @@ const closed = {
 let state: HelpState = {
   ...closed,
   screen: "sources",
+  panelParent: undefined,
+  buttonAnchor: undefined,
   focus: { on: "none", turn: 0 },
   width: 0,
 };
@@ -74,6 +78,7 @@ export const canOpenAuthoring: boolean = false;
 export const help = {
   now: () => state,
   open: () => set({ ...closed, open: true, focus: focus("search") }),
+  dismiss: () => set(closed),
   /** Close, and put the keyboard back on the ? button. */
   close() {
     set(closed);
@@ -103,28 +108,56 @@ export const help = {
   },
 };
 
-const places: { screen: HelpScreen; rank: number }[] = [];
+const places: (Pick<HelpState, "screen" | "panelParent" | "buttonAnchor"> & {
+  rank: number;
+})[] = [];
 const place = () => {
   const top = places.reduce<(typeof places)[number] | undefined>(
     (best, next) => (!best || next.rank >= best.rank ? next : best),
     undefined,
   );
-  if (top && top.screen !== state.screen) set({ screen: top.screen });
+  const screen = top?.screen ?? "sources";
+  const panelParent = top?.panelParent;
+  const buttonAnchor = top?.buttonAnchor;
+  if (
+    screen !== state.screen ||
+    panelParent !== state.panelParent ||
+    buttonAnchor !== state.buttonAnchor
+  ) {
+    set({ screen, panelParent, buttonAnchor });
+  }
 };
 
 /**
  * Tells Help which screen this is. Where two apply, the higher rank wins:
  * 0 the header's tab, 1 a source, 2 an empty screen, 3 something open on top.
  */
-export function useHelpScreen(screen: HelpScreen | undefined, rank: number) {
-  useEffect(() => {
+export function useHelpScreen(
+  screen: HelpScreen | undefined,
+  rank: number,
+  surface?: {
+    ref: RefObject<HTMLElement | null>;
+    after: string;
+    containPanel?: boolean;
+  },
+) {
+  const { ref, after, containPanel } = surface ?? {};
+  useLayoutEffect(() => {
     if (!helpText || !screen) return;
-    const entry = { screen, rank };
+    const dialog = ref?.current ?? undefined;
+    const buttonAnchor =
+      (after && dialog?.querySelector<HTMLElement>(after)) || undefined;
+    const entry = {
+      screen,
+      rank,
+      buttonAnchor,
+      panelParent: containPanel ? dialog : undefined,
+    };
     places.push(entry);
     place();
     return () => {
       places.splice(places.indexOf(entry), 1);
       place();
     };
-  }, [screen, rank]);
+  }, [screen, rank, ref, after, containPanel]);
 }

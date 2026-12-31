@@ -30,6 +30,7 @@ export function reviewPaidStart(
 ): {
   estimate?: ShownEstimate;
   canStart: boolean;
+  notice?: string;
   /** Added to the create request, after the chosen options. */
   start: { acceptedEstimateMicros?: number; translationConsent?: undefined };
 } {
@@ -51,5 +52,14 @@ export function reviewPaidStart(
     };
   // No cost was shown, so this batch is free. Leave paid translation out of it:
   // a source that turns out to need translating uses the free route.
-  return { canStart: true, start: { translationConsent: undefined } };
+  return {
+    canStart: true,
+    ...(preflight.options.translationConsent && preflight.summary.ready > 0
+      ? {
+          notice:
+            "Paid translation did not run because its cost could not be estimated.",
+        }
+      : {}),
+    start: { translationConsent: undefined },
+  };
 }

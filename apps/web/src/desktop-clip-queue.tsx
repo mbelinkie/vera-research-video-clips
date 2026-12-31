@@ -39,6 +39,8 @@ import {
 } from "./clip-library-export.ts";
 import { saveIntent, type SaveIntent } from "./save-intent.ts";
 
+const preflightProgress = "Resolving immutable settings and measuring storage…";
+
 type CloudRequest = (path: string, init?: RequestInit) => Promise<unknown>;
 
 type ClipQueueProps = {
@@ -121,6 +123,7 @@ export function ClipQueue({
     Map<string, ArtifactResolutionResult>
   >(() => new Map());
   const requestGeneration = useRef(0);
+  const preflightRequest = useRef(0);
 
   function pagePath(
     cursor?: string,
@@ -511,6 +514,8 @@ export function ClipQueue({
     const next = new Set(selected);
     if (checked) next.add(clipId);
     else next.delete(clipId);
+    preflightRequest.current += 1;
+    setMessage((current) => (typeof current === "string" ? current : ""));
     setSelected(next);
     setExportReview(undefined);
     setConfirmUnknownSources(false);
@@ -551,13 +556,14 @@ export function ClipQueue({
     const clipIds = reexport ? [reexport.clipId] : [...selected].toSorted();
     if (page?.freshness !== "fresh" || !clipIds.length) return;
     const generation = requestGeneration.current;
+    const token = ++preflightRequest.current;
     setReexportArtifactVersionId(reexport?.artifactVersionId);
     if (reexport) setSelected(new Set([reexport.clipId]));
     setBusy(true);
     setExportReview(undefined);
     setConfirmUnknownSources(false);
     setSourceRightsConfirmed(false);
-    setMessage("Resolving immutable settings and measuring storage…");
+    setMessage(preflightProgress);
     try {
       const result = await prepareClipLibraryExport({
         projectId,
@@ -570,7 +576,11 @@ export function ClipQueue({
             : {}),
         },
       });
-      if (generation !== requestGeneration.current) return;
+      if (
+        generation !== requestGeneration.current ||
+        token !== preflightRequest.current
+      )
+        return;
       if (result.kind === "relink") {
         setMessage(result.message);
         return;
@@ -585,7 +595,10 @@ export function ClipQueue({
             : "Storage preflight passed. Review the immutable settings before submitting.",
       );
     } catch (error) {
-      if (generation === requestGeneration.current) {
+      if (
+        generation === requestGeneration.current &&
+        token === preflightRequest.current
+      ) {
         setMessage(
           error instanceof Error
             ? error.message
@@ -593,7 +606,15 @@ export function ClipQueue({
         );
       }
     } finally {
-      if (generation === requestGeneration.current) setBusy(false);
+      if (generation === requestGeneration.current) {
+        // Selection changes invalidate the result, not this operation's busy ownership.
+        if (token !== preflightRequest.current) {
+          setMessage((current) =>
+            current === preflightProgress ? "" : current,
+          );
+        }
+        setBusy(false);
+      }
     }
   }
 

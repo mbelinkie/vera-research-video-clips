@@ -1,3 +1,4 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { expect, test } from "@playwright/test";
@@ -80,9 +81,8 @@ for (const viewport of [
           const url = new URL(response.url());
           return (
             url.origin === app.origin &&
-            /^\/cloud-api\/api\/projects\/[^/]+\/sources$/.test(url.pathname) &&
-            url.searchParams.get("includeLoggedCounts") === "true" &&
-            response.request().method() === "GET"
+            url.pathname.endsWith("/sources/keyword-hits") &&
+            isKeywordRead(response.url())
           );
         }),
         (async () => {
@@ -94,6 +94,13 @@ for (const viewport of [
       expect(initialSources.status()).toBe(200);
       expect(await initialSources.finished()).toBeNull();
       const catalog = page.getByRole("region", { name: "Research sources" });
+      // Only the built app shows whether the list's button reset, in another
+      // stylesheet, wins over the keyword row and the sort headings (#1046).
+      for (const name of [/^Sort by title/, /^Sort by hits/, "Edit keywords"])
+        await expect(catalog.getByRole("button", { name })).toHaveCSS(
+          "background-color",
+          "rgba(0, 0, 0, 0)",
+        );
       const title = catalog.getByRole("button", {
         name: "Shade: A Civic History",
         exact: true,
@@ -195,7 +202,7 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "Page picture", exact: true })
         .click();
-      await page.getByRole("button", { name: "Details & citation" }).click();
+      await page.getByRole("button", { name: "Source details" }).click();
       await page.getByRole("button", { name: "Text", exact: true }).click();
       await comments.click();
       await expect(reply).toHaveValue(body);

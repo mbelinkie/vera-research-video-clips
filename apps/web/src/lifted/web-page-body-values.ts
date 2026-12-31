@@ -15,6 +15,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 
 import { findExactQuoteSpan } from "../quote-spans.ts";
@@ -134,7 +135,7 @@ const literal = (text: string) => createElement(Fragment, null, text);
 export type ArticleState = Pick<
   TranscriptState,
   "q" | "mi" | "kwOn" | "kwAt" | "caret" | "tf" | "flash"
-> & { open: Record<string, boolean> };
+> & { open: Record<string, boolean>; showImgs: boolean };
 
 export const initialArticle: ArticleState = {
   q: "",
@@ -145,6 +146,7 @@ export const initialArticle: ArticleState = {
   tf: false,
   flash: null,
   open: {},
+  showImgs: false,
 };
 
 export type BodyData = {
@@ -177,6 +179,10 @@ export type BodyActions = Pick<
   | "toggleImgs"
   | "tools"
 > & {
+  articleImage?(
+    image: { url: string; caption: string; after: number },
+    index: number,
+  ): ReactNode;
   jump(
     range: [number, number],
     patch: Partial<ArticleState>,
@@ -251,6 +257,39 @@ export function webPageBodyValues(
     bodyGrid(rail: number): string;
   };
   const sorted = quotes.slice().sort(newestFirst);
+  const extraction =
+    "extraction" in data.source.details
+      ? data.source.details.extraction
+      : undefined;
+  const images = extraction?.status === "ready" ? extraction.images : undefined;
+  const blocks: Array<LiftedWebPageBodyProps["blocks"][number]> = [];
+  const remaining = s.showImgs
+    ? (images ?? [])
+        .map((image, index) => ({ image, index }))
+        .sort((a, b) => a.image.after - b.image.after)
+    : [];
+  const addImages = (end: number) => {
+    while (remaining.length && remaining[0]!.image.after <= end) {
+      const { image, index } = remaining.shift()!;
+      blocks.push({
+        isP: false,
+        isFig: true,
+        cap: actions.articleImage?.(image, index) ?? image.caption,
+        runs: [],
+      });
+    }
+  };
+  for (const idx of paragraphs) {
+    const end = spanOf(data.words, idx[0]!, idx[idx.length - 1]!).end;
+    blocks.push({
+      isP: true,
+      isFig: false,
+      cap: "",
+      runs: exactRuns(data.text, d.runsFor(idx), end),
+    });
+    addImages(end);
+  }
+  addImages(Infinity);
   return {
     ...actions,
     q: s.q,
@@ -270,10 +309,10 @@ export function webPageBodyValues(
       goMatch(event.shiftKey ? -1 : 1);
     },
     isArticle: true,
-    // Inline image extraction is deliberately deferred.
-    showImgs: false,
-    toggleImgs: () => undefined,
-    showImgsLabel: literal("Show images"),
+    showImgs: s.showImgs,
+    showImgsLabel: literal(
+      images ? `Show images (${images.length})` : "Show images",
+    ),
     kwChips: hits.map(({ label, os }) => {
       const on = s.kwOn === label;
       const at = s.kwAt[label];
@@ -296,16 +335,7 @@ export function webPageBodyValues(
     kwRestNames: `No hits here: ${none.join(", ")}`,
     articleTitle: literal(webPageTitle(data.source)),
     articleByline: literal(articleByline(data.source)),
-    blocks: paragraphs.map((idx) => ({
-      isP: true,
-      isFig: false,
-      cap: "",
-      runs: exactRuns(
-        data.text,
-        d.runsFor(idx),
-        spanOf(data.words, idx[0]!, idx[idx.length - 1]!).end,
-      ),
-    })),
+    blocks,
     textAria:
       "Article text. Drag to select whole words. Arrow keys move by word, Shift with arrows selects. Escape clears.",
     textDown: actions.textDown as (event: MouseEvent<HTMLDivElement>) => void,

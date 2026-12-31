@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 
 import {
@@ -20,8 +20,10 @@ import {
 } from "@research-video/media/still-images";
 
 import type { CloudApiDependencies } from "./app.ts";
-import { mediaSlots } from "./usage-control.ts";
-import { usageLimits } from "./usage-limits.ts";
+import { QuotePicturePin } from "./pdf-import.ts";
+import type { CaptureSlots } from "./extension-capture.ts";
+import { onWorkEnd, UsageLimitError } from "./usage-control.ts";
+import { downloadSlots } from "./usage-limits.ts";
 
 const ProjectParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectParams.extend({ captureId: z.uuid() });
@@ -35,6 +37,15 @@ const StripParams = PageParams.extend({
     .transform(Number)
     .pipe(z.number().max(SavedPageMaxStrips - 1)),
 });
+
+const pagePath = "/api/projects/:projectId/saved-pages/:savedPageId";
+const wordsPath = `${pagePath}/words`;
+const stripPath = `${pagePath}/strips/:index`;
+
+export function isSavedPageDownload(request: FastifyRequest) {
+  const route = request.routeOptions.url;
+  return route === wordsPath || route === stripPath;
+}
 
 /**
  * Checks everything about a page, then stores it. Refusals name a rule and
@@ -78,17 +89,22 @@ export async function saveChromePage(
 
 export function registerSavedPageRoutes(
   app: FastifyInstance,
-  { catalog, authenticate }: CloudApiDependencies,
+  { catalog, authenticate, authoringPassagePictures }: CloudApiDependencies,
+  enterSlot: CaptureSlots["savedPage"],
 ) {
-  const enterSlot = mediaSlots(usageLimits.savedPages);
   app.post(
     "/api/projects/:projectId/extension-captures/:captureId/saved-page",
     {
       bodyLimit: SavedPageMaxRequestBytes,
       onRequest: async (request, reply) => {
-        const { projectId } = CaptureParams.parse(request.params);
+        const { projectId, captureId } = CaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
+        await catalog.library.requireSavedPageCaptureOwner(
+          actor,
+          projectId,
+          captureId,
+        );
         if (!enterSlot(request, actor.userId, projectId)) {
           reply.header("retry-after", 5);
           throw Object.assign(
@@ -132,8 +148,21 @@ export function registerSavedPageRoutes(
     },
   );
 
-  const base = "/api/projects/:projectId/saved-pages/:savedPageId";
-  app.get(base, async (request, reply) => {
+  const enterDownload = downloadSlots();
+  const admitDownload = async (request: FastifyRequest) => {
+    const actor = await authenticate(request);
+    const release = enterDownload(actor.userId);
+    if (!release)
+      throw new UsageLimitError(
+        "saved_page_download_busy",
+        "Other saved pages are downloading. Try again shortly.",
+        5,
+      );
+    onWorkEnd(request, release);
+    return actor;
+  };
+
+  app.get(pagePath, async (request, reply) => {
     const { projectId, savedPageId } = PageParams.parse(request.params);
     reply.header("cache-control", "private, no-store");
     return catalog.library.getSavedPage(
@@ -142,10 +171,10 @@ export function registerSavedPageRoutes(
       savedPageId,
     );
   });
-  app.get(`${base}/words`, async (request, reply) => {
+  app.get(wordsPath, async (request, reply) => {
     const { projectId, savedPageId } = PageParams.parse(request.params);
     const { object } = await catalog.library.getSavedPageWords(
-      await authenticate(request),
+      await admitDownload(request),
       projectId,
       savedPageId,
     );
@@ -155,14 +184,25 @@ export function registerSavedPageRoutes(
       .type("application/json; charset=utf-8")
       .send(Buffer.from(object.bytes));
   });
-  app.get(`${base}/strips/:index`, async (request, reply) => {
+  app.get(stripPath, async (request, reply) => {
     const { projectId, savedPageId, index } = StripParams.parse(request.params);
-    const object = await catalog.library.getSavedPageStrip(
-      await authenticate(request),
-      projectId,
-      savedPageId,
-      index,
-    );
+    const actor = await admitDownload(request);
+    const query = request.query as Record<string, unknown>;
+    const object =
+      authoringPassagePictures && Object.keys(query).length
+        ? await catalog.library.getQuotePassageStrip(
+            actor,
+            projectId,
+            savedPageId,
+            index,
+            QuotePicturePin.parse(query),
+          )
+        : await catalog.library.getSavedPageStrip(
+            actor,
+            projectId,
+            savedPageId,
+            index,
+          );
     return reply
       .header("cache-control", "private, no-store")
       .header("x-content-type-options", "nosniff")
@@ -171,10 +211,12 @@ export function registerSavedPageRoutes(
   });
 
   // Quotes made by selecting words on a page (#865).
-  app.post(`${base}/quotes`, async (request, reply) => {
+  app.post(`${pagePath}/quotes`, async (request, reply) => {
     const { projectId, savedPageId } = PageParams.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.authorizeSourceWrite(actor, projectId);
     const quote = await catalog.library.captureSavedPageQuote(
-      await authenticate(request),
+      actor,
       projectId,
       savedPageId,
       SavedPageQuoteRequestSchema.parse(request.body),
@@ -197,8 +239,10 @@ export function registerSavedPageRoutes(
   });
   app.patch(quotes, async (request) => {
     const { projectId, itemId } = QuoteParams.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.authorizeSourceWrite(actor, projectId);
     return catalog.library.updateSavedPageQuote(
-      await authenticate(request),
+      actor,
       projectId,
       itemId,
       SavedPageQuoteUpdateSchema.parse(request.body),

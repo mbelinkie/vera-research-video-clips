@@ -16,17 +16,36 @@ import { open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
+const TokenFields = {
+  accessToken: z.string(),
+  refreshToken: z.string().min(1),
+  expiresAtMs: z.number(),
+};
 const StoredSessionSchema = z.strictObject({
   key: z.string().regex(/^[a-f0-9]{64}$/u),
   subject: z.string().min(1),
   admissionGeneration: z.number().int(),
-  tokens: z.strictObject({
-    subject: z.string().min(1),
-    verifiedEmail: z.string().exactOptional(),
-    accessToken: z.string(),
-    refreshToken: z.string().min(1),
-    expiresAtMs: z.number(),
-  }),
+  canonicalUserId: z.string().uuid().exactOptional(),
+  discordObservationPendingAtMs: z.number().int().nonnegative().exactOptional(),
+  tokens: z.union([
+    z.strictObject({
+      ...TokenFields,
+      provider: z.literal("cognito").exactOptional(),
+      subject: z.string().startsWith("cognito:"),
+      verifiedEmail: z.string().exactOptional(),
+    }),
+    z.strictObject({
+      ...TokenFields,
+      provider: z.literal("discord"),
+      subject: z.custom<`discord:${string}`>(
+        (value) =>
+          typeof value === "string" &&
+          /^discord:[1-9][0-9]{0,19}$/u.test(value) &&
+          (value.length < 28 || value.slice(8) <= "18446744073709551615"),
+      ),
+      username: z.string().min(1).max(160),
+    }),
+  ]),
   memberEmail: z.strictObject({
     email: z.string().nullable(),
     observedAtMs: z.number(),
@@ -52,8 +71,9 @@ const HEADER = MAGIC.length + SALT + IV + TAG;
 const MAX_BYTES = 32 * 1024 * 1024;
 
 /** One private AES-256-GCM file. It is kept out of the database and backups,
- * so restoring an old copy of either can never revive an ended sign-in. The
- * key comes from the server's own client secret: changing that secret makes
+ * and explicit logout is fenced separately by the catalog. Restoring an
+ * older catalog requires removing the vault. The key comes from the server's
+ * own client secret: changing that secret makes
  * the file unreadable, which signs everyone out. */
 export function createFileSessionVault(options: {
   path: string;
@@ -144,10 +164,16 @@ export function createFileSessionVault(options: {
         await rm(temp, { force: true }).catch(() => undefined);
         // The old file may still hold a sign-in that has just ended. Losing
         // them all at the next restart is safer than bringing that one back.
-        await rm(path, { force: true }).catch(() => undefined);
-        log(
-          "Sign-ins could not be saved; the next restart signs everyone out.",
-        );
+        try {
+          await rm(path, { force: true });
+          log(
+            "Sign-ins could not be saved; the next restart signs everyone out.",
+          );
+        } catch {
+          log(
+            "Sign-ins could not be saved or removed; a stale vault may remain.",
+          );
+        }
       }
     },
   };

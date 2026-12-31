@@ -130,6 +130,18 @@ Allow a user to submit many videos to one project before review. Deduplicate the
 
 Only process media the user is authorized to use. “Any YouTube video” means any accessible, supported video for which playback and authorized processing are available; private, deleted, age/region-restricted, live, members-only, or protected media can fail. The official YouTube Data API cannot download arbitrary public caption tracks: its caption download method requires permission to edit the video. Caption acquisition therefore needs an adapter with a generated-transcript fallback, and failures must be understandable rather than hidden.
 
+Each project has one rights basis: fair use, licensed or public domain, or
+permission on file. A Producer (Owner or Administrator) confirms it, and it is
+never inferred, so a project starts not confirmed. Until then new exports, new
+cuts of clips that were never exported, and any send, restart or paid start of
+online transcription or translation are refused. Cloud refusals happen inside
+the transaction that would write the work; the local cutter asks the cloud
+first. Reading, logging, commenting and free local processing keep working.
+Changing the basis adds a version; each export and its retries keep the version
+they were requested under. The per-video confirmation on an export and the
+per-computer acknowledgement remain separate checks. `Export only` has no
+project, so this gate cannot apply to it.
+
 ### 3.11 Foreign-language clips always carry both subtitle versions
 
 For a foreign-language source, separate original-language and English-translation SRT sidecars are required artifacts of every successful clip export, including `Export + log`, `Export only`, later exports of logged candidates, and batch exports. Both must be derived from the exact transcript versions in the export snapshot, restricted to the exported media bounds, and shifted to clip-relative time. Embedded or burned-in subtitles may be selected in addition, but never replace either required sidecar.
@@ -381,6 +393,8 @@ Avoid overriding browser/operating-system shortcuts and provide a shortcut refer
 
 A project is a named, access-controlled research collection, not merely a tag. Let the user create a project with a required name and optional description, members/roles, output directory override, and optional external catalog bindings.
 
+On a hosted VERA, starting a project needs an account permission, "Can start projects" (#944). It is off by default and is not a project role. The one configured VERA Administrator (`PILOT_PEOPLE_PRODUCER_SUBJECT`; in code never `administrator`, which is the Producer role) always has it, gives and takes it, and takes over the projects of anyone removed from VERA. Local, desktop and managed-local installs are unrestricted.
+
 - Show the current target project in the workspace toolbar and again in the selection action bar.
 - Permit browsing a video without choosing a project.
 - Require a project before `Queue / log only` or `Export + log` can complete.
@@ -492,17 +506,28 @@ project workspace, but it must not move or mutate the canonical package.
 ### 5.10 Library audio
 
 Add an audio file or a public audio URL in the selected project's Sources tab.
-Open the source to play its waveform and log named in/out selections, with
-optional role and Topics. The Library shows saved selections and plays their
-ranges where the audio is available.
+Open the source to play it on its waveform and log named in/out ranges with a
+speaker, Topics and a note, as for a video clip. Sounds have no role; roles saved
+earlier are kept and still shown. The Library shows saved ranges, plays them where
+the audio is available, and Open source returns to the exact range.
 
 File imports share a waveform and up to 15 seconds of low-resolution audio.
-Relink the matching original on the workstation for full playback. URL imports
-keep a verified project asset. Mark a source Speech and request transcription
-to share the transcript with project members. Private files use the connected
-workstation's local Whisper. Kept URL assets can use workstation or Research
-host Whisper. Transcript selections retain their excerpt and cue-level timing
-and can be trimmed before saving.
+Without the matching original, the shared part still plays but no clip can be
+logged until the file is found. URL imports keep a verified project asset. The
+manifest is a strict shape with 256 peaks that installed apps parse, so finer
+waveform detail is optional, stored in its own column and read from its own route.
+
+A transcript starts by itself when someone who can add sources adds or first
+opens a sound, unless the project's local processing is paused. It uses only
+local Whisper: the workstation that has a private file, or a workstation or the
+Research host for a kept URL asset. One device at a time holds a renewable
+two-minute claim in the catalog, and only the current claimant can publish words,
+"no speech" or a failure. Leaving Research, or opening Authoring, does not stop a
+transcript that has started. The original of a private file is never uploaded, so a
+file added in a browser without the Mac app has no transcript until someone opens
+it in the Mac app and finds the file. The first transcript is never replaced. A failure is
+retried only when someone presses Try again. Transcript selections retain their
+excerpt and cue-level timing and can be trimmed before saving.
 
 ## 6. Transcript acquisition and normalization
 
@@ -612,7 +637,7 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
 - Never use estimated word bounds for a supposedly frame-accurate export without allowing preview/adjustment.
 - A foreign video with no translator that runs by itself keeps its original transcript (`kept_original_transcripts`) and its job waits for a person; it does not fail. Translating to English starts only when someone asks, on the same job. whisper.cpp translates from the audio, so the English track has its own cue times and links to the original by `sourceTrackId` and source-video time. A published transcript version still always includes English.
 - A foreign video with uploaded English subtitles publishes both: its own captions as the original and the uploaded English beside them, each on its own cue times, linked by `sourceTrackId` and sharing a schema version. YouTube's automatic captions say what is spoken; if its other signals disagree, a person is asked. Nothing is translated on this path. If the English can't be read, the original is kept and English offered as above.
-- English transcripts are published as soon as their text is ready. The opt-in local worker then measures word times as a separate `word_timing` job, in its own lane, and the catalog applies them to its own copy of the text as the next immutable version of the same lineage. That job never changes text or cue bounds, never delays or fails the readable transcript, and leaves the active version alone if it has changed or a translation was made from it. A supported foreign source is still aligned before publication because its translation is built from it. The alignment artifact fingerprint is kept. Unaligned words are marked and a selection with an unaligned endpoint keeps its picked words with cue bounds. A clip logged before the word times arrive is tightened to them when they publish, as an ordinary range revision; a clip whose range someone set, that has been sent for export, or that has an unaligned endpoint is left alone and shown as approximate. Translated text retains cue timing.
+- English transcripts are published as soon as their text is ready and are never timed as a whole. At 4 am local time the opt-in local worker measures the words of each logged clip (`word_timing` jobs, one per video, in their own lane) and trims the clip to them. The result is a new immutable version of the same lineage that only those clips name: the video's active version, its keywords and its translations stay as they were. Timing never changes text or cue bounds, never moves an edge set by hand, and leaves a clip as it was when its words cannot be measured. Clips whose evidence is translated, or carries a third language, are not timed.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1004,8 +1029,8 @@ authority.
 - FFmpeg/FFprobe for media inspection and export.
 - A configurable media acquisition adapter and provider-neutral transcription
   and translation registries. Local Whisper and Argos are defaults; registered
-  cloud adapters are separately disclosed, approved, granted, configured, and
-  metered by opaque provider ID.
+  cloud adapters are separately disclosed, configured, and metered by opaque
+  provider ID; paid use follows the current project policy and explicit Start.
 - `yt-dlp` for opt-in authorized audio acquisition and `whisper.cpp` for the
   first local multilingual speech-recognition implementation. Amazon Transcribe
   is the first optional cloud transcription adapter; it receives locally
@@ -1018,9 +1043,11 @@ authority.
   SHA-256, archive containment, and runtime compatibility before atomic local
   activation. Adding a compatible enabled pack does not require an app rebuild.
 - Amazon Translate as the first optional cloud translation adapter. Users
-  receive no vendor credentials; provider-specific consent and platform
-  approval never transfer to another adapter. Cloud failure may retry only the
-  corresponding local provider and cannot silently hop to another cloud vendor.
+  receive no vendor credentials; provider-specific consent and project-issued
+  authority never transfer to another adapter. A saved account provider
+  preference is not consent or permission to spend. Cloud failure may retry
+  only the corresponding local provider and cannot silently hop to another
+  cloud vendor.
 - Paid work starts only from an estimate the person was shown and an explicit
   Start. Under "Approval required" one approval covers one source, service and
   provider up to a maximum, once, until the month ends (UTC). `readSpending`
@@ -1028,6 +1055,18 @@ authority.
   is no stored total to repair. A failure releases an operation's hold only when
   the provider reports it, or nothing is left running there; other failures stay
   open for Retry failed. Only Producers receive spent, held or remaining.
+- The authority to run paid work lasts as long as its batch, however long the
+  job waits. The project setting, provider disclosure and monthly limit are
+  checked again right before the paid step. A new Start after an unpaid end gets
+  its own job and takes Retry away from the old one; it joins the old job
+  instead while that one may still be charged. A saved transcript that an
+  unfinished job paid for is reused, never bought again. When the free
+  translator replaces a paid one, the item says so (#963).
+- A paid translation is one provider call per operation, ever. A second attempt
+  waits for it and uses the result stored with its settlement. Work cut off with
+  an unknown outcome is settled as spent, never as free and never bought again
+  without a new Start (#1021, #1022). A canceled job's open operation is settled
+  by the server when its worker does not report within five minutes (#1023).
 - Electron 43.4.1 and Electron Forge 7.11.2 for the M7 local desktop and the M8
   distribution implementation, with sandboxed renderers, context isolation, no
   Node integration, restrictive CSP, validated IPC, and a minimal preload API.
@@ -1188,7 +1227,7 @@ unchanged. The negotiated exact-read contract, qualification limits and
 private authorization are documented in
 [Native Research PDF exact-page producer](docs/plans/research-pdf-exact-page-exporter-v1.md).
 
-Delete a quote with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library.
+Delete a clip, quote, still or audio item with `DELETE /api/projects/:projectId/items/:itemId` and an `expectedVersion` in the JSON body. A successful delete returns HTTP 204. The source and its other items stay in the Library. Research first asks Authoring, over the signed front door, whether any script uses the item (#1058). It refuses with 409 `library_item_in_use` if one does, 503 `library_item_use_unknown` if Authoring cannot say, and 409 `library_item_exported` for a clip with an export on record. Only a quote deletes unchecked, and only where Authoring is not connected. Hide always works.
 
 Saved Pages are not items, and no list returns them unless asked, so older clients keep working. The Library asks with `includePages=true` on `GET .../items` (with `known`), `.../items/snapshot`, `.../items/:itemId` (with `known` or `locate`) and `.../item-count`. Pages then share one order, paging, search and count with the items. `kind=page` lists only them, and search also matches the group names of the current revision. A Page row carries its current revision, that revision's hash and what each group holds; the Page itself is read at `.../pages/:pageId`. Pages can be hidden like items. A source's logged counts leave them out.
 
@@ -1196,9 +1235,9 @@ Hide an item from the default Library view for the whole project with `PUT /api/
 
 For a transcript-backed YouTube clip, POST an item with `kind`, `sourceId` and `clip`. The `clip` field takes the established clip logging request with its transcript evidence, notes, tags and idempotency key. Both clip routes return the same persisted clip UUID. Original evidence and export bounds remain available through the existing clip endpoint. Library edits to the log share its optimistic version and Topic assignments.
 
-Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when at least one of its logged items carries it. The request and response schemas are exported from `@research-video/contracts`.
+Both list routes accept `kind`, `topic`, `q`, `limit` and `offset`. Items also accept `logger` and `sourceId` (UUIDs). The default page holds 50 records and the maximum is 100. Search matches literal, case-insensitive text in item titles, transcripts, quotes, speaker names and titles, notes, and source titles, authors and credits. A source matches a Topic when the source itself, a saved YouTube moment on it, or one of its logged items carries it. Chrome source saves add topics to the existing source without replacing concurrent additions; a moment carries its own topics and is not a Library item. A later quote does not inherit source topics. The request and response schemas are exported from `@research-video/contracts`.
 
-`GET /api/research/search` searches items across every project the signed-in person currently belongs to. It accepts `q`, `projectId`, `kind`, `limit` and `offset`, with the same text matching and page sizes as the item list, newest first. Each result holds the project's ID and name, the item and its source, so a card needs no second request. Membership is checked in the same query that reads the items. A project the person does not belong to is never named or counted, and asking for its ID returns the same empty page as an unknown ID. The response gives `hasMore` instead of a total. Hidden items are included and carry `hidden`; saved Pages are not.
+`GET /api/research/search` searches items across every project the signed-in person currently belongs to, except archived ones. It accepts `q`, `projectId`, `kind`, `limit` and `offset`, with the same text matching and page sizes as the item list, newest first. Each result holds the project's ID and name, the item and its source, so a card needs no second request. Membership is checked in the same query that reads the items. A project the person does not belong to is never named or counted, and asking for its ID returns the same empty page as an unknown ID. The response gives `hasMore` instead of a total. Hidden items are included and carry `hidden`; saved Pages are not.
 
 ### Long saved web pages
 
@@ -1228,7 +1267,7 @@ The authenticated still routes share the base `/api/projects/:projectId/stills`:
 - POST `/from-url` accepts JSON with the public image URL, a title and an idempotency key. The server downloads anonymously through the same public URL guard as web-page imports.
 - POST `/from-file` and `/from-page-picture` accept multipart with one `metadata` JSON field and one `image` file. A page picture also supplies the web-page `sourceId` and a crop measured from 0 to 1 on the oriented image.
 - POST `/from-capture-picture` accepts JSON metadata, `sourceId`, `captureId`, `role` (top or passage), the exact `revisionId` and a normalized crop. The service reads the verified pinned capture PNG and publishes a new kept still on the original page source, recording the saved page URL, capture lineage and input checksum. It never alters the capture or quote.
-- POST `/:itemId/crop` crops the saved image into a new item. Each creation uses the project, actor, request and submitted bytes to detect mismatched replays.
+- POST `/:itemId/crop` crops the saved image into a new item. File and crop creation use the project, actor, request and submitted bytes to detect mismatched replays. Ordinary PDF and still URL imports instead replay the committed result for the original submitted link and metadata under the same project, actor and key, without contacting the origin again. A different request under that key conflicts; a new key downloads and validates a new copy. Current write permission is required for either path.
 - GET `/:itemId/assets` returns version IDs, checksums, sizes, dimensions, MIME types and provenance. GET `/:itemId/assets/:role` returns the verified bytes for `original`, `display` or `thumbnail`. Build consumers should use `original` and the matching checksum. The original keeps exact source bytes for direct imports and the full cropped raster for crops. The display derivative applies orientation and strips metadata. The thumbnail fits within 320 × 320 pixels.
 
 Image ingress is limited to 20 MiB and 25 megapixels. Storage uses the existing private, versioned object store. Publication makes the image and thumbnail reachable only after each asset verifies. A missing or corrupt kept object is unavailable even if the source URL still works. Older still items remain readable and report that they have no kept copy.
@@ -1814,6 +1853,12 @@ start/lease/heartbeat state, cancel intent, cooperative local abort and child
 process termination, verified scratch cleanup, and immutable canceled-result
 reconciliation mutually exclusive with success and failure.
 
+A computer sets an accepted export aside only when the server answers
+`logged_export_access_ended`: its project was deleted or the person left it. The
+finished files stay and the reason is recorded apart from the terminal outcome.
+Every other failure is retried on that export's own schedule while others run
+(#1020).
+
 M5-21 completed 2026-08-21. Accepted logged work now starts only after the
 cloud creates or exactly replays one durable execution identity bound to its
 accepted delivery generation, pinned worker epoch, positive attempt, opaque
@@ -2338,6 +2383,14 @@ migration 0040 adds expiring handle-addressed invitations, actor-scoped
 idempotent governance commands, and append-only sanitized governance events.
 `projects.name` is the project's one name in Research and in Authoring; only the
 catalog's rename command changes it (`docs/design/286-one-project.md`).
+A person's own projects each have a different name, ignoring case; closed ones no
+longer count, and duplicates from before that rule stay. Last-used mode, what a
+person has seen in each mode, and a dismissed downtime notice belong to that one
+person and are never project content (#306).
+A project is active, archived or closed. Any Producer archives and restores:
+archived is read-only in both modes. Only the owner deletes, which closes it for
+good and erases nothing. A trigger enforces this on every table that hangs off a
+project, so a new table needs that trigger or a named exemption in its test.
 Invitation acceptance creates membership transactionally; rejection,
 revocation, expiration, or a conflicting existing membership grants nothing.
 Authenticated nonmembers see only bounded open-project discovery and become
@@ -2360,7 +2413,8 @@ PUNCH-003 and PUNCH-004 are complete.
 PUNCH-005 slice 1 completed on 2026-08-24. Projects now own a stable,
 versioned approved positive-literal keyword catalog that remains distinct from
 clip tags and transcript evidence. Researchers can suggest a new keyword or a
-language-tagged alias; current Owners and Administrators approve or reject with
+language-tagged alias; current Owners and Administrators approve or reject, since
+#1008 in Project settings → Keywords on the web and in the Mac app, with
 optimistic suggestion/set versions and exact command replay. NFKC, deterministic
 case/whitespace normalization, exact normalized BCP-47-tag uniqueness,
 project-row locking, the 100-alias bound, and actionable normalized-label
@@ -2408,7 +2462,14 @@ aliases from Project Settings with record- and keyword-set-level optimistic
 checks. Disabled records continue reserving normalized labels/phrases, an
 enabled keyword must retain an enabled alias, and every effective catalog
 change advances the keyword-set version once while preserving prior evidence
-and queueing the existing idempotent replacement scans. Researchers can
+and queueing the existing idempotent replacement scans. Since #1008 the Keywords
+section of Project settings is the one place that makes a keyword or phrase live;
+the older Mac panel only suggests, withdraws and rejects. Approving a new keyword
+also makes the keyword itself match in any language, as adding one does. The
+readers mark phrases by the scanner's rule: a phrase set to one language only in
+a transcript with that exact language tag, and an "Any language" (`mul`) phrase
+everywhere. Saved web pages record no language, so only "Any language" phrases
+are marked there. Researchers can
 withdraw only their own pending suggestions with explicit actor/time/reason
 evidence; withdrawal and review serialize, and all commands retain exact
 idempotency receipts. Cloud migration 0041 fabricates no historical lifecycle
@@ -2461,7 +2522,7 @@ platform, TikTok/Instagram/Facebook remain disabled, and social or AI expansion
 still requires separately prioritized M8 slices and exact external authority.
 
 The current dogfood artifact is the unsigned Intel macOS app at
-`out/Research Video Clips-darwin-x64/Research Video Clips.app`. It is a local
+`out/VERA-darwin-x64/VERA.app`. It is a local
 development build, not a signed/notarized or published pilot release. M7-01/
 M7-06 production AWS/Cognito and authorized live-source evidence remain honest
 external gates; M8 signing, updates, diagnostics, versioned help, and independent

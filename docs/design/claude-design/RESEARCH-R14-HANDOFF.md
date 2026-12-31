@@ -79,6 +79,19 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 | -------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 848 logo.dc.html` | `c0c4b4e772e6b74c21444682a4be4f43069b71bb7a4b8f2ea5bb289aa8999556` |
 
+### Research #1170 — Your settings in the account menu (2026-12-29)
+
+[Producer approval of Your settings, as recorded on the ticket](https://github.com/mbelinkie/vera-research-video-clips/issues/1170#issuecomment-8172024987). The approval names the content of Your settings; the build lead decided that it covers the menu entry that opens it. The revision starts from the #848 file and changes two places, each pinned by a test: the account menu gains the approved r7 "Your settings" row, and the script gives that row its two values. The r7 row's second line is left out because it names this computer and paid services, which the website's Your settings doesn't have. The Producer has not looked at this file separately. Every earlier file remains byte-for-byte locked. It governs only `research.frame.account-menu`.
+
+| Size     | Before                                                       | After                                                            |
+| -------- | ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| 1280×800 | ![Sign out only](screenshots/issue-1170/before-1280x800.png) | ![With Your settings](screenshots/issue-1170/after-1280x800.png) |
+| 1024×768 | ![Sign out only](screenshots/issue-1170/before-1024x768.png) | ![With Your settings](screenshots/issue-1170/after-1024x768.png) |
+
+| File                                                        | SHA-256                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 1170 account menu.dc.html` | `a5c72165c871136b85b17045ecd9047e8a7eae8283d656778aee74bb7d53aa56` |
+
 ## Shared Project settings r7 (TL1106)
 
 The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271). The files below are copied byte for byte from Timeline PR #1993 revision `0670d5e4`, approved ZIP SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`. Only the pending Research Project settings region changes authority; the existing r2 header, account and other locks remain unchanged. The repo package contains the approved gray presenter placeholder and the same `support.js` already hash-listed above.
@@ -87,6 +100,27 @@ The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera
 | ------------------------------------ | ------------------------------------------------------------------ |
 | `TL1106 Project settings r7.dc.html` | `9c50c46e43009b595298a0ea1a6d27dd52e04f9d8d290582e19cc7253f9a116c` |
 | `assets/tl1106-presenter.png`        | `06901170b449000b119648e1f77f5949e69e8a95420b5f510ca71071409b2bd4` |
+
+### Research #980 — Archive and Delete leave Project settings (2026-12-25)
+
+[Producer-approved r7 rules](https://github.com/mbelinkie/vera-script-to-timeline/blob/a3e3ae5e7d53230d2e4cb69ce0c63dd00329dce8/docs/prototypes/issue-2000/r7-approved/rules.md): Archive and Delete are only on the projects list, and that mockup's own Project settings list General as "Name, description, rights". The revision changes exactly those words in the file above (it was "Name, description, rights, archive"); the original stays byte-for-byte locked beside it. The Producer has not looked at this file separately.
+
+| File                                                    | SHA-256                                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1106 Project settings r7 - Research 980 nav.dc.html` | `1ffce7f05fcd80d8b038f0fe166a1c35fe161c174cd8772968bac28d4c0aeb94` |
+
+## PDF sources r3 (RS248) and Import r3 (TL1258)
+
+The Producer [approved PDF sources r3 on December 8, 2026](https://github.com/mbelinkie/vera-research-video-clips/issues/248#issuecomment-7540496413). The file below is copied byte for byte from `exports/RS248-r3/source/` in the approved ZIP, `docs/prototypes/issue-248/rs248-pdf-sources-r3-approved.zip`, SHA-256 `5617501ffd86d023a487da376f1f1fc0dd5b26f309ea077c29a1bb3ce19f1a19`. It uses the same `support.js` listed above.
+
+The Producer [approved Import r3 the same day](https://github.com/mbelinkie/vera-script-to-timeline/issues/1258#issuecomment-7540729384). Its HTML was already here for the arrivals strip.
+
+Both are entered so that nothing approved is missing from the design check. No region is compared with either yet.
+
+| File                                           | SHA-256                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------ |
+| `RS248 PDF sources r3.dc.html`                 | `2c1f221df5ac9403d0634806155c43ff1a8f0ce02d049023be71868bbf8e2367` |
+| `TL1258 Import from other projects r3.dc.html` | `9826d4587bbfe3b75a57da6f7e2c0dbfe45e5925452a8f4413c4c837fc0220b6` |
 
 ## Approved workflow and downstream scope
 

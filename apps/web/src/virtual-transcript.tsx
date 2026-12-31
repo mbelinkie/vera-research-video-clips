@@ -29,6 +29,7 @@ type VirtualTranscriptProps = {
   selectedTokenIds?: ReadonlySet<string>;
   follow: boolean;
   wrapCues?: boolean;
+  keywordReveal?: { intentId: string; segmentId: string } | undefined;
   onWordSelect?: (word: TranscriptSelectionBoundary, extend: boolean) => void;
   onFollowSuspended(): void;
   onSeek(milliseconds: number, precision: TranscriptSeekPrecision): void;
@@ -55,6 +56,7 @@ export function VirtualTranscript({
   selectedTokenIds,
   follow,
   wrapCues = false,
+  keywordReveal,
   onWordSelect,
   onFollowSuspended,
   onSeek,
@@ -139,12 +141,68 @@ export function VirtualTranscript({
       (segment) => segment.id === activeSearchMatch.startSegmentId,
     );
     if (matchIndex < 0) return;
+    // Wrapped cues have variable row heights. A fixed-height estimate can
+    // scroll to a different sentence; use the actual row within this scroller.
+    if (wrapCues) {
+      const container = containerRef.current;
+      const row = Array.from(
+        container.querySelectorAll<HTMLElement>(".transcript-row"),
+      ).find(
+        (candidate) =>
+          candidate.dataset.transcriptSegmentId ===
+          activeSearchMatch.startSegmentId,
+      );
+      if (row) {
+        const top =
+          row.getBoundingClientRect().top -
+          container.getBoundingClientRect().top;
+        container.scrollTo({
+          top: Math.max(
+            0,
+            container.scrollTop +
+              top -
+              container.clientHeight / 2 +
+              row.clientHeight / 2,
+          ),
+          behavior: "smooth",
+        });
+      }
+      return;
+    }
     const nextScrollTop = Math.max(
       0,
       matchIndex * rowHeight - viewportHeight / 2 + rowHeight / 2,
     );
     containerRef.current.scrollTo({ top: nextScrollTop, behavior: "smooth" });
-  }, [activeSearchMatch, segments]);
+  }, [activeSearchMatch, segments, wrapCues]);
+
+  const shownKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !keywordReveal ||
+      shownKeyword.current === keywordReveal.intentId ||
+      !containerRef.current
+    )
+      return;
+    const index = segments.findIndex(
+      (segment) => segment.id === keywordReveal.segmentId,
+    );
+    if (index < 0) return;
+    shownKeyword.current = keywordReveal.intentId;
+    if (wrapCues) {
+      const row = Array.from(
+        containerRef.current.querySelectorAll<HTMLElement>(
+          '[data-testid="transcript-window-row"]',
+        ),
+      ).find(
+        (el) => el.dataset.transcriptSegmentId === keywordReveal.segmentId,
+      );
+      row?.scrollIntoView({ block: "center", inline: "nearest" });
+    } else
+      containerRef.current.scrollTo({
+        top: Math.max(0, index * rowHeight - viewportHeight / 2),
+      });
+  }, [keywordReveal, segments, wrapCues]);
 
   return (
     <div

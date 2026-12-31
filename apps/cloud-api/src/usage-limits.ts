@@ -8,12 +8,17 @@
  */
 export const usageLimits = {
   signIn: {
-    /** New sign-ins one Cloudflare Access identity may start per window. */
+    /** New sign-ins per network (or verified legacy Access identity). */
     perIdentity: 15,
+    /** Public sign-ins across all networks, below pending-store capacity. */
+    total: 120,
     windowMs: 5 * 60_000,
     /** Browsers one account may keep signed in. The oldest is signed out. */
     sessionsPerAccount: 20,
   },
+  pairing: { perNetwork: 12, total: 128, windowMs: 5 * 60_000 },
+  /** Separate running places before the shared maintenance lock. */
+  ingress: { access: 2, signOut: 2 },
   writes: {
     /** Saves, uploads and other changes started per window. */
     count: { perPerson: 600, perProject: 2_400, windowMs: 5 * 60_000 },
@@ -23,8 +28,19 @@ export const usageLimits = {
       perProject: 10 * 1024 ** 3,
       windowMs: 24 * 60 * 60_000,
     },
-    /** Changes still running at one moment. */
-    inFlight: { perPerson: 20, perProject: 60 },
+    /**
+     * Requests still running at one moment, including shared catalog reads.
+     * A full 30-row Research page peaked at 36 concurrent reads (#1052).
+     */
+    inFlight: { perPerson: 48, perProject: 60 },
+    /**
+     * Requests that wait for one of those places instead of being
+     * refused (#890). A browser sends at most about 100 at once to one address,
+     * so opening pages, several tabs included, is never refused.
+     */
+    waiting: { perPerson: 100 },
+    /** Live edits and session-checking messages: 20 a second over all tabs. */
+    typing: { perPerson: 40, windowMs: 2_000 },
   },
   /**
    * Costly image, audio, PDF and capture work running at once, for each kind.
@@ -104,6 +120,35 @@ export class RollingLimit {
   }
 }
 
+/**
+ * Admission to both public ceilings is synchronous. Check global first so
+ * refused traffic cannot grow the network map or consume another allowance.
+ */
+export class PublicWindowLimit {
+  private readonly global: RollingLimit;
+  private readonly networks: RollingLimit;
+
+  constructor(
+    perNetwork: number,
+    total: number,
+    windowMs: number,
+    now = Date.now,
+  ) {
+    this.global = new RollingLimit(total, windowMs, now);
+    this.networks = new RollingLimit(perNetwork, windowMs, now);
+  }
+
+  take(network: string): number {
+    const globalWait = this.global.waitMs("all");
+    if (globalWait) return globalWait;
+    const wait = this.networks.waitMs(network);
+    if (wait) return wait;
+    this.global.add("all");
+    this.networks.add(network);
+    return 0;
+  }
+}
+
 /** "about 3 minutes", for a refusal someone can act on. */
 export function describeWait(waitMs: number): string {
   const minutes = Math.ceil(waitMs / 60_000);
@@ -115,6 +160,8 @@ export function describeWait(waitMs: number): string {
 /** Counts work that is running now. */
 export class InFlightLimit {
   private readonly counts = new Map<string, number>();
+  /** Oldest first. Each tries to enter, and says whether it could. */
+  private readonly waiting = new Set<{ queue: string; enter(): boolean }>();
 
   /** Enters every key or none. Returns the release, or the full key. */
   enter(keys: readonly (readonly [string, number])[]): string | (() => void) {
@@ -131,7 +178,43 @@ export class InFlightLimit {
         if (left) this.counts.set(key, left);
         else this.counts.delete(key);
       }
+      for (const next of this.waiting)
+        if (next.enter()) this.waiting.delete(next);
     };
+  }
+
+  /**
+   * Enters one key, after waiting for a place if it is full. `queue` may hold
+   * `mostWaiting` at once. `onLeave` receives what to call if the asker goes.
+   */
+  async enterInTurn(
+    key: string,
+    limit: number,
+    queue: string,
+    mostWaiting: number,
+    onLeave: (leave: () => void) => void,
+  ): Promise<"full" | "left" | (() => void)> {
+    const now = this.enter([[key, limit]]);
+    if (typeof now !== "string") return now;
+    let before = 0;
+    for (const other of this.waiting) if (other.queue === queue) before++;
+    if (before >= mostWaiting) return "full";
+    return new Promise((resolve) => {
+      const waiter = {
+        queue,
+        enter: () => {
+          const release = this.enter([[key, limit]]);
+          if (typeof release === "string") return false;
+          resolve(release);
+          return true;
+        },
+      };
+      this.waiting.add(waiter);
+      onLeave(() => {
+        this.waiting.delete(waiter);
+        resolve("left");
+      });
+    });
   }
 }
 

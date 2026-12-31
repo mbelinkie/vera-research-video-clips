@@ -175,8 +175,13 @@ export function VideoTransport({
   useLayoutEffect(() => {
     for (const control of rail.current?.querySelectorAll(captureSelector) ??
       []) {
-      if (refusal) control.setAttribute("aria-disabled", "true");
-      else control.removeAttribute("aria-disabled");
+      if (refusal) {
+        control.setAttribute("aria-disabled", "true");
+        control.setAttribute("aria-description", refusal);
+      } else {
+        control.removeAttribute("aria-disabled");
+        control.removeAttribute("aria-description");
+      }
     }
   });
 
@@ -471,7 +476,11 @@ export function VideoTransport({
       )}
       {/* One live message: the player's state, else what the rail last did. */}
       <p role="status" className="visually-hidden">
-        {status === "error" ? "The YouTube player is unavailable." : said}
+        {status === "error"
+          ? "The YouTube player is unavailable."
+          : status === "loading"
+            ? "Loading YouTube player…"
+            : said}
       </p>
       {tools}
       <LiftedVideoRailList {...list} />

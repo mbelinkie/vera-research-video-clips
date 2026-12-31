@@ -1,4 +1,6 @@
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -41,6 +43,10 @@ const alreadySavedReason = "This Page is already in the Library";
 const addPageControl = '[data-f="addpage"]';
 const unavailable = '[data-addto], [data-f="addpage"]';
 const wordsControl = '[data-f="m-words"]';
+
+type CapturedBoxDraft = PageBoxDraft & {
+  capture: DisplayPage["revision"]["capture"];
+};
 
 const groupControls =
   "[data-move], [data-remove], [data-rename], [data-rmgroup]";
@@ -188,7 +194,9 @@ export function PagePictureWorkspace({
   headReadFailed,
   onSelectWords,
   wordsOff,
+  hidden = false,
 }: {
+  hidden?: boolean;
   page: DisplayPage | null;
   title: string;
   request: ResearchRequest;
@@ -220,7 +228,7 @@ export function PagePictureWorkspace({
   const ownEditTarget = useRef<DisplayPage | undefined>(undefined);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState<string>();
-  const [boxDraft, setBoxDraft] = useState<PageBoxDraft>();
+  const [boxDraft, setBoxDraft] = useState<CapturedBoxDraft>();
   const [rename, setRename] = useState<{ groupId: string; name: string }>();
   useLayoutEffect(() => {
     setEditBusy(false);
@@ -251,7 +259,7 @@ export function PagePictureWorkspace({
 
   useEffect(() => {
     const workspace = root.current;
-    if (!spot || !workspace) return;
+    if (hidden || !spot || !workspace) return;
     const ownerDocument = workspace.ownerDocument;
 
     const onClick = (event: MouseEvent) => {
@@ -275,7 +283,7 @@ export function PagePictureWorkspace({
       ownerDocument.removeEventListener("click", onClick, true);
       ownerDocument.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [spot]);
+  }, [spot, hidden]);
 
   useEffect(() => {
     if (!pinned && page && !refused) {
@@ -338,7 +346,24 @@ export function PagePictureWorkspace({
         adopted = true;
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
+        // A lost edit reply can leave a new draft whose region is already
+        // saved. Only the adopted newer pin proves it; an existing region's
+        // identity says nothing about whether its geometry edit was saved.
+        if (pinned && hasNewerSavedPage(pinned, target)) {
+          setBoxDraft((current) =>
+            current &&
+            !current.editing &&
+            target.revision.groups.some((group) =>
+              group.regions.some(
+                (region) => region.kind === "box" && region.id === current.id,
+              ),
+            )
+              ? undefined
+              : current,
+          );
+        }
         setRename(undefined);
+        setEditError(undefined);
         if (
           ownEditTarget.current &&
           sameDisplayedHead(ownEditTarget.current, target)
@@ -419,7 +444,9 @@ export function PagePictureWorkspace({
     },
     onRefresh,
     onNext: (id) => {
+      if (hidden) return;
       requestAnimationFrame(() => {
+        if (root.current?.closest("[hidden]")) return;
         const row = Array.from(
           root.current?.querySelectorAll<HTMLElement>("[data-rv]") ?? [],
         ).find((element) => element.dataset.rv === id);
@@ -431,20 +458,48 @@ export function PagePictureWorkspace({
     },
   });
   const reviewing = !!review.view?.entered;
+  // A newer revision of this same Page is not a new draft scope. Keep the
+  // unsaved coordinates and destination until confirmed, reconciled or canceled.
   useLayoutEffect(() => {
     setBoxDraft(undefined);
   }, [
     active?.projectId,
     active?.sourceId,
     active?.id,
-    active?.head.revision,
-    active?.head.revisionHash,
+    request,
+    actor,
     reviewing,
     canWrite,
   ]);
   useEffect(() => {
     if (reviewing) setSpot(false);
   }, [reviewing]);
+  const capture = active?.revision.capture;
+  const draftCaptureChanged =
+    !!boxDraft &&
+    !!capture &&
+    (boxDraft.capture.captureId !== capture.captureId ||
+      boxDraft.capture.rasterDigest !== capture.rasterDigest ||
+      boxDraft.capture.width !== capture.width ||
+      boxDraft.capture.height !== capture.height);
+  const destination = active?.revision.groups.find(
+    (group) => group.id === boxDraft?.groupId,
+  );
+  const draftNotice =
+    boxDraft && active && canWrite && !reviewing
+      ? draftCaptureChanged
+        ? "The saved picture changed. Your unsaved box is kept, but its coordinates belong to the previous picture. Cancel it before drawing on the new picture."
+        : boxDraft.groupId !== "__new" && !destination
+          ? boxDraft.editing
+            ? "The highlight group being edited no longer exists. Your unsaved box is kept; cancel it before starting another edit."
+            : "The destination group no longer exists. Your unsaved box is kept; choose another group or create a new one."
+          : boxDraft.editing &&
+              !destination?.regions.some(
+                (region) => region.id === boxDraft.id && region.kind === "box",
+              )
+            ? "The highlight region being edited no longer exists in that group. Your unsaved box is kept; cancel it before starting another edit."
+            : undefined
+      : undefined;
   const canEditGroups =
     !!active &&
     !!url &&
@@ -452,11 +507,40 @@ export function PagePictureWorkspace({
     !editBusy &&
     !switching &&
     !reviewing &&
+    !draftCaptureChanged &&
     !!page &&
     sameDisplayedHead(active, page) &&
     !failure &&
     !headReadFailed &&
     (!latest || !hasConflictingSavedHead(active, latest));
+  const registry = useContext(ProjectDraftContext);
+  const groupKey =
+    active && `groups:${active.sourceId}:${active.id}:${active.head.revision}`;
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canEditGroups) return;
+    const saved = registry.peek<{
+      rename?: typeof rename;
+      box?: typeof boxDraft;
+    }>(groupKey)?.value;
+    if (!saved) return;
+    registry.consume(groupKey);
+    setBoxDraft(saved.box);
+    setRename(saved.rename);
+  }, [registry, groupKey, canEditGroups]);
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canWrite) return;
+    if (
+      boxDraft?.newName ||
+      (rename &&
+        rename.name !==
+          active?.revision.groups.find((g) => g.id === rename.groupId)?.name)
+    )
+      return registry.bind(
+        groupKey,
+        { rename, box: boxDraft },
+        "Highlight group name",
+      );
+  }, [registry, groupKey, canWrite, active, rename, boxDraft]);
   const boxEdits =
     active?.revision.groups.flatMap((g) =>
       g.regions
@@ -527,10 +611,14 @@ export function PagePictureWorkspace({
     }
   }
 
-  function newBoxDraft(box: ReviewBox | undefined): PageBoxDraft {
-    const groups = active?.revision.groups ?? [];
+  function newBoxDraft(
+    page: DisplayPage,
+    box: ReviewBox | undefined,
+  ): CapturedBoxDraft {
+    const groups = page.revision.groups;
     return {
       id: crypto.randomUUID(),
+      capture: page.revision.capture,
       box,
       groupId:
         groups.find((g) => g.id === groupId)?.id ?? groups[0]?.id ?? "__new",
@@ -540,26 +628,26 @@ export function PagePictureWorkspace({
   }
 
   function startBox() {
-    if (!canEditGroups) return;
+    if (!canEditGroups || !active) return;
     setSpot(false);
     setRename(undefined);
     setBoxDraft((current) =>
-      current && !current.editing ? current : newBoxDraft(undefined),
+      current && !current.editing ? current : newBoxDraft(active, undefined),
     );
   }
 
   function drawBox(box: ReviewBox) {
-    if (!canEditGroups) return;
+    if (!canEditGroups || !active) return;
     setSpot(false);
     setRename(undefined);
     setBoxDraft((current) =>
-      current ? { ...current, box } : newBoxDraft(box),
+      current ? { ...current, box } : newBoxDraft(active, box),
     );
   }
 
   function editBox(id: string, regionId: string) {
-    if (!canEditGroups) return;
-    const region = active?.revision.groups
+    if (!canEditGroups || !active) return;
+    const region = active.revision.groups
       .find((g) => g.id === id)
       ?.regions.find((r) => r.id === regionId);
     if (region?.kind !== "box") return;
@@ -568,6 +656,7 @@ export function PagePictureWorkspace({
     setGroupId(id);
     setBoxDraft({
       id: region.id,
+      capture: active.revision.capture,
       groupId: id,
       box: region.box,
       newName: "",
@@ -583,13 +672,16 @@ export function PagePictureWorkspace({
   }
 
   function cancelBox() {
-    if (!editing.current) setBoxDraft(undefined);
+    if (editing.current) return;
+    setBoxDraft(undefined);
+    // The focused field goes with the draft, so keep the person's place.
+    root.current?.querySelector<HTMLElement>('[data-f="m-box"]')?.focus();
   }
 
   function revealRegion(rect: { x: number; y: number } | undefined) {
     const viewport = pane.current;
     const surface = sizer.current;
-    if (!rect || !active || !url || !viewport || !surface) return;
+    if (hidden || !rect || !active || !url || !viewport || !surface) return;
     const bounds = surface.getBoundingClientRect();
     const paneBounds = viewport.getBoundingClientRect();
     viewport.scrollTop +=
@@ -609,12 +701,28 @@ export function PagePictureWorkspace({
   useLayoutEffect(() => {
     const element = pane.current;
     if (!element) return;
-    const resize = () => setAvailable(element.clientWidth);
+    const resize = () => {
+      if (element.clientWidth) setAvailable(element.clientWidth);
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  const unavailableReason = (control: Element) =>
+    control.matches(addPageControl)
+      ? alreadySavedReason
+      : noWords && control.matches(wordsControl)
+        ? noWords
+        : control.matches("[data-edit]") && canEditGroups
+          ? "Text regions cannot be edited with Draw box."
+          : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
+            ? "Wait for the current saved Page revision before editing"
+            : !canWrite
+              ? "Read-only — you cannot edit this Page."
+              : !url
+                ? "Load the saved Page picture first."
+                : "This Page editing workflow is not mounted.";
   useLayoutEffect(() => {
     for (const el of root.current?.querySelectorAll(
       '[data-rpick], [data-edit], [data-f="m-box"], ' +
@@ -624,15 +732,13 @@ export function PagePictureWorkspace({
     ) ?? [])
       if (!el.matches(unavailableControls)) {
         el.removeAttribute("aria-disabled");
-        if (el.matches(wordsControl)) el.removeAttribute("aria-description");
+        el.removeAttribute("aria-description");
       }
     for (const el of root.current?.querySelectorAll(unavailableControls) ??
       []) {
       el.setAttribute("aria-disabled", "true");
-      if (noWords && el.matches(wordsControl))
-        el.setAttribute("aria-description", noWords);
+      el.setAttribute("aria-description", unavailableReason(el));
       if (el.matches(addPageControl)) {
-        el.setAttribute("aria-description", alreadySavedReason);
         el.setAttribute("title", alreadySavedReason);
       }
     }
@@ -645,19 +751,7 @@ export function PagePictureWorkspace({
     setTip({
       left: Math.max(0, Math.min(box.left - frame.left, frame.width - 160)),
       top: box.bottom - frame.top + 6,
-      reason: control.matches(addPageControl)
-        ? alreadySavedReason
-        : noWords && control.matches(wordsControl)
-          ? noWords
-          : control.matches("[data-edit]") && canEditGroups
-            ? "Editing text regions is not available yet."
-            : control.matches(groupControls + ', [data-edit], [data-f="m-box"]')
-              ? "Wait for the current saved Page revision before editing"
-              : !canWrite
-                ? "Read-only — you cannot edit this Page."
-                : !url
-                  ? "Load the saved Page picture first."
-                  : "This Page editing workflow is not mounted.",
+      reason: unavailableReason(control),
     });
   }
   const values = pageWorkspaceValues({
@@ -688,7 +782,7 @@ export function PagePictureWorkspace({
           url={url}
           groupId={groupId}
           spot={spot}
-          draft={boxDraft}
+          draft={draftCaptureChanged ? undefined : boxDraft}
           drawing={canEditGroups && !spot}
           onDraw={drawBox}
         />
@@ -827,6 +921,7 @@ export function PagePictureWorkspace({
     <div
       ref={root}
       className="research-page-workspace"
+      hidden={hidden}
       onPointerDownCapture={(event) => {
         const control = (event.target as Element).closest<HTMLSelectElement>(
           "select[data-move]",
@@ -883,17 +978,20 @@ export function PagePictureWorkspace({
               onDraw={review.draw}
             />
           ) : !reviewing && active && boxDraft && canWrite ? (
-            <BoxFields
-              key={boxDraft.id}
-              box={boxDraft.box}
-              capture={active.revision.capture}
-              enabled={canEditGroups}
-              label="Drawn box in native pixels"
-              onDraw={(box) => {
-                if (canEditGroups)
-                  setBoxDraft((current) => current && { ...current, box });
-              }}
-            />
+            <>
+              <BoxFields
+                key={boxDraft.id}
+                box={boxDraft.box}
+                capture={boxDraft.capture}
+                enabled={canEditGroups}
+                label="Drawn box in native pixels"
+                onDraw={(box) => {
+                  if (canEditGroups)
+                    setBoxDraft((current) => current && { ...current, box });
+                }}
+              />
+              {draftNotice && <span role="alert">{draftNotice}</span>}
+            </>
           ) : (
             values.draftExcerpt
           )

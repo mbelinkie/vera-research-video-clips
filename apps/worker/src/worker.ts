@@ -20,6 +20,7 @@ import {
   type WorkerObserveLanguageEvidenceRequest,
   type WorkerObserveLanguageEvidenceResponse,
   type WorkerProgressStage,
+  rightsBasisRequiredMessage,
 } from "@research-video/contracts";
 import { workCanceledCode } from "@research-video/providers";
 import type { JobQueue } from "@research-video/sync";
@@ -103,6 +104,8 @@ export interface TranscriptionWorkerControlPlane {
     request: WorkerObserveLanguageEvidenceRequest,
   ): Promise<WorkerObserveLanguageEvidenceResponse>;
   fail(jobId: string, failure: WorkerFailureRequest): Promise<void>;
+  /** Puts a claimed job back in line for the lane that runs speech work. */
+  sendToSpeechLane?(jobId: string, attempt: number): Promise<void>;
 }
 
 export interface WorkerVisibilityLease {
@@ -130,6 +133,14 @@ export class ActionableLanguageGateError extends Error {
   readonly code = "language_gate_actionable";
   constructor() {
     super("Language evidence requires researcher action before provider work.");
+  }
+}
+
+/** This lane only reads captions, and the job needs the video's audio. */
+export class SpeechLaneRequiredError extends Error {
+  readonly code = "speech_lane_required";
+  constructor() {
+    super("This job needs the lane that runs speech work.");
   }
 }
 
@@ -161,7 +172,12 @@ export class ClaimingTranscriptionWorker {
   }
 
   async runOnce(): Promise<
-    "idle" | "processed" | "actionable" | "failed" | "lease-lost"
+    | "idle"
+    | "processed"
+    | "actionable"
+    | "failed"
+    | "lease-lost"
+    | "sent-to-speech"
   > {
     const claimed = await timeTranscriptStage(this.#timing, "claim", () =>
       this.controlPlane.claim(),
@@ -268,6 +284,19 @@ export class ClaimingTranscriptionWorker {
     } catch (error) {
       clearInterval(timer);
       await heartbeat;
+      if (
+        error instanceof SpeechLaneRequiredError &&
+        this.controlPlane.sendToSpeechLane
+      ) {
+        try {
+          await this.controlPlane.sendToSpeechLane(jobId, attempt);
+          outcome = "ok";
+          return "sent-to-speech";
+        } catch {
+          // Its lease expires and the job is claimed again.
+          return "lease-lost";
+        }
+      }
       if (error instanceof ActionableLanguageGateError || actionable) {
         return "actionable";
       }
@@ -576,7 +605,17 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
       attempt,
       code,
       message: budgetDenialMessage(code),
-      retryable: false,
+      // Refused before anything was paid, and the limit can change.
+      retryable: true,
+    });
+  }
+  // Retry failed works once a Producer has confirmed the basis.
+  if (code === "rights_basis_required") {
+    return WorkerFailureRequestSchema.parse({
+      attempt,
+      code,
+      message: rightsBasisRequiredMessage,
+      retryable: true,
     });
   }
   const known =
@@ -640,7 +679,13 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
                             message:
                               "An earlier word alignment attempt must stop before retrying on this worker.",
                           }
-                        : null;
+                        : code === "paid_terms_changed"
+                          ? {
+                              code,
+                              message:
+                                "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
+                            }
+                          : null;
   return WorkerFailureRequestSchema.parse({
     attempt,
     code: known?.code ?? "worker_execution_failed",
@@ -650,6 +695,8 @@ function failureFrom(error: unknown, attempt: number): WorkerFailureRequest {
     retryable:
       !known ||
       code === "pilot_tool_missing" ||
+      // Refused before anything was paid, and the project setting can change.
+      code === "paid_service_not_allowed" ||
       // A private or region-blocked video can come back.
       code === "source_unavailable",
   });

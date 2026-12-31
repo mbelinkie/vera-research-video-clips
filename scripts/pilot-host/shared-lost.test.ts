@@ -23,8 +23,22 @@ const report = (...actions: ExactAuthorityAction[]): LostReport => ({
   takenAt: null,
   releases: { research: "1".repeat(40), authoring: "2".repeat(40) },
   projects: [
-    { id: shared, name: "Film", kind: "shared", owner: ann, members: 3 },
-    { id: personal, name: "Notes", kind: "personal", owner: ben, members: 1 },
+    {
+      id: shared,
+      name: "Film",
+      kind: "shared",
+      state: "active",
+      owner: ann,
+      members: 3,
+    },
+    {
+      id: personal,
+      name: "Notes",
+      kind: "personal",
+      state: "active",
+      owner: ben,
+      members: 1,
+    },
   ],
   accounts: [
     account(ann, "ann"),
@@ -37,7 +51,10 @@ const report = (...actions: ExactAuthorityAction[]): LostReport => ({
   unknownAccounts: [],
   journal: {
     changedAt: "2026-12-24T00:00:00.000Z",
-    later: actions.map((action) => ({ action, generation: 9 })),
+    later: actions.map((action) => ({
+      confirmed: true,
+      actions: [{ action, generation: 9 }],
+    })),
   },
 });
 const problems = (
@@ -49,9 +66,10 @@ const role = (
   user: string,
   priorRole: "owner" | "administrator",
   nextRole: "owner" | "administrator",
+  project = shared,
 ): ExactAuthorityAction => ({
   kind: "member-role",
-  project: shared,
+  project,
   user,
   generation: 5,
   priorRole,
@@ -68,10 +86,59 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(report(), { ...plain, [id(9)]: ann })).toHaveLength(1);
   });
 
+  it("asks about every account when the journal is only a snapshot, and keeps known removals (#1238)", () => {
+    const old = report(
+      { kind: "user-disable", user: cat, generation: 0, priorDisabled: false },
+      {
+        kind: "member-remove",
+        project: shared,
+        user: ben,
+        generation: 5,
+        priorRole: "editor",
+      },
+    );
+    if (old.journal === "lost") throw new Error();
+    old.journal.snapshot = {
+      file: "vera-journal-x.verabk",
+      madeAt: "2026-12-24T00:00:00.000Z",
+      unfinished: ["vera-journal-y.verabk.partial"],
+    };
+    const owners = { [shared]: ann, [personal]: "nobody" };
+    // Not Cat, whom it knows to be shut out, nor Ann, who is named.
+    expect(problems(old, owners)).toEqual([
+      expect.stringContaining(`ben (${ben}) was shut out`),
+    ]);
+    expect(problems(old, owners, { keep: [ben] })).toEqual([]);
+    for (const user of [ben, cat])
+      expect(
+        problems(old, { ...owners, [shared]: user }, { keep: [ann, ben] }),
+      ).not.toEqual([]);
+    const text = formatLostReport(old);
+    expect(text).toContain("made 2026-12-24T00:00:00.000Z");
+    expect(text).toContain("is UNKNOWN");
+    expect(text).toContain("WARNING: vera-journal-y.verabk.partial");
+  });
+
   it("never gives a private project to somebody else", () => {
     expect(problems(report(), { ...plain, [personal]: ann })).toEqual([
       expect.stringContaining("is private"),
     ]);
+  });
+
+  it("gives a private project to the person the journal says it was handed to (#944)", () => {
+    const handed = report(
+      role(ben, "owner", "administrator", personal),
+      role(cat, "administrator", "owner", personal),
+    );
+    expect(problems(handed, { ...plain, [personal]: cat })).toEqual([]);
+    expect(problems(handed, plain)).not.toEqual([]);
+    expect(problems(handed, { ...plain, [personal]: ann })).not.toEqual([]);
+    // If they can no longer own it, only its earlier Owner can.
+    const gone = { shutOut: [cat] };
+    expect(problems(handed, plain, gone)).toEqual([]);
+    expect(problems(handed, { ...plain, [personal]: ann }, gone)).not.toEqual(
+      [],
+    );
   });
 
   it("refuses a stranger and anyone shut out before, since or now", () => {
@@ -101,6 +168,65 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(handed, { ...plain, [shared]: "nobody" })).toEqual([]);
     // Unless that person can no longer own it; then the earlier Owner may.
     expect(problems(handed, plain, { shutOut: [cat] })).toEqual([]);
+  });
+
+  it("asks for no Owner of a deleted project, and accepts none (#286)", () => {
+    const deletion = (confirmed: boolean): LostReport => ({
+      ...report(),
+      journal: {
+        changedAt: "2026-12-24T00:00:00.000Z",
+        later: [
+          {
+            confirmed,
+            actions: ([ann, cat] as const).map((user) => ({
+              generation: 9,
+              action: {
+                kind: "member-remove",
+                project: shared,
+                user,
+                generation: 5,
+                priorRole: user === ann ? "owner" : "editor",
+              },
+            })),
+          },
+        ],
+      },
+    });
+    const before = report();
+    before.projects[0] = {
+      ...before.projects[0]!,
+      state: "closed",
+      owner: null,
+      members: 0,
+    };
+    for (const [from, why, shown] of [
+      [before, "was deleted", "DELETED before this backup"],
+      [deletion(true), "was deleted", "DELETED since"],
+      [deletion(false), "may have been deleted", "PERHAPS DELETED since"],
+    ] as const) {
+      expect(problems(from, { [personal]: ben })).toEqual([]);
+      expect(problems(from, { ...plain, [shared]: "nobody" })).toEqual([]);
+      // Also not somebody who was no member when it was deleted.
+      for (const user of [ann, ben, cat])
+        expect(problems(from, { ...plain, [shared]: user })).toEqual([
+          expect.stringContaining(why),
+        ]);
+      expect(formatLostReport(from)).toContain(shown);
+    }
+    // An ordinary removal of an editor deletes nothing.
+    const removal = report({
+      kind: "member-remove",
+      project: shared,
+      user: cat,
+      generation: 5,
+      priorRole: "editor",
+    });
+    expect(problems(removal, { [personal]: ben })).toHaveLength(1);
+    expect(formatLostReport(removal)).not.toContain("DELETED");
+    // Without the journal nobody can know, so the preview says what happens.
+    expect(formatLostReport({ ...report(), journal: "lost" })).toContain(
+      "opens again for the Owner you name",
+    );
   });
 
   it("without the journal, asks about every account that is still open", () => {
@@ -176,9 +302,13 @@ describe("the restore-lost command line", () => {
       keep: [ann],
       shutOut: [],
     });
+    expect(parseLostArgs(["/b.verabk", "--journal-snapshot"])).toMatchObject({
+      journal: "snapshot",
+    });
     for (const args of [
       [],
       ["/b"],
+      ["/b", "--journal-lost", "--journal-snapshot"],
       ["b", "--journal-lost"],
       ["/b", "--journal", "relative"],
       ["/b", "--journal-lost", "--journal", "/j"],

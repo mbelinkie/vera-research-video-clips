@@ -1,4 +1,6 @@
 import {
+  ReleaseVideoSchema,
+  type ReleaseVideo,
   SourceIdentityV1Schema,
   SourceSearchCandidateSchema,
   YouTubeSearchFiltersSchema,
@@ -37,6 +39,8 @@ export type SourceSearchInput = {
   pageSize: number;
   cursor?: string;
   youtubeFilters?: YouTubeSearchFilters;
+  /** Release links are not necessarily embeddable Research sources. */
+  releaseSearch?: true;
   signal?: AbortSignal;
 };
 
@@ -69,6 +73,24 @@ export class InvalidYouTubeUrlError extends Error {
 
 export interface VideoMetadataProvider {
   resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata>;
+}
+
+export class VideoMetadataLookupError extends Error {
+  constructor(
+    readonly reason:
+      | "http"
+      | "network"
+      | "invalid-json"
+      | "missing-title"
+      | "lookup-timeout"
+      | "queue-timeout"
+      | "queue-full",
+    message: string,
+    readonly upstreamStatus?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
 }
 
 export interface CaptionDiscoveryProvider {
@@ -395,12 +417,21 @@ export interface SpeechToTextProvider {
     inputPath: string;
     signal?: AbortSignal;
   }): Promise<string | undefined>;
+  /** A bound recovery that can only finish work the provider already has. */
+  recoveryFor?(
+    workId: string,
+    audio?: { videoId: string; inputPath: string; language?: string },
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
     language?: string;
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
+    /** The result belongs to a different job that already paid for it. */
+    onReuse?: (resultId: string) => void;
+    /** Recheck permission after any staging, immediately before dispatch. */
+    beforeStart?: () => Promise<void>;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
@@ -616,6 +647,160 @@ function normalized(videoId: string): NormalizedYouTubeVideo {
   };
 }
 
+/** Only the canonical ID crosses the provider boundary. */
+export function normalizeReleaseYouTubeLink(
+  input: string,
+): NormalizedYouTubeVideo {
+  const value = input.trim();
+  if (youtubeIdPattern.test(value)) return normalized(value);
+  let url: URL;
+  try {
+    url = new URL(
+      value.startsWith("//")
+        ? `https:${value}`
+        : /^[a-z][a-z0-9+.-]*:/i.test(value)
+          ? value
+          : `https://${value}`,
+    );
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.port
+    )
+      throw new Error();
+  } catch {
+    throw new InvalidYouTubeUrlError("Enter a valid YouTube video URL.");
+  }
+  return normalizeYouTubeUrl(url.href);
+}
+
+/** A typed word, not a random video ID: "immigration", "real-estate",
+ * "10-year-old", "McCarthyism". IDs mix capitals mid-word or mix in digits. */
+const TYPED_WORD =
+  /^(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+)(?:-(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+))*$/;
+export const isTypedWord = (value: string) => TYPED_WORD.test(value);
+
+/** Whether a release search was given a link or a bare video ID, not words.
+ * The page and the server both ask this, so they can't disagree. A title such
+ * as "Dr.No" or "Re:Zero" is words. */
+export function looksLikeReleaseLink(input: string): boolean {
+  const value = input.trim();
+  return (
+    (youtubeIdPattern.test(value) && !isTypedWord(value)) ||
+    /^[a-z][a-z0-9+.-]*:\/\/|^\/\/|^www\.|^[^\s/]+\.[a-z]{2,}(?:[/?#]|:\d)/i.test(
+      value,
+    )
+  );
+}
+
+export interface ReleaseVideoProvider {
+  /** Missing IDs in a successful, validated response are confirmed unavailable.
+   * An unreadable or failed response MUST reject, never masquerade as missing. */
+  resolveMany(
+    videoIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, ReleaseVideo>>;
+}
+
+export class YouTubeReleaseVideoProvider implements ReleaseVideoProvider {
+  constructor(
+    private readonly apiKey: string,
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly now = () => new Date(),
+  ) {
+    if (!apiKey.trim()) throw new Error("A YouTube Data API key is required.");
+  }
+
+  async resolveMany(
+    videoIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, ReleaseVideo>> {
+    signal?.throwIfAborted();
+    const ids = new Set(videoIds);
+    if (ids.size > 50 || [...ids].some((id) => !youtubeIdPattern.test(id)))
+      throw new InvalidYouTubeUrlError("Invalid YouTube video ID batch.");
+    const result = new Map<string, ReleaseVideo>();
+    if (!ids.size) return result;
+    const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+    url.searchParams.set("part", "snippet,status");
+    url.searchParams.set("id", [...ids].join(","));
+    try {
+      const response = await this.fetcher(url, {
+        headers: { accept: "application/json", "x-goog-api-key": this.apiKey },
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+          : AbortSignal.timeout(15_000),
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error();
+      const payload: unknown = await response.json();
+      signal?.throwIfAborted();
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        !("items" in payload) ||
+        !Array.isArray(payload.items)
+      )
+        throw new Error();
+      const metadataFetchedAt = this.now().toISOString();
+      const seen = new Set<string>();
+      for (const item of payload.items as unknown[]) {
+        if (
+          !item ||
+          typeof item !== "object" ||
+          !("id" in item) ||
+          typeof item.id !== "string" ||
+          !ids.has(item.id) ||
+          seen.has(item.id)
+        )
+          throw new Error();
+        seen.add(item.id);
+        const record = item as {
+          id: string;
+          snippet?: { title?: unknown; publishedAt?: unknown };
+          status?: { privacyStatus?: unknown; uploadStatus?: unknown };
+        };
+        const privacy = record.status?.privacyStatus;
+        const upload = record.status?.uploadStatus;
+        if (
+          privacy === "private" ||
+          upload === "deleted" ||
+          upload === "rejected" ||
+          upload === "failed"
+        )
+          continue;
+        if (privacy !== "public" && privacy !== "unlisted") throw new Error();
+        const published = record.snippet?.publishedAt;
+        const title = record.snippet?.title;
+        if (
+          typeof published !== "string" ||
+          !ReleaseVideoSchema.shape.publishedAt.safeParse(published).success ||
+          !Number.isFinite(Date.parse(published)) ||
+          typeof title !== "string"
+        )
+          throw new Error();
+        result.set(
+          record.id,
+          ReleaseVideoSchema.parse({
+            videoId: record.id,
+            title: decodeYouTubeText(title),
+            publishedAt: new Date(published).toISOString(),
+            metadataFetchedAt,
+          }),
+        );
+      }
+      return result;
+    } catch {
+      signal?.throwIfAborted();
+      throw new SourceSearchProviderError(
+        "YouTube video details are temporarily unavailable.",
+        "unavailable",
+      );
+    }
+  }
+}
+
 export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
   constructor(
     private readonly fetcher: typeof fetch = fetch,
@@ -643,20 +828,57 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     if (!response || response.status === 429 || response.status >= 500) {
       await new Promise((done) => setTimeout(done, this.retryDelayMs));
       signal?.throwIfAborted();
-      response = await ask();
+      response = await ask().catch((cause: unknown) => {
+        signal?.throwIfAborted();
+        throw new VideoMetadataLookupError(
+          "network",
+          "The YouTube metadata request failed.",
+          undefined,
+          { cause },
+        );
+      });
     }
     signal?.throwIfAborted();
     if (!response.ok) {
-      throw new Error(`YouTube metadata lookup failed (${response.status}).`);
+      throw new VideoMetadataLookupError(
+        "http",
+        `YouTube metadata lookup failed (${response.status}).`,
+        response.status,
+      );
     }
-    const payload = (await response.json()) as Record<string, unknown>;
+    const body = await response.text().catch((cause: unknown) => {
+      signal?.throwIfAborted();
+      throw new VideoMetadataLookupError(
+        "network",
+        "The YouTube metadata response was interrupted.",
+        response.status,
+        { cause },
+      );
+    });
     signal?.throwIfAborted();
-    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    let payload: Record<string, unknown> | null;
+    try {
+      payload = JSON.parse(body) as Record<string, unknown> | null;
+    } catch (cause) {
+      throw new VideoMetadataLookupError(
+        "invalid-json",
+        "YouTube metadata response was not valid JSON.",
+        response.status,
+        { cause },
+      );
+    }
+    const title =
+      typeof payload?.title === "string" ? payload.title.trim() : "";
     const channel =
-      typeof payload.author_name === "string"
+      typeof payload?.author_name === "string"
         ? payload.author_name.trim()
         : undefined;
-    if (!title) throw new Error("YouTube metadata response omitted the title.");
+    if (!title)
+      throw new VideoMetadataLookupError(
+        "missing-title",
+        "YouTube metadata response omitted the title.",
+        response.status,
+      );
     return {
       videoId,
       title,
@@ -766,8 +988,10 @@ export class YouTubeDataApiSearchProvider implements SourceSearchProvider {
     url.searchParams.set("type", "video");
     url.searchParams.set("q", query);
     url.searchParams.set("maxResults", String(pageSize));
-    url.searchParams.set("videoEmbeddable", "true");
-    url.searchParams.set("videoSyndicated", "true");
+    if (!input.releaseSearch) {
+      url.searchParams.set("videoEmbeddable", "true");
+      url.searchParams.set("videoSyndicated", "true");
+    }
     url.searchParams.set("key", this.apiKey);
     if (input.cursor) url.searchParams.set("pageToken", input.cursor);
     const filters = YouTubeSearchFiltersSchema.safeParse(

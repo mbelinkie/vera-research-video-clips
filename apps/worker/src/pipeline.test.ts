@@ -19,7 +19,6 @@ import {
 } from "@research-video/contracts";
 import * as transcriptUtilities from "@research-video/transcript";
 import {
-  applyAcousticAlignment,
   normalizeGeneratedTranscript,
   normalizeTranscriptFixture,
 } from "@research-video/transcript";
@@ -36,7 +35,6 @@ import {
   type TranslationRequest,
 } from "@research-video/providers";
 import { AwsTranscribeOperationPendingError } from "@research-video/providers/speech-aws-transcribe";
-import { AlignmentShutdownUnconfirmedError } from "@research-video/providers/alignment-local";
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
 import * as flacDuration from "./flac-duration.ts";
@@ -48,7 +46,9 @@ import { WorkerBudgetDeniedError } from "./budget-denial.ts";
 import {
   createTranscriptPipelineExecutor,
   LocalTranslationUnavailableError,
+  PaidApprovalUsedError,
   PaidServiceDeniedError,
+  PaidTermsChangedError,
   executeDerivedTranslation,
   HttpTranscriptPublicationClient,
   type ClaimedTranslationClient,
@@ -900,10 +900,6 @@ describe("transcript pipeline", () => {
           sourceLanguage: "ko",
           targetLanguage: "en",
         });
-        expect(f.publication.finalize).toHaveBeenCalledWith(
-          expect.any(String),
-          expect.objectContaining({ wordTiming: false }),
-        );
         expect(f.keepOriginal).not.toHaveBeenCalled();
         expect(f.translate).not.toHaveBeenCalled();
         expect(f.translateSpeech).not.toHaveBeenCalled();
@@ -1210,7 +1206,6 @@ describe("transcript pipeline", () => {
       const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-first-"));
       temporaryDirectories.add(scratchRoot);
       const publication = publicationFixture();
-      const align = vi.fn();
       const acquireAuthorizedSource = vi.fn(
         async (videoId: string, scratch: string) => {
           const scratchPath = join(scratch, "audio.flac");
@@ -1274,195 +1269,17 @@ describe("transcript pipeline", () => {
               segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
             }),
         },
-        alignment: { supports: () => true, align },
       });
       await execute(
         withLanguageDecision(claimedJob(), languageDecision("en", 1)),
         executionContext(),
       );
-      expect(align).not.toHaveBeenCalled();
       // Captions need no audio at all; only recognition does.
       expect(acquireAuthorizedSource).toHaveBeenCalledTimes(
         source === "caption" ? 0 : 1,
       );
-      expect(publication.finalize).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ wordTiming: true }),
-      );
+      expect(publication.finalize).toHaveBeenCalledOnce();
       expect(await readdir(scratchRoot)).toEqual([]);
-    },
-  );
-
-  it.each(["generated", "canceled", "unconfirmed"] as const)(
-    "keeps the %s foreign word alignment inside the job audio lifetime",
-    async (source) => {
-      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-align-"));
-      temporaryDirectories.add(scratchRoot);
-      const publication = publicationFixture();
-      const controller = new AbortController();
-      const lostLease = new Error("Lease expired during alignment.");
-      const failed = source === "canceled" || source === "unconfirmed";
-      const stages: string[] = [];
-      let alignmentCalls = 0;
-      const acquireAuthorizedSource = vi.fn(
-        async (videoId: string, scratch: string) => {
-          const scratchPath = join(scratch, "audio.flac");
-          await writeFile(scratchPath, "temporary audio");
-          return {
-            videoId,
-            scratchPath,
-            byteSize: 15,
-            format: "flac" as const,
-            provider: "fixture",
-            contentSha256: "0".repeat(64),
-          };
-        },
-      );
-      const transcribe = vi.fn(async () =>
-        normalizeGeneratedTranscript({
-          videoId: "M7lc1UVf-VE",
-          language: "de",
-          provider: "fixture-asr",
-          model: "fixture-model",
-          segments: [{ startMs: 0, endMs: 1_000, text: "Hello world." }],
-        }),
-      );
-      const executor = createTranscriptPipelineExecutor({
-        scratchRoot,
-        publication: publication.client,
-        media: { acquireAuthorizedSource },
-        speechToText: {
-          checkLanguageSupport: () => ({
-            state: "supported",
-            provider: "fixture-asr",
-            operation: "speech_to_text",
-            sourceLanguage: "de",
-            version: "fixture-v1",
-          }),
-          transcribe,
-        },
-        translation: {
-          checkLanguagePair: (sourceLanguage, targetLanguage) => ({
-            state: "supported",
-            provider: "fixture",
-            operation: "translation",
-            sourceLanguage,
-            targetLanguage,
-            version: "fixture-v1",
-          }),
-          translate: async (input) => ({
-            provider: "fixture",
-            segments: input.segments.map((segment) => ({
-              sourceSegmentId: segment.id,
-              text: "Hello world.",
-            })),
-          }),
-        },
-        alignment: {
-          supports: () => true,
-          align: async ({ transcript, inputPath, signal }) => {
-            alignmentCalls += 1;
-            expect(signal).toBe(controller.signal);
-            expect(transcript.track.source).toBe("generated");
-            if (failed) controller.abort(lostLease);
-            await expect(readFile(inputPath, "utf8")).resolves.toBe(
-              "temporary audio",
-            );
-            if (source === "unconfirmed")
-              throw new AlignmentShutdownUnconfirmedError();
-            return applyAcousticAlignment(transcript, {
-              artifactId: `sha256:${"a".repeat(64)}`,
-              tokens: transcript.tokens.map(({ id }, index) =>
-                index === 0
-                  ? {
-                      tokenId: id,
-                      status: "acoustic",
-                      startMs: 160,
-                      endMs: 480,
-                    }
-                  : {
-                      tokenId: id,
-                      status: "unaligned",
-                      startMs: null,
-                      endMs: null,
-                    },
-              ),
-            });
-          },
-        },
-      });
-      const claimed = withLanguageDecision(
-        claimedJob(),
-        languageDecision("de", 1),
-      );
-      const result = executor(
-        claimed,
-        executionContext({
-          signal: controller.signal,
-          setStage: async (stage) => void stages.push(stage),
-        }),
-      );
-      if (failed) {
-        if (source === "unconfirmed")
-          await expect(result).rejects.toBeInstanceOf(
-            AlignmentShutdownUnconfirmedError,
-          );
-        else await expect(result).rejects.toBe(lostLease);
-        expect(publication.uploaded.size).toBe(0);
-        expect(publication.finalize).not.toHaveBeenCalled();
-      } else {
-        await result;
-        const transcript = JSON.parse(
-          new TextDecoder().decode(
-            publication.uploaded.get("original-normalized"),
-          ),
-        ) as NormalizedTranscript;
-        expect(transcript.tokens[0]).toMatchObject({
-          text: "Hello",
-          startMs: 160,
-          endMs: 480,
-          alignmentStatus: "acoustic",
-        });
-        expect(transcript.tokens[1]).toMatchObject({
-          alignmentStatus: "unaligned",
-        });
-        expect(transcript.track.alignment?.artifactId).toBe(
-          `sha256:${"a".repeat(64)}`,
-        );
-        expect(publication.finalize).toHaveBeenCalledOnce();
-      }
-      expect(stages).toEqual([
-        "resolving",
-        "acquiring",
-        "transcribing",
-        "aligning",
-        ...(failed ? [] : ["translating", "uploading"]),
-      ]);
-      expect(acquireAuthorizedSource).toHaveBeenCalledOnce();
-      expect(transcribe).toHaveBeenCalledOnce();
-      const remaining = await readdir(scratchRoot);
-      if (source === "unconfirmed") {
-        expect(remaining).toHaveLength(2);
-        expect(remaining).toContain(`.alignment-${claimed.job.id}`);
-        const retained = remaining.find((entry) =>
-          entry.startsWith(claimed.job.id),
-        );
-        expect(retained).toBeDefined();
-        await expect(
-          readFile(join(scratchRoot, retained!, "audio.flac"), "utf8"),
-        ).resolves.toBe("temporary audio");
-        await expect(
-          executor(
-            {
-              job: { ...claimed.job, attempt: 2 },
-              lease: { ...claimed.lease, attempt: 2 },
-            },
-            executionContext(),
-          ),
-        ).rejects.toMatchObject({ code: "previous_alignment_pending" });
-        expect(alignmentCalls).toBe(1);
-        expect((await readdir(scratchRoot)).sort()).toEqual(remaining.sort());
-      } else expect(remaining).toEqual([]);
     },
   );
 
@@ -1827,6 +1644,13 @@ describe("transcript pipeline", () => {
       }
       await execution;
 
+      expect(publication.finalize).toHaveBeenCalledWith(
+        claimed.job.id,
+        expect.objectContaining({
+          paidTranslationMissed:
+            mode === "execution" ? "paid_translation_failed" : mode,
+        }),
+      );
       expect(cloudTranslate).toHaveBeenCalledOnce();
       expect(localTranslate).toHaveBeenCalledOnce();
       expect(localTranslate).toHaveBeenCalledWith(
@@ -1860,6 +1684,66 @@ describe("transcript pipeline", () => {
         ).toHaveLength(1);
       }
       expect(await readdir(scratchRoot)).toEqual([]);
+    },
+  );
+
+  it.each([PaidTermsChangedError, PaidApprovalUsedError])(
+    "keeps a final paid refusal when the free translator cannot help: %o",
+    async (Refusal) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const publication = publicationFixture();
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        translationConsent: {
+          provider: "provider-alpha",
+          disclosureVersion: 3,
+          transcriptTextTransferAccepted: true,
+        },
+      };
+      const refusal = new Refusal();
+      const translate = vi.fn(async () => {
+        throw new Error("No approved local route.");
+      });
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publication.client,
+        captions: {
+          discover: async () => [
+            {
+              id: "fixture:manual:es",
+              language: "es",
+              kind: "manual",
+              translatable: false,
+              downloadAccess: "available",
+            },
+          ],
+          acquire: async (videoId, track, scratch) => {
+            const path = join(scratch, "caption.vtt");
+            const contents =
+              "WEBVTT\n\n00:00.000 --> 00:00:01.000\nHola mundo.\n";
+            await writeFile(path, contents);
+            return {
+              videoId,
+              track,
+              path,
+              format: "vtt",
+              byteSize: Buffer.byteLength(contents),
+              provider: "fixture",
+            };
+          },
+        },
+        claimedTranslation: {
+          translate: async () => {
+            throw refusal;
+          },
+        },
+        translation: { translate },
+      });
+      await expect(executor(claimed, executionContext())).rejects.toBe(refusal);
+      expect(translate).toHaveBeenCalledOnce();
+      expect(publication.finalize).not.toHaveBeenCalled();
     },
   );
 
@@ -2546,6 +2430,97 @@ describe("transcript pipeline", () => {
         "provider-beta",
         expect.objectContaining({ start: true, audioSeconds: 90 }),
       );
+    },
+  );
+
+  // The provider bills the whole recording, whatever was said in it (#1024).
+  it.each([
+    ["ends in 8 minutes of silence", 600, 120, { quantity: 600 }],
+    ["has no speech", 600, 0, { quantity: 600 }],
+    ["cannot be measured", undefined, 120, { quantity: 120 }],
+    ["has no speech or length", undefined, 0, { billed: true }],
+  ] as const)(
+    "records the billed length of a paid recording that %s",
+    async (_, audioSeconds, spokenSeconds, recorded) => {
+      const scratchRoot = await mkdtemp(join(tmpdir(), "pipeline-"));
+      temporaryDirectories.add(scratchRoot);
+      const finishCloudSpeechToText = vi.fn(async () => undefined);
+      const claimed = claimedJob();
+      claimed.job.payload = {
+        ...claimed.job.payload,
+        sourcePolicy: "force-generate",
+        languageDecision: languageDecision("en", 4),
+        transcriptionExecutionPolicy: {
+          schemaVersion: 1,
+          execution: "cloud",
+          providerId: "provider-beta",
+          fallback: "none",
+        },
+        transcriptionGrantId: "019fbb95-cd76-7920-93fa-e23ba755ee51",
+      };
+      const executor = createTranscriptPipelineExecutor({
+        scratchRoot,
+        publication: publicationFixture().client,
+        media: {
+          acquireAuthorizedSource: async (videoId, scratch) => {
+            const scratchPath = join(scratch, "audio.flac");
+            const header = Buffer.alloc(42);
+            if (audioSeconds) {
+              header.write("fLaC", 0, "latin1");
+              header[4] = 0x80;
+              header.writeUIntBE(34, 5, 3);
+              header[18] = 16_000 >> 12;
+              header[19] = (16_000 >> 4) & 0xff;
+              header[20] = ((16_000 & 0x0f) << 4) | 0x02;
+              header.writeUInt32BE(16_000 * audioSeconds, 22);
+            }
+            await writeFile(scratchPath, header);
+            return {
+              videoId,
+              scratchPath,
+              byteSize: 42,
+              format: "flac",
+              provider: "fixture",
+              contentSha256: "0".repeat(64),
+            };
+          },
+        },
+        resolveCloudSpeechToText: (providerId) => ({
+          checkLanguageSupport: () => ({
+            state: "supported",
+            provider: providerId,
+            operation: "speech_to_text",
+            sourceLanguage: "en",
+            version: "fixture-v1",
+          }),
+          transcribe: async ({ videoId }) => {
+            const transcript = normalizeGeneratedTranscript({
+              videoId,
+              language: "en",
+              provider: providerId,
+              model: "fixture",
+              segments: [
+                {
+                  startMs: 0,
+                  endMs: Math.max(spokenSeconds, 1) * 1_000,
+                  text: "Speech.",
+                },
+              ],
+            });
+            return spokenSeconds
+              ? transcript
+              : { ...transcript, segments: [], tokens: [] };
+          },
+        }),
+        finishCloudSpeechToText,
+      });
+      await executor(claimed, executionContext()).catch(() => undefined);
+      expect(finishCloudSpeechToText).toHaveBeenCalledExactlyOnceWith({
+        operationId: claimed.job.id,
+        attempt: claimed.lease.attempt,
+        state: "succeeded",
+        ...recorded,
+      });
     },
   );
 
@@ -3251,7 +3226,7 @@ describe("synthetic transcript throughput (#695)", () => {
           )
           .join("\n");
 
-      async function run(path: "caption-only" | "stt-align-translate") {
+      async function run(path: "caption-only" | "stt-translate") {
         const samples: TranscriptTimingSample[] = [];
         const delays: number[] = [];
         const delay = async () => {
@@ -3331,16 +3306,6 @@ describe("synthetic transcript throughput (#695)", () => {
               });
             },
           },
-          alignment: {
-            supports: () => !captioned,
-            align: async ({ transcript, inputPath }) => {
-              await delay();
-              expect(await readFile(inputPath, "utf8")).toBe("fixture");
-              // Simulated engine latency; actual alignment correctness remains
-              // covered by the acoustic-alignment fixtures above.
-              return transcript;
-            },
-          },
           translation: {
             checkLanguagePair: (sourceLanguage, targetLanguage) => ({
               state: "supported",
@@ -3379,7 +3344,6 @@ describe("synthetic transcript throughput (#695)", () => {
             "caption-normalization",
             "media-acquisition",
             "speech-to-text",
-            "alignment",
             "translation",
             "audio-duration",
             "artifact-encoding",
@@ -3396,7 +3360,6 @@ describe("synthetic transcript throughput (#695)", () => {
           "caption-normalization": captioned ? 1 : 0,
           "media-acquisition": captioned ? 0 : 1,
           "speech-to-text": captioned ? 0 : 1,
-          alignment: captioned ? 0 : 1,
           translation: captioned ? 0 : 1,
           "audio-duration": 0,
           "artifact-encoding": captioned ? 3 : 5,
@@ -3425,7 +3388,7 @@ describe("synthetic transcript throughput (#695)", () => {
         };
       }
 
-      for (const path of ["caption-only", "stt-align-translate"] as const) {
+      for (const path of ["caption-only", "stt-translate"] as const) {
         const observations = [];
         const started = performance.now();
         for (let index = 0; index < repeats; index++)
@@ -3462,7 +3425,7 @@ describe("synthetic transcript throughput (#695)", () => {
       const started = performance.now();
       const concurrent = await Promise.all([
         run("caption-only"),
-        run("stt-align-translate"),
+        run("stt-translate"),
       ]);
       const wallMs = performance.now() - started;
       if (process.env.VERA_TRANSCRIPT_BENCHMARK === "1") {

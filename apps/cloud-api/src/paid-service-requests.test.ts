@@ -10,6 +10,7 @@ import type { AuthenticatedActor } from "@research-video/contracts";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { createCloudApi } from "./app.ts";
 
 const db = new PGlite();
@@ -152,15 +153,6 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     maximumMicros: 700_000,
     idempotencyKey: "ask-once",
   };
-  // The provider's own access still comes first.
-  expect((await call("jonah", "", ask)).status).toBe(400);
-  const accessId = randomUUID();
-  await db.query(
-    `INSERT INTO cloud_provider_access_requests
-       (id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
-     VALUES ($1,'fixture-translate','translation',$2,1,now(),'approved',$3,now())`,
-    [accessId, actors.jonah!.userId, actors.mira!.userId],
-  );
   const low = await call("jonah", "", { ...ask, estimateMicros: 1 });
   expect(low.status).toBe(409);
   expect(low.body.error).toMatchObject({
@@ -187,32 +179,69 @@ it("asks, approves and starts one translation over HTTP without leaking spending
   const id = String(asked.body.id);
   const approve = { action: "approve", expectedVersion: 1 };
   expect((await call("jonah", `/${id}/decision`, approve)).status).toBe(403);
-  const approved = await call("mira", `/${id}/decision`, approve);
-  expect(approved.body).toMatchObject({ state: "approved", version: 2 });
-  expect(approved.text).not.toMatch(figures);
-
-  const start = { expectedVersion: 2, estimateMicros: 620_000 };
-  expect((await call("wren", `/${id}/start`, start)).status).toBe(404);
-  // No launch grant yet: refused, and the approval stays.
-  expect((await call("jonah", `/${id}/start`, start)).status).toBe(400);
-  const grantId = randomUUID();
-  await db.query(
-    `INSERT INTO cloud_provider_launch_grants
-       (id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
-     VALUES ($1,'fixture-translate','translation',$2,$3,$4,$5,$6)`,
-    [
-      grantId,
-      accessId,
-      actors.jonah!.userId,
-      "a".repeat(64),
-      now().toISOString(),
-      "2026-12-10T12:15:00.000Z",
-    ],
+  const spending = (await call("mira", "", undefined, "paid-services")).body;
+  const refusedApproval = await call("mira", `/${id}/decision`, approve);
+  expect([refusedApproval.status, refusedApproval.body.error.code]).toEqual([
+    409,
+    "rights_basis_required",
+  ]);
+  expect((await call("mira")).body.requests).toMatchObject([
+    { id, state: "pending", version: 1 },
+  ]);
+  expect((await call("mira", "", undefined, "paid-services")).body).toEqual(
+    spending,
   );
+
+  // Simulate an approval predating the rights-basis migration to exercise Start.
+  await db.query(
+    `UPDATE project_paid_service_requests
+     SET state = 'approved', version = 2, decided_by = $2,
+         decided_at = $3, updated_at = $3, expires_at = '2027-01-01T00:00:00Z'
+     WHERE id = $1`,
+    [id, actors.mira!.userId, now().toISOString()],
+  );
+
+  const start = {
+    expectedVersion: 2,
+    estimateMicros: 620_000,
+    disclosureVersion: 1,
+    consentAccepted: true,
+  };
+  expect((await call("wren", `/${id}/start`, start)).status).toBe(404);
+  // The approved request does not itself accept the current disclosure.
+  const missingConsent = await call("jonah", `/${id}/start`, {
+    expectedVersion: 2,
+    estimateMicros: 620_000,
+  });
+  expect(missingConsent.status).toBe(409);
+  expect(missingConsent.body.error.code).toBe("paid_estimate_changed");
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+  ).toEqual([]);
   expect(
     (await call("jonah", `/${id}/start`, { ...start, estimateMicros: 5 })).body
       .error.code,
   ).toBe("paid_estimate_changed");
+  // No confirmed rights basis yet (#335): refused, and the approval stays.
+  const unconfirmed = await call("jonah", `/${id}/start`, start);
+  expect([unconfirmed.status, unconfirmed.body.error.code]).toEqual([
+    409,
+    "rights_basis_required",
+  ]);
+  expect((await call("mira")).body.requests).toMatchObject([
+    { id, state: "approved", version: 2 },
+  ]);
+  await confirmRightsBasis(catalog, actors.mira!, projectId);
+  // Return the fixture to pending to cover the normal approval path as well.
+  await db.query(
+    `UPDATE project_paid_service_requests
+     SET state = 'pending', version = 1, decided_by = NULL,
+         decided_at = NULL, expires_at = NULL WHERE id = $1`,
+    [id],
+  );
+  const approved = await call("mira", `/${id}/decision`, approve);
+  expect(approved.body).toMatchObject({ state: "approved", version: 2 });
+  expect(approved.text).not.toMatch(figures);
   const started = await call("jonah", `/${id}/start`, start);
   expect(started.status).toBe(201);
   expect(started.body).toMatchObject({
@@ -224,11 +253,39 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     items: [{ state: "queued" }],
   });
   expect(started.text).not.toMatch(figures);
+  expect(
+    (
+      await db.query(
+        `SELECT g.project_id, g.account_id, g.provider_id, g.service,
+            g.access_request_id, g.project_disclosure_version
+       FROM cloud_provider_launch_grants g
+       JOIN transcription_batches b ON b.translation_grant_id = g.id
+       WHERE b.id = $1`,
+        [started.body.batch.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      project_id: projectId,
+      account_id: actors.jonah!.userId,
+      provider_id: "fixture-translate",
+      service: "translation",
+      access_request_id: null,
+      project_disclosure_version: 1,
+    },
+  ]);
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+  ).toEqual([]);
+
   const again = await call("jonah", `/${id}/start`, start);
   expect([again.status, again.body.batch.id]).toEqual([
     200,
     started.body.batch.id,
   ]);
+  expect(
+    (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+  ).toHaveLength(1);
   const stale = await call("jonah", `/${id}/release`, { expectedVersion: 2 });
   expect(stale.body.error).toMatchObject({
     code: "paid_request_not_open",

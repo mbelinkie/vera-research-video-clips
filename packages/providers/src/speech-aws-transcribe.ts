@@ -76,6 +76,11 @@ export interface AwsTranscribeOperationStore {
     operation: AwsTranscribeOperation,
   ): Promise<Readonly<{ operation: AwsTranscribeOperation; created: boolean }>>;
   save(operation: AwsTranscribeOperation): Promise<void>;
+  findForWork?(workId: string): Promise<AwsTranscribeOperation | undefined>;
+  claimLegacy?(
+    id: string,
+    workId: string,
+  ): Promise<AwsTranscribeOperation | undefined>;
 }
 
 export interface AwsTranscribeOperationDatabase {
@@ -130,8 +135,12 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
       `UPDATE amazon_transcribe_operations
        SET job_name = $2, video_id = $3, language = $4, media_format = $5,
            input_bucket = $6, input_key = $7, output_bucket = $8,
-           output_key = $9, state = $10, normalized_result = $11,
-           work_id = $12, updated_at = now()
+           output_key = $9,
+           state = CASE WHEN state = 'succeeded' OR
+                         (normalized_result IS NOT NULL AND $11::jsonb IS NULL)
+                        THEN state ELSE $10 END,
+           normalized_result = COALESCE(normalized_result, $11),
+           work_id = COALESCE(work_id, $12), updated_at = now()
        WHERE id = $1 RETURNING id`,
       operationValues(operation),
     );
@@ -140,6 +149,41 @@ export class DatabaseAwsTranscribeOperationStore implements AwsTranscribeOperati
         "The durable transcription operation no longer exists.",
       );
     }
+  }
+
+  async findForWork(workId: string) {
+    const { rows } = await this.#database.query(
+      `SELECT * FROM amazon_transcribe_operations WHERE work_id = $1
+       ORDER BY updated_at DESC LIMIT 1`,
+      [workId],
+    );
+    return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
+  }
+
+  async claimLegacy(id: string, workId: string) {
+    const { rows } = await this.#database.query(
+      `UPDATE amazon_transcribe_operations SET work_id = $2
+       WHERE id = $1 AND work_id IS NULL AND state IN
+         ('staged', 'running', 'completed_pending_cleanup', 'succeeded')
+       RETURNING *`,
+      [id, workId],
+    );
+    return rows[0] ? mapDatabaseOperation(rows[0]) : undefined;
+  }
+
+  /** Job IDs are UUIDs. A reuse receipt instead points directly to the
+   * 48-character provider key, including for rows without a work ID. */
+  async savedResult(key: string): Promise<NormalizedTranscript | undefined> {
+    const saved = await this.#database.query(
+      `SELECT * FROM amazon_transcribe_operations
+       WHERE (work_id = $1 OR id = $1) AND state IN ('succeeded', 'completed_pending_cleanup')
+         AND normalized_result IS NOT NULL
+       ORDER BY updated_at DESC LIMIT 1`,
+      [key],
+    );
+    return saved.rows[0]
+      ? mapDatabaseOperation(saved.rows[0]).result
+      : undefined;
   }
 }
 
@@ -155,7 +199,32 @@ export class InMemoryAwsTranscribeOperationStore implements AwsTranscribeOperati
   }
 
   async save(operation: AwsTranscribeOperation) {
+    const current = this.#operations.get(operation.id);
+    if (
+      current?.state === "succeeded" ||
+      (current?.result && !operation.result)
+    )
+      return;
     this.#operations.set(operation.id, operation);
+  }
+
+  async claimLegacy(id: string, workId: string) {
+    const stored = this.#operations.get(id);
+    if (
+      !stored ||
+      stored.workId ||
+      !["staged", "running", "completed_pending_cleanup", "succeeded"].includes(
+        stored.state,
+      )
+    )
+      return undefined;
+    const linked = { ...stored, workId };
+    this.#operations.set(id, linked);
+    return linked;
+  }
+
+  async findForWork(workId: string) {
+    return [...this.#operations.values()].find((op) => op.workId === workId);
   }
 }
 
@@ -327,13 +396,38 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
     this.#wait = options.wait ?? waitFor;
   }
 
-  async transcribe(input: {
-    videoId: string;
-    inputPath: string;
-    language?: string;
-    workId?: string;
-    signal?: AbortSignal;
-  }): Promise<NormalizedTranscript> {
+  async recoveryFor(
+    workId: string,
+    audio?: Parameters<typeof prepareInput>[0],
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined> {
+    let stored = await this.#store.findForWork?.(workId);
+    if (!stored && audio && this.#store.claimLegacy) {
+      // Before work IDs, the key covered the video, audio bytes, format
+      // and language. Never guess from a video or a language alone.
+      const id = operationIdentity(await prepareInput(audio));
+      stored = await this.#store.claimLegacy(id, workId);
+    }
+    if (!stored || stored.state === "created") return undefined;
+    // The worker may have died on either side of Start. A status read is
+    // safe even after Off. An inconclusive read never authorizes another Start.
+    if (stored.state === "staged") {
+      try {
+        await this.#transcribe.get({ jobName: stored.jobName });
+      } catch (error) {
+        if (isMissingError(error)) return undefined;
+        throw new AwsTranscribeOperationPendingError();
+      }
+    }
+    const operation =
+      stored.state === "staged"
+        ? { ...stored, state: "running" as const }
+        : stored;
+    return ({ signal }) => this.#execute(operation, undefined, signal);
+  }
+
+  async transcribe(
+    input: Parameters<SpeechToTextProvider["transcribe"]>[0],
+  ): Promise<NormalizedTranscript> {
     const prepared = await prepareInput(input);
     const identity = operationIdentity(prepared);
     const { workId } = input;
@@ -362,13 +456,63 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
           seedFor(shortHash(`${identity}\0${workId}`, 48)),
         ));
     }
+    // Atomic creation assigns the purchase to one work ID. Even a staged
+    // row may already have an accepted Start awaiting its reply. Other
+    // projects can collect the result but never dispatch or cancel that job.
+    if (
+      workId &&
+      operation.workId !== workId &&
+      (operation.workId || operation.result || operation.state === "running")
+    ) {
+      const result = await this.#sharedResult(operation, input.signal);
+      input.onReuse?.(operation.id);
+      return result;
+    }
+    return this.#execute(
+      operation,
+      prepared.body,
+      input.signal,
+      input.beforeStart,
+    );
+  }
+
+  async #sharedResult(operation: AwsTranscribeOperation, signal?: AbortSignal) {
+    if (operation.result) return operation.result;
     try {
-      return await this.#run(operation, prepared.body, input.signal);
-    } catch (error) {
       if (
-        error instanceof ProviderFinalFailureError ||
-        !isWorkCanceled(input.signal)
-      )
+        operation.state !== "created" &&
+        (await this.#poll(operation, signal)) === "completed"
+      ) {
+        const result = await this.#normalizedResult(operation, signal);
+        // Leave cleanup to the owner. Its delayed Start reply must not
+        // overwrite this result, nor can we undo its completed cleanup.
+        await this.#store.save({
+          ...operation,
+          state: "completed_pending_cleanup",
+          result,
+        });
+        return result;
+      }
+    } catch {
+      if (isWorkCanceled(signal)) throw finalFailure("completed");
+      signal?.throwIfAborted();
+      // The owner may have saved and deleted the remote job while we read.
+      const latest = (await this.#store.getOrCreate(operation)).operation;
+      if (latest.result) return latest.result;
+    }
+    throw new AwsTranscribeOperationPendingError();
+  }
+
+  async #execute(
+    operation: AwsTranscribeOperation,
+    body: Uint8Array | undefined,
+    signal?: AbortSignal,
+    beforeStart?: () => Promise<void>,
+  ) {
+    try {
+      return await this.#run(operation, body, signal, beforeStart);
+    } catch (error) {
+      if (error instanceof ProviderFinalFailureError || !isWorkCanceled(signal))
         throw error;
       return this.#settleCanceled(
         (await this.#store.getOrCreate(operation)).operation,
@@ -378,8 +522,9 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
 
   async #run(
     operation: AwsTranscribeOperation,
-    body: Uint8Array,
+    body: Uint8Array | undefined,
     signal?: AbortSignal,
+    beforeStart?: () => Promise<void>,
   ): Promise<NormalizedTranscript> {
     if (operation.state === "succeeded" && operation.result) {
       return operation.result;
@@ -392,12 +537,17 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       return this.#finishFailure(operation, signal);
     }
 
-    let billed = false;
+    if (
+      !body &&
+      (operation.state === "created" || operation.state === "staged")
+    )
+      throw executionFailure();
+    let billed = operation.state === "running";
     try {
       if (operation.state === "created") {
         await this.#storage.putInput({
           reference: operation.input,
-          body,
+          body: body!,
           mediaFormat: operation.mediaFormat,
           ...(signal ? { signal } : {}),
         });
@@ -405,8 +555,20 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       }
 
       if (operation.state === "staged") {
-        await this.#startOrRecover(operation, signal);
-        operation = await this.#save(operation, "running");
+        await beforeStart?.();
+        const started = await this.#startOrRecover(operation, signal);
+        if (started === "unknown") billed = true;
+        if (started === "unknown" || started === "failed") {
+          operation = await this.#save(operation, "failed_pending_cleanup");
+          return this.#finishFailure(operation, signal, true, billed);
+        }
+        // If this write fails, the staged record can still recover by name.
+        operation = await this.#save(operation, "running").catch(() => {
+          throw new AwsTranscribeOperationPendingError();
+        });
+        if (started === "pending")
+          throw new AwsTranscribeOperationPendingError();
+        billed = true;
       }
 
       const status = await this.#poll(operation, signal);
@@ -416,11 +578,7 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       }
       billed = true;
 
-      const result = await normalizeAwsTranscribeOutput({
-        body: await this.#readOutput(operation, signal),
-        videoId: operation.videoId,
-        ...(operation.language ? { languageHint: operation.language } : {}),
-      });
+      const result = await this.#normalizedResult(operation, signal);
       operation = { ...operation, state: "completed_pending_cleanup", result };
       await this.#store.save(operation);
       return this.#finishSuccess(operation, signal);
@@ -497,8 +655,22 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
         ...(signal ? { signal } : {}),
       });
     } catch (error) {
-      if (!isExistingJobError(error)) throw error;
-      await this.#status(operation, signal);
+      if (signal?.aborted) throw error;
+      if (isExistingJobError(error)) {
+        await this.#status(operation, signal);
+        return;
+      }
+      // A lost response is not a refusal. Keep the worker's reservation
+      // and deterministic name for Retry. Standalone calls have no worker
+      // to resume them and retain their terminal cleanup path.
+      if (!operation.workId || isStartRefusal(error)) throw error;
+      try {
+        const status = await this.#status(operation, signal);
+        return status === "failed" ? "failed" : "pending";
+      } catch (lookupError) {
+        if (signal?.aborted) throw lookupError;
+        return "unknown";
+      }
     }
   }
 
@@ -518,6 +690,17 @@ export class AwsTranscribeSpeechToTextProvider implements SpeechToTextProvider {
       if (signal?.aborted || isMissingError(error)) throw error;
       return "running";
     }
+  }
+
+  async #normalizedResult(
+    operation: AwsTranscribeOperation,
+    signal?: AbortSignal,
+  ) {
+    return normalizeAwsTranscribeOutput({
+      body: await this.#readOutput(operation, signal),
+      videoId: operation.videoId,
+      ...(operation.language ? { languageHint: operation.language } : {}),
+    });
   }
 
   async #readOutput(operation: AwsTranscribeOperation, signal?: AbortSignal) {
@@ -951,6 +1134,14 @@ function secondsToMilliseconds(value: unknown) {
   return Number.isSafeInteger(milliseconds) && milliseconds >= 0
     ? milliseconds
     : undefined;
+}
+
+function isStartRefusal(error: unknown) {
+  const status = (error as { $metadata?: { httpStatusCode?: number } } | null)
+    ?.$metadata?.httpStatusCode;
+  return (
+    status !== undefined && status >= 400 && status < 500 && status !== 408
+  );
 }
 
 function isExistingJobError(error: unknown) {

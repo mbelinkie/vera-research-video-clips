@@ -1,23 +1,31 @@
+import { offReason, viewerReason, waitReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
   useLayoutEffect,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   BatchInputListSchema,
-  BatchOptionsSchema,
+  type BatchSourcePolicy,
   type BatchPreflightItem,
   type BatchPreflightResponse,
   type SourceSearchCandidate,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type CreateTranscriptionBatchResponse,
   type TranscriptionExecutionPolicy,
 } from "@research-video/contracts";
-import { PaidEstimateLine } from "./paid-estimate.tsx";
+import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
 import {
   extractCsvInputs,
   MAX_CSV_BYTES,
@@ -26,9 +34,10 @@ import {
 } from "./csv-import.ts";
 import {
   bulkInputs,
+  BatchRequestOptionsSchema,
   bulkAdmissionAction,
   createBulkSources,
-  isDefiniteBulkQuotaRefusal,
+  isDefiniteBulkRefusal,
   preflightBulkSources,
   preflightSearchPicks,
   searchReviewStatus,
@@ -41,6 +50,7 @@ import { videoLength } from "./youtube-search-state.ts";
 
 export type BulkIntakePolicy = {
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
   providerSelector?: ReactNode;
 };
@@ -49,14 +59,13 @@ export type BulkIntakePolicy = {
 export type SearchReviewDraft = {
   /** Unset until renamed, so the name follows the latest search. */
   name?: string;
-  sourcePolicy: string;
+  sourcePolicy?: BatchSourcePolicy;
   worker: string;
   priority: string;
   showOptions: boolean;
 };
 
 export const defaultSearchReviewDraft: SearchReviewDraft = {
-  sourcePolicy: "prefer-existing",
   worker: "local",
   priority: "normal",
   showOptions: false,
@@ -70,6 +79,7 @@ export function SourceBulkIntakePanel({
   policy,
   onDraftChange,
   onClose,
+  escapeRef,
   onCreated,
   singleReasonDraft,
   openDirectVideo = false,
@@ -82,6 +92,7 @@ export function SourceBulkIntakePanel({
   policy?: BulkIntakePolicy;
   onDraftChange?(text: string): void;
   onClose(): void;
+  escapeRef?: Ref<() => boolean>;
   onCreated(
     response: CreateTranscriptionBatchResponse,
     signal: AbortSignal,
@@ -141,11 +152,12 @@ export function SourceBulkIntakePanel({
     inputs: string[];
   }>();
   const inputs = useMemo(() => bulkInputs(text), [text]);
-  const options = BatchOptionsSchema.parse({
+  const options = BatchRequestOptionsSchema.parse({
     sourcePolicy,
     executionLocation: worker,
     priority,
     transcriptionExecutionPolicy: policy?.transcriptionExecutionPolicy,
+    transcriptionConsent: policy?.transcriptionConsent,
     translationConsent: policy?.translationConsent,
   });
   const optionsKey = JSON.stringify(options);
@@ -171,7 +183,9 @@ export function SourceBulkIntakePanel({
   const nextAction = bulkAdmissionAction(admission, key);
   const checked = review?.key === key ? review : undefined;
   const reviewed = checked?.result;
-  const eligible = Boolean(reviewed && reviewed.paidEstimate?.fits !== false);
+  const paidStart =
+    reviewed && reviewPaidStart(reviewed, options.transcriptionExecutionPolicy);
+  const eligible = Boolean(paidStart?.canStart);
   const validInputs = BatchInputListSchema.safeParse(inputs).success;
   const canRetryOpen = Boolean(
     singleReasonDraft || (openDirectVideo && inputs.length === 1),
@@ -260,15 +274,14 @@ export function SourceBulkIntakePanel({
             ? `Batch created. ${detail} ${singleReasonDraft ? "Retry linking the Why note" : "Retry opening the source"} without creating another batch.`
             : detail,
         );
-        // Named batch creation is not server-idempotent. A lost receipt must
-        // not be retried automatically or via the same confirmation.
-        if (
-          action === "create" &&
-          !accepted &&
-          !isDefiniteBulkQuotaRefusal(error)
-        ) {
-          setUncertain(true);
-          setReview(undefined);
+        if (action === "create" && !accepted) {
+          if (batchSourcePolicyChanged(error)) {
+            setReview(undefined);
+          } else if (!isDefiniteBulkRefusal(error)) {
+            // A lost receipt must not be retried via the same confirmation.
+            setUncertain(true);
+            setReview(undefined);
+          }
         }
       }
     } finally {
@@ -296,7 +309,7 @@ export function SourceBulkIntakePanel({
     try {
       if (file.size > MAX_CSV_BYTES)
         throw new Error("CSV files must be 2 MB or smaller.");
-      const document = parseCsvImport(await file.text());
+      const document = await parseCsvImport(await file.text());
       if (!controller.signal.aborted && current.current === key) {
         setCsv(document);
         setColumn(
@@ -369,26 +382,17 @@ export function SourceBulkIntakePanel({
     if (searchOrigin && canWrite) setLeaving(true);
     else onClose();
   }
+  // Add a source also receives Escape from its portaled Help button.
+  useImperativeHandle(escapeRef, () => () => {
+    if (searchOrigin) {
+      if (leaving) setLeaving(false);
+      else requestClose();
+      return true;
+    }
+    return !closeAllowed || Boolean(admission && singleReasonDraft);
+  });
   return (
-    <div
-      className="research-bulk-overlay"
-      onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          (searchOrigin ||
-            busy === "create" ||
-            busy === "handoff" ||
-            (admission && singleReasonDraft))
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (searchOrigin && closeAllowed) {
-            if (leaving) setLeaving(false);
-            else requestClose();
-          }
-        }
-      }}
-    >
+    <div className="research-bulk-overlay">
       <section
         role="dialog"
         aria-modal="true"
@@ -554,21 +558,13 @@ export function SourceBulkIntakePanel({
           {(!searchOrigin || showOptions) && (
             <>
               <div className="option-grid">
-                <label>
-                  Source policy
-                  <select
-                    value={sourcePolicy}
-                    onChange={(event) =>
-                      edit({ sourcePolicy: event.target.value })
-                    }
-                  >
-                    <option value="prefer-existing">Prefer existing</option>
-                    <option value="captions-then-generate">
-                      Captions, then generate
-                    </option>
-                    <option value="force-generate">Force generation</option>
-                  </select>
-                </label>
+                <BatchSourcePolicyField
+                  projectId={projectId}
+                  request={request}
+                  value={sourcePolicy}
+                  reviewedSourcePolicy={reviewed?.options.sourcePolicy}
+                  onChange={(sourcePolicy) => edit({ sourcePolicy })}
+                />
                 <label>
                   Worker
                   <select
@@ -598,6 +594,10 @@ export function SourceBulkIntakePanel({
             <button
               type="button"
               disabled={!validInputs}
+              aria-description={offReason([
+                !validInputs,
+                "Enter at least one link first, and at most 500.",
+              ])}
               onClick={() => void perform("preflight")}
             >
               {searchOrigin
@@ -612,14 +612,15 @@ export function SourceBulkIntakePanel({
             characters.
           </p>
         )}
-        {searchOrigin && reviewed?.paidEstimate && (
+        {searchOrigin && paidStart?.estimate && (
           <p role="status">
-            {reviewed.paidEstimate.estimateMicros === null
+            {paidStart.estimate.estimateMicros === null
               ? "Paid estimate unavailable"
-              : `Estimated cost: $${(reviewed.paidEstimate.estimateMicros / 1_000_000).toFixed(2)}`}
-            {!reviewed.paidEstimate.fits && " — exceeds available budget."}
+              : `Estimated cost: $${(paidStart.estimate.estimateMicros / 1_000_000).toFixed(2)}`}
+            {!paidStart.estimate.fits && " — exceeds available budget."}
           </p>
         )}
+        {paidStart?.notice && <p role="status">{paidStart.notice}</p>}
         {!searchOrigin && reviewed && (
           <div aria-label="Preflight results">
             <p role="status">
@@ -629,8 +630,8 @@ export function SourceBulkIntakePanel({
               {reviewed.summary.unsupported + reviewed.summary.metadataFailed}{" "}
               blocked
             </p>
-            {reviewed.paidEstimate && (
-              <PaidEstimateLine estimate={reviewed.paidEstimate} />
+            {paidStart?.estimate && (
+              <PaidEstimateLine estimate={paidStart.estimate} />
             )}
             <table>
               <thead>
@@ -732,6 +733,22 @@ export function SourceBulkIntakePanel({
                   !validName ||
                   (searchOrigin ? addable === 0 : false)
                 }
+                aria-description={offReason(
+                  [!canWrite, viewerReason],
+                  [busy, waitReason],
+                  [
+                    uncertain,
+                    "The last try may have gone through. Check that first.",
+                  ],
+                  [admission, "This batch was already created."],
+                  [!reviewed, "Check the links first."],
+                  [!eligible, "The paid estimate is over budget."],
+                  [!validName, "Name the batch, in at most 160 characters."],
+                  [
+                    searchOrigin && addable === 0,
+                    "None of these videos can be added.",
+                  ],
+                )}
                 onClick={() => void perform("create")}
               >
                 {searchOrigin

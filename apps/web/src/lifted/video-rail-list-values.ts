@@ -43,6 +43,7 @@ export type RailMoment = {
   id: string;
   timecodeMs: number;
   note: string | null;
+  topics?: string[] | undefined;
   authorId: string;
   authorName: string;
   createdAt: string;
@@ -79,10 +80,15 @@ export type RailActions = {
   listRef: RefObject<HTMLDivElement | null>;
 };
 
+// Reuse the formatter across every card and player update.
+const localDate = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+
 /** "17 Nov", as the design dates its records (local time). */
 export function shortDate(iso: string) {
-  const date = new Date(iso);
-  return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
+  return localDate.format(new Date(iso));
 }
 
 /** "1:43": a moment's time, as the design writes it. */
@@ -183,7 +189,9 @@ export function videoRailListValues(
         id: moment.id,
         time,
         note: moment.note || "No note",
-        meta: `${by} · ${shortDate(moment.createdAt)}`,
+        meta: [by, shortDate(moment.createdAt), ...(moment.topics ?? [])].join(
+          " · ",
+        ),
         noteStyle: design.noteStyle(moment),
         rowStyle: design.rowStyle(data.activeMomentId === moment.id),
         cueAria: `Cue the player to ${time}${moment.note ? `, ${moment.note}` : ", no note"}. Stays paused`,

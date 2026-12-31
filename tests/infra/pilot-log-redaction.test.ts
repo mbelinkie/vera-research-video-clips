@@ -39,6 +39,7 @@ async function samples() {
   );
   const link = await issuer.issuePutUrl({
     objectKey: "projects/synthetic/transcripts/english.json",
+    projectId: randomUUID(),
     expiresInSeconds: 60,
   });
   const grant = link.split("__objects/")[1]!;

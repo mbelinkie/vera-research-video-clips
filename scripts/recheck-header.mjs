@@ -165,9 +165,8 @@ const rows = {
     await header.locator('[data-mode="research"]').press("Enter");
     must(await ctx.sources.isVisible(), "Research left the screen");
     let image;
-    for (const [name, selector] of [
-      ["Authoring", '[data-mode="authoring"]'],
-      ["View settings", "[data-vs-btn]"],
+    for (const [name, selector, reason] of [
+      ["Authoring", '[data-mode="authoring"]', "Not available yet"],
     ]) {
       const control = header.locator(selector);
       must(
@@ -177,7 +176,7 @@ const rows = {
       await control.focus();
       const tip = header.getByRole("tooltip");
       await tip.waitFor();
-      must((await tip.innerText()) === "Coming later", `${name}: wrong reason`);
+      must((await tip.innerText()) === reason, `${name}: wrong reason`);
       await inside(tip, `${name}'s reason`);
       image = await ctx.shot(`tip-${name.split(" ")[0].toLowerCase()}`);
       await page.keyboard.press("Enter");
@@ -185,11 +184,24 @@ const rows = {
       await page.mouse.move(2, 400);
       await control.blur();
       await control.hover();
-      must((await tip.innerText()) === "Coming later", `${name} on hover`);
+      must((await tip.innerText()) === reason, `${name} on hover`);
       await page.mouse.move(2, 400);
     }
+    const view = header.locator("[data-vs-btn]");
+    await view.press("Enter");
+    const slider = header.locator("[data-textsize]");
+    await slider.waitFor();
+    await focusIs(page, "[data-textsize]", "slider did not receive focus");
+    await slider.press("ArrowRight");
+    must((await slider.inputValue()) === "105", "text size did not increase");
+    await slider.press("Escape");
+    await focusIs(
+      page,
+      "[data-vs-btn]",
+      "focus did not return to View settings",
+    );
     return {
-      observed: 'Research stays; both others say "Coming later"',
+      observed: "Research stays; Authoring is off; View settings works",
       image,
     };
   },
@@ -399,9 +411,8 @@ const rows = {
     await dialog.getByRole("button", { name: /^Create/ }).click();
     await titleIs(ctx, name);
     await page.reload();
-    await page
-      .getByRole("link", { name: `Open ${name} in Research`, exact: false })
-      .waitFor();
+    // The address names the open project, so a reload stays in it (#810).
+    await titleIs(ctx, name);
     await ctx.open();
     must(
       (await switcher.locator("option").allTextContents()).includes(name),

@@ -1,5 +1,5 @@
 // The closed list of Authoring addresses the front door serves (#287). Matching
-// is on the raw request target, so an encoded or doubled path is simply unknown.
+// is on the raw request target. Only the dictionary word permits encoding.
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const segments = "(?:/[A-Za-z0-9_-]+)*";
 
@@ -21,7 +21,7 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
   {
     kind: "asset",
     methods: ["GET"],
-    path: /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf)$/u,
+    path: /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf|youtube-logo\.svg)$/u,
   },
   {
     kind: "asset",
@@ -51,11 +51,18 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
     ),
   },
   {
-    // The only two things Authoring deletes: a pairing offer and a paired agent.
     kind: "data",
     methods: ["DELETE"],
     path: new RegExp(
       `^/authoring/projects/(?<project>${uuid})/(?:agent-pairing-offers|agents)/${uuid}$`,
+      "u",
+    ),
+  },
+  {
+    kind: "data",
+    methods: ["DELETE"],
+    path: new RegExp(
+      `^/authoring/projects/(?<project>${uuid})/dictionary/words/(?<word>[-A-Za-z0-9_.!~*'()%]+)$`,
       "u",
     ),
   },
@@ -85,11 +92,36 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
   { kind: "data", methods: ["POST"], path: /^\/api\/problem-reports$/u },
 ];
 
+/** POSTs that only look something up. They use a running place like every other
+ * read, but no change allowance: a page sends one for each footage picture. */
+const lookups = new RegExp(
+  "^/authoring/(?:research-(?:media|library-media|clip-prior-use|footage-overlap|trim-timing)" +
+    "|visual-preview|projection|script-preview-media" +
+    `|projects/${uuid}/(?:document/page-authoring/(?:compare|job|preview|current|saved-page)` +
+    `|research-choices/${uuid}/preview))$`,
+  "u",
+);
+
+/** Does this Authoring request leave the project as it was? */
+export const isLookup = (method: string, { kind, path }: MatchedAddress) =>
+  method === "GET" ||
+  kind === "ticket" ||
+  (method === "POST" && lookups.test(path));
+
 export type MatchedAddress = {
   kind: AuthoringAddressKind;
   project?: string;
   path: string;
 };
+
+function isDictionaryWordSegment(segment: string): boolean {
+  try {
+    const word = decodeURIComponent(segment);
+    return word !== "." && word !== ".." && !/[/\\]/u.test(word);
+  } catch {
+    return false;
+  }
+}
 
 /** `target` is the request line's own path and query, never a decoded copy. */
 export function matchAuthoringAddress(
@@ -102,6 +134,12 @@ export function matchAuthoringAddress(
   for (const address of authoringAddresses) {
     const match = address.path.exec(path);
     if (!match) continue;
+    const word = match.groups?.word;
+    if (word !== undefined) {
+      // Only DELETE uses this entry. Other methods use the usual project paths.
+      if (method !== "DELETE") continue;
+      if (!isDictionaryWordSegment(word)) return undefined;
+    }
     if (!address.methods.includes(method)) return undefined;
     const project = match.groups?.project;
     return { kind: address.kind, path, ...(project ? { project } : {}) };

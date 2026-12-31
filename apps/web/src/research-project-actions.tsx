@@ -1,3 +1,4 @@
+import { wrapDialogTab } from "./dialog-focus.ts";
 import {
   useContext,
   useEffect,
@@ -21,6 +22,7 @@ export const PROJECT_ACCESS_OPTION = "__project_access__";
 export const REFRESH_PROJECTS_OPTION = "__refresh_projects__";
 
 export type ProjectActions = {
+  canStartProjects?: boolean;
   scopeKey: string;
   onCreate(command: { name: string; description: string }): Promise<void>;
   request(path: string, init?: RequestInit): Promise<unknown>;
@@ -96,21 +98,7 @@ export function NewProjectDialog({
       event.stopPropagation();
       close();
     }
-    if (event.key !== "Tab") return;
-    const elements = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(
-        "button,input,textarea",
-      ),
-    ).filter((element) => !element.hasAttribute("disabled"));
-    const first = elements[0],
-      last = elements.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    wrapDialogTab(event.currentTarget, event);
   }
   async function create() {
     if (saving.current) return;

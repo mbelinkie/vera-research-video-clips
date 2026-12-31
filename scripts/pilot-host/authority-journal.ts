@@ -10,6 +10,15 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, mkdir, rmdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeState, syncDirectory } from "./files.ts";
+import {
+  captureJournal,
+  publishElsewhere,
+  queueSnapshot,
+  snapshotFailed,
+  startPublisher,
+  type JournalCapture,
+  type SnapshotTarget,
+} from "./journal-snapshot.ts";
 import type { CanonicalAuthority } from "./shared-canonical-baseline.ts";
 import type { AdmissionFence } from "./shared-admission-fence.ts";
 
@@ -391,6 +400,9 @@ export type JournalPaths = {
   primary: string;
   independent: string;
   deployment: string;
+  /** #1238: keep an encrypted copy in iCloud Drive. Only with it may both
+   * folders be on one disk: a dead disk then takes both. */
+  snapshot?: SnapshotTarget;
 };
 
 async function validatePaths(p: JournalPaths) {
@@ -400,11 +412,105 @@ async function validatePaths(p: JournalPaths) {
   ]);
   // Separate directories are not independent durability. Require different
   // mounted devices; provisioning and backup-root exclusion remain operator duties.
-  if (a.dev === b.dev || p.primary === p.independent) throw refuse();
+  // One device needs the explicit setting, and folders that do not overlap.
+  const holds = (x: string, y: string) => (y + "/").startsWith(x + "/");
+  if (
+    p.primary === p.independent ||
+    (a.dev === b.dev &&
+      (!p.snapshot ||
+        a.ino === b.ino ||
+        holds(p.primary, p.independent) ||
+        holds(p.independent, p.primary)))
+  )
+    throw refuse();
 }
 
 export class AuthorityJournal {
+  private turn: Promise<void> = Promise.resolve();
+  private uncaptured = false;
+  private publisher: ReturnType<typeof startPublisher> | undefined;
   constructor(private readonly paths: JournalPaths) {}
+
+  // The local journal is the authority. A copy that fails never fails the
+  // change it follows: it is reported, tried again, and `status` shows its age.
+  // A capture that failed is not made again once a later one succeeds: every
+  // copy holds the whole history, so only its own number is skipped.
+  // Everything here is on the local disk; only the publisher touches iCloud.
+  private queue(capture: () => Promise<JournalCapture>): Promise<void> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return Promise.resolve();
+    this.turn = this.turn.then(async () => {
+      try {
+        await queueSnapshot(
+          snapshot.keyFile,
+          independent,
+          deployment,
+          await capture(),
+        );
+        this.uncaptured = false;
+        this.publisher?.wake();
+      } catch (error) {
+        this.uncaptured = true;
+        snapshotFailed(error);
+      }
+    });
+    return this.turn;
+  }
+  /** Only under the writer or maintenance lock. */
+  private captureLocked() {
+    return this.queue(() => captureJournal(this.paths.independent));
+  }
+  /** Without a lock, for the broker: whatever a crash or a full disk left
+   * uncaptured. Refused if anything was written meanwhile. */
+  private captureIdle() {
+    return this.queue(async () => {
+      const before = await this.verify();
+      const capture = await captureJournal(this.paths.independent);
+      if ((await this.verify()).head !== before.head) throw refuse();
+      return capture;
+    });
+  }
+  /** The running broker only, before it accepts a change: the one process that
+   * sends the queue to iCloud Drive. Returns how to stop, which never waits. */
+  async startSnapshots(
+    start: typeof startPublisher = startPublisher,
+    everyMs = 60_000,
+  ): Promise<() => void> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return () => undefined;
+    await this.captureIdle();
+    const publisher = start(independent, snapshot.folder, deployment);
+    this.publisher = publisher;
+    const timer = setInterval(() => {
+      if (this.uncaptured) void this.captureIdle();
+      publisher.retry();
+    }, everyMs);
+    return () => {
+      clearInterval(timer);
+      publisher.stop();
+    };
+  }
+
+  /** One try, for a restore that may end with no broker running. False if the
+   * copy did not get into the folder in time. Never while a broker runs. */
+  async publishOnce(
+    run?: ReturnType<typeof publishElsewhere>,
+    limitMs = 30_000,
+  ): Promise<boolean> {
+    const { snapshot, independent, deployment } = this.paths;
+    if (!snapshot) return true;
+    await this.captureIdle();
+    if (this.uncaptured) return false;
+    try {
+      await (run ?? publishElsewhere(independent, snapshot.folder, deployment))(
+        AbortSignal.timeout(limitMs),
+      );
+      return true;
+    } catch (error) {
+      snapshotFailed(error);
+      return false;
+    }
+  }
 
   private async key() {
     await validatePaths(this.paths);
@@ -632,6 +738,8 @@ export class AuthorityJournal {
       mac: authenticate(key, "maintenance-stage-v1", next),
     };
     await this.writeCopies(paths, signed);
+    if (next.kind === "backup" && next.stage === "verified")
+      await this.captureLocked();
   }
 
   /** The proof an opening was attempted with, or undefined if none was. */
@@ -750,6 +858,7 @@ export class AuthorityJournal {
       });
       await this.read(key);
       complete = true;
+      await this.captureLocked();
       return checkpoint;
     } finally {
       if (complete) {
@@ -814,6 +923,7 @@ export async function initializeAuthorityJournal(
   paths: JournalPaths,
   key: Uint8Array,
   ceiling: number,
+  { queueInitialSnapshot = false } = {},
 ) {
   await validatePaths(paths);
   if (key.length !== 32 || !stamp(ceiling) || !uuid.test(paths.deployment))
@@ -852,6 +962,25 @@ export async function initializeAuthorityJournal(
       await handle.close();
     }
     await syncDirectory(dirname(path));
+  }
+  if (queueInitialSnapshot && paths.snapshot) {
+    // The first opening can finish while the broker is still stopped. Make the
+    // first copy durable under the same lock as an append, before opening.
+    const lock = join(paths.primary, "writer.lock");
+    await mkdir(lock, { mode: 0o700 });
+    await syncDirectory(paths.primary);
+    try {
+      await queueSnapshot(
+        paths.snapshot.keyFile,
+        paths.independent,
+        paths.deployment,
+        await captureJournal(paths.independent),
+      );
+      await syncDirectory(paths.independent);
+    } finally {
+      await rmdir(lock);
+      await syncDirectory(paths.primary);
+    }
   }
   return checkpoint;
 }
@@ -983,13 +1112,19 @@ export const markJournalReplaced = (folder: string, by: string) =>
     at: new Date().toISOString(),
   });
 
+/** One change as the journal recorded it: all of it was made, or none of it. */
 export type LaterChange = {
-  action: ExactAuthorityAction;
-  /** The number it took, or the one before it when it was never confirmed. */
-  generation: number;
+  /** The database's own receipt is in the journal. Without it nobody knows. */
+  confirmed: boolean;
+  actions: {
+    action: ExactAuthorityAction;
+    /** The number it took, or the one before it when it was never confirmed. */
+    generation: number;
+  }[];
 };
 /** Every removal, role change and closed account since a backup, oldest first.
- * One that was never confirmed counts as done: access is only ever taken away. */
+ * One that was never confirmed counts as done: access is only ever taken away.
+ * Only a permanent closure needs the confirmation, because it can't be undone. */
 export function changesSince(
   snapshot: JournalCheckpoint,
   latest: VerifiedJournal,
@@ -1004,19 +1139,21 @@ export function changesSince(
   const changes: LaterChange[] = [];
   for (const action of later) {
     if (action.kind !== "intent" || aborted.has(action.op)) continue;
-    // A permanent closure needs the product's own closing step (#286).
+    // The older "closure" record, which no release has ever written. A real
+    // one is the owner's removal, together with everyone else's (#286).
     if (action.denial.kind !== "exact-actions") throw refuse();
     const proof = later.find(
       (a) => a.kind === "receipt-committed" && a.op === action.op,
     );
-    for (const [index, exact] of action.denial.actions.entries())
-      changes.push({
+    const receipts =
+      proof?.kind === "receipt-committed" ? proof.proof.receipts : undefined;
+    changes.push({
+      confirmed: receipts !== undefined,
+      actions: action.denial.actions.map((exact, index) => ({
         action: exact,
-        generation:
-          (proof?.kind === "receipt-committed"
-            ? proof.proof.receipts[index]?.generation
-            : undefined) ?? exact.generation,
-      });
+        generation: receipts?.[index]?.generation ?? exact.generation,
+      })),
+    });
   }
   return changes;
 }

@@ -7,13 +7,26 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { constants as osConstants, homedir, setPriority } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { loadConfig } from "../../packages/config/src/index.ts";
+import {
+  smtpAddressSetting,
+  smtpPasswordSetting,
+  smtpRegistrationMail,
+} from "../../apps/cloud-api/src/registration-smtp.ts";
 import {
   changeAccess,
   createPermissionGuard,
@@ -21,6 +34,7 @@ import {
   enableAccessJob,
   initializeAccessIntent,
   readAccessIntent,
+  requirePublicResponse,
   supervisorPermission,
   withAccessLock,
   writeAccessIntent,
@@ -40,7 +54,11 @@ import {
   PILOT_JOBS,
   SHARED_JOBS,
   labelFor,
+  loadSchedules,
+  backsUpLive,
+  isRunningJob,
   renderPlist,
+  runPilotLaunchctl,
   type PilotJob,
   type LaunchdSettings,
   type ServiceJob,
@@ -82,12 +100,13 @@ import { KeepAwake, powerSource } from "./keep-awake.ts";
 import { LogRedactor, redactText, secretsIn } from "./log-redaction.ts";
 import { Monitor, recordReachability } from "./monitor.ts";
 import {
+  awaitPublicSession,
   databaseHealthy,
   HEARTBEAT_PERIOD_MS,
   keepAwakeWanted,
   pilotApiIsOrigin,
   positiveReachability,
-  protectedResponse,
+  publicSessionResponse,
   tunnelReady,
 } from "./reachability.ts";
 import {
@@ -109,7 +128,6 @@ import {
 } from "./update.ts";
 
 import {
-  activateShared,
   assertPasswordsAreChecked,
   recoverShared,
   sharedBackup,
@@ -119,10 +137,25 @@ import {
   type SharedHostContext,
   type StagedPair,
 } from "./shared-host.ts";
-import { restoreLost, type LostInput, type LostReport } from "./shared-lost.ts";
+import {
+  deletedSince,
+  restoreLost,
+  type LostInput,
+  type LostReport,
+} from "./shared-lost.ts";
+import { activateShared } from "./shared-opening.ts";
 import { rehearseReleases } from "./shared-rehearse.ts";
 import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
+import {
+  checkEnvironment,
+  missingService,
+  within,
+} from "./testing/mac-check-safety.ts";
+import {
+  requireRehearsalResearch,
+  verifyReleaseLinks,
+} from "./testing/mac-check-release.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -134,12 +167,21 @@ const agentsDir = join(homedir(), "Library/LaunchAgents");
 const DEV_API_PORT = 43_111;
 
 async function loadEnv() {
+  const check = checkEnvironment();
   const envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile;
+  if (check && (await realpath(envFile)) !== envFile)
+    throw new Error(
+      "Mac check refused: pilot env file resolves outside its recorded path",
+    );
   const fileEnv = await readPrivateEnvFile(envFile);
   const env: Record<string, string> = {
     PILOT_HOME: dirname(envFile),
     ...fileEnv,
   };
+  if (check && env.PILOT_HOME !== join(check.root, "pilot"))
+    throw new Error(
+      "Mac check refused: pilot home is outside its scratch directory",
+    );
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
@@ -151,17 +193,17 @@ type SharedLoaded = Loaded & { shared: SharedSettings };
 const isShared = (loaded: Loaded): loaded is SharedLoaded =>
   loaded.shared !== undefined;
 
-/** The friend-facing API must be production, Mac pilot, browser auth and Access. */
+/** The friend-facing API must be production, Mac pilot, explicit VERA browser auth. */
 export function assertFriendFacing(env: Record<string, string>) {
   const config = loadConfig(env);
   if (
     config.nodeEnv !== "production" ||
     config.runtimeMode !== "mac-pilot" ||
     config.cloudAuthMode !== "browser" ||
-    !config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera"
   )
     throw new Error(
-      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and Cloudflare Access",
+      "The pilot env file must select NODE_ENV=production, VERA_RUNTIME_MODE=mac-pilot, CLOUD_AUTH_MODE=browser and PILOT_PUBLIC_AUTH_MODE=vera",
     );
   // The development API defaults to 43111 and trusts bearer identities. The
   // tunnel must point at a port a development server never uses.
@@ -422,12 +464,17 @@ export async function supervise(options: {
   return stopping && !unhealthy ? 0 : code || 1;
 }
 
-const childEnvFrom = (env: Record<string, string>): Record<string, string> => ({
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  HOME: homedir(),
-  LANG: process.env.LANG ?? "en_US.UTF-8",
-  ...env,
-});
+function childEnvFrom(env: Record<string, string>): Record<string, string> {
+  const child: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: homedir(),
+    LANG: process.env.LANG ?? "en_US.UTF-8",
+    ...env,
+  };
+  delete child[smtpAddressSetting];
+  delete child[smtpPasswordSetting];
+  return child;
+}
 
 const SHARED_STOP_MS = 120_000;
 
@@ -454,6 +501,12 @@ async function runApi(): Promise<number> {
     pilotPermission(settings.home, "api", note);
   if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
+  childEnv.PILOT_ENV_FILE = loaded.envFile;
+  const check = checkEnvironment();
+  if (check) {
+    childEnv.HOME = check.root;
+    childEnv.VERA_MAC_CHECK_TOKEN = check.token;
+  }
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
   for (const key of Object.keys(childEnv))
@@ -651,18 +704,13 @@ async function runTunnel(): Promise<number> {
             const [
               exactOrigin,
               operatorDatabaseHealthy,
-              publicProtectedResponse,
+              publicSessionResponseOk,
             ] =
               allowed && ready && pid
                 ? await Promise.all([
                     isOrigin(),
                     databaseHealthy(settings.operatorPort),
-                    protectedResponse(
-                      settings.publicOrigin,
-                      settings.monitor?.access,
-                      fetch,
-                      signal,
-                    ),
+                    publicSessionResponse(settings.publicOrigin, fetch, signal),
                   ])
                 : [false, false, false];
             const positive =
@@ -673,10 +721,12 @@ async function runTunnel(): Promise<number> {
                 operatorDatabaseHealthy,
                 tunnelRunning: Boolean(pid),
                 tunnelReady: ready && (await tunnelReady(settings.metricsPort)),
-                publicProtectedResponse,
+                publicSessionResponse: publicSessionResponseOk,
               });
             if (!signal.aborted) {
               await recordReachability(settings.home, {
+                mode: "vera",
+                origin: config.browserPublicOrigin!,
                 at: new Date().toISOString(),
                 positive,
                 assertion: assertion.active,
@@ -702,6 +752,8 @@ async function runTunnel(): Promise<number> {
         assertion.stop();
         signal.removeEventListener("abort", release);
         await recordReachability(settings.home, {
+          mode: "vera",
+          origin: config.browserPublicOrigin!,
           at: new Date().toISOString(),
           positive: false,
           assertion: false,
@@ -712,7 +764,7 @@ async function runTunnel(): Promise<number> {
 }
 
 async function launchctl(args: string[]) {
-  await run("launchctl", args);
+  await runPilotLaunchctl(args);
 }
 const domain = () => `gui/${process.getuid?.() ?? 0}`;
 const plistPath = (job: PilotJob) => join(agentsDir, `${labelFor(job)}.plist`);
@@ -726,9 +778,12 @@ async function load(job: PilotJob) {
   );
 }
 async function isLoaded(job: PilotJob): Promise<boolean> {
-  return run("launchctl", ["print", `${domain()}/${labelFor(job)}`]).then(
+  return runPilotLaunchctl(["print", `${domain()}/${labelFor(job)}`]).then(
     () => true,
-    () => false,
+    (error: unknown) => {
+      if (checkEnvironment() && !missingService(error)) throw error;
+      return false;
+    },
   );
 }
 /** Stops a job and proves it is gone; only "was not loaded" is tolerated. */
@@ -765,6 +820,23 @@ const accessLaunchd = {
   unload: (job: PilotJob) => unload(job),
   setEnabled,
 };
+async function loadBackupAndDrill() {
+  const refreshed = await loadSchedules({
+    ...accessLaunchd,
+    running: (job) =>
+      runPilotLaunchctl(["print", `${domain()}/${labelFor(job)}`]).then(
+        ({ stdout }) => isRunningJob(stdout),
+        (error: unknown) => {
+          if (checkEnvironment() && !missingService(error)) throw error;
+          return false;
+        },
+      ),
+  });
+  if (!refreshed)
+    process.stdout.write(
+      "A backup is running, so its schedule was left as it was. Run `npm run pilot -- install --load` again when it finishes.\n",
+    );
+}
 /** Shared services may take their whole 150 seconds, and a little more. */
 const sharedLaunchd = {
   ...accessLaunchd,
@@ -780,8 +852,7 @@ const pilotPermission = (
     home,
     job,
     async () =>
-      (await run("launchctl", ["print-disabled", domain()], { timeout: 2000 }))
-        .stdout,
+      (await runPilotLaunchctl(["print-disabled", domain()], 2000)).stdout,
     readAccessIntent,
     note,
   );
@@ -854,6 +925,7 @@ export async function sharedContext(
   return {
     settings,
     shared,
+    authoringHome: homedir(),
     launchd: sharedLaunchd,
     writePlists: (record) => writeSharedPlists(launchd, record),
     waitForApi: (commit, timeoutMs) =>
@@ -870,12 +942,15 @@ async function writeSharedPlists(
   launchd: Omit<LaunchdSettings, "repoRoot">,
   record: SharedRecord,
 ) {
-  for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
-    await writeAtomicFile(
-      plistPath(job),
-      renderPlist(job, { ...launchd, repoRoot: record.roots.research }),
-      0o644,
-    );
+  const check = checkEnvironment();
+  for (const job of [...PILOT_JOBS, ...SHARED_JOBS]) {
+    const contents = renderPlist(job, {
+      ...launchd,
+      repoRoot: record.roots.research,
+    });
+    if (check) await check.writePlist(job, contents);
+    else await writeAtomicFile(plistPath(job), contents, 0o644);
+  }
 }
 
 /** Build both `main` branches; Authoring's from its own checkout. */
@@ -995,12 +1070,14 @@ async function install(flags: Set<string>) {
   await assertNoPendingUpdate(context.settings.home);
   if (isShared(context)) return installShared(context, flags);
   const release = await activeRelease(context.settings.home);
+  const root = release?.root ?? repoRoot;
   const launchd = {
     ...(await launchdSettings(
       context,
       release ? await stablePilotNode(repoRoot) : process.execPath,
     )),
-    repoRoot: release?.root ?? repoRoot,
+    repoRoot: root,
+    liveBackup: await backsUpLive(root),
   };
   if (flags.has("--dry-run")) {
     for (const job of PILOT_JOBS)
@@ -1042,11 +1119,15 @@ async function install(flags: Set<string>) {
     for (const { job, contents } of plists)
       await writeAtomicFile(plistPath(job), contents, 0o644);
     process.stdout.write(`Wrote LaunchAgents to ${agentsDir}.\n`);
+    if (!launchd.liveBackup)
+      process.stdout.write(
+        "The installed release pauses saving during a backup, so backups stay nightly. Run `npm run pilot -- update` for hourly backups.\n",
+      );
     if (flags.has("--load")) {
       await changeAccess(context.settings.home, accessLaunchd, "start");
       if (context.settings.transcriptionEnabled)
         await enableAccessJob(accessLaunchd, "worker");
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await loadBackupAndDrill();
     } else if (intent.api) await setEnabled("api", true);
     if (intent.tunnel) await setEnabled("tunnel", true);
   });
@@ -1082,7 +1163,7 @@ async function installShared(context: SharedLoaded, flags: Set<string>) {
     if (flags.has("--load")) {
       await changeAccess(settings.home, accessLaunchd, "start");
       await enableSharedServices(context);
-      for (const job of ["backup", "drill"] as const) await load(job);
+      await loadBackupAndDrill();
     }
   });
 }
@@ -1138,10 +1219,6 @@ async function writeTunnelConfig(
     originPort: config.cloudApiPort,
     operatorPort: config.operatorPort,
     metricsPort: settings.metricsPort,
-    accessTeamName: new URL(config.cloudflareAccessTeamDomain!).hostname.split(
-      ".",
-    )[0]!,
-    accessAud: config.cloudflareAccessAud!,
   });
   const path = join(settings.home, "cloudflared.yml");
   const temp = `${path}.${process.pid}.tmp`;
@@ -1184,7 +1261,7 @@ async function check() {
     : await activeRelease(settings.home);
   const results: Array<[string, () => Promise<unknown>]> = [
     [
-      "Pilot settings are valid (production, Mac pilot, browser sign-in, Access)",
+      "Pilot settings are valid (production, Mac pilot, VERA browser sign-in)",
       async () => assertFriendFacing({ PATH: process.env.PATH ?? "", ...env }),
     ],
     [
@@ -1318,12 +1395,12 @@ const RESTORE_EFFECTS =
 const warnUnknownAccounts = (ids: readonly string[]) => {
   if (ids.length)
     process.stderr.write(
-      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back. Then block the others in Cloudflare Access or Cognito.\n`,
+      `${ids.length} account(s) were made after this backup, and removed from a project or shut out since. The restored copy has never heard of them, so they could register again, and could join a project that is open to join. The journal does not record invitations, so first check that none of them was invited back or is still in another project. Then disable the others in Cognito and reconcile VERA admission.\n`,
     );
 };
 
 const LOST_USAGE =
-  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
+  "Usage: restore-lost /absolute/backup.verabk (--journal /absolute/old-second-journal-folder | --journal-snapshot | --journal-lost) [--confirm FINGERPRINT --old-host-stopped --owner PROJECT=USER|nobody … --keep USER … --shut-out USER …]";
 
 export function parseLostArgs(
   args: readonly string[],
@@ -1344,9 +1421,9 @@ export function parseLostArgs(
       oldHostStopped = true;
       continue;
     }
-    if (flag === "--journal-lost") {
+    if (flag === "--journal-lost" || flag === "--journal-snapshot") {
       if (journal) throw bad();
-      journal = "lost";
+      journal = flag.slice("--journal-".length);
       continue;
     }
     const value = rest[++at] ?? "";
@@ -1389,6 +1466,24 @@ export function formatLostReport(report: LostReport): string {
     const account = accounts.find((a) => a.id === id);
     return account ? `${plain(account.name)} (${id})` : (id ?? "nobody");
   };
+  const changes = journal === "lost" ? [] : journal.later;
+  const later = changes.flatMap(({ actions }) => actions);
+  const deleted = deletedSince(changes);
+  const fate = ({
+    id,
+    state,
+    owner,
+    members,
+  }: LostReport["projects"][number]) => {
+    if (state === "closed")
+      return "DELETED before this backup. It stays closed.";
+    const people = `Owner ${nameOf(owner)}, ${members} member(s)`;
+    const since = deleted.get(id);
+    if (!since) return people;
+    return since.confirmed
+      ? `${people}. DELETED since: it will be closed for good and needs no --owner.`
+      : `${people}. PERHAPS DELETED since: the journal does not say whether it finished. It will be left shut with nobody in it, not closed, and needs no --owner.`;
+  };
   return [
     `Backup taken: ${report.takenAt ?? "unknown"}. Everything saved after that is lost.`,
     `Made by Research ${report.releases.research} and Authoring ${report.releases.authoring}.`,
@@ -1407,16 +1502,25 @@ export function formatLostReport(report: LostReport): string {
         ]
       : []),
     journal === "lost"
-      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was closed since."
-      : `Journal: last changed ${journal.changedAt}, with ${journal.later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
-    ...(journal === "lost" ? [] : journal.later).map(
+      ? "Journal: LOST. Nobody can tell who was removed, shut out, or which project was deleted since. A project deleted after this backup opens again for the Owner you name: answer =nobody for any that was."
+      : `Journal: last changed ${journal.changedAt}, with ${later.length} later removal(s) and role change(s). Check that this is the newest copy of it.`,
+    ...(journal !== "lost" && journal.snapshot
+      ? [
+          `It was read from the iCloud snapshot ${journal.snapshot.file}, made ${journal.snapshot.madeAt}. Anything decided after that is UNKNOWN: removals and deleted projects may be missing. Use --keep or --shut-out for every account, and =nobody for every project you are not sure still exists.`,
+          ...journal.snapshot.unfinished.map(
+            (name) =>
+              `WARNING: ${name} never finished. It was not used. If it belongs to the lost Mac, a newer change was being copied and is missing here.`,
+          ),
+        ]
+      : []),
+    ...later.map(
       ({ action: a }) =>
         `  ${a.kind}: ${nameOf(a.user)}${"project" in a ? ` in project ${a.project}` : ""}${a.kind === "member-role" ? `, now ${a.nextRole}` : ""}`,
     ),
     "Projects, and their Owner when the backup was made:",
     ...projects.map(
       (p) =>
-        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}  Owner ${nameOf(p.owner)}, ${p.members} member(s)`,
+        `  ${p.id}  "${plain(p.name)}"${p.kind === "personal" ? " (private)" : ""}${p.state === "archived" ? " (archived)" : ""}  ${fate(p)}`,
     ),
     "Accounts:",
     ...accounts.map(
@@ -1475,6 +1579,8 @@ async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   const node = await stablePilotNode(repoRoot);
   const prepared = loaded.env.PILOT_AUTHORING_RELEASE;
   const commit = prepared && (await readReleaseCommit(prepared));
+  if (checkEnvironment() && !commit)
+    throw new Error("Mac check requires an already prepared Authoring release");
   const authoring = commit
     ? { root: prepared, commit }
     : await stagePilotRelease(
@@ -1490,6 +1596,26 @@ async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
+  if (
+    checkEnvironment() &&
+    ![
+      "run-api",
+      "run-worker",
+      "run-broker",
+      "run-authoring",
+      "install",
+      "start",
+      "stop",
+      "shared-activate",
+      "shared-recover",
+      "status",
+      "backup",
+      "drill",
+      "restore",
+      "update",
+    ].includes(command ?? "")
+  )
+    throw new Error("Mac check refused: command is outside the rehearsal");
   switch (command) {
     case "run-worker": {
       const loaded = await loadEnv();
@@ -1502,7 +1628,7 @@ export async function main(argv: string[]): Promise<number> {
       // Speech tools inherit this, so the website stays responsive beside them.
       setPriority(osConstants.priority.PRIORITY_BELOW_NORMAL);
       const config = assertFriendFacing(childEnvFrom(env));
-      const ready = async () => {
+      const allowedToClaim = async () => {
         await assertNoPendingUpdate(settings.home);
         // In shared mode prepareStart has already matched release and folder.
         const release = isShared(loaded)
@@ -1515,8 +1641,7 @@ export async function main(argv: string[]): Promise<number> {
         );
         return (
           !pending &&
-          (await pilotPermission(settings.home, "worker")) === "allowed" &&
-          (await exactOrigin(env))
+          (await pilotPermission(settings.home, "worker")) === "allowed"
         );
       };
       const infrastructure = isShared(loaded)
@@ -1531,13 +1656,45 @@ export async function main(argv: string[]): Promise<number> {
           config,
           settings.producerSubject,
           settings.home,
-          ready,
+          allowedToClaim,
           infrastructure,
         );
       } catch {
         throw new Error(
           "Pilot worker failed to start. Check the Producer, database and local provider settings.",
         );
+      }
+      return 0;
+    }
+    case "test-email": {
+      if (rest.length || !process.stdin.isTTY)
+        throw new Error("Run npm run pilot -- test-email in a terminal.");
+      const mail = smtpRegistrationMail(
+        await readPrivateEnvFile(process.env.PILOT_ENV_FILE ?? defaultEnvFile),
+      );
+      if (!mail)
+        throw new Error(
+          "Set VERA_SMTP_ADDRESS and VERA_SMTP_APP_PASSWORD in the private pilot.env.",
+        );
+      const terminal = createInterface({
+        input: process.stdin,
+        terminal: true,
+      });
+      try {
+        process.stderr.write(
+          "Enter the VERA account owner’s email address (input hidden): ",
+        );
+        const to = await terminal.question("");
+        process.stderr.write("\n");
+        await mail.send({
+          id: randomBytes(16).toString("hex"),
+          to,
+          subject: "VERA test email",
+          text: "VERA can send email from the pilot Mac.",
+        });
+        process.stdout.write("The mail server accepted the test email.\n");
+      } finally {
+        terminal.close();
       }
       return 0;
     }
@@ -1712,9 +1869,17 @@ export async function main(argv: string[]): Promise<number> {
       await install(flags);
       return 0;
     case "update": {
+      const check = checkEnvironment();
+      const prebuilt =
+        check && rest.length === 3 && rest[0] === "--mac-check-releases";
+      if (check && !prebuilt && rest.length === 0)
+        throw new Error(
+          "Mac check updates require two already prepared releases",
+        );
       if (
-        rest.length > 1 ||
-        (rest.length === 1 && !["--recover", "--undo"].includes(rest[0]!))
+        !prebuilt &&
+        (rest.length > 1 ||
+          (rest.length === 1 && !["--recover", "--undo"].includes(rest[0]!)))
       )
         throw new Error("Usage: npm run pilot -- update [--recover|--undo]");
       const context = await loadEnv();
@@ -1732,7 +1897,32 @@ export async function main(argv: string[]): Promise<number> {
         const live = context.record?.identity.database.databaseName;
         await sharedUpdate(
           host,
-          () => stagePair(context),
+          async () => {
+            if (!prebuilt) return stagePair(context);
+            const releases = join(context.settings.home, "releases");
+            const read = async (
+              path: string,
+              product: "research" | "authoring",
+            ) => {
+              const root = await realpath(path);
+              if (root !== path || !within(releases, root))
+                throw new Error(
+                  "Mac check refused: update paths must be staged in scratch",
+                );
+              await verifyReleaseLinks(root);
+              if (product === "research") await requireRehearsalResearch(root);
+              const commit = await readReleaseCommit(root);
+              if (!commit)
+                throw new Error("Mac check release manifest is missing");
+              return { root, commit };
+            };
+            const pair = {
+              research: await read(rest[1]!, "research"),
+              authoring: await read(rest[2]!, "authoring"),
+            };
+            await assertReleasesLoad(pair, await stablePilotNode(repoRoot));
+            return pair;
+          },
           (from, to) => rehearsal(context, live!)(from.roots, to),
         );
         return 0;
@@ -1788,7 +1978,19 @@ export async function main(argv: string[]): Promise<number> {
       }
       await withAccessLock(settings.home, async () => {
         let changed = false;
+        let connectRejected = false;
         try {
+          if (command === "connect") {
+            await writeTunnelConfig(env, settings);
+            // Do not carry a prior connection's positive sample into a new open.
+            await recordReachability(settings.home, {
+              mode: "vera",
+              origin: settings.publicOrigin!,
+              at: new Date().toISOString(),
+              positive: false,
+              assertion: false,
+            });
+          }
           await changeAccess(
             settings.home,
             isShared(loaded) ? sharedLaunchd : accessLaunchd,
@@ -1803,13 +2005,34 @@ export async function main(argv: string[]): Promise<number> {
               await enableAccessJob(accessLaunchd, "worker");
             else await disableAccessJob(accessLaunchd, "worker");
           }
+          if (command === "connect") {
+            try {
+              await requirePublicResponse(
+                settings.home,
+                isShared(loaded) ? sharedLaunchd : accessLaunchd,
+                () =>
+                  awaitPublicSession(
+                    async () =>
+                      (await tunnelReady(settings.metricsPort)) &&
+                      (await exactOrigin(env)) &&
+                      (await databaseHealthy(settings.operatorPort)) &&
+                      (await publicSessionResponse(settings.publicOrigin)),
+                  ),
+              );
+            } catch (error) {
+              connectRejected = true;
+              throw error;
+            }
+          }
           changed = true;
         } finally {
           const intent = await readAccessIntent(settings.home);
           const action =
             command === "connect" && changed && intent.intent.tunnel
               ? "resume"
-              : (command === "disconnect" || command === "stop") &&
+              : (command === "disconnect" ||
+                    command === "stop" ||
+                    connectRejected) &&
                   !intent.intent.tunnel
                 ? "pause"
                 : undefined;
@@ -1829,7 +2052,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(
         {
           connect:
-            "Tunnel requested: check status for observed reachability.\n",
+            "Fresh anonymous VERA session response observed; check status for ongoing reachability. Individual sign-in is not verified.\n",
           disconnect:
             "Tunnel stopped: nobody outside this Mac can reach Research now.\n",
           start:
@@ -1841,7 +2064,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stdout.write(
-        "Usage: npm run pilot -- <check|status [--json]|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
+        "Usage: npm run pilot -- <check|status [--json]|test-email|update [--recover|--undo]|list-projects|export-project PROJECT_UUID DIR|backup|drill|recover FILE DIR|restore OPERATION|restore-lost FILE|shared-recover|shared-activate DATABASE PICTURES|connect|disconnect|start|stop|install [--load|--dry-run|--adopt-open]|tunnel-config|backup-key create|show|fingerprint>\n",
       );
       return command ? 1 : 0;
   }

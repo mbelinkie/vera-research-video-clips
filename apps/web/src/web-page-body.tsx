@@ -8,14 +8,17 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   type ReactElement,
   useState,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
-  type SyntheticEvent,
 } from "react";
+import { ResearchImage } from "./research-catalog.tsx";
+import { limitArticleImageRequests } from "./article-image-requests.ts";
+import { projectPath, type ResearchRequest } from "./research-library-data.ts";
 import type { LibrarySource } from "@research-video/contracts";
 
 import { LiftedWebPageBody } from "./lifted/web-page-body.generated.tsx";
@@ -113,20 +116,24 @@ export function readWordSelection(root: Element, words: ArticleWords) {
   return snapToWords(words, start, end);
 }
 
-const NOT_WIRED = 'label:has(> [data-f="showimgs"])';
-
 export function WebPageBody({
+  request,
   textRoot,
+  revealWord,
+  hidden = false,
   keyboardSelection,
   draft,
   onSelectWords,
   onClear,
+  onClearSelection,
   onReleaseKeys,
   onOpenQuote,
   tools,
   ...data
 }: {
+  request: ResearchRequest;
   source: LibrarySource;
+  hidden?: boolean;
   text: string;
   words: ArticleWords;
   quotes: readonly WebPageQuote[];
@@ -136,26 +143,37 @@ export function WebPageBody({
   compact: boolean;
   quotesError?: string | undefined;
   textRoot: RefObject<HTMLDivElement | null>;
+  revealWord?: { intentId: string; word: number } | undefined;
   /** A selection made with the keyboard, which the runs draw. */
   keyboardSelection?: { start: number; end: number } | undefined;
   /** The selection waiting to be logged, however it was made. */
   draft?: { start: number; end: number } | undefined;
   onSelectWords(range: [number, number], fromKeys: boolean): void;
   onClear(): void;
+  /** A plain click dismisses only the selection, not the quote metadata. */
+  onClearSelection(): void;
   /** The keyboard's selection becomes an ordinary one (the form stays). */
   onReleaseKeys(): void;
   onOpenQuote(quote: WebPageQuote): void;
   tools: ReactNode;
 }) {
+  const articleImageRequest = useMemo(
+    () => limitArticleImageRequests(request),
+    [request],
+  );
   const [s, setS] = useState<ArticleState>(initialArticle);
   const [said, setSaid] = useState("");
   // While the button is down the body's markup stays as it was: a redraw
   // would replace the text nodes holding the browser's selection.
   const pressing = useRef(false);
+  const pressCleanup = useRef<(() => void) | undefined>(undefined);
+  const clearSelection = useRef(onClearSelection);
+  useLayoutEffect(() => {
+    // The release can outlive a render (including a permission change).
+    clearSelection.current = onClearSelection;
+  }, [onClearSelection]);
   const shown = useRef<ReactElement>(null);
   const [released, setReleased] = useState(0);
-  const [tip, setTip] = useState<{ left: number; top: number }>();
-  const root = useRef<HTMLDivElement>(null);
   const scRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | undefined>(undefined);
@@ -173,12 +191,18 @@ export function WebPageBody({
   // words) as the browser's selection again.
   useLayoutEffect(() => {
     const element = textRoot.current;
-    if (released && element && draft && !keyboardSelection)
+    if (!hidden && released && element && draft && !keyboardSelection)
       selectSpan(element, draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [released]);
+  useLayoutEffect(() => {
+    if (hidden) pressCleanup.current?.();
+  }, [hidden]);
   useEffect(
-    () => () => timers.current.forEach((timer) => window.clearTimeout(timer)),
+    () => () => {
+      pressCleanup.current?.();
+      timers.current.forEach((timer) => window.clearTimeout(timer));
+    },
     [],
   );
 
@@ -197,6 +221,25 @@ export function WebPageBody({
       [top, n] = [top + n.offsetTop, n.offsetParent as HTMLElement | null];
     sc.scrollTop = Math.max(0, top - 110);
   };
+  const revealedKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      hidden ||
+      !revealWord ||
+      revealedKeyword.current === revealWord.intentId ||
+      !scRef.current
+    )
+      return;
+    const c = data.words.WC[revealWord.word];
+    if (c === undefined) return;
+    const point = runPoint(scRef.current, c);
+    const run = point?.[0].parentElement?.closest<HTMLElement>("[data-c]");
+    if (!run) return;
+    // The hosted shell may scroll an outer pane as well as the article.
+    scrollTo(revealWord.word);
+    run.scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealedKeyword.current = revealWord.intentId;
+  });
   const jump = (
     [a, b]: [number, number],
     next: Partial<ArticleState>,
@@ -240,23 +283,63 @@ export function WebPageBody({
             : wordAt(data.words.WC, data.words.W, c).i;
         // The words drawn for a keyboard selection give way to the browser's
         // own; the form and what is typed in it stay.
+        pressCleanup.current?.();
         pressing.current = true;
         if (keyboardSelection) onReleaseKeys();
         if (pressed !== undefined) {
           anchor.current = undefined;
           patch({ caret: pressed });
         }
-        const up = () => {
-          window.removeEventListener("mouseup", up);
-          pressing.current = false;
-          setReleased((n) => n + 1);
-          const range = readWordSelection(element, data.words);
-          if (!range) return;
-          // The anchor is where the press was, as in the design.
-          const backwards = pressed !== undefined && pressed >= range[1];
-          anchor.current = backwards ? range[1] : range[0];
-          patch({ caret: backwards ? range[0] : range[1] });
+        const { clientX: x, clientY: y } = event;
+        const singleClick =
+          event.detail === 1 &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey;
+        let moved = false;
+        const move = (point: MouseEvent) => {
+          // Capture Frame r13 distinguishes a drag at four CSS pixels.
+          moved ||=
+            Math.abs(point.clientX - x) + Math.abs(point.clientY - y) >= 4;
         };
+        const cleanup = () => {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", up);
+          pressCleanup.current = undefined;
+          pressing.current = false;
+        };
+        const up = (release: MouseEvent) => {
+          if (release.button !== 0) return;
+          move(release);
+          cleanup();
+          const range = readWordSelection(element, data.words);
+          if (range) {
+            // The anchor is where the press was, as in the design.
+            const backwards = pressed !== undefined && pressed >= range[1];
+            anchor.current = backwards ? range[1] : range[0];
+            patch({ caret: backwards ? range[0] : range[1] });
+          } else if (
+            singleClick &&
+            !moved &&
+            !release.shiftKey &&
+            !release.altKey &&
+            !release.ctrlKey &&
+            !release.metaKey &&
+            pressed !== undefined &&
+            release.target instanceof Node &&
+            element.contains(release.target) &&
+            pointOffset(element, release.clientX, release.clientY) !== undefined
+          ) {
+            anchor.current = undefined;
+            clearSelection.current();
+          }
+          // Thaw the body after resolving the gesture, so a dismissed draft
+          // cannot be restored by the release layout effect.
+          setReleased((n) => n + 1);
+        };
+        pressCleanup.current = cleanup;
+        window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
       },
       textKey: (event: KeyboardEvent<HTMLDivElement>) => {
@@ -286,7 +369,17 @@ export function WebPageBody({
       },
       textFocus: () => patch({ tf: true }),
       textBlur: () => patch({ tf: false }),
-      toggleImgs: () => undefined,
+      toggleImgs: () => patch({ showImgs: !s.showImgs }),
+      articleImage: (image, index) => (
+        <span className="article-image-content">
+          <ResearchImage
+            request={articleImageRequest}
+            path={`${projectPath(data.source.projectId)}/sources/${data.source.id}/article-images/${data.source.version}/${index}`}
+            alt={image.caption || "Article image"}
+          />
+          {image.caption}
+        </span>
+      ),
       jump,
       openQuote: (quote, range) => {
         onOpenQuote(quote);
@@ -296,49 +389,17 @@ export function WebPageBody({
     },
   );
 
-  useLayoutEffect(() => {
-    const input = root.current?.querySelector<HTMLInputElement>(
-      '[data-f="showimgs"]',
-    );
-    if (input) {
-      input.setAttribute("aria-disabled", "true");
-      input.setAttribute("aria-description", "Coming later");
-    }
-  });
-  // The deferred checkbox keeps the approved appearance and cannot toggle.
-  const pointTo = (event: SyntheticEvent) => {
-    const control = (event.target as Element).closest?.(NOT_WIRED);
-    const frame = root.current?.getBoundingClientRect();
-    if (!control || !frame) return setTip(undefined);
-    const box = control.getBoundingClientRect();
-    setTip({ left: box.left - frame.left, top: box.bottom - frame.top + 6 });
-  };
   if (!pressing.current || !shown.current)
     shown.current = <LiftedWebPageBody {...values} />;
   const body = shown.current;
   return (
-    <div
-      ref={root}
-      className="web-page-body-frame"
-      onClickCapture={(event) => {
-        if ((event.target as Element).closest(NOT_WIRED)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      }}
-      onPointerOver={pointTo}
-      onPointerLeave={() => setTip(undefined)}
-      onFocus={pointTo}
-      onBlur={() => setTip(undefined)}
-    >
+    <div className="web-page-body-frame">
       {body}
       <p role="status" className="visually-hidden">
         {said}
       </p>
-      {tip && (
-        <span role="tooltip" className="not-available-tip" style={tip}>
-          Coming later
-        </span>
+      {s.showImgs && !values.blocks.some((block) => block.isFig) && (
+        <p role="status">No article images were saved.</p>
       )}
     </div>
   );

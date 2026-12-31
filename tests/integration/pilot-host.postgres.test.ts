@@ -451,6 +451,26 @@ describe.skipIf(!adminUrl)("Pilot #277 quota serialization", () => {
           (await db.query("SELECT * FROM pilot_transcription_admission_events"))
             .rows,
         ).toHaveLength(2);
+        if (limitKey === "personOutstanding") {
+          // Work that waits in an archived project cannot run, so it does not
+          // use up the person's places elsewhere (#286).
+          const { rows } = await db.query<{ project_id: string }>(
+            "SELECT project_id FROM pilot_transcription_admissions WHERE submitter_id=$1",
+            [guest.userId],
+          );
+          const busy = rows[0]!.project_id;
+          const free = busy === p1.id ? p2.id : p1.id;
+          await expect(
+            submit(a, guest, free, "QuotaRace04"),
+          ).rejects.toMatchObject({ statusCode: 429 });
+          await a.changeProjectState(owner, busy, "archive", {
+            expectedVersion: (await a.getProject(owner, busy)).version,
+            idempotencyKey: randomUUID(),
+          });
+          await expect(
+            submit(a, guest, free, "QuotaRace04"),
+          ).resolves.toBeDefined();
+        }
       } finally {
         await db.close();
         await db2.close();
@@ -988,7 +1008,7 @@ describe.skipIf(!adminUrl || !pgBin)(
           actor.userId,
         );
 
-        // --- Backup ONLINE: the API process (here, its gate + operator port) keeps running.
+        // --- Backup ONLINE: the API process keeps running and saving.
         await operator.listen({ host: "127.0.0.1", port: operatorPort });
         const home = join(root, "home");
         const offsite = join(root, "offsite");
@@ -1004,8 +1024,8 @@ describe.skipIf(!adminUrl || !pgBin)(
         });
         await mkdir(join(root, "keys"), { mode: 0o700 });
         await createKeyFile(settings.keyFile);
-        // A publication admitted before the backup must drain. The next
-        // publication must wait for the backup marker to disappear.
+        // #1237: a backup neither waits for a publication in progress nor
+        // pauses saving.
         const worker = new Pool({ connectionString: sourceUrl.toString() });
         const backup = await (async () => {
           let release!: () => void;
@@ -1021,34 +1041,9 @@ describe.skipIf(!adminUrl || !pgBin)(
             await vi.waitFor(() => expect(entered).toBe(true), {
               timeout: 10000,
             });
-            const pending = runBackup(settings);
-            try {
-              await vi.waitFor(
-                async () => {
-                  const waiting = await worker.query(
-                    "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",
-                  );
-                  expect(waiting.rowCount).toBe(1);
-                },
-                { timeout: 15000 },
-              );
-              const later = withPilotWorkerWrite(
-                worker,
-                objectRoot,
-                async () => {
-                  expect((await gate.status()).writesBlocked).toBe(false);
-                  return "published";
-                },
-              );
-              release();
-              await active;
-              const [result, publication] = await Promise.all([pending, later]);
-              expect(publication).toBe("published");
-              return result;
-            } finally {
-              release();
-              await pending;
-            }
+            const result = await runBackup(settings);
+            expect((await gate.status()).writesBlocked).toBe(false);
+            return result;
           } finally {
             release();
             await active;
@@ -1056,7 +1051,7 @@ describe.skipIf(!adminUrl || !pgBin)(
           }
         })();
         expect(await readdir(offsite)).toEqual([backup.name]);
-        // The write gate was released after the backup.
+        // No write gate is left behind.
         expect(await gate.status()).toMatchObject({
           writesBlocked: false,
           inFlightWrites: 0,

@@ -47,6 +47,7 @@ export type RecordedItem = {
 };
 
 export type AcceptanceRecord = {
+  boundary?: "vera";
   startedAt: string;
   items: Record<string, RecordedItem>;
   restoreTest?: RestoreTest;
@@ -87,7 +88,7 @@ export const STAGES: Stage[] = [
     title: "Before you invite anyone",
     gate: "#48 live step 1",
     intro:
-      "VERA proves the setup from this Mac: FileVault, local PostgreSQL, the exact HTTPS address, Cloudflare Access, and Cognito sign-in and sign-out.",
+      "VERA checks local readiness: FileVault, PostgreSQL, exact HTTPS address and Cognito URLs. The Producer confirms the reviewed VERA sign-in boundary; public response is checked after opening.",
     items: [
       {
         id: "setup-complete",
@@ -101,21 +102,23 @@ export const STAGES: Stage[] = [
         },
       },
       {
-        id: "edge-checked",
+        id: "vera-address-checked",
         kind: "check",
-        text: "In the last hour, the address was behind Cloudflare Access and Cognito returned sign-in and sign-out to it.",
+        text: "In the last hour, Cognito accepted the exact sign-in and sign-out URLs. Public reachability is verified separately after opening.",
         how: "Press Check again on the Overview to re-run the address checks.",
         check: (s, _r, now) => {
-          const fresh = hoursAgo(s.edge.checkedAt, now) <= 1;
+          const age = hoursAgo(s.edge.checkedAt, now);
+          const fresh = age >= 0 && age <= 1;
           const ok =
             fresh &&
-            s.edge.access === "ok" &&
+            s.edge.mode === "vera" &&
+            s.edge.origin === s.settings.publicOrigin &&
             s.edge.signIn === "ok" &&
             s.edge.signOut === "ok";
           return {
             ok,
             evidence: ok
-              ? `Access, sign-in and sign-out checked at ${s.edge.checkedAt} for ${s.settings.publicOrigin}.`
+              ? `Sign-in and sign-out checked at ${s.edge.checkedAt} for ${s.settings.publicOrigin}.`
               : fresh
                 ? "An address check didn't pass."
                 : "Run the address checks again (older than an hour).",
@@ -180,13 +183,18 @@ export const STAGES: Stage[] = [
       {
         id: "access-open",
         kind: "check",
-        text: "Remote access is on and Cloudflare is connected.",
-        check: (s) => ({
-          ok: s.service.reachableByFriends,
-          evidence: s.service.reachableByFriends
-            ? `Reachable at ${s.settings.publicOrigin}.`
-            : "Open access for testing first.",
-        }),
+        text: "Remote access is on and a fresh anonymous VERA public response was observed.",
+        check: (s) => {
+          const ok =
+            s.service.reachableByFriends &&
+            s.service.monitoring?.publicProof === true;
+          return {
+            ok,
+            evidence: ok
+              ? `Fresh anonymous session response observed at ${s.settings.publicOrigin}; individual sign-in not verified.`
+              : "Open access for testing and wait for a fresh public response.",
+          };
+        },
       },
       {
         id: "accounts-provisioned",
@@ -219,10 +227,10 @@ export const STAGES: Stage[] = [
         text: "The Owner tried to share with an email that has no VERA account and was refused. Sharing with a registered tester worked.",
       },
       {
-        id: "uninvited-denied",
+        id: "unapproved-vera-denied",
         kind: "observe",
         needsRemote: true,
-        text: "An uninvited email was turned away by Cloudflare before reaching VERA.",
+        text: "An anonymous visitor reached the public sign-in shell, but could not access project data; an unapproved account could not sign in.",
       },
     ],
   },
@@ -340,7 +348,7 @@ export const STAGES: Stage[] = [
 export const ALL_ITEMS: Item[] = STAGES.flatMap((stage) => stage.items);
 
 export function newRecord(now = new Date()): AcceptanceRecord {
-  return { startedAt: now.toISOString(), items: {} };
+  return { boundary: "vera", startedAt: now.toISOString(), items: {} };
 }
 
 export type ItemView = Item & {

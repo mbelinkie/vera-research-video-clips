@@ -18,7 +18,7 @@ const countsPath = `${project}/source-discussion-counts`;
 const counts = { [sourceId]: { total: 1, unread: 0 } };
 const comment = {
   id: commentId,
-  authorName: "Fixture researcher",
+  authorName: "jordan.okafor",
   body: "Existing source comment",
   createdAt: "2026-12-01T12:00:00.000Z",
   unread: false,
@@ -123,6 +123,13 @@ async function submit(ui: Awaited<ReturnType<typeof renderPanel>>) {
 }
 
 describe("SourceDiscussion", () => {
+  it("renders the email-free comment author's name as text", async () => {
+    const { mount } = fixture();
+    const ui = await mount();
+    await openThread(ui);
+    expect(ui.find("strong").textContent).toBe("jordan.okafor");
+  });
+
   it("rehydrates a comment and its original intent only in an admitted writable owner", async () => {
     const { mount, posts } = fixture();
     const registry = new ProjectDraftRegistry();

@@ -84,8 +84,8 @@ export async function readCanonicalAuthority(
 }
 
 /** Apply only exact anchored committed receipts to the entire old projection.
- * No unexplained removal, restamp, role change or tombstone is accepted, and
- * permanent closure stays fail-closed. People keep joining between backups and
+ * No unexplained removal, restamp, role change or tombstone is accepted.
+ * A permanent closure is the journaled removal of every member. People keep joining between backups and
  * only removals are journaled, so a newer admission is recognised by its
  * number: the catalog's clock can only have issued it after this projection. */
 export function assertCanonicalBaseline(
@@ -111,8 +111,10 @@ export function assertCanonicalBaseline(
       const user = expected.users.get(a.user);
       // Someone who joined after the projection and has since been changed.
       const newcomer = "project" in a && !expected.members.has(pair(a));
-      if (!user && !newcomer) {
-        if ("project" in a || a.priorDisabled) throw refuse();
+      // Someone who signed up since has no account in the projection either,
+      // however often their membership has changed (#944).
+      if (!user && !("project" in a)) {
+        if (a.priorDisabled) throw refuse();
         if (a.kind === "user-disable" && receipt.generation !== null)
           expected.users.set(a.user, {
             user: a.user,
@@ -142,6 +144,9 @@ export function assertCanonicalBaseline(
         )
           throw refuse();
         if (a.kind === "member-remove") {
+          // A project made and then closed since has no member left to show it
+          // was real; its owner's journaled removal does (#286).
+          if (newcomer && a.priorRole === "owner") joined.add(a.project);
           expected.members.delete(key);
           expected.tombstones.set(key, {
             project: a.project,
@@ -149,6 +154,9 @@ export function assertCanonicalBaseline(
             version: receipt.generation,
           });
         } else {
+          // Handed over since it was made, so no untouched member row shows
+          // that this project is new (#944).
+          if (newcomer) joined.add(a.project);
           expected.members.set(key, {
             ...prior,
             role: a.nextRole,

@@ -1,4 +1,4 @@
-// Local-only mutation sensitivity for RS#280. Never mutate the candidate,
+// Local-only mutation sensitivity for RS#280 and RS#979. Never mutate the candidate,
 // dependency tree, retained worktree, or any service. Each negative control
 // runs only against a disposable tracked-source archive and synthetic tests.
 import { spawnSync } from "node:child_process";
@@ -37,7 +37,7 @@ const staleCookie =
 const privateOperator =
   "private people operator binds deployment, token and maintenance admission";
 const crossScope =
-  "refuses cross-project global removal and mismatched immutable subject";
+  "removes across projects but refuses a mismatched immutable subject";
 const checks = [
   [
     "identity",
@@ -58,8 +58,8 @@ const checks = [
   [
     "order",
     people,
-    'const removeOrder = ["membership", "account", "access"]',
-    'const removeOrder = ["account", "membership", "access"]',
+    'const removeOrder = ["membership", "account"]',
+    'const removeOrder = ["account", "membership"]',
     pureTest,
     "uses the required independent invite and removal order",
   ],
@@ -72,12 +72,20 @@ const checks = [
     "does not write without durable baseline and per-step intent",
   ],
   [
-    "version",
+    "single-project revision",
     catalog,
-    "before.revision !== input.expectedRevision",
-    "false",
+    'if (before.revision !== input.expectedRevision)\n          throw new CatalogConflictError("People state changed.");\n        if (input.action === "permission")',
+    'if (false)\n          throw new CatalogConflictError("People state changed.");\n        if (input.action === "permission")',
     browserTest,
     staleCookie,
+  ],
+  [
+    "whole-account revision",
+    catalog,
+    'if (before.revision !== input.expectedRevision)\n          throw new CatalogConflictError("People state changed.");\n        if (before.pending)',
+    'if (false)\n          throw new CatalogConflictError("People state changed.");\n        if (before.pending)',
+    "packages/catalog/src/project-creation-permission.test.ts",
+    "refuses whole-account removal against a stale revision",
   ],
   [
     "session generation",
@@ -90,10 +98,10 @@ const checks = [
   [
     "protected scope",
     people,
-    'mode !== "invite" && o.otherMemberships !== 0',
+    'mode === "undo" && o.otherMemberships !== 0',
     "false",
     pureTest,
-    crossScope,
+    "rejects undo after membership/version drift or other membership",
   ],
   [
     "operator authentication",
@@ -102,6 +110,30 @@ const checks = [
     "false",
     operatorTest,
     privateOperator,
+  ],
+  [
+    "operator producer binding",
+    operator,
+    "input.producerSubject !== people.producerSubject ||",
+    "false ||",
+    operatorTest,
+    privateOperator,
+  ],
+  [
+    "operator protocol shape",
+    operator,
+    "protocol: z.literal(2),",
+    "protocol: z.number(),",
+    operatorTest,
+    privateOperator,
+  ],
+  [
+    "journal unresolved operation",
+    "scripts/producer-controls/people-journal.ts",
+    '(r.status === "pending" || r.status === "undoing")',
+    "false",
+    pureTest,
+    "refuses a fresh cross-project operation ID while a durable operation is unresolved",
   ],
   [
     "backup maintenance",
@@ -120,6 +152,140 @@ const checks = [
     privateOperator,
   ],
 ];
+const publicChecks = [
+  [
+    "explicit public authentication mode",
+    "packages/config/src/index.ts",
+    'productionPilot && config.pilotPublicAuthMode !== "vera"',
+    "false",
+    "packages/config/src/index.test.ts",
+    "requires explicit VERA mode and rejects stale Access configuration",
+  ],
+  [
+    "dedicated public port",
+    "packages/config/src/index.ts",
+    "config.cloudApiPort === 43_111 || config.cloudApiPort < 1024",
+    "config.cloudApiPort < 1024",
+    "packages/config/src/index.test.ts",
+    "requires explicit VERA mode and rejects stale Access configuration",
+  ],
+  [
+    "forwarded network socket trust",
+    "apps/cloud-api/src/public-client-limit.ts",
+    "!trusted.has(peer) ||",
+    "false ||",
+    "apps/cloud-api/src/public-client-limit.test.ts",
+    "shares a fallback for missing, malformed, duplicate and untrusted headers",
+  ],
+  [
+    "duplicate forwarded network header",
+    "apps/cloud-api/src/public-client-limit.ts",
+    "occurrences !== 1",
+    "false",
+    "apps/cloud-api/src/public-client-limit.test.ts",
+    "shares a fallback for missing, malformed, duplicate and untrusted headers",
+  ],
+  [
+    "public global ceiling",
+    "apps/cloud-api/src/usage-limits.ts",
+    "if (globalWait) return globalWait;",
+    "void globalWait;",
+    "apps/cloud-api/src/usage-limits.test.ts",
+    "admits both public ceilings atomically, without recording refused keys",
+  ],
+  [
+    "public network ceiling",
+    "apps/cloud-api/src/usage-limits.ts",
+    "const wait = this.networks.waitMs(network);",
+    "const wait = 0;",
+    "apps/cloud-api/src/usage-limits.test.ts",
+    "admits both public ceilings atomically, without recording refused keys",
+  ],
+  [
+    "early login before shared durable lease",
+    "apps/cloud-api/src/app.ts",
+    "if (browserBoundary?.admitPublicLogin)",
+    "if (false && browserBoundary?.admitPublicLogin)",
+    operatorTest,
+    "limits public login before catalog or provider work, even with rotating spoofed headers",
+  ],
+  [
+    "pair creation rate despite consumption",
+    "apps/cloud-api/src/chrome-connection.ts",
+    "const wait = publicPairings.take(owner);",
+    "const wait = 0;",
+    "apps/cloud-api/src/chrome-connection.test.ts",
+    "bounds public pair creation even after consumption, with a global cap and shared fallback",
+  ],
+  [
+    "signed-out requests bounded by network",
+    "apps/cloud-api/src/front-door/adapter.ts",
+    "if (shared && !known && publicClientKey)",
+    "if (false && shared && !known && publicClientKey)",
+    "apps/cloud-api/src/front-door/adapter.test.ts",
+    "shares the same small allowance across signed-out requests from one network",
+  ],
+  [
+    "tunnel private route denial",
+    "scripts/pilot-host/tunnel.ts",
+    "path: ^/(cloud-api/)?__(maintenance|operator)(/|$)",
+    "path: ^/unrelated$",
+    "tests/infra/pilot-host.test.ts",
+    "forwards one exact hostname to loopback, blocks operator paths and ends in 404",
+  ],
+  [
+    "tunnel catch-all denial",
+    "scripts/pilot-host/tunnel.ts",
+    "  - service: http_status:404",
+    "  - service: http://127.0.0.1:43211",
+    "tests/infra/pilot-host.test.ts",
+    "forwards one exact hostname to loopback, blocks operator paths and ends in 404",
+  ],
+  [
+    "stale public mode diagnostics",
+    "scripts/pilot-host/reachability.ts",
+    'body.pilotPublicAuthMode === "vera"',
+    "true",
+    "tests/infra/pilot-reachability.test.ts",
+    "requires the exact operator origin and port, without redirects",
+  ],
+  [
+    "public cache refusal",
+    "scripts/pilot-host/reachability.ts",
+    "requireUncached &&\n      (!response.headers",
+    "false &&\n      (!response.headers",
+    "tests/infra/pilot-reachability.test.ts",
+    "rejects redirects, HTML, cached JSON and a signed-in response; never sends credentials",
+  ],
+  [
+    "public redirect refusal",
+    "scripts/pilot-host/reachability.ts",
+    "response.redirected ||",
+    "false ||",
+    "tests/infra/pilot-reachability.test.ts",
+    "rejects redirects, HTML, cached JSON and a signed-in response; never sends credentials",
+  ],
+  [
+    "new explicit public boundary consent",
+    "scripts/producer-controls/model.ts",
+    's.confirmations["public-vera-boundary"] &&',
+    "true &&",
+    "tests/infra/producer-controls.test.ts",
+    "requires the new boundary confirmation and exact local pilot even while paused",
+  ],
+];
+const args = process.argv.slice(2);
+if (
+  args.length &&
+  (args.length !== 1 || !["--public-boundary", "--revisions"].includes(args[0]))
+)
+  throw new Error("Unknown sensitivity suite selection");
+const selected =
+  args[0] === "--public-boundary"
+    ? publicChecks
+    : args[0] === "--revisions"
+      ? checks.filter(([label]) => label.endsWith(" revision"))
+      : [...checks, ...publicChecks];
 async function test(file, name, expectFailure) {
   const report = join(scratch, "sensitivity-report.json");
   await rm(report, { force: true });
@@ -162,7 +328,9 @@ async function test(file, name, expectFailure) {
           (assertion) =>
             !relevant.includes(assertion) ||
             !assertion.failureMessages.some((message) =>
-              /AssertionError|expected/i.test(message),
+              /AssertionError|expected|Error: promise resolved [\s\S]* instead of rejecting/i.test(
+                message,
+              ),
             ),
         )
       : result.status !== 0 ||
@@ -216,7 +384,7 @@ try {
       join(scratch, "packages/catalog")
   )
     throw new Error("Scratch dependency binding failed");
-  for (const [label, file, from, to, testFile, name] of checks) {
+  for (const [label, file, from, to, testFile, name] of selected) {
     const path = join(scratch, file);
     const original = await readFile(path, "utf8");
     if (original.split(from).length !== 2)

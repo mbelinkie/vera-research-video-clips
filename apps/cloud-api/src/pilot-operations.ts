@@ -204,7 +204,8 @@ const queuePath = "/__operator/transcription-queue";
 const peopleBinding = z.object({
   issuer: z.string().max(512),
   publicOrigin: z.string().max(512),
-  audience: z.string().max(512),
+  protocol: z.literal(2),
+  producerSubject: z.string().max(512),
 });
 const peopleProject = peopleBinding.extend({ projectId: z.uuid() });
 const peopleTarget = peopleProject.extend({ subject: z.string().max(512) });
@@ -214,15 +215,15 @@ const peopleRequest = z.discriminatedUnion("action", [
   peopleTarget.extend({ action: z.literal("inspect") }).strict(),
   peopleTarget
     .extend({
-      action: z.enum(["grant", "remove"]),
+      action: z.enum(["grant", "remove", "permission"]),
+      canStartProjects: z.boolean().optional(),
+      wholeAccount: z.literal(true).optional(),
       expectedRevision: z.string().min(1).max(256),
       role: z.enum(["editor", "researcher", "viewer"]),
     })
     .strict(),
 ]);
-const queueBinding = peopleBinding.extend({
-  producerSubject: z.string().max(512),
-});
+const queueBinding = peopleBinding;
 const queueRequest = z.discriminatedUnion("action", [
   queueBinding.extend({ action: z.literal("list") }).strict(),
   queueBinding
@@ -234,7 +235,7 @@ export type PilotPeopleOperator = {
   token: string;
   issuer: string;
   publicOrigin: string;
-  audience: string;
+  protocol: 2;
   producerSubject: string;
   catalog: Pick<
     SharedProjectCatalog,
@@ -273,6 +274,7 @@ export function createOperatorApi(options: {
   publicOrigin?: string;
   /** The tunnel-facing port this process serves, so the tunnel can verify it. */
   publicPort?: number;
+  pilotPublicAuthMode?: "vera" | undefined;
   release?: string;
   /** #287: a signed question to Authoring, made with the secret in use here. */
   checkAuthoring?: () => Promise<AuthoringAnswer>;
@@ -339,7 +341,8 @@ export function createOperatorApi(options: {
       if (
         input.issuer !== people.issuer ||
         input.publicOrigin !== people.publicOrigin ||
-        input.audience !== people.audience ||
+        input.protocol !== people.protocol ||
+        input.producerSubject !== people.producerSubject ||
         ("subject" in input && !scopedSubject(people.issuer, input.subject))
       )
         return reply.code(403).send({ error: { code: "invalid_target" } });
@@ -376,6 +379,19 @@ export function createOperatorApi(options: {
             action: input.action,
             role: input.role,
             expectedRevision: input.expectedRevision,
+            ...(input.canStartProjects === undefined
+              ? {}
+              : { canStartProjects: input.canStartProjects }),
+            ...(input.wholeAccount
+              ? {
+                  wholeAccount: true,
+                  onShutOut: (generation: number) =>
+                    people.sessions.invalidateSubject(
+                      input.subject,
+                      generation,
+                    ),
+                }
+              : {}),
           });
           people.sessions.invalidateSubject(state.subject, state.generation);
           return state;
@@ -405,12 +421,12 @@ export function createOperatorApi(options: {
         const parsed = queueRequest.safeParse(request.body);
         if (!parsed.success)
           return reply.code(400).send({ error: { code: "invalid_target" } });
-        const { issuer, publicOrigin, audience, producerSubject, ...input } =
+        const { issuer, publicOrigin, protocol, producerSubject, ...input } =
           parsed.data;
         if (
           issuer !== people.issuer ||
           publicOrigin !== people.publicOrigin ||
-          audience !== people.audience ||
+          protocol !== people.protocol ||
           producerSubject !== people.producerSubject
         )
           return reply.code(403).send({ error: { code: "invalid_target" } });
@@ -476,11 +492,10 @@ export function createOperatorApi(options: {
     pid: process.pid,
     node: process.version,
     publicOrigin: options.publicOrigin ?? null,
+    pilotPublicAuthMode: options.pilotPublicAuthMode ?? null,
     publicPort: options.publicPort ?? null,
     release: options.release ?? null,
-    ...(options.checkAuthoring
-      ? { authoring: await options.checkAuthoring() }
-      : {}),
+    ...(await options.checkAuthoring?.()),
     process: options.counters.snapshot(),
     maintenance: options.gate ? await options.gate.status() : null,
     disk: options.disk

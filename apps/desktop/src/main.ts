@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 
@@ -29,7 +30,6 @@ import {
   LocalFileSelectionReceiptSchema,
   LocalFileCommitRequestSchema,
   LocalFileDiscardRequestSchema,
-  CloudProviderLaunchGrantSchema,
   DesktopTimedTranscriptUploadRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
   ManualTimedTranscriptImportUploadGrantSchema,
@@ -53,7 +53,6 @@ import {
   type DesktopServiceStatus,
   type ModelDownloadProgress,
   type SetupSelectionTarget,
-  type SetupSnapshot,
 } from "@research-video/contracts";
 
 import { DesktopAuthenticationBroker } from "./auth/broker.ts";
@@ -70,9 +69,13 @@ import {
   managedLoginBrowser,
 } from "./electron-auth-adapters.ts";
 import {
+  completeSetupSelection,
+  createOutputRootPicker,
+  DesktopSetupActionError,
   desktopIpcChannels,
   desktopLocalMediaTarget,
   isLocalFileProjectRequest,
+  isCancelableAudioTranscriptRequest,
   isPrivateLocalFilePath,
   isLocalTranscriptWorkspaceRequest,
   isOfflineSourceTransportFailure,
@@ -81,6 +84,8 @@ import {
   openYouTubeVideo,
 } from "./ipc.ts";
 import { serveDesktopLocalMedia } from "./desktop-local-media.ts";
+import { OwnerFrontDoorWindow } from "./front-door-window.ts";
+import { desktopProfilePath } from "./profile-path.ts";
 import {
   applyModelPinAvailability,
   mergeDesktopReadiness,
@@ -112,6 +117,7 @@ import {
 } from "./model-download.ts";
 import {
   hasCloudDesktopRuntimeConfiguration,
+  loadDesktopLaunchProfile,
   loadDesktopRuntimeConfiguration,
   type DesktopRuntimeConfiguration,
 } from "./runtime-config.ts";
@@ -147,6 +153,21 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+// Keep the legacy native data directory despite the visible package rename.
+// The owner session uses a separate profile, before Chromium or the lock starts.
+const profilePath = desktopProfilePath({
+  appData: app.getPath("appData"),
+  defaultPath: app.getPath("userData"),
+  packaged: app.isPackaged,
+  ownerConfigured:
+    process.env.VERA_DESKTOP_OWNER_ORIGIN !== undefined ||
+    process.env.VERA_DESKTOP_OWNER_HOME !== undefined,
+  override: app.commandLine.getSwitchValue("user-data-dir") || undefined,
+});
+mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+app.setPath("userData", profilePath);
+app.setPath("sessionData", profilePath);
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -154,6 +175,8 @@ if (!app.requestSingleInstanceLock()) {
   let cloudProxy: LoopbackCloudCredentialProxy | undefined;
   let supervisor: LocalServiceSupervisor | undefined;
   let mainWindow: BrowserWindow | undefined;
+  let ownerWindow: OwnerFrontDoorWindow | undefined;
+  let reopenOwnerWindow: (() => Promise<void>) | undefined;
   let notificationCoordinator: DesktopNotificationCoordinator | undefined;
   const localAgentEndpoint = new LocalAgentEndpointRegistry();
   let publicApiOrigin: string | undefined;
@@ -164,6 +187,7 @@ if (!app.requestSingleInstanceLock()) {
     "configuration_required";
 
   const acceptCallback = (candidate: string) => {
+    if (ownerWindow) return;
     if (broker) broker.acceptNativeCallback(candidate);
     else if (pendingCallbacks.length < 8) pendingCallbacks.push(candidate);
   };
@@ -181,6 +205,8 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    } else if (reopenOwnerWindow) {
+      void reopenOwnerWindow().catch(startupFailed);
     }
   });
 
@@ -205,6 +231,36 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
+    // Choose the trust profile before configuring any native broker, services,
+    // protocol handler or IPC. A bad explicit owner configuration is fatal.
+    const launchProfile = await loadDesktopLaunchProfile().catch(() => {
+      startupFailed();
+      return undefined;
+    });
+    if (!launchProfile) return;
+    if (launchProfile.kind === "owner") {
+      ownerWindow = new OwnerFrontDoorWindow(
+        launchProfile,
+        startupFailed,
+        (url) => shell.openExternal(url),
+      );
+      pendingCallbacks.splice(0);
+      const openOwnerWindow = async () => {
+        if (mainWindow || !ownerWindow) return;
+        if (!ownerWindow.canOpen())
+          throw new Error("Owner entry is not available.");
+        mainWindow = createMainWindow("owner");
+        await ownerWindow.open(mainWindow);
+      };
+      reopenOwnerWindow = openOwnerWindow;
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0)
+          void openOwnerWindow().catch(startupFailed);
+      });
+      await openOwnerWindow().catch(startupFailed);
+      return;
+    }
+
     const userData = app.getPath("userData");
     notificationCoordinator = new DesktopNotificationCoordinator(
       new FileDesktopNotificationStore(userData),
@@ -386,7 +442,16 @@ if (!app.requestSingleInstanceLock()) {
   }
 }
 
-function createMainWindow(): BrowserWindow {
+function startupFailed(): void {
+  // Do not expose the launcher path or Electron load error in the UI/log.
+  dialog.showErrorBox(
+    "VERA",
+    "VERA could not open. Check the launch configuration.",
+  );
+  app.quit();
+}
+
+function createMainWindow(kind: "native" | "owner" = "native"): BrowserWindow {
   const window = new BrowserWindow({
     title: "VERA — Research Video Clips",
     width: 1_440,
@@ -396,7 +461,9 @@ function createMainWindow(): BrowserWindow {
     backgroundColor: "#111318",
     show: false,
     webPreferences: {
-      preload: join(desktopRoot, "preload.cjs"),
+      ...(kind === "native"
+        ? { preload: join(desktopRoot, "preload.cjs") }
+        : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -412,20 +479,29 @@ function createMainWindow(): BrowserWindow {
   window.webContents.on("will-attach-webview", (event) =>
     event.preventDefault(),
   );
-  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  if (kind === "native") {
+    window.webContents.on("will-navigate", (event) => event.preventDefault());
+    window.webContents.on("will-redirect", (event) => {
+      if (event.isMainFrame) event.preventDefault();
+    });
+  }
   window.once("ready-to-show", () => window.show());
   return window;
 }
 
 async function serveTrustedRenderer(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  const screenRetry =
+    /^\/assets\/(?:add-source-dialog|web-page-workspace)-[\w-]+\.js$/.test(
+      url.pathname,
+    ) && /^\?screen-retry=[1-9]\d*$/.test(url.search);
   if (
     request.method !== "GET" ||
     url.hostname !== "app" ||
     url.username ||
     url.password ||
     url.port ||
-    url.search ||
+    (url.search && !screenRetry) ||
     url.hash
   ) {
     return new Response("Not found", { status: 404 });
@@ -485,6 +561,7 @@ function installIpcHandlers(options: {
 }) {
   const timedTranscriptUploadGrants = new TimedTranscriptUploadGrantRegistry();
   const localFileSelections = new LocalFileSelections();
+  const audioRequests = new Map<string, AbortController>();
   const watchedFileSenders = new WeakSet<WebContents>();
   let localFileSignOutPending = false;
   const fileContext = (event: IpcMainInvokeEvent, projectId: string) => {
@@ -641,7 +718,6 @@ function installIpcHandlers(options: {
     return saved;
   };
 
-  const languageServiceGrantSecrets = new Map<string, string>();
   let activeModelDownload:
     | {
         controller: AbortController;
@@ -694,7 +770,10 @@ function installIpcHandlers(options: {
             ? "The selected executable is missing required capabilities or changed during validation."
             : code === "invalid_model" || code === "model_pin_invalid"
               ? "The selected Whisper model does not match the configured size and SHA-256."
-              : "Desktop setup action failed.";
+              : code === "runtime_operation_conflict"
+                ? "Local work is still active. Try again when it finishes."
+                : "Desktop setup action failed.";
+      if (response.status < 500) throw new DesktopSetupActionError(message);
       throw new Error(message);
     }
     return response.json();
@@ -787,6 +866,16 @@ function installIpcHandlers(options: {
     await supervisor.start("local-agent");
     await reconcileLocalWorkers();
   };
+  const chooseOutputRoot = createOutputRootPicker(
+    readSetup,
+    (path, selectionId) =>
+      requestSetup("/api/desktop-setup/native-selection", {
+        method: "POST",
+        native: true,
+        body: { target: "output_root", path, selectionId },
+      }),
+    restartConfiguredRuntime,
+  );
   const readReadiness = async () => {
     const localReport = await readLocalReadiness();
     const checkedAt = new Date().toISOString();
@@ -852,6 +941,7 @@ function installIpcHandlers(options: {
     if (localFileSignOutPending)
       throw new Error("Sign-out is already in progress.");
     localFileSignOutPending = true;
+    for (const controller of audioRequests.values()) controller.abort();
     localFileSelections.clearAll();
     try {
       await options.getNotificationCoordinator()?.setSession(undefined);
@@ -862,7 +952,6 @@ function installIpcHandlers(options: {
         enabled: false,
       });
       await options.getSupervisor()?.stop("transcription-worker");
-      languageServiceGrantSecrets.clear();
       await broker.signOut();
       return DesktopAuthStatusSchema.parse(
         rendererAuthStatus(broker, options.getStartupAuthIssue()),
@@ -939,33 +1028,36 @@ function installIpcHandlers(options: {
             : ["openFile", "noResolveAliases"],
       };
       const parent = options.getMainWindow();
-      const selected = parent
-        ? await dialog.showOpenDialog(parent, dialogOptions)
-        : await dialog.showOpenDialog(dialogOptions);
-      if (selected.canceled || selected.filePaths.length !== 1)
-        return readSetup();
+      const open = () =>
+        parent
+          ? dialog.showOpenDialog(parent, dialogOptions)
+          : dialog.showOpenDialog(dialogOptions);
+      if (target === "output_root") return chooseOutputRoot(open);
       // The dialog result is intentionally sent only over the authenticated
       // main-to-local-agent native action boundary. It never crosses IPC back
       // to the renderer, including on validation failure.
-      const pin = options.getWhisperModelPin();
-      if (target === "whisper_model" && !pin) {
-        throw new Error("Whisper model selection is not configured.");
-      }
-      const snapshot = SetupSnapshotSchema.parse(
-        await requestSetup("/api/desktop-setup/native-selection", {
-          method: "POST",
-          native: true,
-          body: {
-            target,
-            path: selected.filePaths[0],
-            ...(target === "whisper_model" && pin
-              ? { pin: localModelPin(pin) }
-              : {}),
-          },
-        }),
+      return completeSetupSelection(
+        await open(),
+        readSetup,
+        (path) => {
+          const pin = options.getWhisperModelPin();
+          if (target === "whisper_model" && !pin) {
+            throw new Error("Whisper model selection is not configured.");
+          }
+          return requestSetup("/api/desktop-setup/native-selection", {
+            method: "POST",
+            native: true,
+            body: {
+              target,
+              path,
+              ...(target === "whisper_model" && pin
+                ? { pin: localModelPin(pin) }
+                : {}),
+            },
+          });
+        },
+        restartConfiguredRuntime,
       );
-      await restartConfiguredRuntime();
-      return snapshot;
     },
   );
   ipcMain.handle(desktopIpcChannels.startModelDownload, async (event) => {
@@ -1173,210 +1265,226 @@ function installIpcHandlers(options: {
       localFileSelections.discard(context.scope, token);
     },
   );
-  ipcMain.handle(desktopIpcChannels.request, async (event, rawInput) => {
-    requireTrustedRenderer(event);
-    const input = DesktopApiRequestSchema.parse(rawInput);
-    const importsWebPage =
-      input.target === "local" &&
-      input.method === "POST" &&
-      /^\/api\/projects\/[a-f0-9-]{36}\/web-page-sources$/iu.test(input.path);
-    const localFileRequest = isLocalFileProjectRequest(input);
-    if (
-      isPrivateDesktopSetupPath(input.path) ||
-      isPrivateLocalFilePath(input.path)
-    ) {
-      return DesktopApiResponseSchema.parse({
-        status: 403,
-        body: JSON.stringify({
-          error: {
-            code: "forbidden",
-            message: "This desktop action requires the typed native bridge.",
+  ipcMain.handle(
+    desktopIpcChannels.cancelAudioTranscript,
+    (event, id: unknown) => {
+      requireTrustedRenderer(event);
+      if (typeof id === "string" && /^[a-f0-9-]{36}$/iu.test(id))
+        audioRequests.get(event.sender.id + ":" + id)?.abort();
+    },
+  );
+  ipcMain.handle(
+    desktopIpcChannels.request,
+    async (event, rawInput, cancelId?: unknown) => {
+      requireTrustedRenderer(event);
+      const input = DesktopApiRequestSchema.parse(rawInput);
+      const key =
+        typeof cancelId === "string" &&
+        /^[a-f0-9-]{36}$/iu.test(cancelId) &&
+        isCancelableAudioTranscriptRequest(input)
+          ? event.sender.id + ":" + cancelId
+          : undefined;
+      if (key && audioRequests.has(key))
+        throw new Error("Duplicate audio request.");
+      const audioAbort = key ? new AbortController() : undefined;
+      const onDestroyed = () => audioAbort?.abort();
+      if (key && audioAbort) {
+        audioRequests.set(key, audioAbort);
+        event.sender.once("destroyed", onDestroyed);
+      }
+      try {
+        const importsWebPage =
+          input.target === "local" &&
+          input.method === "POST" &&
+          /^\/api\/projects\/[a-f0-9-]{36}\/web-page-sources$/iu.test(
+            input.path,
+          );
+        const localFileRequest = isLocalFileProjectRequest(input);
+        if (
+          isPrivateDesktopSetupPath(input.path) ||
+          isPrivateLocalFilePath(input.path)
+        ) {
+          return DesktopApiResponseSchema.parse({
+            status: 403,
+            body: JSON.stringify({
+              error: {
+                code: "forbidden",
+                message:
+                  "This desktop action requires the typed native bridge.",
+              },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const broker = options.getBroker();
+        let accessToken: string | undefined;
+        let offlineReviewCapability: string | undefined;
+        let notificationAccountScope: string | undefined;
+        try {
+          notificationAccountScope = broker?.getNotificationAccountScope();
+        } catch {
+          notificationAccountScope = undefined;
+        }
+        if (isLocalTranscriptWorkspaceRequest(input)) {
+          try {
+            offlineReviewCapability = broker?.getOfflineReviewCapability();
+            if (!offlineReviewCapability) throw new Error("signed out");
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 401,
+              body: JSON.stringify({
+                error: {
+                  code: "authentication_required",
+                  message:
+                    "Sign in required before reviewing cached transcripts.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
+        if (input.target === "cloud" || importsWebPage || localFileRequest) {
+          try {
+            accessToken = await broker!.getAccessTokenForTrustedProxy();
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 401,
+              body: JSON.stringify({
+                error: {
+                  code: "authentication_required",
+                  message: "Sign in required.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
+        const localPort = options.getLocalAgentPort();
+        const base =
+          input.target === "cloud"
+            ? options.getPublicApiOrigin()
+            : localPort === 0
+              ? undefined
+              : `http://127.0.0.1:${localPort}`;
+        if (!base) {
+          return DesktopApiResponseSchema.parse({
+            status: 503,
+            body: JSON.stringify({
+              error: {
+                code: "configuration_required",
+                message: "Cloud configuration is required.",
+              },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const target = new URL(input.path, `${base}/`);
+        if (!target.pathname.startsWith("/api/")) {
+          return DesktopApiResponseSchema.parse({
+            status: 400,
+            body: JSON.stringify({
+              error: { code: "invalid_request", message: "Invalid API path." },
+            }),
+            contentType: "application/json",
+          });
+        }
+        const response = await fetch(target, {
+          method: input.method,
+          headers: {
+            accept: "application/json",
+            authorization:
+              input.target === "local" && !importsWebPage && !localFileRequest
+                ? `Bearer ${options.sessionSecret}`
+                : `Bearer ${accessToken!}`,
+            ...(input.contentType ? { "content-type": input.contentType } : {}),
+            ...(input.target === "local"
+              ? {
+                  origin: trustedRendererOrigin,
+                  "x-research-video-session": options.sessionSecret,
+                  ...(notificationAccountScope
+                    ? {
+                        "x-research-video-account-scope":
+                          notificationAccountScope,
+                      }
+                    : {}),
+                  ...(offlineReviewCapability
+                    ? {
+                        "x-research-video-offline-review":
+                          offlineReviewCapability,
+                      }
+                    : {}),
+                }
+              : {}),
           },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const broker = options.getBroker();
-    let accessToken: string | undefined;
-    let offlineReviewCapability: string | undefined;
-    let notificationAccountScope: string | undefined;
-    try {
-      notificationAccountScope = broker?.getNotificationAccountScope();
-    } catch {
-      notificationAccountScope = undefined;
-    }
-    if (isLocalTranscriptWorkspaceRequest(input)) {
-      try {
-        offlineReviewCapability = broker?.getOfflineReviewCapability();
-        if (!offlineReviewCapability) throw new Error("signed out");
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 401,
-          body: JSON.stringify({
-            error: {
-              code: "authentication_required",
-              message: "Sign in required before reviewing cached transcripts.",
+          ...(input.bytes
+            ? { body: new Uint8Array(input.bytes).buffer }
+            : input.body !== undefined
+              ? { body: input.body }
+              : {}),
+          redirect: "error",
+          ...(audioAbort ? { signal: audioAbort.signal } : {}),
+        }).catch((error: unknown) => {
+          if (!isOfflineSourceTransportFailure(input, error)) throw error;
+          return Response.json(
+            {
+              error: {
+                code: "unavailable",
+                message: "Cloud source is temporarily unavailable.",
+                retryable: true,
+              },
             },
-          }),
-          contentType: "application/json",
+            { status: 503 },
+          );
         });
-      }
-    }
-    if (input.target === "cloud" || importsWebPage || localFileRequest) {
-      try {
-        accessToken = await broker!.getAccessTokenForTrustedProxy();
-      } catch {
+        const mediaType = response.headers
+          .get("content-type")
+          ?.split(";", 1)[0];
+        if (desktopReturnsBytes(input, response.ok, mediaType)) {
+          return DesktopApiResponseSchema.parse({
+            status: response.status,
+            body: "",
+            bytes: new Uint8Array(await response.arrayBuffer()),
+            contentType: mediaType,
+          });
+        }
+        const body = await response.text();
+        if (isTimedTranscriptCreateRequest(input) && response.ok) {
+          try {
+            timedTranscriptUploadGrants.register(
+              ManualTimedTranscriptImportUploadGrantSchema.parse(
+                JSON.parse(body),
+              ),
+              CreateManualTimedTranscriptImportRequestSchema.parse(
+                JSON.parse(input.body ?? ""),
+              ),
+            );
+          } catch {
+            return DesktopApiResponseSchema.parse({
+              status: 502,
+              body: JSON.stringify({
+                error: {
+                  code: "invalid_upload_grant",
+                  message:
+                    "Timed transcript upload grant could not be verified.",
+                },
+              }),
+              contentType: "application/json",
+            });
+          }
+        }
         return DesktopApiResponseSchema.parse({
-          status: 401,
-          body: JSON.stringify({
-            error: {
-              code: "authentication_required",
-              message: "Sign in required.",
-            },
-          }),
-          contentType: "application/json",
+          status: response.status,
+          body,
+          ...(response.headers.get("content-type")
+            ? { contentType: response.headers.get("content-type")! }
+            : {}),
         });
+      } finally {
+        if (key) audioRequests.delete(key);
+        if (audioAbort) event.sender.removeListener("destroyed", onDestroyed);
       }
-    }
-    const localPort = options.getLocalAgentPort();
-    const base =
-      input.target === "cloud"
-        ? options.getPublicApiOrigin()
-        : localPort === 0
-          ? undefined
-          : `http://127.0.0.1:${localPort}`;
-    if (!base) {
-      return DesktopApiResponseSchema.parse({
-        status: 503,
-        body: JSON.stringify({
-          error: {
-            code: "configuration_required",
-            message: "Cloud configuration is required.",
-          },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const target = new URL(input.path, `${base}/`);
-    if (!target.pathname.startsWith("/api/")) {
-      return DesktopApiResponseSchema.parse({
-        status: 400,
-        body: JSON.stringify({
-          error: { code: "invalid_request", message: "Invalid API path." },
-        }),
-        contentType: "application/json",
-      });
-    }
-    const response = await fetch(target, {
-      method: input.method,
-      headers: {
-        accept: "application/json",
-        authorization:
-          input.target === "local" && !importsWebPage && !localFileRequest
-            ? `Bearer ${options.sessionSecret}`
-            : `Bearer ${accessToken!}`,
-        ...(input.contentType ? { "content-type": input.contentType } : {}),
-        ...(input.target === "local"
-          ? {
-              origin: trustedRendererOrigin,
-              "x-research-video-session": options.sessionSecret,
-              ...(notificationAccountScope
-                ? {
-                    "x-research-video-account-scope": notificationAccountScope,
-                  }
-                : {}),
-              ...(offlineReviewCapability
-                ? {
-                    "x-research-video-offline-review": offlineReviewCapability,
-                  }
-                : {}),
-            }
-          : {}),
-      },
-      ...(input.bytes
-        ? { body: new Uint8Array(input.bytes).buffer }
-        : input.body !== undefined
-          ? { body: input.body }
-          : {}),
-      redirect: "error",
-    }).catch((error: unknown) => {
-      if (!isOfflineSourceTransportFailure(input, error)) throw error;
-      return Response.json(
-        {
-          error: {
-            code: "unavailable",
-            message: "Cloud source is temporarily unavailable.",
-            retryable: true,
-          },
-        },
-        { status: 503 },
-      );
-    });
-    const mediaType = response.headers.get("content-type")?.split(";", 1)[0];
-    if (desktopReturnsBytes(input, response.ok, mediaType)) {
-      return DesktopApiResponseSchema.parse({
-        status: response.status,
-        body: "",
-        bytes: new Uint8Array(await response.arrayBuffer()),
-        contentType: mediaType,
-      });
-    }
-    let body = await response.text();
-    if (
-      response.ok &&
-      input.target === "cloud" &&
-      input.method === "POST" &&
-      input.path === "/api/account/cloud-provider-launch-grants"
-    ) {
-      try {
-        const grant = CloudProviderLaunchGrantSchema.parse(JSON.parse(body));
-        languageServiceGrantSecrets.set(grant.id, grant.grantReference);
-        body = JSON.stringify({
-          ...grant,
-          grantReference: `desktop-main-memory:${grant.id}`,
-        });
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 502,
-          body: JSON.stringify({
-            error: {
-              code: "invalid_launch_grant",
-              message: "The provider launch grant could not be verified.",
-            },
-          }),
-          contentType: "application/json",
-        });
-      }
-    }
-    if (isTimedTranscriptCreateRequest(input) && response.ok) {
-      try {
-        timedTranscriptUploadGrants.register(
-          ManualTimedTranscriptImportUploadGrantSchema.parse(JSON.parse(body)),
-          CreateManualTimedTranscriptImportRequestSchema.parse(
-            JSON.parse(input.body ?? ""),
-          ),
-        );
-      } catch {
-        return DesktopApiResponseSchema.parse({
-          status: 502,
-          body: JSON.stringify({
-            error: {
-              code: "invalid_upload_grant",
-              message: "Timed transcript upload grant could not be verified.",
-            },
-          }),
-          contentType: "application/json",
-        });
-      }
-    }
-    return DesktopApiResponseSchema.parse({
-      status: response.status,
-      body,
-      ...(response.headers.get("content-type")
-        ? { contentType: response.headers.get("content-type")! }
-        : {}),
-    });
-  });
+    },
+  );
 }
 
 function isTimedTranscriptCreateRequest(input: {

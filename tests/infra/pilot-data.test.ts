@@ -9,11 +9,17 @@ import {
   runCloudMigrations,
 } from "@research-video/db-cloud";
 import { SharedProjectCatalog } from "@research-video/catalog";
-import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import {
+  LocalTranscriptObjectStore,
+  MemoryTranscriptObjectStore,
+} from "@research-video/storage";
 import { pdfFixture } from "../fixtures/pdf-document.ts";
 import { CreateSourceRequestSchema } from "@research-video/contracts";
 
-import { restorePilot } from "../../scripts/pilot-data.ts";
+import {
+  copyReferencedObjects,
+  restorePilot,
+} from "../../scripts/pilot-data.ts";
 import { readPilotObjectReferences } from "../../scripts/pilot-object-references.ts";
 
 const roots: string[] = [];
@@ -65,6 +71,46 @@ const freshFixture = async () => {
   };
 };
 
+describe("live pilot backup copy (#1237)", () => {
+  it("keeps one version of a model artifact saved again while it is copied", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-live-copy-"));
+    try {
+      const store = new LocalTranscriptObjectStore(root);
+      const bytes = Buffer.from("synthetic model artifact");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const key = `language-model/artifact/${sha256}`;
+      const save = () =>
+        store.put({ key, bytes, sha256, contentType: "application/json" });
+      const first = await save();
+      const copied = new Set<string>();
+      const { references, heads } = await copyReferencedObjects(
+        [
+          {
+            object_key: key,
+            object_version_id: null,
+            sha256: null,
+            byte_size: null,
+          },
+        ],
+        store,
+        async (_key, versionId) => {
+          // Another save of the same bytes moves the head mid-backup.
+          await save();
+          copied.add(versionId);
+        },
+      );
+      expect((await store.head(key))?.versionId).not.toBe(first.versionId);
+      expect([...copied]).toEqual([first.versionId]);
+      expect(references.map((ref) => ref.object_version_id)).toEqual([
+        first.versionId,
+      ]);
+      expect(heads).toEqual([{ key, versionId: first.versionId }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("pilot backup restore preflight fails closed without contacting PostgreSQL", () => {
   it("rejects tampered manifest checksum and missing SQL dump before creating the object root", async () => {
     const fixture = await freshFixture();
@@ -105,6 +151,25 @@ describe("pilot backup restore preflight fails closed without contacting Postgre
         target,
       ),
     ).rejects.toThrow("vera50_test_");
+  });
+
+  it("rejects a missing shared publication even when multiple records reference it", async () => {
+    const fixture = await freshFixture();
+    const ref = {
+      object_key: "projects/origin/library/audio/source/digest",
+      object_version_id: randomUUID(),
+      sha256: sha(Uint8Array.of(1)),
+      byte_size: "1",
+    };
+    fixture.manifest.references.push(ref, { ...ref });
+    await fixture.serialize();
+    await expect(
+      restorePilot(
+        fixture.backup,
+        fixture.targetUrl,
+        join(fixture.root, "target"),
+      ),
+    ).rejects.toThrow("missing a referenced object");
   });
 
   it("refuses a destination that already exists before modifying anything", async () => {

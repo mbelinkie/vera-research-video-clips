@@ -1,4 +1,8 @@
 import {
+  isKeywordRead,
+  keywordPageDelta,
+} from "../fixtures/keyword-page-delta.ts";
+import {
   catalogHorizontalViolations,
   stressTitle,
   stressUrl,
@@ -44,6 +48,9 @@ import {
   LibraryEntrySchema,
   LibraryItemSchema,
   LibrarySourceSchema,
+  SourceKeywordHitsPageSchema,
+  SourceKeywordHitsReadRequestSchema,
+  type SourceKeywordHitsPage,
   webPageExtractionMessages,
   type ExportRequest,
   type LibraryItem,
@@ -52,6 +59,8 @@ import {
   NormalizedTranscriptSchema,
   encodeCompactClipEvidence,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
+import { keywordTerms } from "@research-video/transcript";
 import { resolveExportSettings } from "@research-video/export-settings";
 
 // Library in Research row 2: the VERA header's tab (RS-DF-10) once a signed-in
@@ -120,7 +129,7 @@ const now = "2026-11-25T12:00:00.000Z";
 const itemHideId = id(600);
 const confirmed = (value: string) => ({ value, state: "confirmed" as const });
 
-// App-only evidence: r14 has a static review card, not these live states.
+// Whole app-window evidence; independent comparison to the private approved board is separate.
 async function attachAudioEvidence(page: Page, state: string) {
   const viewport = page.viewportSize();
   const name = `audio-${state}-${viewport?.width}x${viewport?.height}`;
@@ -128,13 +137,22 @@ async function attachAudioEvidence(page: Page, state: string) {
     body: await page.screenshot(),
     contentType: "image/png",
   });
-  const card = page.locator("#card-audio");
-  if (await card.count()) {
-    await test.info().attach(`${name}-card`, {
-      body: await card.screenshot(),
-      contentType: "image/png",
-    });
-  }
+}
+
+/** Thin bars every 3 px that rise and fall, drawn from the stored peaks. */
+async function expectWaveformBars(waveform: Locator) {
+  const drawn = await waveform.evaluate((element) => ({
+    width: element.clientWidth,
+    heights: [
+      ...element
+        .querySelector(":scope > svg path")!
+        .getAttribute("d")!
+        .matchAll(/M\d+ ([\d.]+)V([\d.]+)/gu),
+    ].map((bar) => Math.round(Number(bar[2]) - Number(bar[1]))),
+  }));
+  expect(drawn.heights).toHaveLength(Math.floor(drawn.width / 3));
+  expect(new Set(drawn.heights).size).toBeGreaterThan(3);
+  expect(Math.max(...drawn.heights)).toBeLessThanOrEqual(96);
 }
 
 async function research(
@@ -149,8 +167,14 @@ async function research(
     /** The signed-in member's project role, when not the reader's or owner's. */
     role?: "owner" | "administrator" | "researcher" | "viewer";
     failedArticle?: boolean;
+    articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
+    keywordFixture?: boolean;
+    keywordAudio?: boolean;
+    keywordStaleOnMount?: boolean;
+    /** Opt in to editing one synthetic web article quote by id. */
+    editableArticleQuoteId?: string;
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -164,7 +188,7 @@ async function research(
     audioPlaybackUnavailable?: boolean;
     audioManifestUnavailable?: boolean;
     wrongAudioReceipt?: boolean;
-    audioRoleSnapshots?: boolean;
+    automaticAudio?: { finish: Promise<void> };
     localAudio?: boolean | "retry";
     sessionUserId?: string;
     localVideo?: boolean;
@@ -182,7 +206,28 @@ async function research(
     };
   } = {},
 ) {
-  const sessionUserId = options.sessionUserId ?? userId;
+  let keywordResolveCalls = 0;
+  const keywordAudioSegments = [
+    { startMs: 2000, endMs: 4000, text: "Alpha passage" },
+    {
+      startMs: 8000,
+      endMs: 10000,
+      text: options.keywordAudio ? "Council passage" : "Beta passage",
+    },
+  ];
+  const keywordAudioDigest = createHash("sha256")
+    .update(
+      JSON.stringify(
+        keywordAudioSegments.map(({ text, startMs, endMs }) => [
+          text,
+          startMs,
+          endMs,
+        ]),
+      ),
+    )
+    .digest("hex");
+  let sessionUserId = options.sessionUserId ?? userId;
+  let admissionEpoch = 1;
   const retryAudio = options.localAudio === "retry";
   const audioIdentity = retryAudio ? retryAudioIdentity : localAudioIdentity;
   const audioDurationMs = retryAudio ? 12000 : 32_000;
@@ -198,7 +243,11 @@ async function research(
         value: options.articleTitle ?? "A fixture article",
         state: "automatic",
       },
-      url: confirmed("https://example.org/article"),
+      ...(options.articleUrl === null
+        ? {}
+        : {
+            url: confirmed(options.articleUrl ?? "https://example.org/article"),
+          }),
     },
     details: {
       extraction: options.failedArticle
@@ -397,7 +446,14 @@ async function research(
   [sources[0], sources[1]] = [sources[1]!, sources[0]!];
   const audio = retryAudio ? retryPreviewAudio : generatedAudio();
   const audioHash = createHash("sha256").update(audio).digest("hex");
-  const audioReads = { manifest: 0, playback: 0 };
+  const audioReads = { manifest: 0, playback: 0, recognition: 0 };
+  let audioReady = options.speech === true;
+  const fixtureSpeech = {
+    audioSha256: audioHash,
+    language: "en",
+    model: "fixture",
+    segments: keywordAudioSegments,
+  };
   const audioUnavailable = {
     manifest: options.audioManifestUnavailable ?? false,
     playback: options.audioPlaybackUnavailable ?? false,
@@ -407,6 +463,11 @@ async function research(
   const libraryVisits = { count: 0, now: "2026-11-25T12:01:00.000Z" };
   const seenByProject = new Map<string, string>();
   const sent: unknown[] = [];
+  const articleQuotePatches: {
+    projectId: string;
+    itemId: string;
+    body: unknown;
+  }[] = [];
   const addedSources: unknown[] = [];
   let delayedOfflineRead = false;
   const offlineReadCount = { value: 0 };
@@ -452,6 +513,7 @@ async function research(
     if (path === "/api/session/profile" && options.desktop)
       return route.fulfill({
         json: {
+          canStartProjects: true,
           id: sessionUserId,
           externalSubject: "cognito:fixture:research",
           handle: "fixture_researcher",
@@ -466,6 +528,7 @@ async function research(
         json: {
           authenticated: true,
           registered: true,
+          canStartProjects: true,
           csrfToken: "A".repeat(43),
           user: { id: sessionUserId, displayName: "Fixture Owner" },
           ...(options.attribution.plannedDowntime
@@ -481,7 +544,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
-            admissionEpoch: 1,
+            admissionEpoch,
             createdAt: now,
             updatedAt: now,
           },
@@ -650,6 +713,230 @@ async function research(
           .slice(0, 2),
       });
     }
+    if (path === "/sources/keyword-hits" && method === "POST") {
+      const { known, ...input } = SourceKeywordHitsReadRequestSchema.parse(
+        req.postDataJSON(),
+      );
+      sourceQueries.push(
+        new URLSearchParams(
+          Object.entries(input)
+            .filter(([, v]) => v !== undefined)
+            .map(([k, v]) => [k, String(v)]),
+        ),
+      );
+      const labels = options.keywordFixture
+        ? [
+            { keywordId: id(9800), label: "Canopy" },
+            { keywordId: id(9801), label: "Council" },
+          ]
+        : [];
+      const textFor = (source: LibrarySource) =>
+        source.id === articleId && !options.failedArticle
+          ? (options.articleBody ?? articleText)
+          : source.id === audioId && options.keywordAudio
+            ? keywordAudioSegments.map(({ text }) => text).join(" ")
+            : "";
+      const countsFor = (source: LibrarySource) =>
+        labels.flatMap(({ keywordId, label }) => {
+          const count = keywordTerms(textFor(source)).filter(
+            (term) => term === label.toLowerCase(),
+          ).length;
+          return count ? [{ keywordId, occurrenceCount: count }] : [];
+        });
+      const rows: SourceKeywordHitsPage["rows"] = scopedSources.flatMap(
+        (source) => {
+          if (
+            Boolean(source.hidden) !== (input.hidden === "only") ||
+            (input.kind && source.kind !== input.kind) ||
+            (input.subtype &&
+              (source.details as { subtype?: string }).subtype !==
+                input.subtype) ||
+            (input.q &&
+              !(source.bibliography.title?.value ?? "")
+                .toLowerCase()
+                .includes(input.q.toLowerCase())) ||
+            (input.topic &&
+              !scopedItems.some(
+                (item) =>
+                  item.sourceId === source.id &&
+                  item.topics.includes(input.topic!),
+              ))
+          )
+            return [];
+          const counts = countsFor(source).filter(
+            (count) =>
+              !input.selectedKeywordIds.length ||
+              input.selectedKeywordIds.includes(count.keywordId),
+          );
+          if (input.selectedKeywordIds.length && !counts.length) return [];
+          const logged = new Map<LibraryItem["kind"], number>();
+          for (const item of scopedItems
+            .filter((item) => item.sourceId === source.id)
+            .sort(
+              (a, b) =>
+                b.createdAt.localeCompare(a.createdAt) ||
+                a.id.localeCompare(b.id),
+            ))
+            logged.set(item.kind, (logged.get(item.kind) ?? 0) + 1);
+          return [
+            {
+              source: {
+                ...source,
+                hidden: Boolean(source.hidden),
+                loggedCounts: [...logged].map(([kind, count]) => ({
+                  kind,
+                  count,
+                })),
+              },
+              hits:
+                textFor(source) && options.keywordFixture
+                  ? {
+                      state: "complete" as const,
+                      total: counts.reduce(
+                        (sum, c) => sum + c.occurrenceCount,
+                        0,
+                      ),
+                      counts,
+                      identity: {
+                        kind:
+                          source.id === audioId
+                            ? ("audio" as const)
+                            : ("web_page" as const),
+                        contentKey:
+                          source.id === audioId
+                            ? keywordAudioDigest
+                            : createHash("sha256")
+                                .update(textFor(source))
+                                .digest("hex"),
+                        matcherVersion: 1,
+                      },
+                    }
+                  : {
+                      state: "no_text" as const,
+                      total: null,
+                      counts: [],
+                      identity: null,
+                    },
+            },
+          ];
+        },
+      );
+      if (input.sort === "hits")
+        rows.sort(
+          (a, b) =>
+            (input.direction === "asc" ? 1 : -1) *
+            ((a.hits.total ?? 0) - (b.hits.total ?? 0)),
+        );
+      if (input.sort === "title")
+        rows.sort(
+          (a, b) =>
+            (input.direction === "asc" ? 1 : -1) *
+            (a.source.bibliography.title?.value ?? "").localeCompare(
+              b.source.bibliography.title?.value ?? "",
+            ),
+        );
+      if (input.sort === "date" && input.direction === "asc") rows.reverse();
+      const totals = labels.map((label) => ({
+        ...label,
+        occurrenceCount: scopedSources
+          .filter((s) => !s.hidden)
+          .reduce(
+            (n, s) =>
+              n +
+              (countsFor(s).find((c) => c.keywordId === label.keywordId)
+                ?.occurrenceCount ?? 0),
+            0,
+          ),
+        sourceCount: scopedSources.filter(
+          (s) =>
+            !s.hidden &&
+            countsFor(s).some((c) => c.keywordId === label.keywordId),
+        ).length,
+      }));
+      const result = {
+        projectId: scope,
+        query: input,
+        keywordSetVersion: 1,
+        visibleSourceCount: scopedSources.filter((s) => !s.hidden).length,
+        visiblePendingSourceCount: 0,
+        visibleErrorSourceCount: 0,
+        matchedSourceCount: rows.length,
+        totals,
+        rows: rows.slice(input.offset, input.offset + input.limit),
+      };
+      return route.fulfill({
+        json: keywordPageDelta(
+          SourceKeywordHitsPageSchema.parse({
+            ...result,
+            revision: createHash("sha256")
+              .update(JSON.stringify(result))
+              .digest("hex"),
+          }),
+          known,
+        ),
+      });
+    }
+    if (path === "/sources/keyword-first-hit" && method === "POST") {
+      const input = SourceKeywordResolveRequestSchema.parse(req.postDataJSON());
+      keywordResolveCalls++;
+      if (options.keywordStaleOnMount && keywordResolveCalls > 1)
+        return route.fulfill({ json: { target: null } });
+      const text = options.articleBody ?? articleText;
+      const digest = createHash("sha256").update(text).digest("hex");
+      const terms = keywordTerms(text);
+      const first = terms.findIndex((term) =>
+        ["canopy", "council"].some(
+          (label, i) =>
+            label === term &&
+            (!input.query.selectedKeywordIds.length ||
+              input.query.selectedKeywordIds.includes(id(9800 + i))),
+        ),
+      );
+      const source = scopedSources.find((s) => s.id === input.sourceId);
+      if (
+        options.keywordFixture &&
+        options.keywordAudio &&
+        source?.id === audioId &&
+        input.identity.kind === "audio" &&
+        input.identity.contentKey === keywordAudioDigest &&
+        input.keywordSetVersion === 1 &&
+        Boolean(source.hidden) === (input.query.hidden === "only") &&
+        (!input.query.selectedKeywordIds.length ||
+          input.query.selectedKeywordIds.includes(id(9801)))
+      ) {
+        return route.fulfill({
+          json: {
+            target: {
+              kind: "audio_keyword",
+              projectId: scope,
+              sourceId: audioId,
+              transcriptSha256: keywordAudioDigest,
+              firstTerm: 2,
+              aliasPhrase: "council",
+              seekMs: 8000,
+            },
+          },
+        });
+      }
+      const target =
+        options.keywordFixture &&
+        source?.id === articleId &&
+        Boolean(source.hidden) === (input.query.hidden === "only") &&
+        input.identity.kind === "web_page" &&
+        input.identity.contentKey === digest &&
+        input.keywordSetVersion === 1 &&
+        first >= 0
+          ? {
+              kind: "web_keyword",
+              projectId: scope,
+              sourceId: articleId,
+              textSha256: digest,
+              firstTerm: first,
+              aliasPhrase: terms[first],
+            }
+          : null;
+      return route.fulfill({ json: { target } });
+    }
     if (path === "/sources" && method === "GET") {
       sourceQueries.push(query);
       return route.fulfill({
@@ -700,6 +987,7 @@ async function research(
         details: draft.details,
         id: id(950 + addedSources.length),
         projectId,
+        addedBy: sessionUserId,
         version: 1,
       });
       sources.unshift(saved);
@@ -764,7 +1052,8 @@ async function research(
     if (offlineItem) {
       const item = items.find((record) => record.id === offlineItem[1]);
       // The real API serves any authorized item by id (the selected Library
-      // record is read this way); only offline quotes are editable here.
+      // record is read this way); offline quotes and an explicitly opted-in
+      // article quote are editable here.
       if (method === "GET" && query.get("locate") === "true") {
         if (!item || scope !== projectId || item.kind !== "quote")
           return route.fulfill({ status: 404, json: {} });
@@ -780,15 +1069,30 @@ async function research(
       }
       if (method === "GET" && item && scope === projectId)
         return route.fulfill({ json: item });
+      const editableArticleQuote =
+        item?.kind === "quote" &&
+        item.id === options.editableArticleQuoteId &&
+        item.projectId === projectId &&
+        item.sourceId === articleId &&
+        url.pathname ===
+          `/cloud-api/api/projects/${projectId}/items/${item.id}`;
       if (
         item?.kind === "quote" &&
-        sources.some(
-          (source) => source.id === item.sourceId && source.kind === "offline",
-        )
+        (editableArticleQuote ||
+          sources.some(
+            (source) =>
+              source.id === item.sourceId && source.kind === "offline",
+          ))
       ) {
         if (method === "GET") return route.fulfill({ json: item });
         if (method === "PATCH") {
           const body = req.postDataJSON();
+          if (editableArticleQuote)
+            articleQuotePatches.push({
+              projectId: scope,
+              itemId: item.id,
+              body,
+            });
           if (body.expectedVersion !== item.version)
             return route.fulfill({
               status: 409,
@@ -832,6 +1136,12 @@ async function research(
         },
       });
     }
+    // Saved before fine waveform detail was kept: the 256 peaks still draw.
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/waveform`
+    )
+      return route.fulfill({ json: { detail: null } });
     if (
       (options.speech || options.localAudio) &&
       path === `/audio/${audioId}/playback`
@@ -841,25 +1151,53 @@ async function research(
         ? route.fulfill({ status: 404, json: {} })
         : route.fulfill({ contentType: "audio/wav", body: audio });
     }
-    if (
-      (options.localAudio || options.speech === "absent") &&
-      path === `/audio/${audioId}/transcript`
-    )
-      return route.fulfill({ json: { transcript: null } });
-    if (options.speech && path === `/audio/${audioId}/transcript`)
+    if (path === "/local-processing" && (options.speech || options.localAudio))
       return route.fulfill({
         json: {
-          transcript: {
-            audioSha256: audioHash,
-            language: "en",
-            model: "fixture",
-            segments: [
-              { startMs: 2000, endMs: 4000, text: "Alpha passage" },
-              { startMs: 8000, endMs: 10000, text: "Beta passage" },
-            ],
+          projectId: scope,
+          policy: {
+            state: options.automaticAudio ? "automatic" : "paused",
+            version: 1,
+          },
+          workload: {
+            queuedJobs: 0,
+            activeJobs: 0,
+            queuedKnownDurationMs: 0,
+            activeKnownDurationMs: 0,
+            queuedUnknownDurationCount: 0,
+            activeUnknownDurationCount: 0,
+            unprocessedActiveVideoCount: 0,
           },
         },
       });
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/transcript/status`
+    )
+      return route.fulfill({
+        json: {
+          state: audioReady ? "ready" : "pending",
+          active: !audioReady && audioReads.recognition > 0,
+          attempt: audioReads.recognition,
+        },
+      });
+    if (
+      (options.speech || options.localAudio) &&
+      path === `/audio/${audioId}/transcript`
+    ) {
+      if (method === "GET")
+        return route.fulfill({
+          json: { transcript: audioReady ? fixtureSpeech : null },
+        });
+      if (method === "POST" && options.automaticAudio) {
+        expect(req.postDataJSON()).toEqual({ mode: "url", retry: false });
+        audioReads.recognition++;
+        await options.automaticAudio.finish;
+        audioReady = true;
+        return route.fulfill({ json: fixtureSpeech });
+      }
+      return route.fulfill({ status: 403, json: {} });
+    }
     if (path === "/items" && method === "POST") {
       const draft = req.postDataJSON();
       sent.push(draft);
@@ -966,20 +1304,6 @@ async function research(
               },
             });
         }
-        // Persist source role updates only in the audio snapshot fixture.
-        if (
-          options.audioRoleSnapshots &&
-          source.id === audioId &&
-          body.details
-        ) {
-          const updated = LibrarySourceSchema.parse({
-            ...source,
-            details: body.details,
-            version: source.version + 1,
-          });
-          sources[sources.indexOf(source)] = updated;
-          return route.fulfill({ json: updated });
-        }
         Object.assign(source.bibliography, body.bibliography);
         if (typeof body.hidden === "boolean") source.hidden = body.hidden;
         source.version += 1;
@@ -1075,7 +1399,14 @@ async function research(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
   return {
+    renewMembership: () => {
+      admissionEpoch++;
+    },
+    switchAccount: (id: string) => {
+      sessionUserId = id;
+    },
     sent,
+    articleQuotePatches,
     sources,
     items,
     replies,
@@ -1126,23 +1457,18 @@ test("a second member plays a shared audio preview without the original", async 
   expect(response.headers()["content-type"]).toContain("audio/wav");
 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
-  await expect(
-    workspace.getByText(
-      "Open in Research on the workstation with the original for full media access.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    workspace.getByText(
-      "Shared preview · 0:12.000. Relink the original for full-quality playback.",
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(workspace.locator(".audio-missing-original")).toHaveCount(1);
+  await expect(workspace.locator(".audio-missing-original")).toContainText(
+    "The original file isn’t on this computer. You can still listen to the first 0:12.0 here.",
+  );
   await expect(
     workspace.getByRole("img", { name: "Waveform, 0:32.000" }),
   ).toBeVisible();
   const player = workspace.getByLabel("Audio playback", { exact: true });
-  await expect(player).toBeVisible();
+  await expect(player).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
   await expect
     .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.readyState))
     .toBeGreaterThanOrEqual(1);
@@ -1267,11 +1593,17 @@ for (const surface of ["Library", "workspace"] as const) {
             ? page.getByRole("region", { name: "Library item detail" })
             : page.getByRole("region", { name: "Audio workspace" });
         const audio = detail.getByLabel("Audio playback", { exact: true });
-        const preview = detail.getByText(/Shared preview ·/u);
-        const notice = detail.getByText(
-          "The original could not be played. Showing the shared preview.",
-          { exact: true },
-        );
+        const preview =
+          surface === "Library"
+            ? detail.getByText(/Shared preview ·/u)
+            : detail.locator(".audio-missing-original");
+        const notice =
+          surface === "Library"
+            ? detail.getByText(
+                "The original could not be played. Showing the shared preview.",
+                { exact: true },
+              )
+            : preview.getByText(/The original file has moved/);
         const selection = detail.getByRole("button", {
           name: "Play selection",
           exact: true,
@@ -1289,7 +1621,11 @@ for (const surface of ["Library", "workspace"] as const) {
         await expect
           .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
           .toBe(2);
-        await expect(selection).toBeDisabled();
+        if (surface === "Library") await expect(selection).toBeDisabled();
+        else {
+          await expect(selection).toHaveCount(0);
+          await expect(detail.locator("form.audio-form")).toHaveCount(0);
+        }
         if (surface === "Library") {
           const player = detail.locator(".audio-player");
           await expect(detail.locator(".audio-player + p")).toHaveText(
@@ -1322,7 +1658,11 @@ for (const surface of ["Library", "workspace"] as const) {
           await expect
             .poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration))
             .toBe(2);
-          await expect(selection).toBeDisabled();
+          if (surface === "Library") await expect(selection).toBeDisabled();
+          else {
+            await expect(selection).toHaveCount(0);
+            await expect(detail.locator("form.audio-form")).toHaveCount(0);
+          }
           const beforeFocus = availabilityRequests;
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
           await expect.poll(() => completedChecks).toBeGreaterThan(beforeFocus);
@@ -1349,9 +1689,12 @@ for (const surface of ["Library", "workspace"] as const) {
           await expect(audio).toHaveAttribute("src", /^blob:/u);
           await expect(preview).toBeVisible();
         }
-        await expect(
-          detail.getByText("Original available on this Mac"),
-        ).toBeVisible();
+        if (surface === "Library")
+          await expect(
+            detail.getByText("Original available on this Mac"),
+          ).toBeVisible();
+        else if (!persistent)
+          await expect(detail.getByLabel("More for this sound")).toBeVisible();
       } catch (error) {
         // Distinguish a guard regression from unrelated browser/setup failures.
         console.error(
@@ -1364,6 +1707,233 @@ for (const surface of ["Library", "workspace"] as const) {
     });
   }
 }
+
+test("#914 Web keyboard-only add, log and find a clip", async ({ page }) => {
+  const { sent, addedSources } = await research(page, { localVideo: true });
+  const derivative = await readFile(
+    new URL("../fixtures/media/synthetic-4s.mp4", import.meta.url),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/preview`,
+    (route) => route.fulfill({ contentType: "video/mp4", body: derivative }),
+  );
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/local-files/${localVideoId}/transcript`,
+    (route) =>
+      route.fulfill({
+        json: {
+          transcript: {
+            original: localVideoIdentity,
+            language: "en",
+            model: "fixture",
+            timingPrecision: "cue",
+            segments: [{ startMs: 1000, endMs: 2000, text: "Local footage" }],
+          },
+        },
+      }),
+  );
+
+  // Session and routes are fixture setup. From here no pointer, locator.focus,
+  // fill, or synthetic DOM focus/activation is allowed.
+  async function tabTo(target: Locator) {
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAccessibleName(/\S/);
+    for (let i = 0; i < 100; i++) {
+      if (await target.evaluate((el) => el.ownerDocument.activeElement === el))
+        return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  }
+  async function activate(target: Locator) {
+    await tabTo(target);
+    await page.keyboard.press("Enter");
+  }
+  async function enter(target: Locator, value: string) {
+    await tabTo(target);
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(value);
+    await expect(target).toHaveValue(value);
+  }
+
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  await tabTo(add);
+  await expect(add).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  const dialog = sources.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(add);
+  await expect(link).toBeFocused();
+  const submit = dialog.getByRole("button", {
+    name: "Add source",
+    exact: true,
+  });
+  await expect(submit).toHaveAccessibleDescription("Enter a link first.");
+  const url = "https://example.org/keyboard-research";
+  await page.keyboard.type(url);
+  await expect(submit).toHaveAccessibleDescription("");
+  await activate(submit);
+  await expect(dialog).toHaveCount(0);
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await activate(sources.locator(`[data-srow="${id(951)}"] [data-f="stitle"]`));
+  await expect(workspace.getByRole("heading").first()).toContainText(url);
+  expect(addedSources).toEqual([
+    expect.objectContaining({
+      details: expect.objectContaining({ submittedUrl: url }),
+    }),
+  ]);
+
+  await activate(
+    workspace.getByRole("button", { name: /^(← Sources|Back to Sources)$/ }),
+  );
+  await activate(
+    page.getByRole("button", { name: "Fixture local_video", exact: true }),
+  );
+  const video = page.getByLabel("Shared video preview", { exact: true });
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.duration))
+    .toBe(4);
+  await enter(
+    page.getByLabel("Title", { exact: true }).first(),
+    "Keyboard research clip",
+  );
+  await enter(page.getByLabel("In (seconds)"), "1");
+  await enter(page.getByLabel("Out (seconds)"), "2");
+  await enter(page.getByLabel("Topics (comma separated)"), "Keyboard");
+  await enter(
+    page.getByRole("textbox", { name: "Notes", exact: true }),
+    "Keyboard-only fixture",
+  );
+  await activate(page.getByRole("button", { name: "Log clip", exact: true }));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Clip saved to Library." }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    expect.objectContaining({
+      kind: "clip",
+      sourceId: localVideoId,
+      content: expect.objectContaining({
+        title: "Keyboard research clip",
+        startMs: 1000,
+        endMs: 2000,
+      }),
+    }),
+  ]);
+
+  await activate(
+    page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB),
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option", { name: /Keyboard research clip/ });
+  await expect(row).toBeVisible();
+  // Library is a roving-tabindex listbox. Enter the list, then use ArrowDown
+  // if its active option is not already the newly logged clip.
+  await tabTo(library.locator('[role="option"][tabindex="0"]'));
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 100; i++) {
+    if (await row.evaluate((el) => el.ownerDocument.activeElement === el))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Library item detail" }),
+  ).toContainText("Keyboard research clip");
+});
+
+test("#914 every dialog here takes focus and gives it back to its opener", async ({
+  page,
+}) => {
+  await research(page, { failedArticle: true });
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${articleId}/reason`,
+    (route) =>
+      route.fulfill({
+        json: {
+          projectId,
+          sourceId: articleId,
+          reasonVersion: 0,
+          reason: null,
+        },
+      }),
+  );
+  const sources = page.getByRole("region", { name: "Research sources" });
+  const workspace = page.getByRole("region", { name: "Source workspace" });
+  // Opens with Enter, checks focus moved in, closes, and checks it came back.
+  async function returns(
+    opener: Locator,
+    dialog: Locator,
+    close: () => Promise<void> = () => page.keyboard.press("Escape"),
+  ) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) => el.contains(el.ownerDocument.activeElement)),
+      )
+      .toBe(true);
+    await close();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  }
+
+  const add = sources.getByRole("button", { name: "+ Add source" });
+  const adding = sources.getByRole("dialog", { name: "Add a source" });
+  await returns(add, adding);
+  for (const tab of ["Search YouTube", "File", "Typed", "PDF"])
+    await returns(add, adding, async () => {
+      await adding.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    });
+  const bulk = page.getByRole("dialog", { name: /bulk|batch|links/i });
+  await add.press("Enter");
+  await adding.getByRole("button", { name: "Bulk add" }).press("Enter");
+  await expect(bulk).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bulk).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await sources
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .press("Enter");
+  await returns(
+    page.getByRole("button", { name: /^Comments/ }),
+    page.getByRole("dialog", { name: "Source comments" }),
+  );
+  await returns(
+    page.getByRole("button", { name: /Why this|Why added/ }),
+    page.getByRole("dialog", { name: "Why this source is here" }),
+  );
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await returns(
+    page.getByRole("button", { name: "Type a quote instead" }),
+    editor,
+    () =>
+      editor.getByRole("button", { name: "Close", exact: true }).press("Enter"),
+  );
+
+  await workspace
+    .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+    .press("Enter");
+  await sources
+    .getByRole("button", { name: "Fixture offline", exact: true })
+    .press("Enter");
+  await returns(
+    workspace.getByRole("button", { name: "Type a quote" }),
+    workspace.getByRole("dialog", { name: "Type a quote" }),
+  );
+});
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
   page,
@@ -1544,6 +2114,7 @@ for (const viewport of [
               target: "cloud" | "local";
               path: string;
               method: string;
+              body?: string;
             }) {
               if (
                 input.target === "local" &&
@@ -1559,7 +2130,11 @@ for (const viewport of [
               if (input.target !== "cloud") return { status: 404, body: "{}" };
               const response = await fetch("/cloud-api" + input.path, {
                 method: input.method,
-                headers: { authorization: `Bearer ${userId}|fixture:research` },
+                headers: {
+                  authorization: `Bearer ${userId}|fixture:research`,
+                  "content-type": "application/json",
+                },
+                body: input.body ?? null,
               });
               const contentType =
                 response.headers.get("content-type") ?? "application/json";
@@ -1677,6 +2252,10 @@ for (const viewport of [
       { projectId, token: id(501) },
       { projectId, token: id(501) },
     ]);
+    await expect(dialog).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${localVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.getByText("Relink required on this Mac")).toBeVisible();
     await expect(
       page.getByLabel("Shared video preview", { exact: true }),
@@ -1995,7 +2574,7 @@ test("a failed original request rechecks availability, offers Relink and keeps t
     .toBeGreaterThan(0);
 });
 
-test("a clip left with approximate times says to set In and Out by ear", async ({
+test("a clip with approximate times follows the night: waiting, tightening, then set In and Out by ear", async ({
   page,
 }) => {
   const { items } = await research(page);
@@ -2009,6 +2588,8 @@ test("a clip left with approximate times says to set In and Out by ear", async (
     trackVersion: 1,
     timingPrecision: "cue",
   };
+  const createdAt = new Date().toISOString();
+  let wordTiming: "waiting" | "running" | "settled" | undefined;
   await page.route(`**/api/projects/${projectId}/clips/${clip.id}`, (route) =>
     route.fulfill({
       json: ClipCandidateSchema.parse({
@@ -2045,31 +2626,43 @@ test("a clip left with approximate times says to set In and Out by ear", async (
         exportStatus: "not_requested",
         createdBy: userId,
         version: 1,
-        createdAt: now,
-        updatedAt: now,
+        ...(wordTiming ? { wordTiming } : {}),
+        createdAt,
+        updatedAt: createdAt,
       }),
     }),
   );
-  let state = "pending";
-  await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-    route.fulfill({ json: { transcriptVersionId: id(996), state } }),
-  );
-  await page
-    .getByRole("navigation", { name: "Research", exact: true })
-    .locator(LIBRARY_TAB)
-    .click();
-  await page.getByRole("option").filter({ hasText: "A clip excerpt" }).click();
+  const open = async () => {
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: "A clip excerpt" })
+      .click();
+  };
+  await open();
   const alert = page
     .getByRole("region", { name: "Library item detail" })
     .locator('[data-f="approximate-times"]');
-  await expect(alert).toHaveText(
-    "Approximate times. This clip will tighten when word timing is done.",
-  );
-  state = "unavailable";
-  await expect(alert).toHaveText(
-    "Approximate times: word timing didn't finish. Set In and Out by ear.",
-    { timeout: 12_000 },
-  );
+  const overnight =
+    "Approximate times. This clip tightens overnight, when the Mac isn’t busy.";
+  await expect(alert).toHaveText(overnight);
+  for (const [state, text] of [
+    ["running", "Approximate times. This clip is tightening now."],
+    ["waiting", overnight],
+    ["settled", "Approximate times. Set In and Out by ear."],
+  ] as const) {
+    wordTiming = state;
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await open();
+    await expect(alert).toHaveText(text);
+  }
 });
 
 test("retries the original once when the recheck confirms it is available at the same URL", async ({
@@ -3226,9 +3819,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     sources.slice(0, 30).map((source) => source.bibliography.title!.value),
   );
   expect(sourceQueries.length).toBeGreaterThan(0);
-  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
-    true,
-  );
+  expect(
+    sourceQueries.every((query) =>
+      ["date", "recent"].includes(query.get("sort") ?? ""),
+    ),
+  ).toBe(true);
   // Paging shows with the list, at every size: a row list that scrolls inside
   // itself must not push it below the window (#792).
   const next = catalog.getByRole("button", { name: "Next" });
@@ -3295,9 +3890,11 @@ test("pages mixed Sources, filters by Topic and notices a newly arrived source",
     "Extension arrival",
     { timeout: 8_000 },
   );
-  expect(sourceQueries.every((query) => query.get("sort") === "recent")).toBe(
-    true,
-  );
+  expect(
+    sourceQueries.every((query) =>
+      ["date", "recent"].includes(query.get("sort") ?? ""),
+    ),
+  ).toBe(true);
   // The "today" dating of an arrival needs a signed-in member identity, so it
   // is asserted in the browser-session test below (attribution config).
 });
@@ -3376,11 +3973,14 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
-      if (canManage)
-        await expect(
-          bar.getByRole("button", { name: "Account options" }),
-        ).toBeVisible();
-      else await expect(bar).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      await page.locator("[data-acct-btn]").click();
+      const account = page.getByRole("menu", { name: "Account" });
+      await expect(account.locator("[data-acct-downtime]")).toHaveCount(
+        canManage ? 1 : 0,
+      );
+      await page.keyboard.press("Escape");
+      await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
     for (const name of ["A fixture video", "A fixture article"]) {
@@ -3513,7 +4113,11 @@ test("Sources per-source logged counts refresh without project item GETs; unknow
   ).toBeVisible({ timeout: 10000 });
   expect(sourceQueries.length).toBeGreaterThan(initialReads);
   expect(
-    sourceQueries.every((query) => query.get("includeLoggedCounts") === "true"),
+    sourceQueries.every(
+      (query) =>
+        query.get("sort") === "date" ||
+        query.get("includeLoggedCounts") === "true",
+    ),
   ).toBe(true);
   assertOnlyScopedPictureReads();
   expect(itemQueries).toHaveLength(initialPictureReads);
@@ -3864,6 +4468,15 @@ for (const desktop of [false, true]) {
         .getByRole("button", { name: title, exact: true })
         .first()
         .click();
+      // The approved Sound screen has no Text size menu (#1006). The size
+      // chosen on other screens still sets its words.
+      if (title === "Fixture audio") {
+        const back = page.getByRole("button", { name: "← Sources" });
+        await expect(back).toBeVisible();
+        await expect(scale).toHaveCount(0);
+        await back.click();
+        continue;
+      }
       // A video's and a web page's own head replaces the plain heading.
       if (!["A fixture video", "A fixture article"].includes(title))
         await page.locator(".research-source-heading h2").evaluate((node) => {
@@ -3872,7 +4485,9 @@ for (const desktop of [false, true]) {
         });
       await check(
         title,
-        '[data-f="back"], .research-source-heading button',
+        title === "A fixture article"
+          ? '[aria-label="Source view"] > button:first-child'
+          : '[data-f="back"], .research-source-heading button',
         "standard",
       );
       await page.setViewportSize(sizes[0]!);
@@ -3981,8 +4596,7 @@ test("Sources stays at the top when a refresh follows a window resize", async ({
   // Any other answer drawn after the resize would record the new positions, so
   // hold them all: the list's own refresh has to be the first thing drawn.
   await page.route("**/cloud-api/**", async (route) => {
-    if (new URL(route.request().url()).pathname.endsWith("/sources"))
-      await route.fallback();
+    if (isKeywordRead(route.request().url())) await route.fallback();
   });
   await refreshed();
   // The header and controls wrap, so every row moves down the window.
@@ -4135,6 +4749,9 @@ for (const desktop of [false, true]) {
               desktop || browserSession ? await box(header) : null;
             const fields = [searchBox, topicBox, scaleBox];
             const first = await box(list.getByRole("listitem").first());
+            const keywords = await box(
+              catalog.getByRole("group", { name: "Keywords", exact: true }),
+            );
             sample = {
               viewport,
               textSize,
@@ -4219,7 +4836,9 @@ for (const desktop of [false, true]) {
             if (
               first.y < region.y ||
               first.y >= viewport.height ||
-              (viewport.width >= 1024 && first.y - region.y > 112)
+              // 112px of list controls, and the approved keyword row (#1046).
+              (viewport.width >= 1024 &&
+                first.y - region.y > 112 + keywords.height)
             )
               failures.push(
                 "first source row must remain reachable below lifted controls",
@@ -4339,7 +4958,9 @@ for (const viewport of [
         name: "Show hidden (1)",
         exact: true,
       });
-      const heading = root.getByText("Date added", { exact: true });
+      const heading = root.getByRole("button", {
+        name: /^Sort by date added/,
+      });
       await expect
         .poll(() => list.getByRole("listitem").count())
         .toBeGreaterThan(8);
@@ -4844,6 +5465,276 @@ for (const viewport of [
   });
 }
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  for (const scenario of ["mixed", "all duplicates", "paste reuse"] as const) {
+    test(`YouTube search review ${scenario} at ${viewport.width}x${viewport.height} (#1029)`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(viewport);
+      await research(page);
+      const videos = ["AAAAAAAAAAA", "BBBBBBBBBBB"].map(
+        (providerMediaId, index) => ({
+          sourceIdentity: {
+            schemaVersion: 1,
+            provider: "youtube",
+            providerMediaId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${providerMediaId}`,
+          },
+          title: `Synthetic pick ${index + 1}`,
+          availability: "available",
+          provenance: { provider: "youtube", resultPosition: index },
+          inProject: false,
+        }),
+      );
+      const urls = videos.map((video) => video.sourceIdentity.canonicalUrl);
+      const youtubeSearchBudget = {
+        day: "2026-12-04",
+        limit: 100,
+        remaining: 9,
+      };
+      await page.route("**/source-capabilities", (route) =>
+        route.fulfill({
+          json: {
+            providers: ["youtube", "tiktok", "instagram", "facebook"].map(
+              (provider) => ({
+                provider,
+                operations: [
+                  {
+                    operation: "search",
+                    configured: provider === "youtube",
+                    state: provider === "youtube" ? "available" : "unsupported",
+                  },
+                ],
+              }),
+            ),
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      await page.route("**/source-search", (route) =>
+        route.fulfill({
+          json: {
+            outcomes: [
+              { provider: "youtube", state: "success", candidates: videos },
+            ],
+            youtubeSearchBudget,
+          },
+        }),
+      );
+      const preflights: ReturnType<typeof BatchPreflightRequestSchema.parse>[] =
+        [];
+      const finished = (input: string) =>
+        input === urls[0] || scenario === "all duplicates";
+      await page.route("**/videos/preflight", (route) => {
+        const body = BatchPreflightRequestSchema.parse(
+          route.request().postDataJSON(),
+        );
+        preflights.push(body);
+        const { inputs, ...options } = body;
+        const items = inputs.map((input, inputIndex) => ({
+          input,
+          inputIndex,
+          title: videos.find(
+            (video) => video.sourceIdentity.canonicalUrl === input,
+          )?.title,
+          ...(finished(input)
+            ? {
+                status: "existing-transcript",
+                processingNeed: "reuse-shared",
+                catalogVideoId: id(10290 + inputIndex),
+                activeTranscriptVersionId: id(10295 + inputIndex),
+              }
+            : { status: "ready", processingNeed: "transcription" }),
+        }));
+        const reusable = inputs.filter(finished).length;
+        return route.fulfill({
+          json: {
+            projectId,
+            reviewId: id(10300 + preflights.length),
+            paidEstimate: {
+              currency: "USD",
+              fits: true,
+              estimateMicros: inputs.length * 10000,
+            },
+            options: { ...options, sourcePolicy: "prefer-existing" },
+            items,
+            summary: {
+              total: inputs.length,
+              ready: inputs.length - reusable,
+              existingTranscripts: reusable,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+          },
+        });
+      });
+      const creates: unknown[] = [];
+      await page.route(
+        `**/api/projects/${projectId}/transcription-batches`,
+        (route) => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const {
+            inputs,
+            name,
+            reviewId,
+            reviewedSourcePolicy,
+            acceptedEstimateMicros,
+            ...options
+          } = route.request().postDataJSON();
+          creates.push({
+            inputs,
+            reviewId,
+            reviewedSourcePolicy,
+            acceptedEstimateMicros,
+            options,
+          });
+          const receipt = processingBatch(
+            projectId,
+            (inputs as string[]).map((input, inputIndex) => ({
+              ...processingItem(
+                id(10290 + inputIndex),
+                id(10310 + inputIndex),
+                finished(input) ? "ready_for_review" : "queued",
+                1,
+                id(10320),
+              ),
+              input,
+              inputIndex,
+              ...(finished(input)
+                ? {
+                    status: "existing-transcript" as const,
+                    processingNeed: "reuse-shared" as const,
+                    activeTranscriptVersionId: id(10295 + inputIndex),
+                  }
+                : {}),
+            })),
+          );
+          return route.fulfill({
+            status: 201,
+            json: {
+              ...receipt,
+              batch: { ...receipt.batch, name },
+              summary: {
+                ...receipt.summary,
+                ready: receipt.items.filter((item) => item.status === "ready")
+                  .length,
+                existingTranscripts: receipt.items.filter(
+                  (item) => item.status === "existing-transcript",
+                ).length,
+              },
+              progress: {
+                ...receipt.progress,
+                queued: receipt.items.filter((item) => item.state === "queued")
+                  .length,
+                active: 0,
+                readyForReview: receipt.items.filter(
+                  (item) => item.state === "ready_for_review",
+                ).length,
+              },
+            },
+          });
+        },
+      );
+      const catalog = page.getByRole("region", { name: "Research sources" });
+      await catalog.getByRole("button", { name: "+ Add source" }).click();
+      const add = catalog.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      if (scenario === "paste reuse") {
+        await add
+          .getByRole("button", { name: "Bulk add", exact: true })
+          .click();
+        const bulk = catalog.getByRole("dialog", {
+          name: "Add a source — Bulk add",
+          exact: true,
+        });
+        await bulk
+          .getByLabel("YouTube URLs or video IDs, one per line")
+          .fill(urls.join("\n"));
+        await bulk.getByRole("button", { name: "Preflight 2" }).click();
+        await expect(
+          bulk.getByText("1 reusable", { exact: false }),
+        ).toBeVisible();
+        await expect(
+          bulk.getByRole("row").filter({ hasText: "Synthetic pick 1" }),
+        ).toContainText("reuse-shared");
+        await expect(
+          bulk.getByRole("button", { name: "Create batch" }),
+        ).toBeEnabled();
+        await testInfo.attach("paste-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await bulk.getByRole("button", { name: "Create batch" }).click();
+        await expect(bulk).toHaveCount(0);
+        expect(preflights.map((body) => body.inputs)).toEqual([urls]);
+      } else {
+        await add.getByLabel("Link", { exact: true }).fill("immigration");
+        await add.getByLabel("Link", { exact: true }).press("Enter");
+        for (const video of videos)
+          await add
+            .getByRole("checkbox", { name: `Pick ${video.title}`, exact: true })
+            .check();
+        await add
+          .getByRole("button", { name: "Continue with 2 videos" })
+          .click();
+        const check = page.getByRole("dialog", { name: "Check and add" });
+        const rows = check
+          .getByRole("list", { name: "Videos to add" })
+          .getByRole("listitem");
+        await expect(rows).toHaveCount(2);
+        await expect(rows.nth(0)).toContainText("Synthetic pick 1");
+        await expect(rows.nth(0)).toContainText("Duplicate");
+        await expect(rows.nth(0)).toContainText("It will be skipped.");
+        await expect(rows.nth(1)).toContainText("Synthetic pick 2");
+        await expect(rows.nth(1)).toContainText(
+          scenario === "mixed" ? "Ready" : "Duplicate",
+        );
+        const create = check.getByRole("button", {
+          name: scenario === "mixed" ? "Add 1 video" : "Add 0 videos",
+          exact: true,
+        });
+        expect(preflights.map((body) => body.inputs)).toEqual(
+          scenario === "mixed" ? [urls, urls.slice(1)] : [urls],
+        );
+        await testInfo.attach("search-review", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        if (scenario === "all duplicates") {
+          await expect(
+            check.getByText("Estimated cost:", { exact: false }),
+          ).toHaveCount(0);
+          await expect(create).toBeDisabled();
+          expect(creates).toEqual([]);
+          return;
+        }
+        await expect(
+          check.getByText("Estimated cost: $0.01", { exact: true }),
+        ).toBeVisible();
+        await expect(create).toBeEnabled();
+        await create.click();
+        await expect(check).toHaveCount(0);
+      }
+      const { inputs, ...options } = preflights.at(-1)!;
+      expect(creates).toEqual([
+        {
+          inputs,
+          reviewId: id(10300 + preflights.length),
+          reviewedSourcePolicy: "prefer-existing",
+          acceptedEstimateMicros: inputs.length * 10000,
+          options,
+        },
+      ]);
+    });
+  }
+}
+
 test("Sources list: Kind, Hide with Undo, Show hidden and the Add dialog (RS-DF-11/12)", async ({
   page,
 }) => {
@@ -4975,7 +5866,8 @@ for (const viewport of [
     page.on("request", (request) => {
       if (
         request.method() !== "GET" &&
-        request.url().includes(`/api/projects/${projectId}/`)
+        request.url().includes(`/api/projects/${projectId}/`) &&
+        !isKeywordRead(request.url())
       )
         writes.push(request.url());
     });
@@ -5076,7 +5968,8 @@ for (const viewport of [
       page.on("request", (request) => {
         if (
           request.method() !== "GET" &&
-          request.url().includes(`/api/projects/${projectId}/`)
+          request.url().includes(`/api/projects/${projectId}/`) &&
+          !isKeywordRead(request.url())
         )
           writes.push(request.url());
       });
@@ -5283,10 +6176,14 @@ for (const fixture of [
       );
       await choose.setInputFiles(file!);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
-      if (fixture.endpoint.startsWith("/audio"))
+      if (fixture.endpoint.startsWith("/audio")) {
         await expect(dialog.getByLabel(fixture.name!)).toHaveValue(
           "Street sound",
         );
+        await expect(dialog.getByLabel(/(?:source|audio) role/i)).toHaveCount(
+          0,
+        );
+      }
     }
     if ("name" in fixture)
       await dialog.getByLabel(fixture.name).fill("Fixture name");
@@ -5312,6 +6209,12 @@ for (const fixture of [
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .locator(
+        `[data-srow="${web ? id(951) : id(fixture.source!)}"] [data-f="stitle"]`,
+      )
+      .click();
     await expect(workspace.getByRole("heading").first()).toContainText(
       web
         ? expected
@@ -5336,6 +6239,129 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
+  test(`#420 typed Add entry attribution survives reload without relabeling old sources at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { addedSources, sources } = await research(page, {
+      attribution: {
+        browserSession: false,
+        roster: async (scope) => [
+          {
+            projectId: scope,
+            userId,
+            role: "owner",
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+            user: {
+              id: userId,
+              handle: "fixture",
+              displayName: "Fixture Owner",
+            },
+          },
+        ],
+      },
+      beforeOpen: async (records) => {
+        // Keep the attribution fixture's existing Book intact.
+        records.unshift(
+          LibrarySourceSchema.parse({
+            id: id(905),
+            projectId,
+            addedBy: userId,
+            version: 1,
+            kind: "offline",
+            details: { subtype: "print_article" },
+            bibliography: {
+              title: confirmed("Historical print article"),
+              authors: { value: ["Earlier author"], state: "confirmed" },
+              publication: confirmed("Earlier Gazette"),
+            },
+          }),
+        );
+      },
+    });
+    const catalog = page.getByRole("region", { name: "Research sources" });
+    const row = (name: string) =>
+      catalog.getByRole("listitem").filter({
+        has: page.getByRole("button", { name, exact: true }),
+      });
+    const assertOldRows = async () => {
+      await expect(
+        row("Fixture offline").getByText("Fixture Press", { exact: true }),
+      ).toBeVisible();
+      await expect(row("Fixture offline")).not.toContainText("typed by");
+      await expect(
+        row("Historical print article").getByText(
+          "Earlier author · Earlier Gazette",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(row("Historical print article")).not.toContainText(
+        "typed by",
+      );
+    };
+    await assertOldRows();
+    await catalog.getByRole("button", { name: "+ Add source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    await dialog.getByRole("tab", { name: "Typed", exact: true }).click();
+    await dialog
+      .getByLabel("Article title · required")
+      .fill("New print article");
+    await dialog.getByLabel("Byline", { exact: true }).fill("New author");
+    await dialog.getByLabel("Publication or site").fill("New Gazette");
+    await dialog.getByLabel("Publication date").fill("2026");
+    await dialog
+      .getByLabel("Quote · required")
+      .fill("A newly typed quotation.");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(dialog).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await row("New print article").locator('[data-f="stitle"]').click();
+    await expect(
+      workspace.getByRole("heading", { name: "New print article" }),
+    ).toBeVisible();
+    expect(addedSources).toHaveLength(1);
+    expect(addedSources[0]).toMatchObject({
+      kind: "offline",
+      details: { subtype: "print_article", entry: "typed" },
+      bibliography: {
+        title: confirmed("New print article"),
+        authors: { value: ["New author"], state: "confirmed" },
+        publication: confirmed("New Gazette"),
+        date: confirmed("2026"),
+      },
+    });
+    expect(
+      sources.find(({ id: sourceId }) => sourceId === id(951)),
+    ).toMatchObject({
+      addedBy: userId,
+      details: { subtype: "print_article", entry: "typed" },
+    });
+    const assertNewRow = async () => {
+      // The development credential has no hosted-session identity; the
+      // admitted roster resolves the saved creator's name.
+      await expect(
+        row("New print article").getByText(
+          "New author · New Gazette, 2026 · typed by Fixture Owner",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    };
+    await workspace.getByRole("button", { name: "Back to Sources" }).click();
+    await assertNewRow();
+    await assertOldRows();
+    await page.reload();
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await assertNewRow();
+    await assertOldRows();
+    expect(addedSources).toHaveLength(1);
+  });
+
   test(`Typed Add Save and add another opens the source's Type a quote panel and focuses the exact second saved quote at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
@@ -5401,7 +6427,7 @@ for (const viewport of [
     expect(addedSources).toHaveLength(1);
     expect(addedSources[0]).toMatchObject({
       kind: "offline",
-      details: { subtype: book ? "book" : "print_article" },
+      details: { subtype: book ? "book" : "print_article", entry: "typed" },
     });
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
@@ -5833,6 +6859,308 @@ for (const viewport of [
     }
   });
 }
+
+async function editOfflineNote(page: Page, hosted: boolean) {
+  const { items, sources, switchAccount, renewMembership } = await research(
+    page,
+    hosted
+      ? {
+          attribution: { browserSession: true, roster: async () => [] },
+        }
+      : {},
+  );
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(1217),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "An unfinished thought", speaker: "Witness" },
+    notes: "Original note",
+  });
+  items.push(quote);
+  const open = page.getByRole("button", {
+    name: "Fixture offline",
+    exact: true,
+  });
+  const edit = page.getByRole("button", {
+    name: "Edit quoted person",
+    exact: true,
+  });
+  const note = page.getByRole("textbox", { name: "Quote note", exact: true });
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Unfinished note");
+  return {
+    open,
+    edit,
+    note,
+    quote,
+    items,
+    sources,
+    switchAccount,
+    renewMembership,
+  };
+}
+
+test("#1217 project drafts follow verified membership and stay private across accounts", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account and membership fixture.",
+  );
+  const { open, edit, note, switchAccount, renewMembership } =
+    await editOfflineNote(page, true);
+  const picker = page.getByLabel("Target project");
+  const away = async () => {
+    await picker.selectOption(otherProjectId);
+    await expect(
+      page.getByRole("button", { name: "Other project article", exact: true }),
+    ).toBeVisible();
+    await expect(note).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+  };
+  await away();
+  await picker.selectOption(projectId);
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await away();
+  renewMembership();
+  await picker.selectOption(projectId);
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Private to the new membership");
+  await away();
+  switchAccount(secondMemberId);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  expect(
+    await page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ),
+  ).toBe(false);
+});
+
+test("#1217 downtime notice warns for either changed field until cancelled", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account menu.",
+  );
+  await research(page, {
+    attribution: {
+      browserSession: true,
+      roster: async () => [],
+      plannedDowntime: { canManage: true, notice: null },
+    },
+  });
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  const dialog = page.getByRole("dialog", { name: "Planned downtime notice" });
+  const warns = () =>
+    page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel("Message").fill("Maintenance");
+  expect(await warns()).toBe(true);
+  await dialog.getByLabel("Message").fill("");
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  expect(await warns()).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await warns()).toBe(false);
+  await page.route("**/cloud-api/api/planned-downtime", (route) =>
+    route.fulfill({
+      json: {
+        canManage: true,
+        notice: { ...route.request().postDataJSON(), revision: id(1217) },
+      },
+    }),
+  );
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  await expect(dialog.getByLabel(/Show until/)).toHaveValue("");
+  await dialog.getByLabel("Message").fill("Maintenance");
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  await dialog.getByRole("button", { name: "Show notice" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await warns()).toBe(false);
+});
+
+for (const action of ["reload", "tab close"] as const) {
+  test(`#1217 warns on ${action} and keeps the note when I stay`, async ({
+    page,
+  }, info) => {
+    const { note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const dialogs: string[] = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.type());
+      await dialog.dismiss();
+    });
+    if (action === "reload") {
+      // A dismissed reload never commits a navigation for Playwright to await.
+      await page.evaluate(() => window.setTimeout(() => location.reload(), 0));
+    } else {
+      await page.close({ runBeforeUnload: true });
+    }
+    await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+    await expect(note).toHaveValue("Unfinished note");
+  });
+}
+
+test("#1217 Back to Sources keeps a note until saved, then reload is quiet", async ({
+  page,
+}, info) => {
+  const hosted = info.project.name === "chromium-attribution";
+  const { open, note, edit } = await editOfflineNote(page, hosted);
+  if (hosted)
+    await expect(page.getByText("Synced", { exact: true })).toBeHidden();
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.accept();
+  });
+  await page.reload();
+  expect(dialogs).toEqual([]);
+  if (!hosted) {
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  }
+  await edit.click();
+  await expect(note).toHaveValue("Unfinished note");
+});
+
+test("#1217 switching quote editors keeps both drafts", async ({
+  page,
+}, info) => {
+  const { edit, note } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  const type = page.getByRole("button", { name: "Type a quote", exact: true });
+  const text = page.locator('[data-f="tq-text"]');
+  await type.press("Enter");
+  await text.fill("New quotation");
+  await edit.press("Enter");
+  await expect(note).toHaveValue("Unfinished note");
+  await type.press("Enter");
+  await expect(text).toHaveValue("New quotation");
+});
+
+for (const mode of ["new", "existing"]) {
+  test(`#1217 saving a citation preserves the ${mode} quote draft`, async ({
+    page,
+  }, info) => {
+    const { open, note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const field = mode === "new" ? page.locator('[data-f="tq-text"]') : note;
+    if (mode === "new") {
+      await note.fill("Original note");
+      await page
+        .getByRole("button", { name: "Type a quote", exact: true })
+        .press("Enter");
+      await field.fill("Unfinished note");
+    }
+    await page
+      .locator("summary")
+      .filter({ hasText: "Citation" })
+      .press("Enter");
+    await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+    await page.getByRole("button", { name: "Save citation" }).press("Enter");
+    await expect(page.getByText("Citation saved.")).toBeVisible();
+    await expect(field).toHaveValue("Unfinished note");
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: "Back to Sources", exact: true })
+      .press("Enter");
+    await open.click();
+    await expect(field).toHaveValue("Unfinished note");
+  });
+}
+
+test("a typed note returns after another member revises the source while away", async ({
+  page,
+}) => {
+  const { open, note, quote, sources } = await editOfflineNote(page, false);
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === quote.sourceId)!.version++;
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeEnabled();
+});
+
+test("#1217 a newer quote requires review before saving a returning draft", async ({
+  page,
+}, info) => {
+  const { open, note, items, quote } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  items[items.indexOf(quote)] = LibraryItemSchema.parse({
+    ...quote,
+    version: 2,
+    notes: "Another member's note",
+  });
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Reload latest quote" }).click();
+  await expect(
+    page.getByText("Another member's note", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Discard my draft and reload" })
+    .click();
+  await expect(note).toHaveValue("Another member's note");
+});
 
 test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
   page,
@@ -6374,6 +7702,29 @@ async function selectArticlePassage(
   }, quote);
 }
 
+test("article selection and note survive a citation revision while away", async ({
+  page,
+}) => {
+  const { sources } = await research(page);
+  const open = page.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await open.click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  await expect(text).toContainText("Literal");
+  await selectArticlePassage(text, "Literal");
+  const form = page.locator(".research-quote-form");
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await note.fill("My article note");
+  await page.locator('[data-f="back"]').click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === articleId)!.version++;
+  await open.click();
+  await expect(form.locator("blockquote")).toHaveText("Literal");
+  await expect(note).toHaveValue("My article note");
+});
+
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
 }) => {
@@ -6406,11 +7757,22 @@ test("logs the exact article selection, confirms citation fields, and opens the 
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeFocused();
   await expect.poll(() => loggedText(text)).toBe(selected);
-  await page.getByRole("button", { name: "Details & citation" }).click();
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
   await expect(page.getByText("Found automatically")).toBeVisible();
   await page.getByRole("button", { name: "Confirm title" }).click();
   await page.getByRole("button", { name: "Save citation" }).click();
   await expect(page.getByText("Citation saved.")).toBeVisible();
+  // Saving switches the pressed button off, which drops focus. Escape still
+  // closes the panel (#795).
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Source details" }),
+  ).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Source details", exact: true }),
+  ).toBeFocused();
   await page.locator('[data-f="back"]').click();
   await expect(title).toBeFocused();
   await page
@@ -6435,6 +7797,91 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await expect(
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeVisible();
+});
+
+test("RS-1039 editing a selected web quote uses the refreshed words and version", async ({
+  page,
+}) => {
+  const quoteId = id(9901);
+  const oldWords = "First saved words";
+  const currentWords = "Current saved words";
+  const { items, sent, articleQuotePatches } = await research(page, {
+    articleBody: `${oldWords}. ${currentWords}.`,
+    editableArticleQuoteId: quoteId,
+  });
+  const first = LibraryItemSchema.parse({
+    id: quoteId,
+    projectId,
+    sourceId: articleId,
+    kind: "quote",
+    content: { text: oldWords },
+    topics: ["Evidence"],
+    notes: "Old note",
+    createdBy: secondMemberId,
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+  });
+  items.push(first);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  await expect(
+    page.getByRole("document", { name: /^Article text/ }),
+  ).toBeVisible();
+  const list = page.locator('[data-f="list"]');
+  const oldCard = list.getByRole("button", { name: new RegExp(oldWords) });
+  await oldCard.click();
+  const edit = page.getByRole("button", {
+    name: "Edit selected quote",
+    exact: true,
+  });
+  await expect(edit).toBeVisible();
+
+  // Another member saves while this selection remains open. Replace the
+  // record, rather than mutating the object that was selected.
+  const current = LibraryItemSchema.parse({
+    ...first,
+    content: { text: currentWords, speaker: "Current speaker" },
+    topics: ["Evidence", "Current"],
+    notes: "Teammate note",
+    updatedAt: "2026-11-25T12:01:00.000Z",
+    version: 2,
+  });
+  items[items.indexOf(first)] = current;
+  await expect(
+    list.getByRole("button", { name: new RegExp(currentWords) }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(oldCard).toHaveCount(0);
+  // Do not select the updated row; that would replace the stale snapshot.
+  await edit.click();
+  await expect(page.getByLabel("Quote text")).toHaveValue(currentWords);
+  const note = page.getByLabel("Quote note");
+  await expect(note).toHaveValue("Teammate note");
+  await note.fill("My added context");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  expect(articleQuotePatches).toEqual([
+    {
+      projectId,
+      itemId: quoteId,
+      body: expect.objectContaining({
+        expectedVersion: 2,
+        content: expect.objectContaining({
+          text: currentWords,
+          speaker: "Current speaker",
+        }),
+        topics: ["Evidence", "Current"],
+        notes: "My added context",
+      }),
+    },
+  ]);
+  expect(
+    items.filter(
+      (item) => item.sourceId === articleId && item.kind === "quote",
+    ),
+  ).toEqual([{ ...current, version: 3, notes: "My added context" }]);
+  expect(sent).toEqual([]);
 });
 
 for (const [name, viewport, zoom] of [
@@ -6560,6 +8007,23 @@ for (const [name, viewport, zoom] of [
   });
 }
 
+function articleWordPoint(text: Locator, needle: string, at: number) {
+  return text.evaluate(
+    (element, [needle, at]) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode()!;
+      while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
+      const range = document.createRange();
+      const start = node.textContent!.indexOf(needle) + at;
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const { x, y, height } = range.getBoundingClientRect();
+      return { x: x + 1, y: y + height / 2 };
+    },
+    [needle, at] as const,
+  );
+}
+
 test("selects whole words with the mouse or Shift and the arrows, and Escape clears (r13)", async ({
   page,
 }) => {
@@ -6608,20 +8072,7 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
 
   // A click puts the caret on the clicked word, so Shift+arrow starts there.
   const pointAt = (needle: string, at: number) =>
-    text.evaluate(
-      (element, [needle, at]) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode()!;
-        while (!node.textContent!.includes(needle)) node = walker.nextNode()!;
-        const range = document.createRange();
-        const start = node.textContent!.indexOf(needle) + at;
-        range.setStart(node, start);
-        range.setEnd(node, start + 1);
-        const { x, y, height } = range.getBoundingClientRect();
-        return { x: x + 1, y: y + height / 2 };
-      },
-      [needle, at] as const,
-    );
+    articleWordPoint(text, needle, at);
   const literal = await pointAt("Literal", 2);
   await page.mouse.click(literal.x, literal.y);
   await text.press("Shift+ArrowRight");
@@ -6660,6 +8111,92 @@ test("selects whole words with the mouse or Shift and the arrows, and Escape cle
   await text.press("Shift+ArrowLeft");
   await expect(excerpt).toHaveText("followed by a quote.");
   await expect(speaker).toHaveValue("Kept speaker");
+});
+
+test("click clears the article quote selection without discarding metadata (#399)", async ({
+  page,
+}) => {
+  const { sent } = await research(page);
+  await page
+    .getByRole("button", { name: "A fixture article", exact: true })
+    .click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  const form = page.locator(".research-quote-form");
+  const excerpt = form.locator("blockquote");
+  const nativeText = () =>
+    page.evaluate(() => window.getSelection()!.toString());
+  const pointAt = (needle: string) => articleWordPoint(text, needle, 2);
+  async function drag(fromWord: string, toWord: string) {
+    const from = await pointAt(fromWord);
+    const to = await pointAt(toWord);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+  }
+  async function clickWord(word: string) {
+    const point = await pointAt(word);
+    await page.mouse.click(point.x, point.y);
+  }
+  await expect(text).toContainText("Literal <strong>markup</strong>");
+  await drag("markup", "followed");
+  await expect(excerpt).toHaveText("<strong>markup</strong> followed");
+  await expect.poll(nativeText).toBe("<strong>markup</strong> followed");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  expect(sent).toEqual([]);
+
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  const speaker = form.getByRole("textbox", { name: "Speaker", exact: true });
+  const title = form.getByRole("textbox", {
+    name: "Speaker title",
+    exact: true,
+  });
+  const topics = form.getByLabel("Topics", { exact: true });
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await speaker.fill("Kept speaker");
+  await title.fill("Kept title");
+  await topics.fill("Kept topic");
+  await note.fill("Kept note");
+
+  // The next click also dismisses a keyboard draft without losing its fields.
+  await clickWord("quote.");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowLeft");
+  await expect(excerpt).toHaveText("quote.");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  // A backwards drag is still a selection, not a dismissal.
+  await drag("quote.", "followed");
+  await expect(excerpt).toHaveText("followed by a quote.");
+  await expect.poll(nativeText).toBe("followed by a quote.");
+  await expect(note).toHaveValue("Kept note");
+  await clickWord("Literal");
+  await expect(form).toHaveCount(0);
+  await expect.poll(nativeText).toBe("");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("Literal");
+  await expect(speaker).toHaveValue("Kept speaker");
+  await expect(title).toHaveValue("Kept title");
+  await expect(topics).toHaveValue("Kept topic");
+  await expect(note).toHaveValue("Kept note");
+
+  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await clickWord("followed");
+  await text.press("Shift+ArrowRight");
+  await expect(excerpt).toHaveText("followed");
+  await expect(speaker).toHaveValue("");
+  await expect(title).toHaveValue("");
+  await expect(topics).toHaveValue("");
+  await expect(note).toHaveValue("");
 });
 
 test("discards cancelled quote metadata but retains the next draft on failed save and retry", async ({
@@ -6739,6 +8276,41 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
   await expect(topics).toHaveCount(0);
 });
 
+const savedOriginalUrl = "https://example.org/article?q=1#section";
+
+async function expectSavedOriginalTab(
+  page: Page,
+  activate: () => Promise<void>,
+) {
+  const context = page.context();
+  // Context routing also covers the initial request of a newly opened tab.
+  await context.route(
+    "https://example.org/**",
+    (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<title>Saved original fixture</title>",
+      }),
+    { times: 1 },
+  );
+  const previousUrl = page.url();
+  const [originalTab] = await Promise.all([
+    context.waitForEvent("page"),
+    activate(),
+  ]);
+  try {
+    await expect(originalTab).toHaveURL(savedOriginalUrl);
+    await expect(originalTab).toHaveTitle("Saved original fixture");
+    expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(previousUrl);
+    await expect(
+      page.getByText(webPageExtractionMessages.blocked),
+    ).toBeVisible();
+  } finally {
+    await originalTab.close();
+  }
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -6756,21 +8328,15 @@ for (const viewport of [
       const text = page.getByRole("document", { name: /^Article text/ });
       await expect(text).toBeVisible();
       const showImages = page.getByRole("checkbox", { name: "Show images" });
-      await expect(showImages).toHaveAttribute("aria-disabled", "true");
-      await expect(showImages).toHaveAccessibleDescription("Coming later");
+      await expect(showImages).toBeEnabled();
       await expect(showImages).not.toBeChecked();
-      await showImages.hover();
-      await expect(page.getByRole("tooltip")).toHaveText("Coming later");
       await showImages.focus();
       await showImages.press("Space");
-      await expect(showImages).not.toBeChecked();
-      expect(
-        await showImages.evaluate((input) =>
-          input.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(showImages).toBeChecked();
+      await expect(
+        page.getByText("No article images were saved."),
+      ).toBeVisible();
+      await showImages.press("Space");
       await expect(showImages).not.toBeChecked();
       await expect(text).toBeVisible();
       const selected = "line.\nLiteral <strong>markup</strong>";
@@ -6803,13 +8369,131 @@ for (const viewport of [
       );
     });
 
+    test("shows saved article images only while requested", async ({
+      page,
+    }) => {
+      await research(page, {
+        beforeOpen: async (sources) => {
+          const index = sources.findIndex((source) => source.id === articleId);
+          const source = sources[index]!;
+          sources[index] = LibrarySourceSchema.parse({
+            ...source,
+            details: {
+              extraction: {
+                status: "ready",
+                text: articleText,
+                images: Array.from({ length: 3 }, (_, index) => ({
+                  url: `https://fixture.example/picture-${index}.png`,
+                  caption: `Fixture picture ${index + 1}`,
+                  after: 11,
+                })),
+              },
+            },
+          });
+        },
+      });
+      const picture = await readFile(
+        new URL(
+          "../../docs/design/claude-design/r14/assets/synthetic-frame-rc0152.png",
+          import.meta.url,
+        ),
+      );
+      let reads = 0;
+      let active = 0;
+      let peak = 0;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/article-images/1/*`,
+        async (route) => {
+          reads++;
+          active++;
+          peak = Math.max(peak, active);
+          if (active > 2) {
+            active--;
+            await route.fulfill({
+              status: 429,
+              body: "Other images are loading.",
+            });
+            return;
+          }
+          // Keep the two available server slots occupied while another image
+          // is requested; the third must wait rather than permanently fail.
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          active--;
+          await route.fulfill({
+            contentType: "image/png",
+            body: picture,
+          });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      const toggle = page.getByRole("checkbox", { name: "Show images (3)" });
+      expect(reads).toBe(0);
+      await toggle.press("Space");
+      for (let index = 1; index <= 3; index++) {
+        await expect(
+          page.getByRole("img", { name: `Fixture picture ${index}` }),
+        ).toBeVisible();
+      }
+      expect(reads).toBe(3);
+      expect(peak).toBeLessThanOrEqual(2);
+      await toggle.press("Space");
+      await expect(
+        page.getByRole("img", { name: /^Fixture picture / }),
+      ).toHaveCount(0);
+    });
+
+    test("retry reading replaces only the failed source in place", async ({
+      page,
+    }) => {
+      const { sources } = await research(page, { failedArticle: true });
+      const source = sources.find((item) => item.id === articleId)!;
+      let calls = 0;
+      await page.route(
+        `**/api/projects/${projectId}/sources/${articleId}/retry-reading`,
+        async (route) => {
+          expect(route.request().method()).toBe("POST");
+          expect(route.request().postDataJSON()).toEqual({
+            expectedVersion: source.version,
+          });
+          calls++;
+          const updated = LibrarySourceSchema.parse({
+            ...source,
+            version: source.version + 1,
+            details: { extraction: { status: "ready", text: articleText } },
+          });
+          sources[sources.indexOf(source)] = updated;
+          await route.fulfill({ json: updated });
+        },
+      );
+      await page
+        .getByRole("button", { name: "A fixture article", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Try reading it again" })
+        .press("Enter");
+      await expect(
+        page.getByRole("document", { name: /^Article text/ }),
+      ).toBeVisible();
+      expect(calls).toBe(1);
+    });
+
     test("failed article keeps manual quote bound and no unsupported action writes", async ({
       page,
     }) => {
-      const { sent, sources } = await research(page, { failedArticle: true });
+      const { sent, sources } = await research(page, {
+        role: "researcher",
+        failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
       const writes: string[] = [];
       page.on("request", (request) => {
-        if (request.url().includes("/cloud-api/") && request.method() !== "GET")
+        if (
+          request.url().includes("/cloud-api/") &&
+          request.method() !== "GET" &&
+          !isKeywordRead(request.url())
+        )
           writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       const title = page.getByRole("button", {
@@ -6824,37 +8508,13 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
       const retry = page.getByRole("button", { name: "Try reading it again" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(retry).toHaveAttribute("aria-disabled", "true");
-      await retry.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "No same-source extraction retry is available. Type a quote instead.",
-      );
-      await retry.press("Enter");
-      await retry.press("Space");
-      expect(
-        await retry.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(retry).toBeEnabled();
       const original = page.getByRole("button", { name: "Open original" });
-      // Preserve the approved control appearance while refusing an unmounted action.
-      await expect(original).toHaveAttribute("aria-disabled", "true");
+      await expect(original).toBeEnabled();
       await original.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        "Opening the original is not wired in this view.",
-      );
-      await original.press("Enter");
-      await original.press("Space");
-      expect(
-        await original.evaluate((button) =>
-          button.dispatchEvent(
-            new MouseEvent("click", { bubbles: true, cancelable: true }),
-          ),
-        ),
-      ).toBe(false);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Enter"));
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -6873,7 +8533,7 @@ for (const viewport of [
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await expect(editor).toHaveCount(0);
       await expect(
-        page.getByRole("navigation", { name: "Article views" }),
+        page.getByRole("group", { name: "Source view" }),
       ).toHaveCount(1);
       const logged = page.getByRole("region", { name: "Logged on this page" });
       const card = logged.locator("[data-lq]");
@@ -6900,7 +8560,9 @@ for (const viewport of [
         page.getByRole("document", { name: /^Article text/ }),
       ).toHaveCount(0);
 
-      await page.getByRole("button", { name: "Details & citation" }).click();
+      await page
+        .getByRole("button", { name: "Source details", exact: true })
+        .click();
       await expect(
         page.getByRole("button", { name: "Save citation" }),
       ).toBeVisible();
@@ -6959,20 +8621,33 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
-      await page.getByRole("button", { name: /Why this/ }).click();
+      const opener = page.getByRole("button", { name: /Why this|Why added/ });
+      await opener.click();
       const why = page.getByRole("dialog", { name: "Why this source is here" });
+      await expect(why.getByRole("textbox")).toBeFocused();
       await why.getByRole("textbox").fill("The vote behind the cut");
       await why.getByRole("button", { name: "Save", exact: true }).click();
       await expect(why.getByRole("button", { name: "Edit" })).toBeVisible();
-      // Saving removes the focused Save button, so focus is on the page.
+      // Saving removes the focused Save button; focus stays in the popover.
       await page.keyboard.press("Escape");
       await expect(why).toHaveCount(0);
+      await expect(page.locator('[data-f="why"]')).toBeFocused();
     });
 
     test("viewer cannot open a manual quote editor", async ({ page }) => {
       const { sent } = await research(page, {
         reader: true,
         failedArticle: true,
+        articleUrl: savedOriginalUrl,
+      });
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.url().includes("/cloud-api/") &&
+          request.method() !== "GET" &&
+          !isKeywordRead(request.url())
+        )
+          writes.push(request.method());
       });
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
@@ -6983,6 +8658,13 @@ for (const viewport of [
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Try reading it again" }),
+      ).toHaveCount(0);
+      const original = page.getByRole("button", { name: "Open original" });
+      await expect(original).toBeEnabled();
+      await expectSavedOriginalTab(page, () => original.click());
+      await expectSavedOriginalTab(page, () => original.press("Space"));
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -6991,7 +8673,65 @@ for (const viewport of [
         page.getByRole("region", { name: "Typed quotes" }),
       ).toHaveCount(0);
       expect(sent).toEqual([]);
+      expect(writes).toEqual([]);
     });
+
+    for (const reader of [false, true]) {
+      for (const articleUrl of [null, "mailto:reader@example.org"]) {
+        test(`failed original is unavailable for ${reader ? "Viewer" : "Editor"} with ${articleUrl === null ? "missing" : "non-web"} address`, async ({
+          page,
+        }) => {
+          const { sent } = await research(page, {
+            reader,
+            role: reader ? "viewer" : "researcher",
+            failedArticle: true,
+            articleUrl,
+          });
+          const writes: string[] = [];
+          page.on("request", (request) => {
+            if (
+              request.url().includes("/cloud-api/") &&
+              request.method() !== "GET" &&
+              !isKeywordRead(request.url())
+            )
+              writes.push(request.method());
+          });
+          await page
+            .getByRole("button", { name: "A fixture article", exact: true })
+            .click();
+          const original = page.getByRole("button", { name: "Open original" });
+          await expect(original).toHaveAttribute("aria-disabled", "true");
+          await original.focus();
+          await expect(page.getByRole("tooltip")).toHaveText(
+            "No web address was saved for this source.",
+          );
+          // Record attempted navigation synchronously; disabled activation must not
+          // even call window.open, irrespective of popup timing or browser policy.
+          await page.evaluate(() => {
+            window.open = () => {
+              throw new Error("Unavailable original attempted navigation");
+            };
+          });
+          const pageErrors: string[] = [];
+          page.on("pageerror", (error) => pageErrors.push(error.message));
+          await original.press("Enter");
+          await original.press("Space");
+          expect(
+            await original.evaluate((button) =>
+              button.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true }),
+              ),
+            ),
+          ).toBe(false);
+          await expect(
+            page.getByText(webPageExtractionMessages.blocked),
+          ).toBeVisible();
+          expect(pageErrors).toEqual([]);
+          expect(sent).toEqual([]);
+          expect(writes).toEqual([]);
+        });
+      }
+    }
   });
 }
 
@@ -7035,17 +8775,20 @@ async function expectPagePictureGeometry(
   panel: Locator,
   viewport: { width: number; height: number },
 ) {
-  // The former video-body-sized region was over 80px shorter.
+  // The picture fills the remaining window, below the real header and strip.
   await expect
-    .poll(async () => (await pagePictureLayout(panel)).wrap.height)
-    .toBeGreaterThanOrEqual(viewport.height - 100);
+    .poll(async () => {
+      const { wrap } = await pagePictureLayout(panel);
+      return Math.abs(viewport.height - wrap.bottom);
+    })
+    .toBeLessThanOrEqual(16);
   const layout = await pagePictureLayout(panel);
   const { wrap, pane, rail, hint } = layout;
-  expect(wrap.width).toBeCloseTo(viewport.width - 16, 0);
-  expect(wrap.x).toBeCloseTo(8, 0);
+  expect(wrap.width).toBeCloseTo(viewport.width, 0);
+  expect(wrap.x).toBeCloseTo(0, 0);
   expect(wrap.height).toBeLessThanOrEqual(viewport.height);
   expect(rail.width).toBeCloseTo(380, 0);
-  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 16 - 380, 0);
+  expect(rail.x - wrap.x).toBeCloseTo(viewport.width - 380, 0);
   expect(pane.right + 1).toBeCloseTo(rail.x, 0);
   expect(pane.bottom).toBeCloseTo(wrap.bottom, 0);
   expect(rail.bottom).toBeCloseTo(wrap.bottom, 0);
@@ -7312,6 +9055,9 @@ for (const viewport of [
     );
     const wordControl = panel.locator('[data-f="m-words"]');
     await expect(wordControl).toHaveAttribute("aria-disabled", "true");
+    await expect(wordControl).toHaveAccessibleDescription(
+      "This page was saved without selectable words. Use Draw box.",
+    );
     await wordControl.focus();
     await expect(panel.getByRole("tooltip")).toHaveText(
       "This page was saved without selectable words. Use Draw box.",
@@ -7398,7 +9144,7 @@ for (const viewport of [
       (route) => route.fulfill({ status: 503, json: {} }),
     );
     await page
-      .getByRole("navigation", { name: "Article views" })
+      .getByRole("group", { name: "Source view" })
       .getByRole("button", { name: "Text", exact: true })
       .click();
     await page
@@ -7888,10 +9634,12 @@ for (const desktop of [false, true]) {
     await fill(secondBox);
     await page.keyboard.press("Escape");
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     await tool.press("Enter");
     await fill(secondBox);
     await panel.locator('[data-f="cancel"]').click();
     await expect(draft).toHaveCount(0);
+    await expect(tool).toBeFocused();
     expect(writes).toHaveLength(3);
     await page.reload();
     if (!desktop) {
@@ -7922,6 +9670,9 @@ for (const desktop of [false, true]) {
     refuse = true;
     await tool.press("Enter");
     await fill(secondBox);
+    await panel.locator('[data-dest="__new"]').check();
+    const name = panel.getByRole("textbox", { name: "New group name" });
+    await name.fill("Unsaved after conflict");
     await confirm.click();
     await expect(panel.getByRole("alert")).toContainText("Saved Page changed.");
     await assertBox("[data-page-draft]", secondBox);
@@ -7931,8 +9682,19 @@ for (const desktop of [false, true]) {
     await panel
       .getByRole("button", { name: "View latest saved revision" })
       .click();
-    await expect(draft).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    await expect(name).toHaveValue("Unsaved after conflict");
+    await assertBox("[data-page-draft]", secondBox);
     expect(writes).toHaveLength(4);
+    refuse = false;
+    await confirm.click();
+    await expect(draft).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(5);
+    expect(writes[4]).toMatchObject({
+      kind: "add_group",
+      name: "Unsaved after conflict",
+      region: { box: secondBox },
+    });
   });
 }
 
@@ -7949,7 +9711,11 @@ for (const viewport of [
       "A long fixture article about the neighbourhood and its history. "
         .repeat(4)
         .trim();
-    const { sent } = await research(page, {
+    // The approved window uses the rebuilt app chrome, not the taller
+    // development credential/project picker. Keep the existing half-window
+    // picture-pane assertion on the actual desktop-frame fixture.
+    const { sent, items } = await research(page, {
+      desktop: true,
       reader,
       articleTitle: title,
       articleBody: Array.from(
@@ -7957,6 +9723,15 @@ for (const viewport of [
         (_, index) => `Paragraph ${index + 1}: ${articleText}`,
       ).join("\n\n"),
     });
+    items.push(
+      LibraryItemSchema.parse({
+        ...items[0]!,
+        id: id(807),
+        sourceId: articleId,
+        kind: "quote",
+        content: { text: "Paragraph 2:" },
+      }),
+    );
     const pageId = id(901);
     const revisionHash = "sha256:" + "9".repeat(64);
     const prefix = `/cloud-api/api/projects/${projectId}`;
@@ -8024,10 +9799,63 @@ for (const viewport of [
       },
     );
     await page.getByRole("button", { name: title, exact: true }).click();
-    const views = page.getByRole("navigation", { name: "Article views" });
-    await views
-      .getByRole("button", { name: "Page picture", exact: true })
-      .click();
+    // Use the same exact button on main and candidate: baseline must fail
+    // because the old switch is below the article, not because its role changed.
+    const pictureButton = page.getByRole("button", {
+      name: "Page picture",
+      exact: true,
+    });
+    const articleTextPane = page.getByRole("document", {
+      name: /^Article text/,
+    });
+    await expect(articleTextPane).toBeVisible();
+    const textScroll = articleTextPane.locator("..");
+    const header = page.locator(".research-frame-header");
+    const sourceBack = page.locator('[data-f="back"]');
+    const initialGeometry = async () => ({
+      nav: (await header.boundingBox())!.y,
+      switch: (await pictureButton.boundingBox())!.y,
+      outer: await page.evaluate(() => document.scrollingElement!.scrollTop),
+    });
+    const before = await initialGeometry();
+    const textBounds = (await textScroll.boundingBox())!;
+    const switchBounds = (await pictureButton.boundingBox())!;
+    expect(
+      switchBounds.y + switchBounds.height,
+      "RS-1009 switch must be above the text reader",
+    ).toBeLessThanOrEqual(textBounds.y);
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(sourceBack).toBeInViewport({ ratio: 1 });
+    const views = page.getByRole("group", { name: "Source view" });
+    const textButton = views.getByRole("button", { name: "Text", exact: true });
+    await expect(views.getByRole("button")).toHaveCount(2);
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    const actions = page.locator(".web-page-source-actions");
+    const assertClosedPills = async () => {
+      const buttons = actions.getByRole("button");
+      await expect(buttons).toHaveCount(2);
+      for (const button of await buttons.all()) {
+        await expect(button).toHaveCSS("height", "22px");
+        await expect(button).toHaveCSS("padding", "0px 9px");
+        await expect(button).toHaveCSS("border-radius", "999px");
+        await expect(button).toHaveCSS("border-top-width", "1px");
+        await expect(button).toHaveCSS("border-top-color", "rgb(58, 64, 72)");
+        await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      }
+    };
+    await assertClosedPills();
+    await textScroll.evaluate((el) => {
+      el.scrollTop = 420;
+    });
+    const textY = await textScroll.evaluate((el) => el.scrollTop);
+    expect(textY).toBeGreaterThan(0);
+    await pictureButton.focus();
+    await page.keyboard.press("Space");
+    await expect(pictureButton).toHaveAttribute("aria-pressed", "true");
+    await expect(pictureButton).toBeFocused();
+    await expect(articleTextPane).toBeHidden();
+    await assertClosedPills();
     const panel = page.locator(".research-page-workspace");
     const picture = panel.getByRole("img", { name: "Saved page picture" });
     const wrap = panel.locator('[data-f="picwrap"]');
@@ -8035,6 +9863,16 @@ for (const viewport of [
     const rail = panel.locator('[data-f="prail"]');
     const hint = panel.locator('[data-f="toolhint"]');
     await expect(picture).toBeVisible();
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(panel.locator('[data-f="pback"]')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(sourceBack).toHaveCount(0);
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+    const afterSwitch = await initialGeometry();
+    expect(afterSwitch.outer).toBe(before.outer);
+    expect(afterSwitch.nav).toBeCloseTo(before.nav, 0);
+    expect(afterSwitch.switch).toBeCloseTo(before.switch, 0);
     await expect(panel.locator('[data-f="picline"]')).toHaveText(
       "Page picture · Picture confirmed, 20 Nov 2026, 2:05 pm UTC",
     );
@@ -8136,6 +9974,33 @@ for (const viewport of [
     });
     expect((await scroll()).paneScroll.x).toBeGreaterThan(0);
     expect((await scroll()).paneScroll.y).toBeGreaterThan(0);
+    const picturePosition = await scroll();
+    await textButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(textButton).toBeFocused();
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    await expect(articleTextPane).toBeVisible();
+    await expect
+      .poll(() => textScroll.evaluate((el) => el.scrollTop))
+      .toBe(textY);
+    await expect(picture).toBeHidden();
+    await pictureButton.focus();
+    await page.keyboard.press("Space");
+    await expect(pictureButton).toBeFocused();
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(async () => (await scroll()).paneScroll.x)
+      .toBe(picturePosition.paneScroll.x);
+    await expect
+      .poll(async () => (await scroll()).paneScroll.y)
+      .toBe(picturePosition.paneScroll.y);
+    await expect
+      .poll(async () => (await scroll()).railScroll.y)
+      .toBe(picturePosition.railScroll.y);
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    expect((await initialGeometry()).outer).toBe(before.outer);
     const resized =
       viewport.width === 1280
         ? { width: 1024, height: 768 }
@@ -8173,16 +10038,73 @@ for (const viewport of [
     ).toHaveAttribute("aria-pressed", "true");
     const article = page.getByRole("document", { name: /^Article text/ });
     await expect(article).toContainText("Paragraph 80:");
-    await views.getByRole("button", { name: "Details & citation" }).click();
-    await expect(
-      views.getByRole("button", { name: "Details & citation" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    const details = page.getByRole("button", {
+      name: "Source details",
+      exact: true,
+    });
+    await details.click();
+    const detailsPanel = page.getByRole("dialog", {
+      name: "Source details",
+      exact: true,
+    });
+    await expect(detailsPanel).toBeVisible();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(details).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await expect(details).toHaveCSS("background-color", "rgb(38, 33, 23)");
+    await expect(textButton).toHaveAttribute("aria-pressed", "true");
+    // The whole panel stays in a short window, so its last field is reachable.
+    await page.setViewportSize({ width: resized.width, height: 420 });
+    await expect(detailsPanel).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize(resized);
+    await page.keyboard.press("Escape");
+    await expect(detailsPanel).toBeHidden();
+    await expect(details).toBeFocused();
     await views
       .getByRole("button", { name: "Page picture", exact: true })
       .click();
     await expect(picture).toBeVisible();
     await expect(wrap).toBeInViewport({ ratio: 0.9 });
     await expect(hint).toHaveText(reader ? pageViewingHint : pageQuoteHint);
+
+    // Past the article's end the wheel goes on to the records below it.
+    await textButton.click();
+    const records = page.getByRole("region", {
+      name: "Reader and source records",
+    });
+    expect(await records.evaluate((el) => el.scrollTop)).toBe(0);
+    await textScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await textScroll.hover({ position: { x: 60, y: 120 } });
+    await expect
+      .poll(async () => {
+        await page.mouse.wheel(0, 200);
+        return records.evaluate((el) => el.scrollTop);
+      })
+      .toBeGreaterThan(0);
+    await expect(header).toBeInViewport({ ratio: 1 });
+    await expect(pictureButton).toBeInViewport({ ratio: 1 });
+
+    // Opening a quote in Text reads that quote's picture. The page picture
+    // still keeps its place and zoom for when the reader comes back.
+    await pictureButton.click();
+    await panel.getByRole("button", { name: "100%", exact: true }).click();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    await pane.evaluate((el) => {
+      el.scrollLeft = 150;
+      el.scrollTop = 300;
+    });
+    await textButton.click();
+    await page.locator("[data-open]").first().click();
+    await pictureButton.click();
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(async () => (await picture.boundingBox())?.width)
+      .toBe(1200);
+    const kept = (await scroll()).paneScroll;
+    expect([kept.x, kept.y]).toEqual([150, 300]);
     expect(sent).toEqual([]);
   });
 }
@@ -8220,8 +10142,16 @@ test("shows read counts in the source workspace and retains the article reply dr
   );
   await dialog.getByRole("button", { name: "Close comments" }).click();
   await page.getByRole("button", { name: "Text", exact: true }).click();
-  await page.getByRole("button", { name: "Details & citation" }).click();
-  await expect(page.getByRole("button", { name: /^Comments/ })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Source details", exact: true })
+    .click();
+  await expect(page.getByRole("button", { name: /^Comments/ })).toBeInViewport({
+    ratio: 1,
+  });
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Source details" }),
+  ).toBeHidden();
   await page.getByRole("button", { name: "Text", exact: true }).click();
   const readControl = page.getByRole("button", {
     name: "Comments · 2",
@@ -8382,7 +10312,9 @@ for (const viewport of [
     );
     await expect(reply).toHaveValue("@Maya synthetic note");
     await dialog.getByRole("button", { name: "Close comments" }).click();
-    await page.getByRole("button", { name: "Details & citation" }).click();
+    await page
+      .getByRole("button", { name: "Source details", exact: true })
+      .click();
     await page.getByRole("button", { name: "Text", exact: true }).click();
     await page
       .getByRole("button", { name: "Comments · 2", exact: true })
@@ -8601,10 +10533,6 @@ for (const edit of ["numeric", "player"] as const) {
         .first()
         .press("Shift+Enter");
       await expect(form.locator("blockquote")).toHaveText("Alpha passage");
-      await expect(workspace.locator("#card-audio")).toContainText(
-        "Alpha passage",
-      );
-      await expect(workspace.locator("#card-audio")).toContainText("Speech");
     };
     const setBounds = async (start: number, end: number) => {
       for (const [bound, seconds] of [
@@ -8613,7 +10541,7 @@ for (const edit of ["numeric", "player"] as const) {
       ] as const) {
         if (edit === "numeric") {
           await form
-            .getByLabel(bound === "in" ? "In (seconds)" : "Out (seconds)")
+            .getByLabel(bound === "in" ? "In" : "Out", { exact: true })
             .fill(String(seconds));
         } else {
           const player = workspace.locator("audio");
@@ -8625,25 +10553,27 @@ for (const edit of ["numeric", "player"] as const) {
           await player.evaluate((audio: HTMLAudioElement, position) => {
             audio.currentTime = position;
           }, seconds);
-          await form
-            .getByRole("button", { name: `Set ${bound} from player` })
+          await workspace
+            .getByRole("button", {
+              name: bound === "in" ? "In · I" : "Out · O",
+            })
             .click();
         }
       }
     };
     const save = async (name: string) => {
-      await form.getByLabel("Selection name").fill(name);
+      await form.getByLabel("Name", { exact: true }).fill(name);
       const response = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
           new URL(response.url()).pathname.endsWith("/items"),
       );
-      await form.getByRole("button", { name: "Save selection" }).click();
+      await form.getByRole("button", { name: "Log clip · C" }).click();
       expect((await response).status()).toBe(201);
-      await expect(workspace.getByRole("status")).toHaveText(
-        "Audio selection saved.",
-      );
-      await expect(form.getByLabel("Selection name")).toHaveValue("");
+      await expect(
+        workspace.getByText("Audio selection saved.", { exact: true }),
+      ).toBeVisible();
+      await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
       await expect(
         saved.getByRole("button", { name, exact: true }),
       ).toBeVisible();
@@ -8658,7 +10588,6 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Padded speech",
-        role: "speech",
         startMs: 1000,
         endMs: 5000,
         text: "Alpha passage",
@@ -8669,16 +10598,12 @@ for (const edit of ["numeric", "player"] as const) {
     // both bounds away would not independently exercise the end guard.
     await setBounds(1, 3);
     await expect(form.locator("blockquote")).toHaveCount(0);
-    await expect(workspace.locator("#card-audio")).not.toContainText(
-      "Alpha passage",
-    );
     await save("Truncated speech");
     expect(sent[1]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       content: {
         title: "Truncated speech",
-        role: "speech",
         startMs: 1000,
         endMs: 3000,
       },
@@ -8690,9 +10615,6 @@ for (const edit of ["numeric", "player"] as const) {
     // Restoring Out without reselecting words restores the original excerpt.
     await setBounds(1, 5);
     await expect(form.locator("blockquote")).toHaveText("Alpha passage");
-    await expect(workspace.locator("#card-audio")).toContainText(
-      "Alpha passage",
-    );
 
     await setBounds(8, 10);
     await save("Moved speech");
@@ -8701,21 +10623,17 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Moved speech",
-        role: "speech",
         startMs: 8000,
         endMs: 10000,
       },
     });
     expect(sent[2]).not.toHaveProperty("content.text");
     await expect(form.locator("blockquote")).toHaveCount(0);
-    await expect(workspace.locator("#card-audio")).not.toContainText(
-      "Alpha passage",
-    );
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
     ).not.toContainText("Alpha passage");
 
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    await page.getByRole("button", { name: "← Sources" }).click();
     await openAudio();
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Moved speech" }),
@@ -8726,8 +10644,8 @@ for (const edit of ["numeric", "player"] as const) {
     await expect(
       saved.getByRole("listitem").filter({ hasText: "Padded speech" }),
     ).toContainText("Alpha passage");
-    await expect(workspace.getByLabel("Source role")).toHaveValue("speech");
-    await form.getByLabel("Selection role").selectOption("music");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await setBounds(6, 7);
     await save("Manual music");
     expect(sent[3]).toMatchObject({
@@ -8735,12 +10653,12 @@ for (const edit of ["numeric", "player"] as const) {
       sourceId: audioId,
       content: {
         title: "Manual music",
-        role: "music",
         startMs: 6000,
         endMs: 7000,
       },
     });
     expect(sent[3]).not.toHaveProperty("content.text");
+    for (const draft of sent) expect(draft).not.toHaveProperty("content.role");
   });
 }
 
@@ -8748,14 +10666,13 @@ for (const viewport of [
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
 ]) {
-  test(`audio saves inherited and explicit-none role snapshots at ${viewport.width}`, async ({
+  test(`audio preserves legacy role and saves roleless metadata at ${viewport.width}`, async ({
     page,
   }) => {
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     const { sent, items, sources, itemQueries } = await research(page, {
       speech: "absent",
-      audioRoleSnapshots: true,
       wrongAudioReceipt: true,
     });
     const otherAudioId = id(40);
@@ -8777,7 +10694,6 @@ for (const viewport of [
 
     const workspace = page.getByRole("region", { name: "Audio workspace" });
     const form = workspace.locator("form.audio-form");
-    const card = workspace.locator("#card-audio");
     const saved = workspace.getByRole("region", {
       name: "Saved audio selections",
     });
@@ -8797,62 +10713,56 @@ for (const viewport of [
       end: string,
       topics: string,
     ) => {
-      await form.getByLabel("Selection name").fill(name);
-      await form.getByLabel("In (seconds)").fill(start);
-      await form.getByLabel("Out (seconds)").fill(end);
-      await form.getByLabel("Topics (comma-separated)").fill(topics);
+      await form.getByLabel("Name", { exact: true }).fill(name);
+      await form.getByLabel("In", { exact: true }).fill(start);
+      await form.getByLabel("Out", { exact: true }).fill(end);
+      await form.getByLabel("Topics", { exact: true }).fill(topics);
     };
-    const save = form.getByRole("button", { name: "Save selection" });
-    const sourceRole = workspace.getByRole("combobox", {
-      name: "Source role",
-      exact: true,
-    });
+    const save = form.getByRole("button", { name: "Log clip · C" });
     await openAudio();
-    await expect(sourceRole).toHaveValue("speech");
-    // Leave Selection role untouched to exercise inheritance.
-    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
-    await draft("Inherited speech", "1.25", "3.75", " Evidence, Interview ");
-    await expect(card).toContainText("Speech");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
+    await draft("Roleless interview", "1.25", "3.75", " Evidence, Interview ");
+    await form.getByLabel("Speaker").fill("Synthetic speaker");
+    await form.getByLabel("Note").fill("Synthetic note");
     await save.click();
     await expect(workspace.getByRole("alert")).toContainText(
       "Item does not belong to the selected project or source.",
     );
-    await expect(row("Inherited speech")).toHaveCount(0);
-    await expect(form.getByLabel("Selection name")).toHaveValue(
-      "Inherited speech",
+    await expect(row("Roleless interview")).toHaveCount(0);
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Roleless interview",
     );
     await save.click();
-    await expect(row("Inherited speech")).toBeVisible();
+    await expect(row("Roleless interview")).toBeVisible();
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       idempotencyKey: expect.any(String),
       content: {
-        title: "Inherited speech",
+        title: "Roleless interview",
         startMs: 1250,
         endMs: 3750,
-        role: "speech",
       },
       topics: ["Evidence", "Interview"],
+      notes: "Synthetic note",
     });
+    expect(sent[0]).toHaveProperty("content.speaker", "Synthetic speaker");
+    expect(sent[0]).not.toHaveProperty("content.role");
     expect(sent[0]).not.toHaveProperty("content.text");
     expect(sent[1]).toEqual(sent[0]);
 
-    await draft("Explicit no role", "4.125", "6.875", "Room, Evidence");
-    await form.getByLabel("Selection role").selectOption("");
-    await expect(card).toContainText(
-      "Optional · Sound effect, Ambience, Music or Speech",
-    );
+    await draft("Second range", "4.125", "6.875", "Room, Evidence");
     await save.click();
-    await expect(row("Explicit no role")).toBeVisible();
+    await expect(row("Second range")).toBeVisible();
     expect(sent).toHaveLength(3);
     expect(sent[2]).toMatchObject({
       kind: "audio",
       sourceId: audioId,
       idempotencyKey: expect.any(String),
       content: {
-        title: "Explicit no role",
+        title: "Second range",
         startMs: 4125,
         endMs: 6875,
       },
@@ -8865,19 +10775,14 @@ for (const viewport of [
       (sent[0] as { idempotencyKey: string }).idempotencyKey,
     );
 
-    // Changing the source must not rewrite either saved role snapshot.
-    await sourceRole.selectOption("music");
-    await expect
-      .poll(() => sources.find((source) => source.id === audioId)?.details)
-      .toMatchObject({ role: "music" });
-    await expect(sourceRole).toBeEnabled();
-    await expect(workspace.getByLabel("Source role draft")).toHaveCount(0);
-    await expect(sourceRole).toHaveValue("music");
-    await page.getByRole("button", { name: "Back to Sources" }).click();
+    expect(
+      sources.find((source) => source.id === audioId)?.details,
+    ).toMatchObject({ role: "speech" });
+    await page.getByRole("button", { name: "← Sources" }).click();
     const beforeReopen = itemQueries.length;
     await openAudio();
-    await expect(sourceRole).toHaveValue("music");
-    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    await expect(workspace.getByLabel("Source role")).toHaveCount(0);
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(
       itemQueries
         .slice(beforeReopen)
@@ -8890,25 +10795,32 @@ for (const viewport of [
     await expect(
       saved.getByText("Other source selection", { exact: true }),
     ).toHaveCount(0);
-    await expect(row("Inherited speech")).toContainText(
-      "0:01.250–0:03.750 · Speech",
+    await expect(row("Roleless interview")).toContainText("0:01.3 – 0:03.8");
+    await expect(row("Roleless interview")).toContainText(
+      "Evidence · Interview",
     );
-    await expect(row("Inherited speech")).toContainText("Evidence · Interview");
-    await expect(row("Explicit no role").locator("span")).toHaveText(
-      "0:04.125–0:06.875",
-    );
-    await expect(row("Explicit no role")).toContainText("Room · Evidence");
+    await expect(row("Second range")).toContainText("0:04.1 – 0:06.9");
+    await expect(row("Roleless interview")).toContainText("Synthetic speaker");
+    await expect(row("Roleless interview")).toContainText("Synthetic note");
+    await expect(row("Ambient audio")).toContainText("Ambience");
+    await expect(row("Second range")).toContainText("Room · Evidence");
     await attachAudioEvidence(page, "saved-role-snapshots");
 
-    await row("Explicit no role").getByRole("button").click();
-    await expect(form.getByLabel("In (seconds)")).toHaveValue("4.125");
-    await expect(form.getByLabel("Out (seconds)")).toHaveValue("6.875");
-    await expect(form.getByLabel("Selection name")).toHaveValue("");
-    await expect(form.getByLabel("Selection role")).toHaveValue("music");
+    await row("Second range")
+      .getByRole("button", { name: "Second range", exact: true })
+      .click();
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:04.125",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+      "0:06.875",
+    );
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     expect(sent).toHaveLength(3);
   });
 
-  test(`audio draft uses live bounds and saves Speech without a transcript at ${viewport.width}`, async ({
+  test(`audio draft uses live bounds and logs without a transcript at ${viewport.width}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -8917,39 +10829,77 @@ for (const viewport of [
       .getByRole("button", { name: "Fixture audio", exact: true })
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
-    const card = workspace.locator("#card-audio");
     const form = workspace.locator("form.audio-form");
     const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
     await expect(waveform).toBeVisible();
+    await expectWaveformBars(waveform);
     await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
-    await expect(card).toContainText("Transcript pending");
-    await expect(card).toContainText("0:00.0 – 0:12.0");
-    await form.getByLabel("Selection name").fill("Manual interview");
-    await form.getByLabel("In (seconds)").fill("2");
-    await form.getByLabel("Out (seconds)").fill("1");
-    await expect(card).toContainText("No valid range");
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    // The whole handle must be inside the visible waveform, including at the
+    // exact beginning/end. Grabbing the inset handle without moving is not an edit.
+    const editableWaveform = workspace.locator(".audio-editable-waveform");
+    await editableWaveform.scrollIntoViewIfNeeded();
+    for (const name of ["In handle", "Out handle"]) {
+      const handle = workspace.getByRole("slider", { name, exact: true });
+      await expect(handle).toBeVisible();
+      const track = (await editableWaveform.boundingBox())!;
+      const box = (await handle.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(track.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width);
+      await handle.click();
+      await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+        "0:00.0",
+      );
+      await expect(form.getByLabel("Out", { exact: true })).toHaveValue(
+        "0:12.0",
+      );
+    }
+    const startHandle = workspace.getByRole("slider", {
+      name: "In handle",
+      exact: true,
+    });
+    const track = (await editableWaveform.boundingBox())!;
+    const box = (await startHandle.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width / 2 + track.width / 4,
+      box.y + box.height / 2,
+    );
+    await page.mouse.up();
+    expect(
+      Number(
+        (await form.getByLabel("In", { exact: true }).inputValue())
+          .split(":")
+          .at(-1),
+      ),
+    ).toBeCloseTo(3, 1);
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    await form.getByLabel("Name", { exact: true }).fill("Manual interview");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:01.0");
+
     await expect(
-      form.getByRole("button", { name: "Save selection" }),
+      form.getByRole("button", { name: "Log clip · C" }),
     ).toBeDisabled();
-    await form.getByLabel("Out (seconds)").fill("5");
-    await form.getByLabel("Selection role").selectOption("");
-    await expect(card).toContainText(
-      "Optional · Sound effect, Ambience, Music or Speech",
-    );
-    await expect(card).toContainText(
-      "Optional, and only when the role is Speech",
-    );
-    await form.getByLabel("Selection role").selectOption("speech");
+    await form.getByLabel("Out", { exact: true }).fill("0:05.0");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await form
-      .getByLabel("Topics (comma-separated)")
+      .getByLabel("Topics", { exact: true })
       .fill("Evidence, Interview");
-    await expect(card).toContainText("Manual interview");
-    await expect(card).toContainText("0:02.0 – 0:05.0");
-    await expect(card).toContainText("Transcript pending");
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Manual interview",
+    );
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:02.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:05.0");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
     await attachAudioEvidence(page, "speech-absent-selected-waveform");
-    await form.getByRole("button", { name: "Save selection" }).click();
+    await form.getByRole("button", { name: "Log clip · C" }).click();
     await expect(
       workspace.getByText("Audio selection saved.", { exact: true }),
     ).toBeVisible();
@@ -8959,7 +10909,7 @@ for (const viewport of [
     const row = saved
       .getByRole("listitem")
       .filter({ hasText: "Manual interview" });
-    await expect(row).toContainText("Speech");
+    await expect(row).not.toContainText("Speech");
     await expect(row).toContainText("Evidence · Interview");
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
@@ -8969,19 +10919,21 @@ for (const viewport of [
         title: "Manual interview",
         startMs: 2000,
         endMs: 5000,
-        role: "speech",
       },
       topics: ["Evidence", "Interview"],
     });
     expect(sent[0]).not.toHaveProperty("content.text");
-    await expect(card).toContainText("Required");
+    expect(sent[0]).not.toHaveProperty("content.role");
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(card).toContainText("0:00.0 – 0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     // Selecting a saved range is not an edit of the saved record.
-    await expect(form.getByLabel("Selection name")).toHaveValue("");
-    await expect(form.getByLabel("Selection role")).toHaveValue("speech");
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
   });
 }
 
@@ -9002,7 +10954,6 @@ for (const viewport of [
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
     const form = workspace.locator("form.audio-form");
-    const card = workspace.locator("#card-audio");
     const waveform = workspace.getByRole("img", { name: "Waveform, 0:12.000" });
     const player = workspace.getByLabel("Audio playback", { exact: true });
     const play = workspace.getByRole("button", { name: "Play selection" });
@@ -9016,35 +10967,26 @@ for (const viewport of [
     await expect(unavailable).toBeVisible();
     await expect(play).toBeDisabled();
     await expect(player).toHaveCount(0);
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
-    await expect(
-      waveform.locator(".audio-waveform-peaks span").nth(4),
-    ).toHaveCSS("--peak", "50%");
-    await expect(card.locator("dl > dt")).toHaveText([
-      "Range",
-      "Name",
-      "Audio role",
-      "Speaker",
-      "Transcript",
-    ]);
-    await expect(card.locator("dl > dd")).toHaveCount(5);
-    await expect(card.locator(":scope > span")).toHaveCount(2);
-    await expect(card.locator(".sc-interp")).toHaveCount(0);
+    await expectWaveformBars(waveform);
+    await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Speaker")).toBeVisible();
+    await expect(form.getByLabel("Note")).toBeVisible();
+    await expect(form.getByLabel("Selection role")).toHaveCount(0);
     await expect(saved.getByRole("listitem")).toHaveCount(1);
-    await expect(saved.getByRole("listitem")).toContainText(
-      "0:00.010–0:01.000 · Ambience",
-    );
+    await expect(saved.getByRole("listitem")).toContainText("0:00.0 – 0:01.0");
+    await expect(saved.getByRole("listitem")).toContainText("Ambience");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
-    await expect(card).toContainText("Transcript pending");
-    await form.getByLabel("Selection name").fill("Unavailable draft");
-    await form.getByLabel("In (seconds)").fill("3");
-    await form.getByLabel("Out (seconds)").fill("4.5");
-    await form.getByLabel("Topics (comma-separated)").fill("Evidence");
-    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
+    await form.getByLabel("Name", { exact: true }).fill("Unavailable draft");
+    await form.getByLabel("In", { exact: true }).fill("0:03.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.5");
+    await form.getByLabel("Topics", { exact: true }).fill("Evidence");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect
       .poll(() =>
         waveform.locator(".audio-waveform-selection").evaluate((element) => {
@@ -9063,7 +11005,7 @@ for (const viewport of [
         widthPercent: expect.closeTo(12.5, 0),
       });
     // Structural containment, not a screenshot comparison or fixed design height.
-    for (const part of [waveform, card, saved.getByRole("listitem")]) {
+    for (const part of [waveform, form, saved.getByRole("listitem")]) {
       await expect(part).toBeVisible();
       const bounds = await part.evaluate((element) => {
         const rect = element.getBoundingClientRect();
@@ -9095,13 +11037,14 @@ for (const viewport of [
     await expect(unavailable).toHaveCount(0);
     await expect(player).toHaveAttribute("src", /^blob:/u);
     await expect(play).toBeEnabled();
-    await expect(form.getByLabel("Selection name")).toHaveValue(
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
       "Unavailable draft",
     );
-    await expect(form.getByLabel("Topics (comma-separated)")).toHaveValue(
+    await expect(form.getByLabel("Topics", { exact: true })).toHaveValue(
       "Evidence",
     );
-    await expect(card).toContainText("0:03.0 – 0:04.5");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:03.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:04.5");
     await expect(
       saved.getByRole("button", { name: "Ambient audio", exact: true }),
     ).toBeVisible();
@@ -9138,7 +11081,7 @@ for (const viewport of [
       .getByRole("button", { name: "Fixture audio", exact: true })
       .click();
     const workspace = page.getByRole("region", { name: "Audio workspace" });
-    const card = workspace.locator("#card-audio");
+    const form = workspace.locator("form.audio-form");
     const waveform = workspace.getByRole("img", { name: /Waveform/ });
     const player = workspace.getByLabel("Audio playback", { exact: true });
     const saved = workspace.getByRole("region", {
@@ -9155,10 +11098,10 @@ for (const viewport of [
       }),
     ).toBeVisible();
     await expect(waveform).toHaveCount(0);
-    await expect(card).toHaveCount(0);
+    await expect(workspace.locator("form.audio-form")).toHaveCount(0);
     await expect(player).toHaveCount(0);
     await expect(
-      workspace.getByRole("button", { name: "Save selection" }),
+      workspace.getByRole("button", { name: "Log clip · C" }),
     ).toHaveCount(0);
     await expect(
       workspace.getByRole("button", { name: "Play selection" }),
@@ -9174,11 +11117,12 @@ for (const viewport of [
     await retry.click();
     await expect(retry).toHaveCount(0);
     await expect(waveform).toHaveAttribute("aria-label", "Waveform, 0:12.000");
-    await expect(waveform.locator(".audio-waveform-peaks span")).toHaveCount(
-      256,
-    );
-    await expect(card).toContainText("0:00.0 – 0:12.0");
-    await expect(card).toContainText("Transcript pending");
+    await expectWaveformBars(waveform);
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue("0:00.0");
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:12.0");
+    await expect(
+      workspace.getByText("Transcript pending", { exact: true }),
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Play selection" }),
     ).toBeEnabled();
@@ -9188,9 +11132,10 @@ for (const viewport of [
     await saved
       .getByRole("button", { name: "Ambient audio", exact: true })
       .click();
-    await expect(workspace.getByLabel("In (seconds)")).toHaveValue("0.01");
-    await expect(workspace.getByLabel("Out (seconds)")).toHaveValue("1");
-    await expect(card).toContainText("0:00.0 – 0:01.0");
+    await expect(form.getByLabel("In", { exact: true })).toHaveValue(
+      "0:00.010",
+    );
+    await expect(form.getByLabel("Out", { exact: true })).toHaveValue("0:01.0");
     expect(audioReads.manifest).toBeGreaterThan(beforeRetry.manifest);
     expect(audioReads.playback).toBeGreaterThan(0);
     expect(sent).toHaveLength(0);
@@ -9205,7 +11150,8 @@ test("audio reader retains playback and saved selections without draft writes", 
   page.on("request", (request) => {
     if (
       request.url().includes("/cloud-api/") &&
-      ["POST", "PATCH"].includes(request.method())
+      ["POST", "PATCH"].includes(request.method()) &&
+      !isKeywordRead(request.url())
     )
       writes.push(request.url());
   });
@@ -9215,12 +11161,12 @@ test("audio reader retains playback and saved selections without draft writes", 
   const workspace = page.getByRole("region", { name: "Audio workspace" });
   await expect(
     workspace.getByLabel("Audio playback", { exact: true }),
+  ).toBeAttached();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
   ).toBeVisible();
   await expect(
-    workspace.getByRole("region", { name: "Speech transcript" }),
-  ).toBeVisible();
-  await expect(
-    workspace.getByText("No transcript yet.", { exact: true }),
+    workspace.getByText("Transcript pending", { exact: true }),
   ).toBeVisible();
   await workspace
     .getByRole("button", { name: "Ambient audio", exact: true })
@@ -9229,20 +11175,20 @@ test("audio reader retains playback and saved selections without draft writes", 
     workspace.getByRole("button", { name: "Play selection" }),
   ).toBeEnabled();
   await expect(workspace.getByLabel("Source role")).toHaveCount(0);
-  await expect(workspace.getByLabel("Selection name")).toHaveCount(0);
+  await expect(workspace.getByLabel("Name", { exact: true })).toHaveCount(0);
   await expect(
-    workspace.getByRole("button", { name: "Save selection" }),
+    workspace.getByRole("button", { name: "Log clip · C" }),
   ).toHaveCount(0);
   await expect(
     workspace.getByRole("button", { name: /Transcribe speech/ }),
   ).toHaveCount(0);
-  await expect(workspace.locator("#card-audio")).toHaveCount(0);
+  await expect(workspace.locator("form.audio-form")).toHaveCount(0);
   expect(sent).toHaveLength(0);
   expect(
     writes.filter(
       (url) =>
         /\/(items|audio|sources\/[^/]+)$/.test(new URL(url).pathname) ||
-        url.endsWith("/transcript"),
+        /\/transcript(?:\/[^/]+)?$/.test(new URL(url).pathname),
     ),
   ).toEqual([]);
 });
@@ -9262,8 +11208,8 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   const saved = workspace.getByRole("region", {
     name: "Saved audio selections",
   });
-  await form.getByLabel("Selection name").fill("Retry selection");
-  await form.getByRole("button", { name: "Save selection" }).click();
+  await form.getByLabel("Name", { exact: true }).fill("Retry selection");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText(
       "Item does not belong to the selected project or source.",
@@ -9272,13 +11218,13 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   await expect(
     workspace.getByText("Audio selection saved.", { exact: true }),
   ).toHaveCount(0);
-  await expect(workspace.locator("#card-audio")).toContainText(
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
     "Retry selection",
   );
   await expect(
     saved.getByRole("button", { name: "Retry selection", exact: true }),
   ).toHaveCount(0);
-  await form.getByRole("button", { name: "Save selection" }).click();
+  await form.getByRole("button", { name: "Log clip · C" }).click();
   await expect(
     workspace.getByText("Audio selection saved.", { exact: true }),
   ).toBeVisible();
@@ -9287,6 +11233,652 @@ test("audio rejects wrong-source receipt and retries with the same key", async (
   ).toBeVisible();
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
+});
+
+test("1006 every Sound control works: handles, keys, sentences, zoom, playing and Open source", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const audio = workspace.locator("audio");
+  const at = () =>
+    audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+  const seek = (seconds: number) =>
+    audio.evaluate((element: HTMLAudioElement, time) => {
+      element.currentTime = time;
+    }, seconds);
+  const shown = async () => [
+    await workspace.locator(".audio-window-start").textContent(),
+    await workspace.locator(".audio-window-end").textContent(),
+  ];
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled();
+
+  // A sentence selects itself, with its words.
+  await workspace.getByRole("button", { name: "passage" }).first().click();
+  await expect(from).toHaveValue("0:02.0");
+  await expect(to).toHaveValue("0:04.0");
+  await expect(workspace.locator(".transcript-token.selected")).toHaveText([
+    "Alpha",
+    "passage",
+  ]);
+  await expect.poll(at).toBeCloseTo(2, 1);
+
+  // Small arrows, then both gold handles, then keys at the playhead.
+  await form.getByRole("button", { name: "In a little later" }).click();
+  await expect(from).toHaveValue("0:02.1");
+  await form.getByRole("button", { name: "Out a little earlier" }).click();
+  await expect(to).toHaveValue("0:03.9");
+  const track = (await workspace
+    .locator(".audio-editable-waveform")
+    .boundingBox())!;
+  const drag = async (name: string, seconds: number) => {
+    const box = (await workspace
+      .getByRole("slider", { name, exact: true })
+      .boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(track.x + (track.width * seconds) / 12, y, {
+      steps: 4,
+    });
+    await page.mouse.up();
+  };
+  const seconds = async (field: Locator) =>
+    Number((await field.inputValue()).split(":")[1]);
+  await drag("In handle", 6);
+  // In cannot pass Out.
+  expect(await seconds(from)).toBeLessThan(await seconds(to));
+  // The brackets now stand side by side, so Out was grabbed a little to the
+  // right of its time and moves by exactly as far as the pointer did.
+  await drag("Out handle", 9);
+  expect(Math.abs((await seconds(to)) - 9)).toBeLessThan(0.25);
+  await drag("In handle", 3);
+  expect(await seconds(from)).toBeCloseTo(3, 1);
+  await workspace.locator(".audio-current-time").click();
+  await workspace.focus();
+  await seek(5);
+  await page.keyboard.press("i");
+  await expect(from).toHaveValue("0:05.0");
+  await seek(6.5);
+  await page.keyboard.press("o");
+  await expect(to).toHaveValue("0:06.5");
+  // In after the old Out starts a new selection instead of a sliver.
+  await seek(10);
+  await workspace.getByRole("button", { name: "In · I" }).click();
+  await expect(from).toHaveValue("0:10.0");
+  await expect(to).toHaveValue("0:12.0");
+
+  // Zoom, the thin strip, Fit selection and Whole sound move only the view.
+  await from.fill("0:05");
+  await to.fill("0:05.5");
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Zoom in" }).click();
+  expect(await shown()).toEqual(["0:02.3", "0:08.3"]);
+  await workspace.getByRole("button", { name: "Zoom out" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  expect(await shown()).toEqual(["0:03.0", "0:07.5"]);
+  const strip = (await workspace
+    .getByRole("slider", { name: "Whole sound overview" })
+    .boundingBox())!;
+  await page.mouse.click(strip.x + strip.width - 2, strip.y + 8);
+  expect(await shown()).toEqual(["0:07.5", "0:12.0"]);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  expect(await shown()).toEqual(["0:00.0", "0:12.0"]);
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+
+  // Play selection plays from In and stops at Out.
+  await audio.evaluate((element: HTMLAudioElement) => {
+    element.muted = true;
+  });
+  await form.getByRole("button", { name: "Play selection" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+
+  // C is a letter in a field, and logs the clip once anywhere else.
+  await form.getByLabel("Name", { exact: true }).fill("Shade");
+  await form.getByLabel("Name", { exact: true }).press("c");
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Shadec");
+  expect(sent).toHaveLength(0);
+  await form.getByLabel("Speaker").fill("Fixture speaker");
+  await form.getByLabel("Topics").fill("Evidence");
+  await form.getByLabel("Note").fill("First line\nSecond line");
+  await workspace.focus();
+  await page.keyboard.press("c");
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    content: {
+      title: "Shadec",
+      speaker: "Fixture speaker",
+      startMs: 5000,
+      endMs: 5500,
+    },
+    topics: ["Evidence"],
+    notes: "First line\nSecond line",
+  });
+
+  // A logged clip plays by itself, and Library returns to exactly its range.
+  await workspace.getByRole("button", { name: "Play Shadec" }).click();
+  await expect(
+    workspace.getByRole("button", { name: "Pause audio" }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeVisible();
+  expect(await at()).toBeCloseTo(5.5, 2);
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+  await from.fill("0:01");
+  await page
+    .getByRole("navigation", { name: "Research" })
+    .getByRole("button", { name: /^Library/ })
+    .click();
+  await page.getByRole("option", { name: /Shadec/ }).click();
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Fixture speaker");
+  await expect(detail).toContainText("Second line");
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(from).toHaveValue("0:05.0");
+  await expect(to).toHaveValue("0:05.5");
+  expect(sent).toHaveLength(1);
+});
+
+test("#795 a transcript word on the Sound screen stays readable under the mouse and in keyboard focus", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const words = page
+    .getByRole("region", { name: "Audio workspace" })
+    .locator(".transcript-token");
+  await expect(words.nth(1)).toBeVisible();
+  const contrast = (word: Locator) =>
+    word.evaluate((element) => {
+      const clear = "rgba(0, 0, 0, 0)";
+      let sheet = element;
+      while (getComputedStyle(sheet).backgroundColor === clear)
+        sheet = sheet.parentElement!;
+      const luminance = (color: string) => {
+        const [r, g, b] = color
+          .match(/[\d.]+/gu)!
+          .slice(0, 3)
+          .map((part) => {
+            const c = Number(part) / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const [light, dark] = [
+        luminance(getComputedStyle(sheet).backgroundColor),
+        luminance(getComputedStyle(element).color),
+      ];
+      return (light + 0.05) / (dark + 0.05);
+    });
+  await page.mouse.move(0, 0);
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await words.first().hover();
+  await expect(words.first()).toHaveCSS("text-decoration-line", "underline");
+  expect(await contrast(words.first())).toBeGreaterThan(4.5);
+  await page.mouse.move(0, 0);
+  await words.first().focus();
+  await page.keyboard.press("Tab");
+  const focused = page.locator(".transcript-token:focus-visible");
+  await expect(focused).toHaveCount(1);
+  expect(await contrast(focused)).toBeGreaterThan(4.5);
+});
+
+test("1006 the project's Text size still sets the transcript's words", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  for (const [size, pixels] of [
+    ["standard", "15px"],
+    ["large", "17.25px"],
+  ] as const) {
+    await page
+      .getByRole("combobox", { name: "Text size", exact: true })
+      .selectOption(size);
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(page.locator(".transcript-text").first()).toHaveCSS(
+      "font-size",
+      pixels,
+    );
+    await page.getByRole("button", { name: "← Sources" }).click();
+  }
+});
+
+// DOM snapshots walk the entire transcript for each mouse action and add
+// browser work to the measured frames. Keep the action trace and screenshots.
+const soundPerformanceTest = test.extend({
+  trace: { mode: "retain-on-failure", snapshots: false },
+});
+
+const halfHourSoundTitle =
+  "1006 a half-hour sound stays quick to trim, move, zoom and scroll, and both handles stay in reach";
+soundPerformanceTest(halfHourSoundTitle, async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const recording = generatedAudio(1800);
+  await research(page, {
+    speech: true,
+    async beforeOpen() {
+      await page.route(/\/audio\/[^/]+$/u, async (route) => {
+        return route.fulfill({
+          json: {
+            durationMs: 1_800_000,
+            peaks: Array.from({ length: 256 }, (_, i) => (i % 8) / 8),
+            playbackDurationMs: 1_800_000,
+            mimeType: "audio/wav",
+            playbackSha256: createHash("sha256")
+              .update(recording)
+              .digest("hex"),
+            origin: { kind: "url" },
+          },
+        });
+      });
+      await page.route(/\/audio\/[^/]+\/playback$/u, (route) =>
+        route.fulfill({ contentType: "audio/wav", body: recording }),
+      );
+      await page.route(/\/audio\/[^/]+\/transcript$/u, (route) =>
+        route.fulfill({
+          json: {
+            transcript: {
+              audioSha256: "a".repeat(64),
+              language: "en",
+              model: "fixture",
+              segments: Array.from({ length: 1200 }, (_, i) => ({
+                startMs: i * 1500,
+                endMs: i * 1500 + 1400,
+                text: `Sentence ${i} about the shade on this block and the next one over`,
+              })),
+            },
+          },
+        }),
+      );
+    },
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  const from = form.getByLabel("In", { exact: true });
+  const to = form.getByLabel("Out", { exact: true });
+  const words = workspace.locator(".transcript-list");
+  await expect(words.locator(".transcript-row")).toHaveCount(1200);
+  await expect(
+    workspace.getByRole("button", { name: "Play audio" }),
+  ).toBeEnabled({ timeout: 30_000 });
+  await words
+    .locator(".transcript-row")
+    .nth(10)
+    .locator(".transcript-token")
+    .first()
+    .click();
+  await expect(from).toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  await workspace.getByRole("button", { name: "Whole sound" }).click();
+
+  await workspace
+    .locator(".audio-overview")
+    .evaluate((element) => element.scrollIntoView({ block: "center" }));
+  // On the whole half hour this selection is a third of a pixel wide.
+  const box = async (locator: Locator) => (await locator.boundingBox())!;
+  const inHandle = workspace.locator(".audio-range-startMs");
+  const outHandle = workspace.locator(".audio-range-endMs");
+  const [left, right] = [await box(inHandle), await box(outHandle)];
+  expect(left.x + left.width).toBeLessThanOrEqual(right.x + 0.5);
+
+  await words.evaluate((element) => {
+    const state = { frames: [] as number[], redraws: 0 };
+    Reflect.set(window, "quick", state);
+    new MutationObserver((records) => {
+      state.redraws += records.length;
+    }).observe(element, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    let last = performance.now();
+    const tick = (now: number) => {
+      state.frames.push(now - last);
+      last = now;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  // While a trace is recorded, as it is in CI, Playwright copies the whole page
+  // around every page.mouse, page.evaluate and page.waitForTimeout call. With
+  // 16,000 words that stalled every frame, so the clock timed the copying.
+  // These are the browser commands page.mouse itself sends, without the copies.
+  const browser = await page.context().newCDPSession(page);
+  const mouse = (
+    type: "mouseMoved" | "mousePressed" | "mouseReleased",
+    at: { x: number; y: number },
+    held = type !== "mouseMoved",
+  ) =>
+    browser.send("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: held ? "left" : "none",
+      buttons: held && type !== "mouseReleased" ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+    });
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const quick = async (label: string, act: () => Promise<void>) => {
+    await browser.send("Runtime.evaluate", {
+      expression: "window.quick.frames = []",
+    });
+    await act();
+    const { result } = await browser.send("Runtime.evaluate", {
+      expression: "window.quick",
+      returnByValue: true,
+    });
+    const state = result.value as { frames: number[]; redraws: number };
+    const frames = state.frames.toSorted((a, b) => a - b);
+    expect(frames.length, label).toBeGreaterThan(10);
+    // Smooth is about 17 ms. This allows a slow test machine, not a stall.
+    expect(frames[Math.floor(frames.length * 0.9)], label).toBeLessThan(100);
+    // The half hour of words must not be drawn again.
+    expect(state.redraws, label).toBe(0);
+  };
+  const drag = async (start: { x: number; y: number }, dx: number) => {
+    await mouse("mouseMoved", start);
+    await mouse("mousePressed", start);
+    for (let step = 1; step <= 40; step++)
+      await mouse(
+        "mouseMoved",
+        { x: start.x + (dx * step) / 40, y: start.y },
+        true,
+      );
+    await mouse("mouseReleased", { x: start.x + dx, y: start.y });
+  };
+  const middle = (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => ({
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  });
+  await quick("trim In", () => drag(middle(left), -2));
+  await expect(from).not.toHaveValue("0:15.0");
+  await expect(to).toHaveValue("0:16.4");
+  // Finding an element among 16,000 words can stall a frame by itself, so look
+  // everything up before the clock starts.
+  const out = middle(await box(outHandle));
+  await quick("trim Out", () => drag(out, 100));
+  await expect(to).toHaveValue(/^[78]:/u);
+  const strip = await box(workspace.locator(".audio-overview"));
+  await workspace.getByRole("button", { name: "Fit selection" }).click();
+  await quick("move along the strip", () =>
+    drag({ x: strip.x + 40, y: strip.y + 10 }, 200),
+  );
+  const zoomIn = middle(await box(workspace.locator('[aria-label="Zoom in"]')));
+  const zoomOut = middle(
+    await box(workspace.locator('[aria-label="Zoom out"]')),
+  );
+  await quick("zoom", async () => {
+    for (const at of [zoomIn, zoomOut, zoomIn, zoomOut])
+      for (let press = 0; press < 4; press++) {
+        await mouse("mouseMoved", at);
+        await mouse("mousePressed", at);
+        await mouse("mouseReleased", at);
+        await pause(50);
+      }
+  });
+  const list = middle(await box(words));
+  await quick("scroll", async () => {
+    await mouse("mouseMoved", list);
+    for (let turn = 0; turn < 20; turn++)
+      await browser.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: list.x,
+        y: list.y,
+        deltaX: 0,
+        deltaY: 300,
+      });
+    await pause(300);
+  });
+  await expect
+    .poll(() => words.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(2000);
+});
+
+test("1006 saving one clip keeps what is typed for the next", async ({
+  page,
+}) => {
+  const { sent } = await research(page, { speech: true });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/items$/u, async (route) => {
+    if (route.request().method() === "POST") await held;
+    return route.fallback();
+  });
+  await page
+    .getByRole("button", { name: "Fixture audio", exact: true })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const form = workspace.locator("form.audio-form");
+  await form.getByLabel("Name", { exact: true }).fill("First");
+  await form.getByLabel("Speaker").fill("First speaker");
+  await form.getByLabel("Note").fill("First note");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect(form.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await form.getByLabel("Name", { exact: true }).fill("Second");
+  await form.getByLabel("Speaker").fill("Second speaker");
+  release();
+  await expect(
+    workspace.getByText("Audio selection saved.", { exact: true }),
+  ).toBeVisible();
+  expect(sent[0]).toMatchObject({
+    content: { title: "First", speaker: "First speaker" },
+    notes: "First note",
+  });
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("Second");
+  await expect(form.getByLabel("Speaker")).toHaveValue("Second speaker");
+  await expect(form.getByLabel("Note")).toHaveValue("");
+  await form.getByRole("button", { name: "Log clip · C" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect((sent[1] as { idempotencyKey: string }).idempotencyKey).not.toBe(
+    (sent[0] as { idempotencyKey: string }).idempotencyKey,
+  );
+});
+
+test("1006 Library says why a sound's saved range could not be opened", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  await page.locator(LIBRARY_TAB).click();
+  await page.getByRole("option", { name: /Ambient audio/ }).click();
+  await page.route(/\/items\/[^/?]+$/u, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  await detail.getByRole("button", { name: "Open source" }).click();
+  await expect(
+    detail.getByRole("status").filter({ hasText: /\S/u }).last(),
+  ).toContainText(/unable|could not|unavailable|try again/iu);
+});
+
+test("1006 leaving Research does not stop a sound's transcript", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  // The Mac app's local recognizer, standing in over the desktop bridge.
+  const { audioReads } = await research(page, {
+    desktop: true,
+    speech: "absent",
+    automaticAudio: { finish: completion },
+    async beforeOpen() {
+      await page.addInitScript(() => {
+        const bridge = Reflect.get(
+          window,
+          "researchVideoDesktop",
+        ) as unknown as {
+          request(input: {
+            target: string;
+            path: string;
+            method: string;
+          }): Promise<unknown>;
+          cancelAudioTranscript?(): Promise<void>;
+        };
+        Reflect.set(window, "canceled", 0);
+        bridge.cancelAudioTranscript = async () => {
+          Reflect.set(window, "canceled", 1);
+        };
+        const original = bridge.request.bind(bridge);
+        bridge.request = (input) =>
+          input.target === "local" &&
+          input.method === "POST" &&
+          input.path.endsWith("/transcript")
+            ? original({
+                ...input,
+                target: "cloud",
+                body: JSON.stringify({ mode: "url", retry: false }),
+              } as typeof input)
+            : original(input);
+      });
+    },
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect.poll(() => audioReads.recognition).toBe(1);
+    // Research itself goes away here, as it does for Authoring.
+    await page.getByRole("button", { name: "← Sources" }).click();
+    await page
+      .getByRole("navigation", { name: "Project tools" })
+      .getByRole("button", { name: "Project Settings" })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Research sources" }),
+    ).toHaveCount(0);
+    finish();
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+    await page.locator(SOURCES_TAB).click();
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(
+      page.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    expect(audioReads.recognition).toBe(1);
+    expect(await page.evaluate(() => Reflect.get(window, "canceled"))).toBe(0);
+  } finally {
+    finish();
+  }
+});
+
+test("1006 hides a sound from its own menu and returns to Sources", async ({
+  page,
+}) => {
+  await research(page, { speech: true });
+  const source = page.getByRole("button", {
+    name: "Fixture audio",
+    exact: true,
+  });
+  await source.click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  const more = workspace.getByRole("button", { name: "More for this sound" });
+  await more.click();
+  const hide = workspace.getByRole("menuitem", { name: "Hide this source" });
+  await expect(hide).toBeFocused();
+  // This sound came from the web, so there is no original file to relink.
+  await expect(workspace.getByRole("menuitem")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(hide).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await more.click();
+  await hide.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  await expect(source).toHaveCount(0);
+});
+
+test("Sound starts recognition automatically and keeps logging while pending", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { audioReads, sent } = await research(page, {
+    speech: "absent",
+    automaticAudio: { finish: completion },
+  });
+  try {
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    const workspace = page.getByRole("region", { name: "Audio workspace" });
+    const form = workspace.locator("form.audio-form");
+    await expect.poll(() => audioReads.recognition).toBe(1);
+    await expect(
+      form.getByRole("button", { name: "Log clip · C" }),
+    ).toBeVisible();
+    await expect(
+      workspace.getByRole("button", { name: /Transcribe speech/ }),
+    ).toHaveCount(0);
+    await form.getByLabel("Name", { exact: true }).fill("Logged while pending");
+    await form.getByLabel("In", { exact: true }).fill("0:02.0");
+    await form.getByLabel("Out", { exact: true }).fill("0:04.0");
+    await form.getByRole("button", { name: "Log clip · C" }).click();
+    await expect(
+      workspace.getByText("Audio selection saved.", { exact: true }),
+    ).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty("content.role");
+    await form.getByLabel("Name", { exact: true }).fill("Keep this draft");
+    finish();
+    await expect(
+      workspace.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    await expect(form.getByLabel("Name", { exact: true })).toHaveValue(
+      "Keep this draft",
+    );
+    await page.getByRole("button", { name: "← Sources" }).click();
+    await page
+      .getByRole("button", { name: "Fixture audio", exact: true })
+      .click();
+    await expect(
+      workspace.getByRole("region", { name: "Speech transcript" }),
+    ).toBeVisible();
+    expect(audioReads.recognition).toBe(1);
+  } finally {
+    finish();
+  }
 });
 
 test("moves through the r14 Library rows by keyboard and previews a still", async ({
@@ -9390,6 +11982,200 @@ test("moves through the r14 Library rows by keyboard and previews a still", asyn
   expect(manifestRequests[0]).toMatch(/\/stills\/[^/]+\/assets$/u);
 });
 
+// The server changes only the source metadata; the item revision is unchanged.
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`#1030 collaborator rename refreshes Library rows and open detail at ${viewport.width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const { sources, items } = await research(page);
+    const clip = items.find((item) => item.kind === "clip")!;
+    const duplicate = LibraryItemSchema.parse({
+      ...clip,
+      id: id(9301),
+      content: { startMs: 2000, endMs: 4000, text: "Another saved excerpt" },
+    });
+    items.push(duplicate);
+    const before = items.map((item) => ({ ...item }));
+    const nav = page.getByRole("navigation", { name: "Research", exact: true });
+    await nav.locator(LIBRARY_TAB).click();
+    const library = page.getByRole("region", { name: "Research library" });
+    const list = library.getByRole("listbox", { includeHidden: true });
+    const first = list.locator(`[data-row="${clip.id}"]`);
+    const second = list.locator(`[data-row="${duplicate.id}"]`);
+    await expect(first).toContainText("A fixture video");
+    await expect(second).toContainText("A fixture video");
+    await first.click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("A fixture video");
+    if (viewport.width === 1024) await expect(list).toBeHidden();
+
+    const index = sources.findIndex((source) => source.id === videoId);
+    const original = sources[index]!;
+    sources[index] = LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: {
+        ...original.bibliography,
+        title: confirmed("Renamed source #1030"),
+      },
+    });
+    await expect(detail).toContainText("Renamed source #1030", {
+      timeout: 12_000,
+    });
+    await expect(detail).not.toContainText("A fixture video");
+    await expect(detail).toContainText("A clip excerpt");
+    await expect(detail.locator("dl")).toContainText("In0:00.0Out0:02.0");
+    await expect(first).toHaveAttribute("aria-selected", "true");
+    if (viewport.width === 1024) {
+      await detail.getByRole("button", { name: "← Back to Library" }).click();
+      await expect(list).toBeVisible();
+      await expect(first).toBeFocused();
+    }
+    for (const row of [first, second]) {
+      await expect(row).toContainText("Renamed source #1030");
+      await expect(row).not.toContainText("A fixture video");
+      await expect(row).toHaveAccessibleName(/From Renamed source #1030/);
+    }
+    expect(items).toEqual(before);
+  });
+}
+
+test("#1030 one exact source read per Library refresh for shared rows and detail", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources, items } = await research(page);
+  const clip = items.find((item) => item.kind === "clip")!;
+  items.push(
+    LibraryItemSchema.parse({
+      ...clip,
+      id: id(9302),
+      content: { startMs: 2000, endMs: 4000, text: "Second excerpt" },
+    }),
+  );
+  let reads = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads++;
+      return route.fulfill({
+        json: sources.find((source) => source.id === videoId),
+      });
+    },
+  );
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("option");
+  const first = rows.filter({ hasText: "A clip excerpt" });
+  await expect(first).toContainText("A fixture video");
+  await expect(rows.filter({ hasText: "Second excerpt" })).toContainText(
+    "A fixture video",
+  );
+  expect(reads).toBe(1);
+  await first.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  expect(reads).toBe(1);
+  const index = sources.findIndex((source) => source.id === videoId);
+  const original = sources[index]!;
+  sources[index] = LibrarySourceSchema.parse({
+    ...original,
+    version: original.version + 1,
+    bibliography: {
+      ...original.bibliography,
+      title: confirmed("Next source title"),
+    },
+  });
+  await page.clock.fastForward(4_000);
+  await expect(detail).toContainText("Next source title");
+  await expect(first).toContainText("Next source title");
+  expect(reads).toBe(2);
+});
+
+test("#1030 source refresh retains transient title, clears refusal and ignores a closed view's late answer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { sources } = await research(page);
+  const original = sources.find((source) => source.id === videoId)!;
+  const renamed = (title: string) =>
+    LibrarySourceSchema.parse({
+      ...original,
+      version: original.version + 1,
+      bibliography: { ...original.bibliography, title: confirmed(title) },
+    });
+  let mode: "ok" | "temporary" | "refused" | "held" | "fresh" = "ok";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  let heldRequests = 0;
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/sources/${videoId}`,
+    async (route) => {
+      requests++;
+      if (mode === "temporary") return route.fulfill({ status: 503, json: {} });
+      if (mode === "refused") return route.fulfill({ status: 403, json: {} });
+      if (mode === "held") {
+        heldRequests++;
+        await held;
+        // The client may have canceled this intercepted response.
+        await route
+          .fulfill({ json: renamed("Obsolete held title") })
+          .catch(() => {});
+        return;
+      }
+      return route.fulfill({
+        json: mode === "fresh" ? renamed("Current returned title") : original,
+      });
+    },
+  );
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  await nav.locator(LIBRARY_TAB).click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = library.getByRole("option").filter({ hasText: "A clip excerpt" });
+  const other = library
+    .getByRole("option")
+    .filter({ hasText: "Ambient audio" });
+  await expect(row).toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  await row.click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("A fixture video");
+  mode = "temporary";
+  const before = requests;
+  await expect
+    .poll(() => requests, { timeout: 12_000 })
+    .toBeGreaterThan(before);
+  await expect(row).toContainText("A fixture video");
+  await expect(detail).toContainText("A fixture video");
+  mode = "refused";
+  await expect(row).not.toContainText("A fixture video", { timeout: 12_000 });
+  await expect(detail).not.toContainText("A fixture video");
+  await expect(other).toContainText("Fixture audio");
+  mode = "held";
+  await expect.poll(() => heldRequests, { timeout: 12_000 }).toBeGreaterThan(0);
+  await nav.locator(SOURCES_TAB).click();
+  mode = "fresh";
+  release();
+  await nav.locator(LIBRARY_TAB).click();
+  await expect(row).toContainText("Current returned title", {
+    timeout: 12_000,
+  });
+  await expect(library).not.toContainText("Obsolete held title");
+});
+
 test("Library sort is global and starts the new order at page one", async ({
   page,
 }) => {
@@ -9431,6 +12217,319 @@ test("Library sort is global and starts the new order at page one", async ({
   expect(
     itemQueries.some((q) => q.get("sort") === "src" && q.get("offset") === "0"),
   ).toBe(true);
+});
+
+// Use the same mutable collection for the real paginated and snapshot routes.
+// Seed exact page boundaries without relying on the other count fixtures.
+function seedEmptyPageClips(items: LibraryItem[], matching: number, other = 0) {
+  const clips = items
+    .filter((item) => item.kind === "clip")
+    .slice(0, matching + other);
+  expect(clips).toHaveLength(matching + other);
+  const rows = clips.map((item, index) => ({
+    ...item,
+    content: {
+      ...item.content,
+      text: index < matching ? "First cohort" : "Second cohort",
+    },
+  }));
+  items.splice(0, items.length, ...rows);
+  return rows;
+}
+
+async function openEmptyPageLibrary(page: Page) {
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const next = library.getByRole("button", { name: "Next", exact: true });
+  return { library, rows, next };
+}
+
+test("#1032 Library empty page: teammate deletion recovers but a healthy page stays", async ({
+  page,
+}) => {
+  const { items, itemQueries, libraryVisits } = await research(page, {
+    countFixture: true,
+  });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 2);
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(1, { timeout: 12_000 });
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  items.pop();
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  expect(
+    await rows.evaluateAll((elements) =>
+      elements.map((row) => row.getAttribute("data-row")),
+    ),
+  ).toEqual(seeded.slice(0, libraryPageSize).map((item) => item.id));
+  await expect(
+    library.getByText("No logged items match this view."),
+  ).toHaveCount(0);
+  expect(
+    itemQueries.some((q) => q.get("offset") === String(libraryPageSize)),
+  ).toBe(true);
+  expect(itemQueries.at(-1)?.get("offset")).toBe("0");
+  expect(libraryVisits.count).toBe(1);
+});
+
+test("#1032 Library empty page: own Hide preserves receipt, Undo and focus", async ({
+  page,
+}) => {
+  const { items, libraryVisits } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(items, libraryPageSize + 1);
+  const last = seeded.at(-1)!;
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  await expect(rows).toHaveCount(libraryPageSize);
+  await next.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await rows.first().click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const writes: unknown[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${last.id}/hidden`)
+    )
+      writes.push(request.postDataJSON());
+  });
+  await detail.locator('[data-f="item-menu"]').click();
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(rows).toHaveCount(libraryPageSize, { timeout: 12_000 });
+  await expect(library.getByText("Page 1", { exact: true })).toBeVisible();
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize} items`,
+  );
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(library.locator('[data-f="libnote"]')).toHaveText(
+    "Clip hidden from Library and Authoring pickers.Undo",
+  );
+  expect(items.find((item) => item.id === last.id)?.hidden).toBe(true);
+  expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+  await undo.press("Enter");
+  await expect(library.locator('[data-f="libnote"]')).toHaveCount(0);
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `All ${libraryPageSize + 1} items`,
+  );
+  await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-row", last.id);
+  await expect(rows.first()).toBeFocused();
+  expect(writes).toEqual([
+    { hidden: true, includeHideReceipt: true },
+    { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+  ]);
+  expect(items).toHaveLength(libraryPageSize + 1);
+  expect(libraryVisits.count).toBe(1);
+});
+
+for (const remaining of [libraryPageSize + 1, libraryPageSize - 1, 0]) {
+  test(`#1032 Library empty page: filtered deep collapse to ${remaining} matches`, async ({
+    page,
+  }) => {
+    const { items, itemQueries, libraryVisits } = await research(page, {
+      countFixture: true,
+    });
+    const matching = 2 * libraryPageSize + 1;
+    const seeded = seedEmptyPageClips(items, matching, libraryPageSize + 1);
+    const { library, rows, next } = await openEmptyPageLibrary(page);
+    const search = library.getByRole("searchbox", { name: "Search Library" });
+    const sort = library.getByRole("combobox", { name: "Sort", exact: true });
+    const kind = library.getByRole("combobox", { name: "Kind", exact: true });
+    await search.fill("first cohort");
+    await sort.selectOption("old");
+    await kind.selectOption("clip");
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${matching} of ${seeded.length} items`,
+    );
+    const ordered = seeded
+      .slice(0, matching)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+    await next.click();
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      ordered[libraryPageSize]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", ordered.at(-1)!.id);
+    const removed = new Set(ordered.slice(remaining).map((item) => item.id));
+    const before = itemQueries.length;
+    items.splice(
+      0,
+      items.length,
+      ...items.filter((item) => !removed.has(item.id)),
+    );
+    const offset =
+      Math.max(0, Math.ceil(remaining / libraryPageSize) - 1) * libraryPageSize;
+    const expected = ordered.slice(offset, remaining);
+    // Wait for the corrected offset, including the zero-match case where
+    // an empty interim page alone would not prove navigation.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("offset") === String(offset) &&
+                q.get("q") === "first cohort",
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    if (remaining >= libraryPageSize)
+      await expect(
+        library.getByText(`Page ${offset / libraryPageSize + 1}`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+    else
+      await expect(
+        library.getByRole("button", { name: "Previous", exact: true }),
+      ).toHaveCount(0);
+    if (expected.length)
+      await expect(rows.first()).toHaveAttribute("data-row", expected[0]!.id, {
+        timeout: 12_000,
+      });
+    await expect(rows).toHaveCount(expected.length, { timeout: 12_000 });
+    expect(
+      await rows.evaluateAll((elements) =>
+        elements.map((row) => row.getAttribute("data-row")),
+      ),
+    ).toEqual(expected.map((item) => item.id));
+    await expect(search).toHaveValue("first cohort");
+    await expect(sort).toHaveValue("old");
+    await expect(kind).toHaveValue("clip");
+    await expect(
+      library.getByRole("button", { name: "Remove kind filter" }),
+    ).toBeVisible();
+    await expect(library.locator('[data-f="shown"]')).toHaveText(
+      `Showing ${remaining} of ${items.length} items`,
+    );
+    await expect(
+      library.getByText("No logged items match this view."),
+    ).toHaveCount(remaining ? 0 : 1);
+    const recovered = itemQueries
+      .slice(before)
+      .filter((q) => q.get("offset") !== String(2 * libraryPageSize));
+    expect(recovered.length).toBeGreaterThan(0);
+    expect(
+      recovered.every(
+        (q) =>
+          q.get("offset") === String(offset) &&
+          q.get("q") === "first cohort" &&
+          q.get("kind") === "clip" &&
+          q.get("sort") === "old" &&
+          q.get("hidden") === "exclude",
+      ),
+    ).toBe(true);
+    expect(libraryVisits.count).toBe(1);
+  });
+}
+
+test("#1032 Library empty page: canceled snapshot cannot move a different search", async ({
+  page,
+}) => {
+  const { items, itemQueries } = await research(page, { countFixture: true });
+  const seeded = seedEmptyPageClips(
+    items,
+    libraryPageSize + 1,
+    libraryPageSize + 1,
+  );
+  const { library, rows, next } = await openEmptyPageLibrary(page);
+  const search = library.getByRole("searchbox", { name: "Search Library" });
+  await search.fill("first cohort");
+  await expect(library.locator('[data-f="shown"]')).toHaveText(
+    `Showing ${libraryPageSize + 1} of ${seeded.length} items`,
+  );
+  await next.click();
+  await expect(rows.first()).toHaveAttribute(
+    "data-row",
+    seeded[libraryPageSize]!.id,
+  );
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  let finished = false;
+  // The ordinary matching snapshot omits default sort; the exceptional
+  // snapshot preserves it. Hold only the latter, not the new search.
+  await page.route(
+    `**/cloud-api/api/projects/${projectId}/items/snapshot?**`,
+    async (route) => {
+      const q = new URL(route.request().url()).searchParams;
+      if (q.get("q") !== "first cohort" || q.get("sort") !== "new")
+        return route.fallback();
+      started = true;
+      await held;
+      try {
+        await route.fulfill({
+          json: itemSnapshotRows(seeded.slice(0, libraryPageSize)),
+        });
+      } finally {
+        finished = true;
+      }
+    },
+  );
+  try {
+    items.splice(libraryPageSize, 1);
+    await expect.poll(() => started, { timeout: 12_000 }).toBe(true);
+    await search.fill("second cohort");
+    await expect(rows).toHaveCount(libraryPageSize);
+    await expect(rows.first()).toHaveAttribute(
+      "data-row",
+      seeded[libraryPageSize + 1]!.id,
+    );
+    await next.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    const before = itemQueries.length;
+    release();
+    await expect.poll(() => finished).toBe(true);
+    // Observe another ordinary refresh of the new page after releasing the
+    // old response, rather than relying on a fixed delay.
+    await expect
+      .poll(
+        () =>
+          itemQueries
+            .slice(before)
+            .some(
+              (q) =>
+                q.get("q") === "second cohort" &&
+                q.get("offset") === String(libraryPageSize),
+            ),
+        { timeout: 12_000 },
+      )
+      .toBe(true);
+    await expect(library.getByText("Page 2", { exact: true })).toBeVisible();
+    await expect(rows.first()).toHaveAttribute("data-row", seeded.at(-1)!.id);
+    await expect(search).toHaveValue("second cohort");
+  } finally {
+    release();
+  }
 });
 
 test("Library New uses the previous visit cutoff and does not advance on filtering", async ({
@@ -9687,13 +12786,8 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await page.keyboard.press("ArrowDown");
   const remove = menu.getByRole("menuitem", { name: /^Delete/ });
   await expect(remove).toBeFocused();
-  // Non-quote deletion remains unavailable: the hint, and a click does nothing.
-  await expect(library.getByRole("tooltip")).toHaveText(
-    "Deleting this item type is not supported.",
-  );
-  await expect(remove).toHaveAttribute("aria-disabled", "true");
-  await remove.press("Enter");
-  await expect(menu).toBeVisible();
+  // Every kind can be deleted (#1058).
+  await expect(remove).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(more).toBeFocused();
@@ -9758,6 +12852,168 @@ test("hides a Library item from the ⋯ menu, undoes it, shows hidden items and 
   await expect(rows).toHaveCount(3);
   await expect(library.locator('[data-f="lib-showhidden"]')).toHaveCount(0);
   await expect(library.locator('[data-f="search"]')).toBeFocused();
+});
+
+for (const compact of [false, true]) {
+  test(`Research #1031 delayed Library Hide preserves the next item and focus (${compact ? "compact" : "docked"})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(
+      compact ? { width: 1024, height: 768 } : { width: 1440, height: 900 },
+    );
+    const { items } = await research(page);
+    const a = items[2]!;
+    const b = items[1]!;
+    const path = `**/cloud-api/api/projects/${projectId}/items/${a.id}/hidden`;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const writes: unknown[] = [];
+    await page.route(path, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.hidden === true) {
+        entered();
+        await held;
+      }
+      return route.fallback();
+    });
+    try {
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      const library = page.getByRole("region", { name: "Research library" });
+      const list = library.getByRole("listbox", { includeHidden: true });
+      const rows = list.getByRole("option", { includeHidden: true });
+      const rowA = rows.and(page.locator(`[data-row="${a.id}"]`));
+      const rowB = rows.and(page.locator(`[data-row="${b.id}"]`));
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const more = detail.locator('[data-f="item-menu"]');
+      await expect(rows).toHaveCount(3);
+      await rowA.click();
+      await expect(detail).toBeVisible();
+      await more.click();
+      await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+      await started;
+      await expect(rowA).toBeAttached(); // still held, not applied
+      if (compact) {
+        await expect(list).toBeHidden();
+        await detail.getByRole("button", { name: "‹ Previous" }).click();
+      } else {
+        await expect(rowA).toBeVisible();
+        await rowB.click();
+      }
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await more.focus();
+      await expect(more).toBeFocused();
+
+      release();
+      const undo = library.locator('[data-f="lib-undo"]');
+      await expect(undo).toBeVisible();
+      await expect(rowA).toHaveCount(0);
+      await expect(rows).toHaveCount(2);
+      await expect(rowB).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toContainText("Ambient audio");
+      await expect(more).toBeFocused();
+      await expect(undo).not.toBeFocused();
+      expect(writes).toEqual([{ hidden: true, includeHideReceipt: true }]);
+
+      if (compact) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+        await expect(list).toBeVisible();
+      }
+      await undo.click();
+      await expect(rowA).toBeVisible();
+      await expect(rows).toHaveCount(3);
+      await expect(undo).toHaveCount(0);
+      await expect(rowA).toBeFocused();
+      expect(writes).toEqual([
+        { hidden: true, includeHideReceipt: true },
+        { hidden: false, includeHideReceipt: true, undoHideId: itemHideId },
+      ]);
+    } finally {
+      release();
+    }
+  });
+}
+
+test("Research #1031 hiding an off-page notification clip closes it and focuses Undo", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { items } = await research(page, { desktop: true, countFixture: true });
+  const clip = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(2300),
+    content: { startMs: 1000, endMs: 2000, text: "Off-page notification clip" },
+  });
+  items.push(clip);
+  await page.evaluate(
+    (target) => {
+      const notify = Reflect.get(window, "desktopCatalogNotify");
+      if (typeof notify !== "function")
+        throw new Error("Notification listener not installed.");
+      notify(target);
+    },
+    {
+      kind: "logged_export",
+      projectId,
+      clipId: clip.id,
+      requestId: id(2301),
+    },
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const rows = library.getByRole("listbox").getByRole("option");
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(rows).toHaveCount(libraryPageSize);
+  await expect(rows.and(page.locator(`[data-row="${clip.id}"]`))).toHaveCount(
+    0,
+  );
+  await expect(detail).toContainText("Off-page notification clip");
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  const hideRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  expect((await hideRequest).postDataJSON()).toEqual({
+    hidden: true,
+    includeHideReceipt: true,
+  });
+  const undo = library.locator('[data-f="lib-undo"]');
+  await expect(undo).toBeFocused();
+  await expect(detail).toHaveCount(0);
+  await expect(
+    library.getByText("Opened the exact export notification clip."),
+  ).toHaveCount(0);
+  const undoRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" &&
+      request.url().endsWith(`/items/${clip.id}/hidden`),
+  );
+  await undo.press("Enter");
+  expect((await undoRequest).postDataJSON()).toEqual({
+    hidden: false,
+    includeHideReceipt: true,
+    undoHideId: itemHideId,
+  });
+  await expect(undo).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await expect.poll(() => clip.hidden).toBe(false);
 });
 
 test("the Library item menu closes on a press or a Tab outside it (#793)", async ({
@@ -9871,6 +13127,101 @@ test("RS-DF-24 quote Delete confirms the exact version, preserves conflicts, and
     ).toBeVisible();
   }
   expect(writes).toEqual([{ expectedVersion: 7 }, { expectedVersion: 7 }]);
+});
+
+test("Delete asks first for every kind, and offers Hide when an item is kept (#1058)", async ({
+  page,
+}) => {
+  const { items } = await research(page);
+  const base = { ...items[0]!, sourceId: articleId, version: 3 };
+  const added = [
+    { kind: "clip", content: { startMs: 0, endMs: 1_000, title: "Used clip" } },
+    { kind: "still", content: { title: "Unused still" } },
+    {
+      kind: "audio",
+      content: { startMs: 0, endMs: 1_000, title: "Unchecked audio" },
+    },
+  ].map((item, index) =>
+    LibraryItemSchema.parse({ ...base, ...item, id: id(6141 + index) }),
+  );
+  items.push(...added);
+  const kept = [
+    { code: "library_item_in_use", status: 409 },
+    undefined,
+    { code: "library_item_use_unknown", status: 503 },
+  ];
+  const writes: unknown[] = [];
+  for (const [index, item] of added.entries())
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/items/${item.id}`,
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        writes.push([item.kind, route.request().postDataJSON()]);
+        const refusal = kept[index];
+        if (refusal)
+          return route.fulfill({
+            status: refusal.status,
+            json: {
+              error: { code: refusal.code, message: "Kept", retryable: false },
+            },
+          });
+        items.splice(items.indexOf(item), 1);
+        return route.fulfill({ status: 204 });
+      },
+    );
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  const library = page.getByRole("region", { name: "Research library" });
+  const row = (index: number) =>
+    library.locator(`[data-row="${added[index]!.id}"]`);
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const note = library.locator('[data-f="libnote"]');
+  const asked: string[] = [];
+  let answers: boolean[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    return answers.shift() ? dialog.accept() : dialog.dismiss();
+  });
+  async function clickDelete(index: number, ...next: boolean[]) {
+    answers = next;
+    await row(index).click();
+    await detail.locator('[data-f="item-menu"]').click();
+    await detail.getByRole("menuitem", { name: /^Delete/ }).click();
+    await expect.poll(() => answers.length).toBe(0);
+  }
+
+  // Unused: asked once, then gone, also after a reload of the list.
+  await clickDelete(1, true);
+  await expect(note).toContainText("Still deleted from Library.");
+  await expect(row(1)).toHaveCount(0);
+  await expect(row(0)).toBeVisible();
+  // Not checked: kept, and Hide may be declined.
+  await clickDelete(2, true, false);
+  await expect(note).toContainText("VERA couldn’t check whether a script uses");
+  await expect(row(2)).toBeVisible();
+  // Used: kept, and the offered Hide works.
+  await clickDelete(0, true, true);
+  await expect(note).toContainText(
+    "Clip hidden from Library and Authoring pickers.",
+  );
+  await expect(row(0)).toHaveCount(0);
+  await expect(
+    library.getByRole("button", { name: "Show hidden (1)" }),
+  ).toBeVisible();
+  expect(asked.map((text) => text.split(/[?.]/u)[0])).toEqual([
+    "Delete this still",
+    "Delete this audio item",
+    "VERA couldn’t check whether a script uses this audio item, so it wasn’t deleted",
+    "Delete this clip",
+    "A script uses this clip, so it can’t be deleted",
+  ]);
+  expect(writes).toEqual([
+    ["still", { expectedVersion: 3 }],
+    ["audio", { expectedVersion: 3 }],
+    ["clip", { expectedVersion: 3 }],
+  ]);
 });
 
 test("a viewer can show hidden items but not hide or unhide them (RS-DF-19d)", async ({
@@ -10312,6 +13663,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
             id: id(900 + index),
             timecodeMs,
             note: index ? "Street ambience" : null,
+            topics: index ? ["Street sounds", "Evidence"] : [],
             authorId: id(950),
             authorName: "Maya Chen",
             createdAt: "2026-11-17T15:00:00.000Z",
@@ -10369,6 +13721,7 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     const cues = rail.locator('[data-f="momcue"]');
     await expect(cues.nth(0)).toContainText("1:43");
     await expect(cues.nth(0)).toContainText("Street ambience");
+    await expect(cues.nth(0)).toContainText("Street sounds · Evidence");
     await expect(cues.nth(1)).toContainText("No note");
 
     // A moment cues the player there, paused; focus stays on it.
@@ -10461,6 +13814,10 @@ test.describe("video source player and transport (RS-DF-13b)", () => {
     ).toBeVisible();
     expect((await seekCalls()).at(-1)).toBe(103);
     await expect(start).toBeFocused();
+    const topicInput = rail.getByRole("textbox", { name: /Topics/ });
+    await expect(topicInput).toHaveValue("Street sounds, Evidence");
+    await topicInput.fill("Evidence, Edited topic");
+    await expect(topicInput).toHaveValue("Evidence, Edited topic");
     expect(await focusOnBody()).toBe(false);
   });
 
@@ -11837,7 +15194,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     fixture = transcript,
     signedIn = false,
     captureFixture?: {
-      durationMs: number;
+      durationMs?: number;
       playerDuration: number;
       preferredLanguage?: string;
     },
@@ -11879,7 +15236,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     );
     if (captureFixture) {
       const source = state.sources.find((source) => source.id === videoId)!;
-      Object.assign(source.details, { durationMs: captureFixture.durationMs });
+      if (captureFixture.durationMs !== undefined)
+        Object.assign(source.details, {
+          durationMs: captureFixture.durationMs,
+        });
       await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
         route.fulfill({
           json: {
@@ -12268,6 +15628,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       let status = first;
       let published = false;
       const asked: string[] = [];
+      let pausedReads = 0;
       let subtitles: unknown;
       let held: Promise<void> | undefined;
       const column = await openVideo(
@@ -12308,7 +15669,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
                 languageName: "Korean",
                 ...status,
               };
-              if (request.method() === "GET") await held;
+              if (request.method() === "GET") {
+                if (json.state === "paused") pausedReads += 1;
+                await held;
+              }
               // A held read may have been given up by then.
               await route.fulfill({ json }).catch(() => undefined);
             },
@@ -12344,6 +15708,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         column,
         text,
         asked,
+        pausedReads: () => pausedReads,
         strip: column.locator('[data-f="translation"]'),
         now: (next: Status) => (status = next),
         publish: () => {
@@ -12408,6 +15773,75 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(f.strip).not.toContainText("To pick a clip");
       await button("Show English").click();
       await expect(f.text).toContainText("Hello everyone");
+    });
+
+    test("Paused translation has no estimate and follows resumed work", async ({
+      page,
+    }) => {
+      test.setTimeout(45_000);
+      const f = await openForeign(page, {
+        state: "translating",
+        progress: { percent: 50, reachedMs: 420_000, elapsedMs: 420_000 },
+      });
+      await expect(f.strip).toContainText("about 7 min left");
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "50",
+      );
+      f.now({ state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused", {
+        timeout: 12_000,
+      });
+      // Observe another actual status read rather than sleeping.
+      await expect
+        .poll(f.pausedReads, { timeout: 12_000 })
+        .toBeGreaterThanOrEqual(2);
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.text).toContainText(lines[0]!);
+      await expect(
+        f.strip.getByRole("button", { name: "Cancel" }),
+      ).toBeVisible();
+      await expect(f.strip.getByRole("button")).toHaveCount(1);
+      f.now({
+        state: "translating",
+        progress: { percent: 25, reachedMs: 60_000, elapsedMs: 65_000 },
+      });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      );
+      expect(f.asked).toEqual([]);
+      f.publish();
+      await expect(f.text).toContainText("Hello everyone", { timeout: 12_000 });
+      await expect(f.strip).toContainText(
+        "Translated from Korean by computer.",
+      );
+      expect(f.asked).toEqual([]);
+    });
+
+    test("Paused translation has no estimate when first opened", async ({
+      page,
+    }) => {
+      const f = await openForeign(page, { state: "paused" });
+      await expect(f.strip).toContainText("Translation is paused");
+      await expect(f.strip.getByRole("progressbar")).toHaveCount(0);
+      await expect(f.strip).not.toContainText("left");
+      await expect(f.text).toContainText(lines[0]!);
+      f.now({ state: "translating" });
+      await expect(f.strip).toContainText("Translating to English", {
+        timeout: 12_000,
+      });
+      await expect(f.strip.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "0",
+      );
+      await expect(f.strip).not.toContainText("left");
+      expect(f.asked).toEqual([]);
     });
 
     test("Cancel says so at once while the worker is still stopping", async ({
@@ -12793,7 +16227,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       });
   });
 
-  test.describe("word timing that arrives after the captions (#716)", () => {
+  test.describe("captions and measured words (#716)", () => {
     const count = 60;
     const phrase = (i: number, pauses = true) => [
       "Line",
@@ -12857,14 +16291,14 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         original: english,
       };
     };
-    /** Open the video on its captions, with timing still being measured. */
+    /** Open the video on its captions, or on words measured already. */
     async function openCaptions(
       page: Page,
       desktop = false,
       pauses = true,
       clip?: { startMs: number; endMs: number },
+      timed = false,
     ) {
-      let timed = false;
       const column = await openVideo(
         page,
         true,
@@ -12893,14 +16327,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
             "**/transcripts/clip-evidence/M7lc1UVf-VE*",
             (route) => route.fulfill({ json: publish(timed, pauses) }),
           );
-          await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-            route.fulfill({
-              json: {
-                transcriptVersionId: publish(timed).transcriptVersionId,
-                state: timed ? "ready" : "pending",
-              },
-            }),
-          );
         },
       );
       const text = column.getByRole("document", { name: /^Transcript\./ });
@@ -12910,14 +16336,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         text,
         tools: page.locator('[data-f="tools"]'),
         rail: page.getByRole("complementary", { name: "Player" }),
-        /** Publish the measured times and wait for the reader to take them. */
-        async arrive() {
-          const reload = page.waitForResponse(
-            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
-          );
-          timed = true;
-          await reload;
-        },
+        /** The next read finds the same words with measured times. */
         publishTiming() {
           timed = true;
         },
@@ -12927,18 +16346,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
       }, seconds);
-    /** The desktop player is an embedded page that reports by message. */
-    const embedAt = (page: Page, seconds: number) =>
-      page
-        .frames()
-        .find((frame) => frame.url().includes("youtube-nocookie.com/embed/"))!
-        .evaluate((currentTime) => {
-          const info = { playerState: 1, currentTime };
-          window.parent.postMessage(
-            JSON.stringify({ event: "infoDelivery", info }),
-            "*",
-          );
-        }, seconds);
     const highlighted = (page: Page) =>
       page
         .locator('.video-transcript [data-c][style*="#dfe3e8"]')
@@ -12954,10 +16361,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         [...(CSS.highlights.get("playing-line") ?? [])].map(String).join(""),
       );
 
-    test("the caption being spoken is shaded and followed until words are timed", async ({
+    test("the caption being spoken is shaded and followed", async ({
       page,
     }) => {
-      const { column, text, rail, arrive } = await openCaptions(page);
+      const { text, rail } = await openCaptions(page);
       expect(await playingLine(page)).toBe("");
       await rail.getByRole("button", { name: "Play", exact: true }).click();
       await at(page, 160.7);
@@ -12991,12 +16398,6 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         .poll(() => playingLine(page))
         .toBe("Line number42 shade cover");
       expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
-      const strip = column.locator('[data-f="word-timing"]');
-      await expect(strip).toBeVisible();
-      await arrive();
-      await expect(highlighted(page)).toHaveText("Line");
-      expect(await playingLine(page)).toBe("");
-      await expect(strip).toHaveCount(0);
     });
 
     /** Whether the whole shaded caption is inside the scrolling transcript. */
@@ -13060,112 +16461,34 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(await lineShown(page)).toBe(true);
     });
 
-    test("a strip says word timing waits, runs or did not finish", async ({
+    test("Find and its match reach the caption without word times", async ({
       page,
     }) => {
-      const { column } = await openCaptions(page);
-      const strip = column.locator('[data-f="word-timing"]');
-      const bar = strip.getByRole("progressbar");
-      await expect(strip).toHaveText("Word timing is waiting to start");
-      let status: object = { state: "pending", runningMs: 100_000 };
-      await page.route("**/transcripts/word-timing/M7lc1UVf-VE", (route) =>
-        route.fulfill({
-          json: { transcriptVersionId: id(0x9101), ...status },
-        }),
-      );
-      await expect(strip).toContainText("Timing each word · about 2 min left", {
-        timeout: 12_000,
-      });
-      await expect(bar).toHaveAttribute("aria-valuenow", /^4\d$/);
-      const search = (await column
-        .getByRole("textbox", { name: "Search transcript" })
-        .boundingBox())!;
-      const box = (await strip.boundingBox())!;
-      const words = (await column
-        .getByText("Line number0 shade cover")
-        .first()
-        .boundingBox())!;
-      expect(box.y).toBeGreaterThan(search.y + search.height);
-      expect(box.y + box.height).toBeLessThan(words.y);
-      status = { state: "unavailable" };
-      await expect(strip).toHaveText(
-        "Word timing didn't finish. You can still select by line.",
-        { timeout: 12_000 },
-      );
-      await expect(bar).toHaveCount(0);
-    });
-
-    test("words begin to highlight without moving the reader or losing the draft", async ({
-      page,
-    }) => {
-      const { column, text, tools, rail, arrive } = await openCaptions(page);
-      await text.focus();
-      await text.press("ArrowRight");
-      await text.press("Shift+ArrowRight");
-      await text.press("Shift+ArrowRight");
-      await expect(tools.getByLabel("Selected text")).toHaveText(
-        "“number0 shade”",
-      );
-      const inTime = tools.getByRole("textbox", { name: /^In time/ });
-      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
-      await expect(inTime).toHaveValue("0:00.5");
-      const topics = rail.getByRole("textbox", { name: /Topics/ });
-      await topics.fill("Heat, Trees");
+      const { column, text } = await openCaptions(page);
       const find = column.getByRole("textbox", { name: "Search transcript" });
-      await find.fill("canopy");
-      await rail.getByRole("button", { name: "Play", exact: true }).click();
-      await at(page, 8.7);
-      await expect
-        .poll(() => playingLine(page))
-        .toBe("Line number2 shade cover");
-      const scroller = text.locator("xpath=..");
-      await scroller.evaluate((node) => {
-        node.scrollTop = 900;
-      });
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
-        300,
-      );
-      // Where a passage they are reading sits on screen.
-      const reading = async () =>
-        Math.round(
-          (await text
-            .getByText(/number50/)
-            .first()
-            .boundingBox())!.y,
-        );
-      const before = await reading();
+      await find.fill("line number45 canopy");
+      await expect(column.getByText("1 of 1", { exact: true })).toBeVisible();
+      const match = text.getByText(/number45/).first();
+      await expect(match).not.toBeInViewport();
+      expect(await seeks(page)).toEqual([]);
+      await find.press("Enter");
+      // Caption 45 starts at 180 s.
+      await expect.poll(() => seeks(page)).toEqual([180]);
+      await expect(match).toBeInViewport();
+      await expect(find).toHaveValue("line number45 canopy");
       await expect(highlighted(page)).toHaveCount(0);
-
-      await arrive();
-      await expect(highlighted(page)).toHaveText("number2");
-      expect(Math.abs((await reading()) - before)).toBeLessThanOrEqual(1);
-      await expect(find).toHaveValue("canopy");
-      await expect(tools.getByLabel("Selected text")).toHaveText(
-        "“number0 shade”",
-      );
-      await expect(inTime).toHaveValue("0:00.6");
-      await expect(outTime).toHaveValue("0:01.5");
-      await expect(topics).toHaveValue("Heat, Trees");
-      await expect(
-        rail.getByRole("button", { name: "Pause", exact: true }),
-      ).toBeVisible();
-      expect(
-        await page.evaluate(() => Reflect.get(window, "__veraPlayers").length),
-      ).toBe(1);
-
-      // Seeking is the reader asking to go there: following resumes.
-      await clickTranscriptWord(page, text, "number14");
-      await expect(highlighted(page)).toHaveText("number14");
-      await at(page, 160.7);
-      await expect(highlighted(page)).toHaveText("number40");
-      await expect(highlighted(page)).toBeInViewport();
     });
 
     test("scrolling away while timed words play is respected until playback catches up", async ({
       page,
     }) => {
-      const { text, rail, arrive } = await openCaptions(page);
-      await arrive();
+      const { text, rail } = await openCaptions(
+        page,
+        false,
+        true,
+        undefined,
+        true,
+      );
       await rail.getByRole("button", { name: "Play", exact: true }).click();
       await at(page, 160.7);
       await expect(highlighted(page)).toHaveText("number40");
@@ -13238,11 +16561,13 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("replaying a short clip shows its words after scrolling away (#694)", async ({
       page,
     }) => {
-      const { text, rail, arrive } = await openCaptions(page, false, true, {
-        startMs: 160_600,
-        endMs: 162_100,
-      });
-      await arrive();
+      const { text, rail } = await openCaptions(
+        page,
+        false,
+        true,
+        { startMs: 160_600, endMs: 162_100 },
+        true,
+      );
       const scroller = text.locator("xpath=..");
       const clip = rail.getByRole("button", {
         name: /^Clip 2:40\.6 to 2:42\.1/,
@@ -13320,7 +16645,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       await expect(log).toBeEnabled();
       const approximate = page.locator('[data-f="approximate-times"]');
       await expect(approximate).toHaveText(
-        "Approximate times. This clip will tighten when word timing is done.",
+        "Approximate times. Clips from English videos tighten overnight.",
       );
       publishTiming();
       await log.click();
@@ -13444,7 +16769,10 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     test("an uncertain save is retried on the captions it was made from", async ({
       page,
     }) => {
-      const { text, tools, rail, arrive } = await openCaptions(page, true);
+      const { text, tools, rail, publishTiming } = await openCaptions(
+        page,
+        true,
+      );
       await text.focus();
       await text.press("Shift+ArrowRight");
       const writes: unknown[] = [];
@@ -13478,10 +16806,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         "Retry the unchanged clip to reconcile the previous save.",
       );
       await expect(retry).toBeVisible();
-      await arrive();
-      await embedAt(page, 8.7);
-      await expect(highlighted(page)).toHaveText("number2");
-      await expect(retry).toBeVisible();
+      publishTiming();
       await log.click();
       await expect(
         rail.getByText("Logged to Research fixture. No export was requested."),
@@ -13489,6 +16814,29 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       expect(writes).toHaveLength(2);
       expect(writes[1]).toEqual(writes[0]);
     });
+  });
+
+  test("logs a transcript passage when no video length is known (#271)", async ({
+    page,
+  }) => {
+    // Offline: nothing was saved and the player never reports a length.
+    const column = await openVideo(page, true, transcript, false, {
+      playerDuration: 0,
+    });
+    const tools = page
+      .getByRole("complementary", { name: "Player" })
+      .locator('[data-f="tools"]');
+    const transcriptText = column.getByRole("document", {
+      name: /^Transcript\./,
+    });
+    await transcriptText.focus();
+    await transcriptText.press("Shift+ArrowRight");
+    await transcriptText.press("Shift+ArrowRight");
+    await expect(tools.getByRole("textbox", { name: /^In time/ })).toHaveValue(
+      "0:14.0",
+    );
+    await expect(tools.getByText(/known video duration/)).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
   });
 
   test("RS-DF-24 capture uses recorded duration and locks exact uncertain log draft", async ({
@@ -13660,6 +17008,9 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     const rail = page.getByRole("complementary", { name: "Player" });
     for (const name of ["Mark In at playhead", "Mark Out at playhead"]) {
       const mark = rail.getByRole("button", { name });
+      await expect(mark).toHaveAccessibleDescription(
+        "Read-only — you cannot log clips in this project.",
+      );
       await mark.hover();
       const tip = rail.getByRole("tooltip");
       await expect(tip).toHaveText(
@@ -13698,7 +17049,15 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
       );
     };
     await openVideo(page, true, transcript, false, undefined, noteShown, true);
-    await page.locator('[data-f="why"]').click();
+    const opener = page.locator('[data-f="why"]');
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Why this source is here",
+    });
+    await expect(dialog).toBeVisible();
+    // The locked design keeps focus on Why added while the note is read.
+    await expect(opener).toBeFocused();
     const note = page.getByText(
       "Only project members with write access can edit the Why note.",
     );
@@ -13706,6 +17065,7 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
     expect(await inFullView(note)).toBe(true);
     await page.keyboard.press("Escape");
     await expect(note).toHaveCount(0);
+    await expect(opener).toBeFocused();
   });
 
   test("#794 what New clip says lines up with the rest of the panel", async ({
@@ -15193,8 +18553,35 @@ test.describe("RS-DF-17 still Library and source operations", () => {
         stills.getByRole("button", { name: /A retained still/ }),
       ).toBeVisible();
       await expect(stills.getByText("Other source picture")).toHaveCount(0);
-      await stills.getByRole("button", { name: "Crop this still" }).click();
-      await stills.getByLabel("Width", { exact: true }).fill("0.5");
+      const cropButton = stills.getByRole("button", {
+        name: "Crop this still",
+      });
+      // The button is off until the picture loads, and press() does not wait.
+      await expect(cropButton).toBeEnabled();
+      await cropButton.press("Enter");
+      await expect(
+        stills.getByRole("heading", { name: "Crop a saved still" }),
+      ).toBeFocused();
+      // Escape from the initial focus, without focusing a crop input first.
+      await page.keyboard.press("Escape");
+      await expect(
+        stills.getByRole("button", { name: "Save cropped still" }),
+      ).toHaveCount(0);
+      await expect(cropButton).toBeFocused();
+      expect(cropRequests).toHaveLength(0);
+      await cropButton.press("Enter");
+      const width = stills.getByLabel("Width", { exact: true });
+      await width.press("ArrowDown");
+      await expect(width).toHaveValue("0.99");
+      await width.press("Escape");
+      await expect(
+        stills.getByRole("button", { name: "Save cropped still" }),
+      ).toHaveCount(0);
+      await expect(cropButton).toBeFocused();
+      expect(cropRequests).toHaveLength(0);
+      await cropButton.press("Enter");
+      await expect(width).toHaveValue("1");
+      await width.fill("0.5");
       await stills.getByRole("button", { name: "Save cropped still" }).click();
       await expect(stills.getByRole("alert")).toContainText(
         "Item does not belong",
@@ -15602,8 +18989,8 @@ test.describe("saved Chrome picture crop (#97)", () => {
     }
     async function selectPassage() {
       await page
-        .locator('[data-f="list"] [data-open]')
-        .filter({ hasText: quoteText })
+        .getByRole("region", { name: "Saved quotes", exact: true })
+        .getByRole("button", { name: quoteText, exact: true })
         .click();
       await expect(
         page.getByRole("img", { name: "Saved picture of the quoted passage" }),
@@ -15647,7 +19034,16 @@ test.describe("saved Chrome picture crop (#97)", () => {
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((role) => role === "top")).toBe(true);
     const initialTopReads = reads.length;
+    // Neither picture has Draw box, so neither explanation offers drawing.
+    const note = page.locator(".web-page-source-note");
+    await expect(note).toHaveText(
+      "The top of the page as captured, for viewing only. Quotes can be logged in Text.",
+    );
     await selectPassage();
+    await expect(note).toHaveText(
+      "The quoted passage as captured, for viewing only. Quotes can be logged in Text.",
+    );
+    await expect(page.getByRole("button", { name: "Draw box" })).toHaveCount(0);
     expect(topReceiptRequests).toEqual(["?role=top"]);
     expect(passageReceiptRequests).toEqual([
       `${prefix}/items/${quoteId}/extension-capture`,
@@ -15819,7 +19215,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
         stills.getByRole("button", { name: "Close stills" }),
       ).toBeVisible();
       await expect(title).toHaveValue("New independent draft");
-      const views = page.getByRole("navigation", { name: "Article views" });
+      const views = page.getByRole("group", { name: "Source view" });
       await views.getByRole("button", { name: "Text", exact: true }).click();
       await expect(title).toHaveValue("New independent draft");
       await views.getByRole("button", { name: "Page picture" }).click();
@@ -16136,7 +19532,7 @@ test.describe("saved Chrome picture crop (#97)", () => {
 });
 
 for (const desktop of [false, true]) {
-  test(`Add YouTube link opens the exact existing source without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
+  test(`Add YouTube link keeps the list and its existing row opens without a legacy Review route (${desktop ? "Desktop" : "Web"})`, async ({
     page,
   }) => {
     const { sent } = await research(page, { desktop });
@@ -16155,9 +19551,13 @@ for (const desktop of [false, true]) {
       .click();
     await expect(dialog).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await existing
+      .getByRole("button", { name: "A fixture video", exact: true })
+      .click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
-    ).toBeFocused();
+    ).toBeVisible();
     await expect(
       workspace.getByRole("button", { name: "Open transcript and log clips" }),
     ).toHaveCount(0);
@@ -16233,6 +19633,8 @@ for (const viewport of [
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await catalog.locator(`[data-srow="${videoId}"] [data-f="stitle"]`).click();
     await expect(
       workspace.getByRole("heading", { name: "A fixture video" }),
     ).toBeVisible();
@@ -16303,6 +19705,9 @@ for (const viewport of [
     expect(writes).toEqual([]);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
     await expect(add).toHaveCount(0);
+    await catalog
+      .locator(`[data-srow="${sourceId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.locator('[data-f="why"]')).toContainText(text);
     expect(addedSources).toHaveLength(1);
     expect(writes).toEqual([{ reason: text, expectedReasonVersion: 0 }]);
@@ -16415,6 +19820,11 @@ test("RS-682 retains refused Why drafts independently across reused sources", as
       .fill(`https://youtu.be/${source.media}`);
     await add.getByLabel(/^Why this\?/).fill(source.draft);
     await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await expect(workspace).toHaveCount(0);
+    await catalog
+      .getByRole("button", { name: source.title, exact: true })
+      .click();
     await expectDraft(source);
   };
   for (const source of existing) {
@@ -16562,12 +19972,7 @@ test("#713 pasted YouTube hit and miss use one exact read in a 2,000-source proj
         `/cloud-api/api/projects/${projectId}/sources/youtube-lookup?videoId=${videoId}`,
       ]);
       if (mode === "hit") {
-        await expect(
-          workspace.getByRole("heading", { name: "A fixture video" }),
-        ).toBeVisible();
-        await workspace
-          .getByRole("button", { name: "← Sources", exact: true })
-          .click();
+        await expect(workspace).toHaveCount(0);
       } else {
         await expect(dialog.getByLabel("Link", { exact: true })).toHaveValue(
           `https://youtu.be/${videoId}`,
@@ -16766,6 +20171,7 @@ test("RS-DF-24 admitted batch retries exact Why handoff without creating twice",
   expect(writes).toEqual([]);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
   await expect(add).toHaveCount(0);
+  await catalog.locator(`[data-srow="${sourceId}"] [data-f="stitle"]`).click();
   await expect(page.locator('[data-f="why"]')).toContainText(text);
   expect(creates).toBe(1);
   expect(preflights).toBe(0);
@@ -17143,6 +20549,119 @@ test("the header fits its longest role, name and Sync failed at every size (#791
   }
 });
 
+// #1171: exercise the real header in both branches without a host-wide write.
+test("1171 fixture account menu uses only host authority and keeps the editor mounted", async ({
+  page,
+}) => {
+  const endsAt = new Date(Date.now() + 86_400_000).toISOString();
+  for (const discord of [false, true]) {
+    for (const canManage of [false, true]) {
+      await page.goto("/");
+      await page.evaluate(
+        async ({ discord, canManage }) => {
+          const path = "/src/test-support/frame-header-harness.tsx";
+          const { mountFrameHeader } = await import(path);
+          const main = document.createElement("main");
+          main.className = "shell";
+          document.body.replaceChildren(main);
+          const props = {
+            projectName: "Synthetic project",
+            role: canManage ? "viewer" : "owner",
+            sync: "synced",
+            discord,
+            downtime: {
+              scopeKey: "fixture-account",
+              projection: { canManage, notice: null },
+            },
+          } as const;
+          const fixture = mountFrameHeader(main, props);
+          // Change the account projection without replacing the header instance.
+          main.addEventListener("fixture-revoke", () =>
+            fixture.render({
+              ...props,
+              downtime: {
+                ...props.downtime,
+                projection: { canManage: false, notice: null },
+              },
+            }),
+          );
+          main.addEventListener("fixture-restore", () => fixture.render(props));
+          main.addEventListener("fixture-switch-account", () =>
+            fixture.render({
+              ...props,
+              downtime: { ...props.downtime, scopeKey: "different-account" },
+            }),
+          );
+        },
+        { discord, canManage },
+      );
+      const main = page.locator("main.shell");
+      const trigger = page.locator("[data-acct-btn]");
+      const menu = page.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = page.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      await trigger.click();
+      await expect(
+        menu.getByRole("menuitem", { name: /Sign out/ }),
+      ).toBeVisible();
+      if (discord)
+        await expect(
+          menu.getByRole("menuitem", { name: "Your settings" }),
+        ).toBeVisible();
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        continue;
+      }
+      await expect(item).toContainText("Only you see this item.");
+      await item.click();
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await message.fill("Synthetic offline notice");
+      await dialog.getByLabel("Show until").fill(endsAt);
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "true";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Unable to update");
+      await expect(message).toHaveValue("Synthetic offline notice");
+      await main.evaluate((el) => {
+        el.dataset.failDowntimeSave = "false";
+      });
+      await dialog.getByRole("button", { name: "Show notice" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect(main).toHaveAttribute(
+        "data-downtime-saved",
+        JSON.stringify({ message: "Synthetic offline notice", endsAt }),
+      );
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await main.dispatchEvent("fixture-revoke");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await expect(item).toBeVisible();
+      await item.click();
+      await message.fill("Previous account draft");
+      await main.dispatchEvent("fixture-switch-account");
+      await expect(dialog).toHaveCount(0);
+      await main.dispatchEvent("fixture-restore");
+      await expect(dialog).toHaveCount(0);
+      await trigger.click();
+      await item.click();
+      await expect(message).toHaveValue("");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    }
+  }
+});
+
 test("fields in Account and local setup are dark with pale text (#791)", async ({
   page,
 }) => {
@@ -17352,14 +20871,17 @@ for (const surface of ["Desktop", "Web"] as const)
     await expect(sync).toHaveText("Synced");
     await expect(again).toHaveCount(0);
 
-    // And at once when Try again succeeds, without dropping the keyboard.
+    // And at once when Try again succeeds, without dropping the keyboard. Time
+    // stands still, so the page's own next round can't bring it back first.
     failing = "all";
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
     await nextRound();
     await nextRound();
     await expect(sync).toHaveText("Sync failed");
     failing = undefined;
     await again.press("Enter");
     await expect(sync).toHaveText("Synced");
+    await page.clock.resume();
     await expect(header.locator('[data-mode="research"]')).toBeFocused();
     await expect(row).toBeVisible();
 
@@ -17397,23 +20919,26 @@ test("RS-DF-24 Desktop Home and header refusal use mounted navigation", async ({
   await expect(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
+  const title = page.locator('[data-srow] [data-f="stitle"]').first();
+  await expect(title).toHaveCSS("font-size", "13px");
   const view = header.getByRole("button", { name: /View settings/ });
-  await expect(view).toHaveAttribute("aria-disabled", "true");
-  await expect(view).toHaveAccessibleDescription("Coming later");
-  await view.hover();
-  await expect(header.getByRole("tooltip")).toHaveText("Coming later");
-  await view.focus();
   await view.press("Enter");
-  await view.press("Space");
-  expect(
-    await view.evaluate((button) =>
-      button.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      ),
-    ),
-  ).toBe(false);
-  await expect(view).toHaveAttribute("aria-expanded", "false");
-  await expect(header.locator("#tl-view")).toHaveCount(0);
+  const settings = header.getByRole("dialog", { name: "View settings" });
+  const size = settings.getByRole("slider");
+  await expect(size).toBeFocused();
+  await size.press("ArrowRight");
+  await expect(size).toHaveValue("105");
+  await expect(page.locator(".research-project")).toHaveCSS(
+    "--research-text-size",
+    "1.05rem",
+  );
+  await expect(title).toHaveCSS("font-size", "13.65px");
+  await size.dblclick();
+  await expect(size).toHaveValue("100");
+  await expect(title).toHaveCSS("font-size", "13px");
+  await size.press("Escape");
+  await expect(view).toBeFocused();
+  await expect(settings).toHaveCount(0);
   const home = header.getByRole("link", { name: "VERA home" });
   await home.click();
   await expect(
@@ -18582,10 +22107,12 @@ test("Research #720 adopted empty recapture keeps its exact confirmation date", 
   await pictureTab.click();
   await expect(subtitle).toHaveText(confirmation);
   await expect(image).toHaveJSProperty("naturalWidth", 400);
-  expect(sourceReads.length).toBeGreaterThan(readsBeforeReopen);
-  const reopenedRasterReads = rasterReads.slice(initialRasterReads.length + 1);
-  expect(reopenedRasterReads.length).toBeGreaterThan(0);
-  expect(reopenedRasterReads.every((revision) => revision === 2)).toBe(true);
+  await expect
+    .poll(() => sourceReads.length)
+    .toBeGreaterThan(readsBeforeReopen);
+  // The admitted immutable raster stays mounted across reading modes. Refresh
+  // the head, but never refetch or replace an already decoded matching pin.
+  expect(rasterReads).toEqual([...initialRasterReads, 2]);
   expect(replacementReads).toBe(1);
   expect(writes).toBe(1);
 });
@@ -19184,3 +22711,107 @@ for (const viewport of [
     await expect(rows).toHaveCount(stressDenseCount + 5);
   });
 }
+
+for (const desktop of [false, true]) {
+  test(`RS-1046 ${desktop ? "desktop" : "hosted"} opens first selected keyword and ordinary title separately`, async ({
+    page,
+  }) => {
+    const body =
+      "Canopy. " +
+      Array.from(
+        { length: 100 },
+        (_, i) => `Paragraph ${i}: words in the article.\n\n`,
+      ).join("") +
+      "Council appears here. Council again.";
+    await research(page, { desktop, articleBody: body, keywordFixture: true });
+    await page
+      .locator(".source-keyword-chip")
+      .filter({ hasText: "Council" })
+      .click();
+    await page
+      .getByRole("button", { name: "Open first of 2 keyword hits" })
+      .click();
+    await expect(
+      page.getByText("Opened first keyword hit.", { exact: true }),
+    ).toBeVisible();
+    const article = page.getByRole("document", { name: /^Article text/ });
+    await expect(article).toContainText("Council appears here.");
+    await expect(
+      article.getByText("Council appears here. Council again.", {
+        exact: true,
+      }),
+    ).toBeInViewport();
+    await page
+      .getByRole("button", { name: /^(← Sources|Back to Sources)$/ })
+      .click();
+    await page.locator(`[data-srow="${articleId}"] [data-f="stitle"]`).click();
+    await expect(
+      page.getByText("Opened first keyword hit.", { exact: true }),
+    ).toHaveCount(0);
+  });
+}
+
+test("RS-1046 refuses a first hit that becomes stale before workspace mount", async ({
+  page,
+}) => {
+  await research(page, {
+    articleBody: "Canopy. Council passage.",
+    keywordFixture: true,
+    keywordStaleOnMount: true,
+  });
+  await page
+    .locator(".source-keyword-chip")
+    .filter({ hasText: "Council" })
+    .click();
+  await page
+    .locator('[data-srow="' + articleId + '"]')
+    .getByRole("button", { name: "Open first of 1 keyword hits" })
+    .click();
+  await expect(
+    page.getByText(
+      "The keyword hit is no longer available in this exact source. Return to Sources and try again.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Opened first keyword hit.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("document", { name: /^Article text/ }),
+  ).toContainText("Council passage.");
+});
+
+test("RS-1046 retained speech opens the exact cue without autoplay or logging", async ({
+  page,
+}) => {
+  const { sent } = await research(page, {
+    speech: true,
+    keywordFixture: true,
+    keywordAudio: true,
+  });
+  await page
+    .locator(".source-keyword-chip")
+    .filter({ hasText: "Council" })
+    .click();
+  await page
+    .locator('[data-srow="' + audioId + '"]')
+    .getByRole("button", { name: "Open first of 1 keyword hits" })
+    .click();
+  const workspace = page.getByRole("region", { name: "Audio workspace" });
+  await expect(
+    workspace.getByText("Opened first keyword hit.", { exact: true }),
+  ).toBeVisible();
+  const audio = workspace.locator("audio");
+  await expect
+    .poll(() =>
+      audio.evaluate((el: HTMLAudioElement) => ({
+        paused: el.paused,
+        position: el.currentTime,
+      })),
+    )
+    .toEqual({ paused: true, position: 8 });
+  await expect(
+    workspace.getByText("Council passage", { exact: true }),
+  ).toBeInViewport();
+  expect(sent).toEqual([]);
+});

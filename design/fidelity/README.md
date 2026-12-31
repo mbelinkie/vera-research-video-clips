@@ -53,6 +53,61 @@ archive. It also runs inside `npm test` (`scripts/visual-fidelity.test.mjs`),
 so the required **Check** job fails on one changed byte, a missing file or a
 missing or disagreeing handoff row.
 
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes
+([TL#1933](https://github.com/mbelinkie/vera-script-to-timeline/issues/1933)),
+when the app should now look better than the locked design (TL#1934). Ordinary
+work still matches the design. Use one entry per PR, not one per tweak.
+Authoring has
+[its own version of these steps](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/design/fidelity/README.md#making-an-approved-improvement-the-locked-look);
+the files and the approval rule differ here.
+
+**Research can't lock an improvement yet.** `accepted.link` must be a link to a
+Producer comment, and on December 26, 2026 TL#1933 had no comment from him giving
+the go-ahead. His go-ahead is only quoted in that ticket's description, which
+Authoring's check accepts and this one doesn't. Never write that comment for him,
+link one that doesn't cover the improvement, or loosen the check. Without a
+comment that covers it, stop before step 2.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name in the same folder and change only the improved
+   part. If the region renders the r14 `review` page, copy that too and point its
+   `dc-import` at the new app file.
+2. **Lock it.** Add a `feature` entry with a new id to `references.json`, listing
+   every file it loads, and a row for each new file in
+   `RESEARCH-R14-HANDOFF.md`. `authority` names only the improved part.
+   `accepted.link` is the Producer's go-ahead comment on TL#1933, or his own
+   comment for anything on that ticket's "Ask Matthew first" list. Never describe
+   an improvement as seen by him if it wasn't. Add the entry to the inventory
+   tests in `scripts/visual-fidelity.test.mjs`. A copy of a VERA shell or Project
+   settings design also joins the `shell` list in `openDesign`
+   (`scripts/visual-fidelity-capture.mjs`).
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. Do the same for every other region that
+   shows the improved part. `validateRegionMap` ties some
+   settings, such as `plainBackdrop`, to a design id that several regions share.
+   Don't replace that id, because the other regions still use it. Accept the new
+   id beside it for this one region, keep every other condition, and add a test
+   that no other region may use it.
+4. **Change the app.** For lifted parts, point the region in `design/lift.json` at
+   the new design and file, then run `npm run design:lift`. Don't edit generated
+   files, because the next run overwrites them.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, rebuild, and the same gate must fail.
+6. **Record it** beside the new handoff rows: before and after pictures, the rule
+   it follows or the exception it adds
+   ([design rules](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/design-rules.md),
+   TL#1952), and the decision link. The PR's independent reviewer checks the
+   record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending` without Matthew's own word for
+that region ([the only three so far](#sources-pictures-not-compared-for-now)). The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Research has no committed example; Authoring's is
+[the row menu](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/prototypes/issue-1934/README.md).
+
 ## Whole-window composition evidence
 
 The required Check job also captures actual hosted whole-window evidence
@@ -71,11 +126,20 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-The full-width Sources locks use the r14 `review` frames (`#F1280` and
+### Sources pictures not compared for now
+
+`research.sources.list`, `research.sources.row` and
+`research.sources.hidden-row` are `pending` since #1046, because its approved
+keyword row and Hits column replace what they show. Matthew agreed on December
+28, 2026, 1:37 pm: "Yes, accept the recommendation." The gate still measures
+them but they can't fail it. A ticket in the polish pass locks them again with
+the new look. Every other locked region stays locked.
+
+The full-width Sources references use the r14 `review` frames (`#F1280` and
 `#F1024`) under Producer decision rs519-sources-geometry (#519).
 `research.sources.row` checks "Shade: A Civic History" in the unfiltered list
 (#251). It focuses the next row's Hide, then Shade's, to scroll the row into
-view on both sides. `research.sources.list` locks the Book-filtered toolbar,
+view on both sides. `research.sources.list` covers the Book-filtered toolbar,
 headings and row (#325). Playwright checks the full list height below the
 live controls. `research.sources.hide-status` measures the full Undo notice,
 including the r14 canvas behind its rounded corners, but remains `pending`
@@ -253,28 +317,32 @@ Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
 full-page sign-in regions (the logo and full name). It starts from the #802
 file, so it also holds the #631 and #802 words. Those three earlier files stay
 locked. `design/logo/` holds the logo itself.
+Since #1170, `tl1104-shell-r2-research-1170` owns
+`research.frame.account-menu`: the #848 file plus the "Your settings" entry.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632, #735).** `research.account.members-first-invite`, both
-`members-no-account-*`, `members-self-demote` and `members-leave` are `locked`
-at both sizes against `tl1106-settings-r7`, the approved 920-wide Project
-settings window. r7 has one Members state, so its own controls reach each view.
-The app keeps its own words in seven places, each a named exception that masks
-only its lines of text: `members-735-editor-description` and the six
-`members-632-*` ones the Producer signed off on 2026-12-23. These regions set
-`plainBackdrop: true`: before capture, both sides replace the page behind the
-floating panel with one flat colour and square off the design's simulated
-window, because both show in the pixels around the panel's rounded corners. The
-panel, its corners, border and shadow are still compared exactly.
-`validateRegionMap` limits the setting to these panels.
-`research.account.members-conflict` is also compared with r7 and stays
-`pending`, as do the other Members views.
+**Members views (#632, #735, #516).** Fifteen Members views are `locked` at
+both sizes against `tl1106-settings-r7`, the approved 920-wide Project settings
+window. r7 has one Members state, so its own controls reach each view. The app
+keeps its own words in seven places, each a named exception that masks only its
+lines of text: `members-735-editor-description` and the six `members-632-*` ones
+the Producer signed off on 2026-12-23. These regions set `plainBackdrop: true`:
+before capture, both sides replace the page behind the floating panel with one
+flat colour and square off the design's simulated window, because both show in
+the pixels around the panel's rounded corners. The panel, its corners, border
+and shadow are still compared exactly. `validateRegionMap` limits the setting to
+these panels and the separately approved session-expired notice (#1077).
 
-All the other Members views are compared with r7 too (#918). Four of them,
+Six stay `pending`, each for words or privacy the Producer has not accepted:
+`members-editor-view`, `members-researcher-view`, `members-viewer`,
+`members-invite-sent`, `members-conflict` and `members-open-to-join`. Their notes
+in `regions.json` say what differs.
+
+Four of the locked views,
 `members-20`, `members-long`, `members-owner-long` and `members-pending`, show
 rosters that the r7 file still draws but its State menu does not list. They
 set `design.membersRosterPreset`, which calls the design's own `apply(name)`
@@ -285,8 +353,9 @@ each for its own region, and the capture fails if the roster does not appear.
 Members popup and the two name errors with the focus ring on. The design's
 State menu draws them without it, so those five regions end their design setup
 with one focus or key step on the same control. `research.frame.not-member`
-signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app has no
-activity, last-used mode or "new" markers to show yet (#306).
+signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app
+now shows who last changed a project, and when (#1103), and no paired capture
+of them has been reviewed since.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -299,8 +368,8 @@ Undo content region uses r14 `app`. The review page's frames draw the
 view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
 margin (Producer, 2026-12-07, #251), so in the review frames the app is
 always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
-in Show hidden, with "Show in Sources" (Owner and Producers only). It is
-`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+in Show hidden, with "Show in Sources" (Owner and Producers only). It was
+`locked` at 0 px at both sizes until #1046. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
 note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558):
@@ -439,6 +508,21 @@ Step actions are `click`, `hover`, `press` (with `key`) and `focus`. Targets
 are `{ "selector" }` or `{ "role", "name", "nth" }`. There is no state book
 yet; RS-DF-02 adds it.
 
+### Saved web-page body frame (#1009)
+
+The article and failed web-page bodies stay locked to r14 at both nominal
+viewports. Approved r5 adds the shared Source view strip above that same
+body. Only these two locks use `design.frameHeight`: 737.9375 px for 1280 × 800
+and 701.9375 px for 1024 × 768. The gate reflows the sized child of the r14 review
+frame before pixel alignment, then moves the aligned frame down by the difference
+between the rounded and fractional height (0.0625 px) so the body starts on a
+whole pixel, as it does in the app. Both sides are captured inside the window:
+the app now fits it exactly, and Chromium's capture beyond the viewport, which
+the tall review page would otherwise use alone, picks another monospace font and
+re-rasters rounded corners one level apart. The real app viewport, body selectors
+and comparison rules are unchanged. The existing 9 × 9 bottom-corner allowances
+move with the body edge; no allowance grows and none is added.
+
 ### Frame size versus browser content (RS-DF-22, #537)
 
 A nominal viewport key names the design's outer frame, not necessarily its
@@ -485,8 +569,14 @@ browser sizes; its fixture types real Research drafts before the session ends.
 The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
 because the approved words name an Authoring script, its two sample edits, an
 email address the Research session does not carry, and "this browser" where the
-drafts live in one tab. Expiry remains pending until the Producer approves that
-wording, as every exception needs. Welcome and returning were locked by #616;
+drafts live in one tab. The Producer approved those four lines on #903, and
+`session-expired-research-words` accepts exactly them. The remaining 92 pixels
+were at the notice's four rounded corners, where the page behind shows through.
+For #1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
+notice alone. With the page behind blanked on both sides, both nominal sizes
+measured 0 changed pixels and 0 structural differences, so expiry is locked.
+The existing wording exceptions remain unchanged; the notice, border and corners
+are still compared exactly. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 

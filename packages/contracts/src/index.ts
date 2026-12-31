@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
   ClipExportStatusSchema,
@@ -9,7 +10,9 @@ import {
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
+export * from "./authoring-library-clip.js";
 export * from "./library.js";
+export * from "./library-import.js";
 export * from "./pdf.js";
 export * from "./page-capture.js";
 export * from "./saved-page.js";
@@ -43,6 +46,19 @@ export function primaryLanguage(value: string): string {
 
 export function languagesEquivalent(left: string, right: string): boolean {
   return primaryLanguage(left) === primaryLanguage(right);
+}
+
+/** A project phrase matches text in its own language, or any text for "mul". */
+export function keywordPhraseAppliesTo(
+  phraseLanguage: string,
+  textLanguage: string | undefined,
+): boolean {
+  const language = normalizeLanguageTag(phraseLanguage);
+  return (
+    language === "mul" ||
+    (textLanguage !== undefined &&
+      language === normalizeLanguageTag(textLanguage))
+  );
 }
 
 export function formatLanguageLabel(
@@ -116,7 +132,7 @@ export const ProjectVisibilitySchema = z.enum([
 ]);
 
 export const UserHandleValidationMessage =
-  "Handle must be 3–32 characters and use letters, numbers, or underscores, starting with a letter.";
+  "Handle must be 2–32 characters using letters, numbers, underscores, or periods (no consecutive periods).";
 
 export function normalizeUserHandle(value: string): string {
   const normalized = value
@@ -124,7 +140,7 @@ export function normalizeUserHandle(value: string): string {
     .replace(/^@/u, "")
     .normalize("NFKC")
     .toLocaleLowerCase("en-US");
-  if (!/^[a-z][a-z0-9_]{2,31}$/u.test(normalized)) {
+  if (!/^[a-z0-9_.]{2,32}$/u.test(normalized) || normalized.includes("..")) {
     throw new Error(UserHandleValidationMessage);
   }
   return normalized;
@@ -133,7 +149,7 @@ export function normalizeUserHandle(value: string): string {
 export const UserHandleSchema = z
   .string()
   .trim()
-  .min(3)
+  .min(2)
   .max(33)
   .transform((value, context) => {
     try {
@@ -146,6 +162,48 @@ export const UserHandleSchema = z
       return z.NEVER;
     }
   });
+
+export const DiscordUsernameSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .refine(
+    (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+  );
+
+/** Only the admitted account's own available methods, never provider IDs. */
+export const OwnSignInMethodsSchema = z
+  .object({
+    emailPassword: z.boolean(),
+    discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
+  })
+  .strict()
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
+  );
+export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
+
+/** Server-verified provider observation; never an HTTP-supplied identity. */
+export const DiscordIdentityObservationSchema = z
+  .object({
+    subject: z
+      .string()
+      .regex(/^discord:[1-9][0-9]{0,19}$/u)
+      .refine((subject) => {
+        const id = subject.slice("discord:".length);
+        return id.length < 20 || id <= "18446744073709551615";
+      }),
+    username: DiscordUsernameSchema,
+    observedAt: z.iso.datetime(),
+  })
+  .strict();
+export type DiscordIdentityObservation = z.infer<
+  typeof DiscordIdentityObservationSchema
+>;
 
 export const AuthenticatedActorSchema = z.object({
   userId: IdSchema,
@@ -241,7 +299,7 @@ const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2}|sources\/[a-f0-9-]{36}\/article-images\/[1-9]\d*\/[0-7])$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -264,7 +322,7 @@ export function isDesktopAudioPlaybackPath(path: string) {
 }
 
 export function isLocalAudioTranscriptionPath(path: string) {
-  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript$/iu.test(
+  return /^\/api\/projects\/[a-f0-9-]{36}\/audio\/[a-f0-9-]{36}\/transcript(?:\?retry=true)?$/iu.test(
     path,
   );
 }
@@ -887,6 +945,7 @@ export const UserSchema = z.object({
 });
 
 export const SessionProfileSchema = UserSchema.extend({
+  canStartProjects: z.boolean().optional(),
   platformAdministrator: z.boolean(),
 });
 
@@ -910,12 +969,27 @@ export const RegisterUserRequestSchema = z.strictObject({
 });
 
 /** One rule for a project's name, whether it is being created or renamed. */
-export const ProjectNameSchema = z.string().trim().min(1).max(160);
+export const ProjectNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  // Keep the UTF-16 limit used by the form and its maxlength attribute.
+  .refine(
+    (name) => name.length <= 160,
+    "Enter a name of 160 characters or fewer.",
+  );
+const ProjectDescriptionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (description) => description.length <= 2_000,
+    "Enter a description of 2,000 characters or fewer.",
+  );
 
 export const CreateProjectRequestSchema = z
   .object({
     name: ProjectNameSchema,
-    description: z.string().trim().max(2_000).default(""),
+    description: ProjectDescriptionSchema.default(""),
     kind: ProjectKindSchema.default("shared"),
     visibility: ProjectVisibilitySchema.optional(),
   })
@@ -990,7 +1064,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 const ProjectShape = {
   id: IdSchema,
   name: ProjectNameSchema,
-  description: z.string().trim().max(2_000).default(""),
+  description: ProjectDescriptionSchema.default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
   version: z.number().int().positive(),
@@ -1019,13 +1093,157 @@ export const ProjectSchema = z
   .object(ProjectShape)
   .superRefine(validateProjectKindVisibility);
 
+/** Catalog-owned release metadata, never accepted from the browser. */
+export const ReleaseVideoIdSchema = z.string().regex(/^[A-Za-z0-9_-]{11}$/u);
+export const ReleaseVideoSchema = z
+  .object({
+    videoId: ReleaseVideoIdSchema,
+    title: z.string().trim().min(1).max(1000),
+    publishedAt: UtcTimestampSchema,
+    metadataFetchedAt: UtcTimestampSchema,
+  })
+  .strict();
+export const ProjectReleaseSchema = z
+  .object({
+    markId: IdSchema,
+    revision: z.number().int().positive(),
+    markedBy: IdSchema,
+    markedAt: UtcTimestampSchema,
+    video: ReleaseVideoSchema.optional(),
+  })
+  .strict();
+const releaseCommandBase = z.object({
+  expectedRevision: z.number().int().nonnegative().max(2147483647),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+export const ProjectReleaseCommandSchema = z.discriminatedUnion("command", [
+  releaseCommandBase
+    .extend({
+      command: z.literal("mark"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("change-video"),
+      videoId: ReleaseVideoIdSchema.nullable(),
+    })
+    .strict(),
+  releaseCommandBase.extend({ command: z.literal("undo") }).strict(),
+  releaseCommandBase
+    .extend({
+      command: z.literal("put-back"),
+      undoKey: releaseCommandBase.shape.idempotencyKey,
+    })
+    .strict(),
+]);
+export const ProjectReleaseReceiptSchema = z
+  .object({
+    projectId: IdSchema,
+    revision: z.number().int().positive(),
+    markId: IdSchema.optional(),
+  })
+  .strict();
+export type ReleaseVideo = z.infer<typeof ReleaseVideoSchema>;
+export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
+export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
+export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
+
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
+    /** Present only when the project is not active. "closed" appears only in
+     * the receipt of its deletion: nobody can read a deleted project. */
+    state: z.enum(["archived", "closed"]).optional(),
+    releaseRevision: z.number().int().nonnegative().optional(),
+    release: ProjectReleaseSchema.optional(),
+    ownerDisplayName: UserSchema.shape.displayName.optional(),
+    archivedByDisplayName: UserSchema.shape.displayName.optional(),
+    archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
+    /** Present only for the configured VERA Administrator. The effective
+     * role above governs project actions; this is their real membership. */
+    administratorAccess: z
+      .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
+      .optional(),
+    /** Names their work in a project whose member list they aren't on. */
+    veraAdministrator: VeraAdministratorSchema.optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
+
+/** A decimal string preserves ordered PostgreSQL bigint watermarks exactly. */
+export const ShellActivityRevisionSchema = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,18})$/)
+  .refine(
+    (value) =>
+      value.length < 19 ||
+      (value.length === 19 && value <= "9223372036854775807"),
+  );
+export const ShellModeSchema = z.enum(["research", "authoring"]);
+export const OwnProjectShellStateSchema = z.strictObject({
+  lastMode: ShellModeSchema.nullable(),
+  researchSeenRevision: ShellActivityRevisionSchema.nullable(),
+  authoringSeenRevision: ShellActivityRevisionSchema.nullable(),
+});
+/** Internal verified mode-load receipt; HTTP must establish that the
+ * watermark came from the actually observed, committed content. */
+export const ObservedShellModeSchema = z.strictObject({
+  mode: ShellModeSchema,
+  admissionEpoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  revision: ShellActivityRevisionSchema.nullable(),
+});
+/** Who last changed one side of a project, for one person's home (#1103). Only
+ * a current member is named. `unknown` is an old source that names nobody. */
+export const HomeLastChangeSchema = z.discriminatedUnion("who", [
+  z.strictObject({
+    who: z.literal("member"),
+    name: UserSchema.shape.displayName,
+    at: UtcTimestampSchema,
+  }),
+  z.strictObject({
+    who: z.enum(["you", "former", "unknown"]),
+    at: UtcTimestampSchema,
+  }),
+]);
+/** The person's own home (#306). A null last change means nobody has changed
+ * that side. What Authoring did not say, or may not be told to this person, has
+ * a null `authoringUpdated` and no `authoringLastChange` at all. */
+export const OwnHomeStateSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  /** What the creator's next project can't be called. Advisory: the server decides. */
+  ownProjectNames: z.array(z.string()),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      lastMode: ShellModeSchema.nullable(),
+      opensIn: ShellModeSchema,
+      researchUpdated: z.boolean(),
+      researchLastChange: HomeLastChangeSchema.nullable(),
+      authoringUpdated: z.boolean().nullable(),
+      authoringLastChange: HomeLastChangeSchema.nullable().optional(),
+    }),
+  ),
+});
+/** Research says it was opened; the front door says so for Authoring. */
+export const ProjectOpenedRequestSchema = z.strictObject({
+  mode: z.literal("research"),
+  admissionEpoch: ObservedShellModeSchema.shape.admissionEpoch,
+});
+export type HomeLastChange = z.infer<typeof HomeLastChangeSchema>;
+export type OwnHomeState = z.infer<typeof OwnHomeStateSchema>;
+export type ProjectOpenedRequest = z.infer<typeof ProjectOpenedRequestSchema>;
+export type ShellMode = z.infer<typeof ShellModeSchema>;
+export type OwnProjectShellState = z.infer<typeof OwnProjectShellStateSchema>;
+export type ObservedShellMode = z.infer<typeof ObservedShellModeSchema>;
 
 export const ProjectMemberSchema = z.object({
   projectId: IdSchema,
@@ -1040,6 +1258,60 @@ export const ProjectMemberSchema = z.object({
 export const OwnProjectMembershipSchema = ProjectMemberSchema.extend({
   admissionEpoch: z.number().int().positive(),
 });
+
+/** What a member's page needs to act on the project itself: its current name,
+ * version and whether it is archived (#286). Nobody can read a deleted one. */
+export const OwnProjectAccessSchema = z.object({
+  membership: OwnProjectMembershipSchema,
+  project: z.object({
+    id: IdSchema,
+    name: ProjectNameSchema,
+    version: z.number().int().positive(),
+    state: z.enum(["active", "archived"]),
+  }),
+});
+
+/** Research project access is not the same thing as project membership.
+ * In particular, the configured VERA Administrator has no admission epoch
+ * or member version when visiting a project they have never joined. Keep the
+ * membership-only contract above for callers that require a real admission. */
+export const ResearchProjectAccessSchema = z
+  .discriminatedUnion("kind", [
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("member"),
+      userId: IdSchema,
+      effectiveRole: ProjectRoleSchema,
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("vera-administrator"),
+      userId: IdSchema,
+      membership: OwnProjectMembershipSchema.nullable(),
+      effectiveRole: z.literal("owner"),
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+  ])
+  .superRefine((access, ctx) => {
+    if (
+      access.membership &&
+      (access.membership.projectId !== access.project.id ||
+        access.membership.userId !== access.userId)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["membership"],
+        message: "Membership must belong to this project and person.",
+      });
+    if (
+      access.kind === "member" &&
+      access.effectiveRole !== access.membership.role
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["effectiveRole"],
+        message: "Member authority must match the stored role.",
+      });
+  });
 
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
@@ -1070,6 +1342,7 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
 export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
   {
     user: ProjectMemberSummarySchema.shape.user,
+    discordUsername: DiscordUsernameSchema.optional(),
   },
 );
 
@@ -1085,7 +1358,14 @@ export const ProjectInvitationSchema = z
     id: IdSchema,
     projectId: IdSchema,
     projectName: z.string().trim().min(1).max(160),
-    invitee: z.object({ id: IdSchema, handle: UserHandleSchema }).strict(),
+    invitee: z
+      .object({
+        id: IdSchema,
+        handle: UserHandleSchema,
+        /** Only in the authorized Producer list, with the newer opt-in. */
+        displayName: UserSchema.shape.displayName.optional(),
+      })
+      .strict(),
     inviter: z
       .object({
         id: IdSchema,
@@ -1108,6 +1388,7 @@ export const ProjectInvitationSchema = z
 /** Installed apps refuse fields they do not know, so names are asked for. */
 export const ProjectInvitationListQuerySchema = z.object({
   names: z.literal("1").optional(),
+  inviteeNames: z.literal("1").optional(),
 });
 export const CreateProjectInvitationRequestSchema = z
   .object({
@@ -1197,6 +1478,25 @@ export const RenameProjectRequestSchema = z
   })
   .strict();
 
+export const UpdateProjectDescriptionRequestSchema = z.strictObject({
+  description: ProjectDescriptionSchema,
+  expectedVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(512),
+});
+
+/** #286: archive, restore and delete all carry the same request. */
+export const ChangeProjectStateRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+export const ProjectStateCommandSchema = z.enum([
+  "archive",
+  "restore",
+  "delete",
+]);
+
 export const ProjectGovernanceEventSchema = z
   .object({
     id: IdSchema,
@@ -1213,6 +1513,13 @@ export const ProjectGovernanceEventSchema = z
       "member_removed",
       "ownership_transferred",
       "project_renamed",
+      "project_archived",
+      "project_restored",
+      "project_closed",
+      "project_released",
+      "project_release_video_changed",
+      "project_release_undone",
+      "project_release_restored",
     ]),
     actorId: IdSchema,
     targetUserId: IdSchema.optional(),
@@ -2025,6 +2332,68 @@ export const UpdateProjectKeywordRequestSchema = z
     { message: "A keyword update must change at least one editable field." },
   );
 
+// Complete versioned alias snapshot; existing aliases are never removed by Save.
+const keywordDetailsAliasFields = {
+  language: LanguageTagSchema,
+  phrase: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .refine(
+      (value) => validKeywordPhrase(value, 160),
+      "Keyword phrase must contain 1–160 normalized characters.",
+    ),
+  enabled: z.boolean(),
+};
+
+export const UpdateProjectKeywordDetailsRequestSchema = z
+  .strictObject({
+    label: CreateProjectKeywordRequestSchema.shape.label,
+    description: z.string().trim().max(1_000).nullable(),
+    expectedKeywordVersion: z.number().int().positive(),
+    aliases: z
+      .array(
+        z.union([
+          z.strictObject({
+            ...keywordDetailsAliasFields,
+            id: IdSchema,
+            expectedAliasVersion: z.number().int().positive(),
+          }),
+          z.strictObject(keywordDetailsAliasFields),
+        ]),
+      )
+      .min(1)
+      .max(100),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .superRefine((command, context) => {
+    const ids = new Set<string>();
+    let additions = 0;
+    for (const alias of command.aliases) {
+      if ("id" in alias) {
+        if (ids.has(alias.id))
+          context.addIssue({
+            code: "custom",
+            message: "Duplicate saved alias ID.",
+          });
+        ids.add(alias.id);
+      } else {
+        additions++;
+        if (!alias.enabled)
+          context.addIssue({
+            code: "custom",
+            message: "New aliases must be enabled.",
+          });
+      }
+    }
+    if (additions > 20)
+      context.addIssue({
+        code: "custom",
+        message: "Add at most 20 phrases per save.",
+      });
+  });
+
 export const UpdateProjectKeywordResponseSchema = z
   .object({
     projectId: IdSchema,
@@ -2612,6 +2981,58 @@ export const UpdateProjectLocalProcessingResponseSchema =
     enqueuedCount: z.number().int().min(0).max(50),
     remainingUnprocessedCount: z.number().int().nonnegative(),
   }).strict();
+
+/** The legal basis one project uses its sources under. */
+export const RightsBasisSchema = z.enum([
+  "fair_use",
+  "licensed_or_public_domain",
+  "permission_on_file",
+]);
+
+/** The one sentence a person sees when the rights basis gate refuses. */
+export const rightsBasisRequiredMessage =
+  "A Producer must confirm this project's rights basis before paid online work or media export.";
+
+/** Version 0 is not confirmed. Each confirmation or change adds a version. */
+export const ProjectRightsBasisSchema = z
+  .object({
+    projectId: IdSchema,
+    version: z.number().int().nonnegative(),
+    state: z.enum(["not_confirmed", "confirmed"]),
+    basis: RightsBasisSchema.optional(),
+    confirmedBy: ProjectVideoReviewActorSchema.optional(),
+    confirmedAt: UtcTimestampSchema.optional(),
+    /** Exports requested under the current version. Retries are not counted. */
+    exportsCovered: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (value) => {
+      const confirmed = value.state === "confirmed";
+      return (
+        value.version > 0 === confirmed &&
+        [value.basis, value.confirmedBy, value.confirmedAt].every(
+          (evidence) => (evidence !== undefined) === confirmed,
+        )
+      );
+    },
+    { message: "Rights basis evidence is present exactly when confirmed." },
+  );
+
+export const UpdateProjectRightsBasisRequestSchema = z
+  .object({
+    basis: RightsBasisSchema,
+    expectedVersion: z.number().int().nonnegative(),
+    expectedExportsCovered: z.number().int().nonnegative().optional(),
+    idempotencyKey: z.string().trim().min(1).max(512),
+  })
+  .strict();
+
+export const UpdateProjectRightsBasisResponseSchema =
+  ProjectRightsBasisSchema.safeExtend({
+    /** Exports covered by the previous basis when the command was saved. */
+    previousExportsCovered: z.number().int().nonnegative(),
+  });
 
 export const UpdateOwnProjectVideoFlagRequestSchema = z
   .object({
@@ -3274,6 +3695,61 @@ export const AudioSpeechTranscriptSchema = z
 
 export type AudioSpeechTranscript = z.infer<typeof AudioSpeechTranscriptSchema>;
 
+// Recognition leases are opaque capabilities returned only to the claimant.
+// Renew every 30 seconds; the catalog's lease is valid for two minutes.
+export const AudioTranscriptRenewIntervalMs = 30_000;
+/** A refusal ends the claim; a passing outage does not until it could lapse. */
+export function audioLeaseLost(error: unknown, renewedAt: number) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return (
+    (typeof status === "number" && [401, 403, 404, 409].includes(status)) ||
+    Date.now() - renewedAt >= 120_000 - AudioTranscriptRenewIntervalMs
+  );
+}
+
+export const AudioTranscriptIdentitySchema = z.strictObject({
+  origin: z.enum(["file", "url"]),
+  audioSha256: Sha256Schema,
+  durationMs: z.number().int().positive().max(MaxAudioDurationMs),
+});
+export type AudioTranscriptIdentity = z.infer<
+  typeof AudioTranscriptIdentitySchema
+>;
+
+export const AudioTranscriptStatusSchema = z.strictObject({
+  state: z.enum(["pending", "ready", "no_speech", "unavailable"]),
+  attempt: z.number().int().nonnegative(),
+  active: z.boolean(),
+});
+export type AudioTranscriptStatus = z.infer<typeof AudioTranscriptStatusSchema>;
+
+export const AudioTranscriptClaimRequestSchema =
+  AudioTranscriptIdentitySchema.extend({
+    retry: z.boolean().default(false),
+  });
+export const AudioTranscriptLeaseSchema = AudioTranscriptIdentitySchema.extend({
+  token: z.uuid(),
+});
+export type AudioTranscriptLease = z.infer<typeof AudioTranscriptLeaseSchema>;
+export const AudioTranscriptClaimSchema = z.strictObject({
+  status: AudioTranscriptStatusSchema,
+  lease: AudioTranscriptLeaseSchema.nullable(),
+});
+export type AudioTranscriptClaim = z.infer<typeof AudioTranscriptClaimSchema>;
+
+export const AudioTranscriptCompletionSchema = z.discriminatedUnion("outcome", [
+  AudioTranscriptLeaseSchema.extend({
+    outcome: z.literal("ready"),
+    transcript: AudioSpeechTranscriptSchema,
+  }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("no_speech") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("unavailable") }),
+  AudioTranscriptLeaseSchema.extend({ outcome: z.literal("deferred") }),
+]);
+export type AudioTranscriptCompletion = z.infer<
+  typeof AudioTranscriptCompletionSchema
+>;
+
 export const LocalVideoTranscriptSchema = z
   .strictObject({
     original: LocalFileIdentitySchema,
@@ -3377,18 +3853,28 @@ export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
   const published = PublishedClipEvidenceTracksSchema.parse(
     shared ? withoutOriginal : input,
   );
+  return encodeVerifiedCompactClipEvidence(
+    shared ? { ...published, original: published.english } : published,
+  );
+}
+
+/** Packs a publication whose tracks have already passed schema validation. */
+export function encodeVerifiedCompactClipEvidence({
+  english,
+  original,
+  preferred,
+  ...publication
+}: PublishedClipEvidenceTracks) {
   return {
-    ...published,
+    ...publication,
     form: "compact" as const,
-    english: compactTrack(published.english),
-    ...(shared
+    english: compactTrack(english),
+    ...(original === english
       ? { original: "english" as const }
-      : published.original
-        ? { original: compactTrack(published.original) }
+      : original
+        ? { original: compactTrack(original) }
         : {}),
-    ...(published.preferred
-      ? { preferred: compactTrack(published.preferred) }
-      : {}),
+    ...(preferred ? { preferred: compactTrack(preferred) } : {}),
   };
 }
 
@@ -4218,6 +4704,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
     clip: true,
   }).optional(),
 });
+/** `settled` is final for the range, whether or not its words were found. */
+export const ClipWordTimingSchema = z.enum(["waiting", "running", "settled"]);
+export type ClipWordTiming = z.infer<typeof ClipWordTimingSchema>;
 export const ClipCandidateSchema = z.object({
   id: IdSchema,
   projectId: IdSchema,
@@ -4235,12 +4724,16 @@ export const ClipCandidateSchema = z.object({
   version: z.number().int().positive(),
   /** Saved-range counter; absent on pre-revision payloads (read as 1). */
   rangeRevision: z.number().int().positive().optional(),
+  /** Where timing the words of this saved range stands, on the single-clip
+   * read. Absent until a night has looked at it. */
+  wordTiming: ClipWordTimingSchema.optional(),
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
 /** Compact, authorized Authoring read; immutable detail is fetched separately. */
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
+  wordTiming: true,
 }).strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
@@ -4249,32 +4742,49 @@ export const AuthoringClipCatalogQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(50).default(50),
     cursor: AuthoringClipCatalogCursorSchema.optional(),
+    /** Also list clips stored only as Library items. Older apps never ask. */
+    includeLibraryClips: z.literal("true").optional(),
   })
   .strict();
-export const AuthoringClipCatalogPageSchema = z
-  .object({
-    projectId: IdSchema,
-    clips: z.array(AuthoringClipCatalogRowSchema).max(50),
-    nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
-    syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
-  })
-  .strict()
-  .superRefine((page, ctx) => {
-    if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["clips"],
-        message: "Authoring catalog clips must belong to the requested project",
-      });
-    }
-    if (page.nextCursor !== null && page.clips.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["nextCursor"],
-        message: "Empty continuing page",
-      });
-    }
-  });
+const authoringClipCatalogPage = <Row extends z.ZodType<{ projectId: string }>>(
+  row: Row,
+) =>
+  z
+    .object({
+      projectId: IdSchema,
+      clips: z.array(row).max(50),
+      nextCursor: AuthoringClipCatalogCursorSchema.nullable(),
+      syncCursor: z.string().regex(/^(0|[1-9][0-9]*)$/),
+    })
+    .strict()
+    .superRefine((page, ctx) => {
+      if (page.clips.some((clip) => clip.projectId !== page.projectId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["clips"],
+          message:
+            "Authoring catalog clips must belong to the requested project",
+        });
+      }
+      if (page.nextCursor !== null && page.clips.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["nextCursor"],
+          message: "Empty continuing page",
+        });
+      }
+    });
+export const AuthoringClipCatalogPageSchema = authoringClipCatalogPage(
+  AuthoringClipCatalogRowSchema,
+);
+/** The page an opted-in reader gets: both forms, newest first. */
+export const AuthoringClipCatalogWithLibraryPageSchema =
+  authoringClipCatalogPage(
+    z.union([AuthoringLibraryClipSchema, AuthoringClipCatalogRowSchema]),
+  );
+export type AuthoringClipCatalogWithLibraryPage = z.infer<
+  typeof AuthoringClipCatalogWithLibraryPageSchema
+>;
 export type AuthoringClipCatalogRow = z.infer<
   typeof AuthoringClipCatalogRowSchema
 >;
@@ -5061,7 +5571,10 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
@@ -5479,8 +5992,6 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
-  /** This worker can measure word timing for the transcript once it is live. */
-  wordTiming: z.boolean().optional(),
 });
 
 const WordTimingTokenSchema = z.discriminatedUnion("status", [
@@ -5513,33 +6024,31 @@ export const FailWordTimingRequestSchema = z.strictObject({
   retryable: z.boolean(),
 });
 
+const WordTimingLeaseSecondsSchema = z.number().int().min(15).max(900);
+
 export const ClaimWordTimingRequestSchema = z.strictObject({
-  leaseSeconds: z.number().int().min(15).max(900),
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  /** Only clips last saved by then: the worker times yesterday's at night. */
+  savedBefore: UtcTimestampSchema.optional(),
 });
 
-export const HeartbeatWordTimingRequestSchema =
-  ClaimWordTimingRequestSchema.extend({
-    attempt: z.number().int().positive(),
-  });
+export const HeartbeatWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  attempt: z.number().int().positive(),
+});
 
 export const ClaimedWordTimingJobSchema = z.strictObject({
   jobId: IdSchema,
   attempt: z.number().int().positive(),
   providerMediaId: z.string().min(1).max(64),
   transcript: NormalizedTranscriptSchema,
+  /** The lines logged clips use. Only their words are measured. */
+  segmentIds: z.array(IdSchema).min(1),
 });
 
 export const WordTimingOutcomeSchema = z.strictObject({
-  /** `superseded`: another transcript became active first and was left alone. */
+  /** `superseded`: the job was dropped before its result came in. */
   outcome: z.enum(["published", "superseded"]),
-});
-
-/** Cheap enough to poll: it never carries the transcript itself. */
-export const TranscriptWordTimingStatusSchema = z.strictObject({
-  transcriptVersionId: IdSchema,
-  state: z.enum(["none", "pending", "ready", "unavailable"]),
-  /** How long the current attempt has run; absent while a job waits. */
-  runningMs: z.number().int().nonnegative().optional(),
 });
 
 /** A foreign video's own transcript, saved before anyone asks for English. */
@@ -5569,6 +6078,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Translation requested, but no current worker can report progress. */
+    "paused",
     /** Asked to stop; the worker still has the job. */
     "canceling",
     "failed",
@@ -5588,14 +6099,39 @@ export const AddEnglishSubtitlesRequestSchema = z.strictObject({
     .max(20 * 1024 * 1024),
 });
 
-export const ActiveTranscriptBundleSchema = z.object({
-  transcriptVersionId: IdSchema,
-  manifest: TranscriptManifestSchema,
-  manifestObject: FinalizedObjectSchema.extend({
-    type: z.literal("manifest"),
-  }),
-  downloads: z.array(TranscriptDownloadTargetSchema).min(2),
-});
+export const ActiveTranscriptBundleSchema = z
+  .object({
+    transcriptVersionId: IdSchema,
+    // Only a target-owned imported catalog version carries publication identity.
+    // The immutable manifest still names the original publication.
+    publication: z
+      .object({
+        projectId: IdSchema,
+        transcriptVersionId: IdSchema,
+        catalogProjectId: IdSchema,
+      })
+      .strict()
+      .optional(),
+    manifest: TranscriptManifestSchema,
+    manifestObject: FinalizedObjectSchema.extend({
+      type: z.literal("manifest"),
+    }),
+    downloads: z.array(TranscriptDownloadTargetSchema).min(2),
+  })
+  .superRefine((bundle, context) => {
+    if (
+      bundle.publication &&
+      (bundle.publication.projectId !== bundle.manifest.projectId ||
+        bundle.publication.transcriptVersionId !== bundle.manifest.id ||
+        bundle.publication.transcriptVersionId === bundle.transcriptVersionId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Imported transcript publication identity does not match its manifest.",
+      });
+    }
+  });
 
 export const ProjectKeywordScanInputSnapshotSchema = z
   .object({
@@ -5612,8 +6148,11 @@ export const ProjectKeywordScanInputSnapshotSchema = z
       snapshot.job.attempt !== snapshot.attempt ||
       snapshot.transcript.transcriptVersionId !==
         snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.id !== snapshot.job.transcriptVersionId ||
-      snapshot.transcript.manifest.projectId !== snapshot.job.projectId ||
+      snapshot.transcript.manifest.id !==
+        (snapshot.transcript.publication?.transcriptVersionId ??
+          snapshot.job.transcriptVersionId) ||
+      (snapshot.transcript.publication?.catalogProjectId ??
+        snapshot.transcript.manifest.projectId) !== snapshot.job.projectId ||
       snapshot.transcript.manifest.catalogVideoId !==
         snapshot.job.projectVideoId
     ) {
@@ -6233,6 +6772,10 @@ export const StartPaidServiceRequestSchema =
   PaidServiceRequestCommandSchema.extend({
     /** The estimate shown beside Start. */
     estimateMicros: PaidMicrosSchema,
+    /** Older clients may replay an already started request, but new work
+     * requires explicit consent to the disclosure shown beside Start. */
+    disclosureVersion: z.number().int().positive().optional(),
+    consentAccepted: z.literal(true).optional(),
   }).strict();
 const PaidRequestPersonSchema = z
   .object({ userId: IdSchema, displayName: z.string() })
@@ -6529,6 +7072,52 @@ export const CloudProviderLaunchGrantSchema = z
     issuedAt: UtcTimestampSchema,
   })
   .strict();
+
+/** Explicit consent for a selected provider at a project Start boundary. */
+export const ProjectProviderConsentSchema = z
+  .object({
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAccepted: z.literal(true),
+  })
+  .strict();
+
+/** Server-side evidence, not a renderer-facing grant or permission token. */
+export const ProjectProviderConsentEvidenceSchema = z
+  .object({
+    projectId: IdSchema,
+    accountId: IdSchema,
+    providerId: ProviderIdSchema,
+    service: LanguageServiceKindSchema,
+    disclosureVersion: z.number().int().positive(),
+    consentAcceptedAt: UtcTimestampSchema,
+  })
+  .strict();
+
+export const ProjectProviderLaunchAuthoritySchema =
+  ProjectProviderConsentEvidenceSchema.extend({
+    id: IdSchema,
+    issuedAt: UtcTimestampSchema,
+    expiresAt: UtcTimestampSchema,
+    version: z.number().int().positive(),
+  })
+    .strict()
+    .refine(
+      (grant) =>
+        Date.parse(grant.consentAcceptedAt) <= Date.parse(grant.issuedAt) &&
+        Date.parse(grant.issuedAt) < Date.parse(grant.expiresAt),
+      { message: "Project provider authority timestamps are inconsistent." },
+    );
+
+/** A saved provider choice conveys neither consent nor spending authority. */
+export const CloudProviderSelectionPreferenceSchema =
+  CloudProviderPreferenceSchema.omit({ accessRequestId: true }).strict();
+
+export const UpdateCloudProviderSelectionPreferenceRequestSchema =
+  UpdateCloudProviderPreferenceRequestSchema.omit({
+    accessRequestId: true,
+  }).strict();
 
 export const CloudProviderUsageSchema = z
   .object({
@@ -7175,6 +7764,7 @@ export const BatchOptionsSchema = z.object({
   priority: BatchPrioritySchema.default("normal"),
   /** Absence is compatibility-only and is interpreted as local Whisper. */
   transcriptionExecutionPolicy: TranscriptionExecutionPolicySchema.optional(),
+  transcriptionConsent: ProjectProviderConsentSchema.optional(),
   translationConsent: CloudTranslationConsentSchema.optional(),
 });
 
@@ -7394,8 +7984,17 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The resolved policy shown in preflight, independent of an override. */
+    reviewedSourcePolicy: BatchSourcePolicySchema.optional(),
+    /** Stable for retries of one explicit batch submission. */
+    submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
     acceptedEstimateMicros: PaidMicrosSchema.optional(),
+    /** Explicit ordinary Link admission, not a named batch. */
+    directAdd: z.literal(true).optional(),
+  }).refine((body) => body.directAdd !== true || body.inputs.length === 1, {
+    path: ["inputs"],
+    message: "A direct add requires exactly one video.",
   });
 
 export const HostedTranscriptionApprovalSchema = z
@@ -8149,6 +8748,14 @@ export const ExportRequestSchema = z
     selection: ClipSelectionSchema,
     sourceLanguageClass: ExportSourceLanguageClassSchema,
     sourceRights: ExportSourceRightsSnapshotSchema.optional(),
+    /** The project basis it was requested under. Absent on older exports. */
+    rightsBasis: z
+      .object({
+        version: z.number().int().positive(),
+        basis: RightsBasisSchema,
+      })
+      .strict()
+      .optional(),
     subtitleTracks: ExportSubtitleTrackSnapshotsSchema.optional(),
     noSpeechAttestation: NoSpeechAttestationSchema.optional(),
     preset: ExportPresetSnapshotSchema,
@@ -9875,6 +10482,9 @@ export const LoggedExportCanceledSchema = z
     }
   });
 
+/** The refusal code for an export whose project this person can no longer reach. */
+export const LoggedExportAccessEndedCode = "logged_export_access_ended";
+
 export const ProcessAcceptedLoggedExportRequestSchema = z
   .object({
     requestId: IdSchema,
@@ -10077,9 +10687,20 @@ export const WorkerUploadTranscriptArtifactRequestSchema = z
   })
   .strict();
 
+/** Why the free translator made this English although paid translation was
+ * chosen. */
+export const PaidTranslationMissedSchema = z.enum([
+  "monthly_limit_reached",
+  "paid_estimate_unavailable",
+  "paid_terms_changed",
+  "paid_approval_used",
+  "paid_translation_failed",
+]);
+
 export const WorkerFinalizeTranscriptRequestSchema =
   FinalizeTranscriptRequestSchema.extend({
     attempt: z.number().int().positive(),
+    paidTranslationMissed: PaidTranslationMissedSchema.optional(),
   });
 
 export const WorkerTranslateTranscriptRequestSchema = z
@@ -10228,6 +10849,9 @@ export type UpdateSessionProfileRequest = z.infer<
 >;
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
+export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
+export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
+export type VeraAdministrator = z.infer<typeof VeraAdministratorSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
@@ -10252,7 +10876,14 @@ export type JoinOpenProjectRequest = z.infer<
 export type UpdateProjectGovernanceRequest = z.infer<
   typeof UpdateProjectGovernanceRequestSchema
 >;
+export type ChangeProjectStateRequest = z.infer<
+  typeof ChangeProjectStateRequestSchema
+>;
+export type ProjectStateCommand = z.infer<typeof ProjectStateCommandSchema>;
 export type RenameProjectRequest = z.infer<typeof RenameProjectRequestSchema>;
+export type UpdateProjectDescriptionRequest = z.infer<
+  typeof UpdateProjectDescriptionRequestSchema
+>;
 export type ProjectGovernanceEvent = z.infer<
   typeof ProjectGovernanceEventSchema
 >;
@@ -10744,9 +11375,6 @@ export type VideoTranslationStatus = z.infer<
 export type AddEnglishSubtitlesRequest = z.infer<
   typeof AddEnglishSubtitlesRequestSchema
 >;
-export type TranscriptWordTimingStatus = z.infer<
-  typeof TranscriptWordTimingStatusSchema
->;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema
 >;
@@ -10866,6 +11494,9 @@ export type WithdrawProjectKeywordSuggestionRequest = z.infer<
 export type WithdrawProjectKeywordSuggestionResponse = z.infer<
   typeof WithdrawProjectKeywordSuggestionResponseSchema
 >;
+export type UpdateProjectKeywordDetailsRequest = z.infer<
+  typeof UpdateProjectKeywordDetailsRequestSchema
+>;
 export type UpdateProjectKeywordRequest = z.infer<
   typeof UpdateProjectKeywordRequestSchema
 >;
@@ -10962,6 +11593,10 @@ export type ProjectKeywordScanArtifactUploadGrant = z.infer<
 >;
 export type ProjectKeywordScanArtifactDownloadTarget = z.infer<
   typeof ProjectKeywordScanArtifactDownloadTargetSchema
+>;
+export type ProjectRightsBasis = z.infer<typeof ProjectRightsBasisSchema>;
+export type UpdateProjectRightsBasisRequest = z.infer<
+  typeof UpdateProjectRightsBasisRequestSchema
 >;
 export type UpdateProjectLocalProcessingRequest = z.infer<
   typeof UpdateProjectLocalProcessingRequestSchema
@@ -11147,6 +11782,21 @@ export type UpdateCloudProviderConfigurationRequest = z.infer<
 export type CloudProviderLaunchGrant = z.infer<
   typeof CloudProviderLaunchGrantSchema
 >;
+export type ProjectProviderConsent = z.infer<
+  typeof ProjectProviderConsentSchema
+>;
+export type ProjectProviderConsentEvidence = z.infer<
+  typeof ProjectProviderConsentEvidenceSchema
+>;
+export type ProjectProviderLaunchAuthority = z.infer<
+  typeof ProjectProviderLaunchAuthoritySchema
+>;
+export type CloudProviderSelectionPreference = z.infer<
+  typeof CloudProviderSelectionPreferenceSchema
+>;
+export type UpdateCloudProviderSelectionPreferenceRequest = z.infer<
+  typeof UpdateCloudProviderSelectionPreferenceRequestSchema
+>;
 export type CloudProviderUsage = z.infer<typeof CloudProviderUsageSchema>;
 export type CloudProviderOperation = z.infer<
   typeof CloudProviderOperationSchema
@@ -11259,6 +11909,7 @@ export type WorkerCreateTranscriptUploadRequest = z.infer<
 export type WorkerUploadTranscriptArtifactRequest = z.infer<
   typeof WorkerUploadTranscriptArtifactRequestSchema
 >;
+export type PaidTranslationMissed = z.infer<typeof PaidTranslationMissedSchema>;
 export type WorkerFinalizeTranscriptRequest = z.infer<
   typeof WorkerFinalizeTranscriptRequestSchema
 >;
@@ -11346,3 +11997,5 @@ export type HeartbeatExportWorkerRequest = z.infer<
 export type RevokeExportWorkerRequest = z.infer<
   typeof RevokeExportWorkerRequestSchema
 >;
+
+export * from "./youtube-comments.ts";

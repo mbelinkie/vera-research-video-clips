@@ -110,6 +110,21 @@ export class LocalArtifactLocatorService {
   async configureRoot(
     input: ConfigureLocalArtifactRootRequest,
   ): Promise<ArtifactRootSummary> {
+    return this.repository.configureRoot({
+      label: input.label.trim(),
+      ...(await this.inspectConfiguredRoot(input)),
+    });
+  }
+
+  async checkRootCompatibility(
+    input: Pick<ConfigureLocalArtifactRootRequest, "absolutePath" | "platform">,
+  ): Promise<void> {
+    this.repository.findCompatibleRoot(await this.inspectConfiguredRoot(input));
+  }
+
+  private async inspectConfiguredRoot(
+    input: Pick<ConfigureLocalArtifactRootRequest, "absolutePath" | "platform">,
+  ) {
     const platform = input.platform;
     const absolutePath = validateConfiguredRootPath(
       input.absolutePath,
@@ -117,15 +132,14 @@ export class LocalArtifactLocatorService {
     );
     requireHostPlatform(platform);
     const evidence = await inspectRoot(absolutePath);
-    return this.repository.configureRoot({
-      label: input.label.trim(),
+    return {
       platform,
       absolutePath: evidence.realPath,
       pathFingerprint: createHash("sha256")
         .update(`${platform}\0${evidence.realPath}`)
         .digest("hex"),
       filesystemIdentity: evidence.filesystemIdentity,
-    });
+    };
   }
 
   listRoots(): ArtifactRootSummary[] {

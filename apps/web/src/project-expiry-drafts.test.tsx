@@ -45,6 +45,27 @@ describe("project expiry draft registry", () => {
     expect(fresh.snapshot().size).toBe(0);
   });
 
+  it("keeps named edits with their anchors only when navigating inside the same registry", () => {
+    const project = new ProjectDraftRegistry();
+    const close = project.bind("editor:1", { page: 3 });
+    expect(project.hasUnsaved()).toBe(false);
+    const release = project.bind("note:1", "private", "Quote note");
+    expect(project.hasUnsaved()).toBe(true);
+    const stillMounted = project.bind("batch", "links", "Batch");
+    project.retainForNavigation();
+    close();
+    release();
+    project.finishNavigation();
+    stillMounted();
+    expect(project.peek("batch")).toBeUndefined();
+    expect(project.hasUnsaved()).toBe(true);
+    expect(project.peek("editor:1")?.value).toEqual({ page: 3 });
+    expect(project.peek("note:1")?.value).toBe("private");
+    expect(project.peek("note:2")).toBeUndefined();
+    project.consume("note:1");
+    expect(project.hasUnsaved()).toBe(false);
+  });
+
   it("restores an actual intake owner's typed address without making a request", async () => {
     const request = vi.fn(async () => new Response(null, { status: 500 }));
     const registry = new ProjectDraftRegistry();
@@ -180,6 +201,48 @@ it("gives a restored clip note to its editor when React runs effects twice", asy
   }
 });
 
+it("keeps an older clip edit available for review after another person saves", async () => {
+  const registry = new ProjectDraftRegistry();
+  const release = registry.bind(
+    "clip-metadata:clip:source:3",
+    { notes: "Mine", topics: "Draft", refused: false },
+    "Clip notes and Topics",
+  );
+  registry.retainForNavigation();
+  release();
+  const item = {
+    id: "clip",
+    projectId: "project",
+    sourceId: "source",
+    version: 4,
+    notes: "Theirs",
+    topics: [],
+  } as unknown as LibraryClip;
+  const ui = await renderPanel(
+    <StrictMode>
+      <ProjectDraftContext.Provider value={registry}>
+        <LibraryClipMetadataEditor
+          canWrite
+          item={item}
+          onSaved={vi.fn()}
+          request={vi.fn(() => new Promise<never>(() => {}))}
+          topicSuggestions={[]}
+        />
+      </ProjectDraftContext.Provider>
+    </StrictMode>,
+  );
+  try {
+    expect(ui.find<HTMLInputElement>("input").value).toBe("Draft");
+    ui.button("Reload latest clip");
+    expect(
+      registry.snapshot().get("clip-metadata:clip:source:4")?.value,
+    ).toEqual({ notes: "Mine", topics: "Draft", refused: true });
+    expect(registry.snapshot().size).toBe(1);
+  } finally {
+    await ui.unmount();
+  }
+});
+
 describe("retained expiry notice", () => {
   it("renders inert text, an actual alertdialog, and removes the previous backdrop after sign-in starts", async () => {
     const signIn = vi.fn();
@@ -224,6 +287,31 @@ describe("retained expiry notice", () => {
       ).toBeNull();
       expect(ui.host.textContent).not.toContain("Previous project");
       expect(ui.host.textContent).toContain("allow pop-ups");
+    } finally {
+      await ui.unmount();
+    }
+  });
+
+  it("offers a Discord reauthentication action without replacing the retained draft", async () => {
+    const email = vi.fn();
+    const discord = vi.fn();
+    const ui = await renderPanel(
+      <ProjectExpiryNotice
+        presentation={undefined}
+        displayName="Fixture"
+        drafts={["PDF address"]}
+        started={false}
+        onSignIn={email}
+        onDiscordSignIn={discord}
+      />,
+    );
+    try {
+      await act(async () => ui.click(ui.button("Continue with Discord")));
+      expect(discord).toHaveBeenCalledOnce();
+      expect(email).not.toHaveBeenCalled();
+      expect(ui.host.textContent).toContain("PDF address");
+      await act(async () => ui.click(ui.button("Use email and password")));
+      expect(email).toHaveBeenCalledOnce();
     } finally {
       await ui.unmount();
     }

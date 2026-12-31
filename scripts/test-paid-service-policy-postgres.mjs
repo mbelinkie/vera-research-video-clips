@@ -28,6 +28,7 @@ const data = join(root, "data");
 const run = (command, args) =>
   execFileSync(join(bin, command), args, { stdio: "inherit", timeout: 60_000 });
 let started = false;
+const requestsFile = "packages/catalog/src/paid-service-requests.test.ts";
 try {
   run("initdb", [
     "-D",
@@ -50,19 +51,22 @@ try {
     "start",
   ]);
   started = true;
+  const env = {
+    ...process.env,
+    CLOUD_DATABASE_TEST_URL: `postgresql://vera_paid_policy_test@127.0.0.1:${port}/postgres`,
+  };
   runNativeAssertions(
     root,
     [
       "packages/db-cloud/src/index.test.ts",
       "packages/catalog/src/paid-service-policy.test.ts",
       "packages/catalog/src/paid-service-limit.test.ts",
+      "packages/catalog/src/rights-basis.postgres.integration.test.ts",
+      "packages/catalog/src/project-authority.postgres.integration.test.ts",
       "-t",
-      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL|monthly spend on independent PostgreSQL",
+      "paid service policies|paid-service CAS|serializes first and later saves|optionally migrates a clean isolated PostgreSQL|serializes concurrent clean PostgreSQL|monthly spend on independent PostgreSQL|rights basis on independent PostgreSQL|Administrator writes on independent PostgreSQL",
     ],
-    {
-      ...process.env,
-      CLOUD_DATABASE_TEST_URL: `postgresql://vera_paid_policy_test@127.0.0.1:${port}/postgres`,
-    },
+    env,
     [
       {
         file: "packages/db-cloud/src/index.test.ts",
@@ -92,7 +96,30 @@ try {
         file: "packages/catalog/src/paid-service-limit.test.ts",
         title: "keeps both concurrent spend records for one project and month",
       },
+      {
+        file: "packages/catalog/src/rights-basis.postgres.integration.test.ts",
+        title: "lets exactly one of two Producers confirm and change the basis",
+      },
+      {
+        file: "packages/catalog/src/project-authority.postgres.integration.test.ts",
+        title:
+          "lets the Administrator change one project from two windows at once",
+      },
     ],
+  );
+  runNativeAssertions(
+    root,
+    [requestsFile],
+    env,
+    [
+      "lets one of two Producers decide at once",
+      "gives the last of the limit to one of two approvals",
+      "runs Start or revoke, never both",
+      "runs Start or release, never both",
+      "does not deadlock Start against ordinary batches in pilot mode",
+      "makes one job from two Starts at once, and one operation from two workers",
+      "leaves one job to pay for when Retry and two new Starts race",
+    ].map((title) => ({ file: requestsFile, title })),
   );
 } finally {
   if (started || existsSync(join(data, "postmaster.pid")))

@@ -1,3 +1,13 @@
+import {
+  claimPdfPreparation,
+  mayRenderPdfPreparation,
+  finishPdfPreparation,
+  readPdfPreparationStatus,
+  readPdfPreparationThumbnail,
+  changePdfPreparation,
+  type PdfPreparationResult,
+} from "./pdf-preparation.ts";
+import type { PdfPreparationAction } from "@research-video/contracts";
 import { readSourceReason, writeSourceReason } from "./source-reason.ts";
 import {
   insertPdfAsset,
@@ -43,11 +53,21 @@ import type { PGlite } from "@electric-sql/pglite";
 import { AuthorizationError, requirePermission } from "@research-video/auth";
 import {
   AudioAssetManifestSchema,
+  AudioWaveformDetailSchema,
   AudioSpeechTranscriptSchema,
-  type AudioSpeechTranscript,
+  AudioTranscriptClaimRequestSchema,
+  AudioTranscriptLeaseSchema,
+  AudioTranscriptCompletionSchema,
+  type AudioTranscriptIdentity,
+  type AudioTranscriptLease,
+  type AudioTranscriptCompletion,
   CreateItemRequestSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfRemoveRequestSchema,
+  type PdfTypedQuoteRequest,
   PdfPageNumberSchema,
+  PdfQuotePageSummarySchema,
   type PdfQuoteRequest,
   CreateSourceRequestSchema,
   LibrarySourceSchema,
@@ -86,6 +106,8 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  CaptureAnnotationSchema,
+  type CaptureAnnotation,
   savedPageExcerpt,
   type SavedPage,
   type SavedPageQuoteRequest,
@@ -101,6 +123,12 @@ import {
   readStillObject,
   type StillImages,
 } from "./library-still-assets.ts";
+import {
+  claimAudioTranscriptJob,
+  renewAudioTranscriptJob,
+  completeAudioTranscriptJob,
+  readAudioTranscriptStatus,
+} from "./library-audio-transcript-jobs.ts";
 import {
   audioDigest,
   insertAudioReference,
@@ -124,6 +152,7 @@ import {
 } from "./library-reference-pictures.ts";
 import {
   extensionCaptureFingerprint,
+  hasPassageRectangles,
   insertExtensionCaptureAssets,
   keepExtensionCaptureAssets,
   readExtensionCaptureAsset,
@@ -148,6 +177,9 @@ import {
 } from "./saved-pages.ts";
 import {
   CatalogConflictError,
+  CatalogItemExportedError,
+  CatalogItemInUseError,
+  CatalogItemUseUnknownError,
   CatalogNotFoundError,
   editorialConflict,
 } from "./catalog-errors.ts";
@@ -166,7 +198,16 @@ import {
   readLibrarySourceCounts,
   listLibraryItems,
 } from "./library-queries.ts";
-import { addTopics } from "./topics.ts";
+import {
+  addTopics,
+  addSourceTopics,
+  normalizeTagName,
+  readSourceTopics,
+} from "./topics.ts";
+import {
+  readEffectiveProjectRole,
+  type HostedProjectAuthority,
+} from "./project-authority.ts";
 import {
   articleIdentity,
   canonicalWebLink,
@@ -195,14 +236,23 @@ function createRetry(
       };
 }
 
-async function readCreateReceipt(
+// This is the original URL-only creation shape, including schema ordering.
+function pdfUrlSource(url: string, key: string, pageCount: number) {
+  return CreateSourceRequestSchema.parse({
+    kind: "pdf",
+    idempotencyKey: key,
+    bibliography: { url: { value: url, state: "automatic" } },
+    details: { pageCount },
+  });
+}
+
+async function findCreateReceipt(
   tx: Session,
   table: "library_sources" | "library_items",
   projectId: string,
   actorId: string,
-  retry: ReturnType<typeof createRetry>,
+  key: string,
 ) {
-  if (!retry) return undefined;
   const actorColumn =
     table === "library_sources" ? "create_actor_id" : "created_by";
   const reuseReceipts =
@@ -218,9 +268,26 @@ async function readCreateReceipt(
     `SELECT id,create_fingerprint,'created' AS disposition FROM ${table}
      WHERE project_id=$1 AND ${actorColumn}=$2 AND create_idempotency_key=$3
      ${reuseReceipts}`,
-    [projectId, actorId, retry.key],
+    [projectId, actorId, key],
   );
-  const existing = result.rows[0];
+  return result.rows[0];
+}
+
+async function readCreateReceipt(
+  tx: Session,
+  table: "library_sources" | "library_items",
+  projectId: string,
+  actorId: string,
+  retry: ReturnType<typeof createRetry>,
+) {
+  if (!retry) return undefined;
+  const existing = await findCreateReceipt(
+    tx,
+    table,
+    projectId,
+    actorId,
+    retry.key,
+  );
   if (existing && existing.create_fingerprint !== retry.fingerprint)
     throw new CatalogConflictError(
       "This idempotency key was already used for a different request.",
@@ -232,12 +299,57 @@ async function readCreateReplay(...args: Parameters<typeof readCreateReceipt>) {
   return (await readCreateReceipt(...args))?.id;
 }
 
+type PreparedPdfCropPage = {
+  document: Awaited<ReturnType<typeof readPdfDocumentRow>>;
+  page: number;
+  bytes: Uint8Array;
+  geometry: QualifiedPdfPageGeometry | null;
+};
+
 type StillPublication = {
   metadata: StillUpload;
   source: { create: CreateSourceRequest } | { id: string };
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
+  pdfCropPage?: PreparedPdfCropPage;
+  savedAt?: string;
 };
+
+// Keep the pre-existing serialization order, including omitted optional fields.
+function stillCreateRetry(
+  metadata: StillUpload,
+  provenance: StillPublication["provenance"],
+  sourceId?: string,
+) {
+  const {
+    kind,
+    crop,
+    parentItemId,
+    inputSha256,
+    sourceUrl,
+    capturePicture,
+    pageUrl,
+    pdfPage,
+  } = provenance;
+  return {
+    key: metadata.idempotencyKey,
+    fingerprint: createHash("sha256")
+      .update(
+        JSON.stringify({
+          metadata,
+          kind,
+          crop,
+          parentItemId,
+          inputSha256,
+          url: kind === "url" ? sourceUrl : undefined,
+          sourceId,
+          ...(capturePicture ? { capturePicture, pageUrl } : {}),
+          ...(pdfPage ? { pdfPage } : {}),
+        }),
+      )
+      .digest("hex"),
+  };
+}
 
 async function validateAudioSelection(
   tx: Session,
@@ -503,6 +615,7 @@ export class ProjectLibrary {
       sourceId: string,
       publication?: CreateTranscriptClipItemRequest["publication"],
     ) => Promise<ClipCandidate>,
+    private readonly hostedAuthority?: HostedProjectAuthority,
   ) {}
 
   async getSource(actor: Actor, projectId: string, id: string) {
@@ -540,6 +653,75 @@ export class ProjectLibrary {
     await this.authorizeRead(actor, projectId);
     return lookupLibraryYouTubeSources(this.db, projectId, videoId);
   }
+  // Same write admission as the capture itself; this lookup never creates a
+  // source or receipt and returns only project-local identifiers, topics and quote count.
+  async lookupCaptureSource(
+    actor: Actor,
+    projectId: string,
+    kind: "page" | "pdf",
+    url: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const address = new URL(url);
+      address.hash = "";
+      const sourceId =
+        kind === "page"
+          ? await findArticle(tx, projectId, articleIdentity(url))
+          : (
+              await tx.query<{ id: string }>(
+                `SELECT s.id FROM library_sources s
+             JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
+             WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
+             ORDER BY s.created_at,s.id LIMIT 1`,
+                [projectId, address.href],
+              )
+            ).rows[0]?.id;
+      const quoteCount = sourceId
+        ? ((
+            await tx.query<{ count: number }>(
+              "SELECT count(*)::integer AS count FROM library_items WHERE project_id=$1 AND source_id=$2 AND kind='quote'",
+              [projectId, sourceId],
+            )
+          ).rows[0]?.count ?? 0)
+        : 0;
+      const topics = sourceId
+        ? await readSourceTopics(tx, projectId, sourceId)
+        : [];
+      return {
+        sourceId: sourceId ?? null,
+        quoteCount,
+        ...(topics.length ? { topics } : {}),
+      };
+    });
+  }
+  async captureTopics(
+    actor: Actor,
+    projectId: string,
+    search: string,
+    expanded = false,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      const result = await tx.query<{ name: string }>(
+        `SELECT t.name FROM clip_tags t
+         LEFT JOIN project_library_item_topics it ON it.tag_id=t.id
+         LEFT JOIN project_library_items i ON i.id=it.item_id AND i.project_id=t.project_id
+         WHERE t.project_id=$1 AND ($2='' OR strpos(t.normalized_name,$2)>0)
+         GROUP BY t.id,t.project_id,t.name,t.normalized_name,t.created_at
+         ORDER BY (t.normalized_name=$2) DESC,
+           GREATEST(COALESCE(max(i.updated_at),t.created_at),
+             (SELECT max(st.used_at) FROM library_source_topics st WHERE st.project_id=t.project_id AND st.tag_id=t.id),
+             (SELECT max(mt.used_at) FROM youtube_source_moment_topics mt WHERE mt.project_id=t.project_id AND mt.tag_id=t.id))
+           DESC,t.normalized_name,t.id
+         LIMIT $3`,
+        [
+          projectId,
+          search.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
+          search || expanded ? 50 : 4,
+        ],
+      );
+      return result.rows.map(({ name }) => name);
+    });
+  }
   async sourceChanges(
     actor: Actor,
     projectId: string,
@@ -575,6 +757,12 @@ export class ProjectLibrary {
     sourceIds: string[],
   ) {
     await this.authorizeRead(actor, projectId);
+    const member = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      undefined,
+    );
     const { rows } = await this.db.query<{
       source_id: string;
       total: number;
@@ -592,7 +780,7 @@ export class ProjectLibrary {
     return Object.fromEntries(
       rows.map(({ source_id, total, unread }) => [
         source_id,
-        { total, unread },
+        { total, unread: member ? unread : 0 },
       ]),
     );
   }
@@ -604,6 +792,12 @@ export class ProjectLibrary {
     offset: number,
   ) {
     await this.getSource(actor, projectId, sourceId);
+    const member = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      undefined,
+    );
     const result = await this.db.query<{
       id: string;
       author_name: string;
@@ -621,9 +815,11 @@ export class ProjectLibrary {
        ORDER BY c.created_at, c.id LIMIT 51 OFFSET $4`,
       [projectId, sourceId, actor.userId, offset],
     );
-    const member = await this.db.query<{ role: ProjectRole }>(
-      "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
-      [projectId, actor.userId],
+    const role = await readEffectiveProjectRole(
+      this.db,
+      actor,
+      projectId,
+      this.hostedAuthority,
     );
     return {
       comments: result.rows.slice(0, 50).map((row) => ({
@@ -631,10 +827,10 @@ export class ProjectLibrary {
         authorName: row.author_name || "Project member",
         body: row.body,
         createdAt: new Date(row.created_at).toISOString(),
-        unread: row.unread,
+        unread: Boolean(member && row.unread),
       })),
       more: result.rows.length > 50,
-      canReply: Boolean(member.rows[0] && member.rows[0].role !== "viewer"),
+      canReply: Boolean(role && role !== "viewer"),
     };
   }
 
@@ -682,13 +878,19 @@ export class ProjectLibrary {
     commentIds: string[],
   ) {
     await this.getSource(actor, projectId, sourceId);
-    await this.db.query(
-      `INSERT INTO source_discussion_reads(project_id,source_id,comment_id,reader_id)
+    await catalogTransaction(this.db, async (tx) => {
+      requirePermission(
+        await readEffectiveProjectRole(tx, actor, projectId, undefined, true),
+        "read",
+      );
+      await tx.query(
+        `INSERT INTO source_discussion_reads(project_id,source_id,comment_id,reader_id)
        SELECT project_id, source_id, id, $3 FROM source_discussion_comments
        WHERE project_id=$1 AND source_id=$2 AND id=ANY($4::uuid[]) AND author_id<>$3
        ON CONFLICT DO NOTHING`,
-      [projectId, sourceId, actor.userId, commentIds],
-    );
+        [projectId, sourceId, actor.userId, commentIds],
+      );
+    });
     return this.sourceDiscussionCounts(actor, projectId, [sourceId]);
   }
 
@@ -924,6 +1126,27 @@ export class ProjectLibrary {
       rev.capture,
     );
   }
+  async getPagePdfRepresentationDigest(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    revision: number,
+    revisionHash: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      revisionHash,
+    );
+    // A missing representation is not permission to substitute a different
+    // revision. Only an existing exact ordinary Page can return no digest.
+    if (!native)
+      await getPageRevision(this.db, projectId, pageId, revision, revisionHash);
+    return { manifestDigest: native?.manifestDigest ?? null };
+  }
   // Separate negotiated endpoints; old Page/PNG responses remain unchanged.
   async getPdfQuoteRepresentation(
     actor: Actor,
@@ -999,13 +1222,10 @@ export class ProjectLibrary {
     return catalogTransaction(this.db, async (tx) => {
       // A concurrent membership removal cannot commit between this read
       // authorization and the marker write. No project write role is required.
-      const member = await tx.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m
-         JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-         FOR SHARE OF m`,
-        [projectId, actor.userId, actor.externalSubject],
+      requirePermission(
+        await readEffectiveProjectRole(tx, actor, projectId, undefined, true),
+        "read",
       );
-      requirePermission(member.rows[0]?.role, "read");
       const key = [projectId, actor.userId];
       const initial = this.now().toISOString();
       const inserted = await tx.query(
@@ -1157,15 +1377,24 @@ export class ProjectLibrary {
     actor: Actor,
     projectId: string,
     work: (tx: Session, role: ProjectRole) => Promise<T>,
+    lockProjectFirst = false,
   ) {
     return catalogTransaction(this.db, async (tx) => {
-      const member = await tx.query<{ role: ProjectRole }>(
-        `SELECT m.role FROM project_members m
-        JOIN users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.id=$2 AND u.external_subject=$3
-        FOR SHARE OF m`,
-        [projectId, actor.userId, actor.externalSubject],
+      // Audio claims and publication serialize with policy and membership
+      // changes using the membership writer's project-before-member order.
+      if (lockProjectFirst)
+        await tx.query(
+          "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE",
+          [projectId],
+        );
+      const role = await readEffectiveProjectRole(
+        tx,
+        actor,
+        projectId,
+        this.hostedAuthority,
+        true,
+        lockProjectFirst,
       );
-      const role = member.rows[0]?.role;
       requirePermission(role, "write");
       return work(tx, role);
     });
@@ -1277,6 +1506,182 @@ export class ProjectLibrary {
       return result(id, "created");
     });
   }
+  // Extension requests identify the submitted URL, not the changing contents
+  // of a remote document. Keep the original request receipt and immutable PDF.
+  private pdfUrlRetry(
+    url: string,
+    key: string,
+    topics: readonly string[] = [],
+  ) {
+    return {
+      key,
+      fingerprint: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "extension-pdf-url",
+            url,
+            ...(topics.length ? [topics] : []),
+          ]),
+        )
+        .digest("hex"),
+    };
+  }
+
+  private async reusePdfUrlInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    url: string,
+    retry: NonNullable<ReturnType<typeof createRetry>>,
+    topics: readonly string[] = [],
+  ) {
+    const existing = await readCreateReceipt(
+      tx,
+      "library_sources",
+      projectId,
+      actor.userId,
+      retry,
+    );
+    const match =
+      existing?.id ??
+      (
+        await tx.query<{ id: string }>(
+          `SELECT s.id FROM library_sources s
+       JOIN library_pdf_documents d ON (d.project_id,d.source_id)=(s.project_id,s.id)
+       WHERE s.project_id=$1 AND s.kind='pdf' AND s.bibliography->'url'->>'value'=$2
+       ORDER BY s.created_at,s.id LIMIT 1`,
+          [projectId, url],
+        )
+      ).rows[0]?.id;
+    if (!match) return undefined;
+    const ref = await readPdfDocumentRow(tx, projectId, match);
+    await readPdfAsset(this.store, projectId, match, ref);
+    if (!existing) {
+      await tx.query(
+        `INSERT INTO library_source_reuse_receipts(
+           project_id,actor_id,idempotency_key,create_fingerprint,source_id
+         ) VALUES($1,$2,$3,$4,$5)`,
+        [projectId, actor.userId, retry.key, retry.fingerprint, match],
+      );
+      await addSourceTopics(
+        tx,
+        projectId,
+        match,
+        topics,
+        this.now().toISOString(),
+      );
+    }
+    return {
+      source: await readLibrarySource(tx, projectId, match),
+      disposition: existing?.disposition ?? ("reused" as const),
+    };
+  }
+
+  async reusePdfUrl(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+    topics: readonly string[] = [],
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.reusePdfUrlInTransaction(
+        tx,
+        actor,
+        projectId,
+        url,
+        this.pdfUrlRetry(url, key, topics),
+        topics,
+      );
+    });
+  }
+
+  private async replayPdfUrlImportInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+  ) {
+    const receipt = await findCreateReceipt(
+      tx,
+      "library_sources",
+      projectId,
+      actor.userId,
+      key,
+    );
+    if (!receipt) return undefined;
+    const conflict = () =>
+      new CatalogConflictError(
+        "This idempotency key was already used for a different request.",
+      );
+    if (receipt.disposition !== "created") throw conflict();
+    // A source-only or non-PDF receipt is not a completed PDF import.
+    const retained = await tx.query(
+      `SELECT 1 FROM library_pdf_documents d
+       JOIN library_sources s ON (s.project_id,s.id)=(d.project_id,d.source_id)
+       WHERE d.project_id=$1 AND d.source_id=$2 AND s.kind='pdf'`,
+      [projectId, receipt.id],
+    );
+    if (!retained.rows.length) throw conflict();
+    const ref = await readPdfDocumentRow(tx, projectId, receipt.id);
+    // Use immutable original document facts, never current editable bibliography
+    // or bytes downloaded during this retry. Old fingerprints remain valid.
+    const retry = createRetry(
+      pdfUrlSource(url, key, ref.pageCount),
+      `pdf:${ref.sha256}`,
+    )!;
+    if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();
+    await readPdfAsset(this.store, projectId, receipt.id, ref);
+    return {
+      source: await readLibrarySource(tx, projectId, receipt.id),
+      disposition: "created" as const,
+    };
+  }
+
+  async replayPdfUrlImport(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.replayPdfUrlImportInTransaction(
+        tx,
+        actor,
+        projectId,
+        url,
+        key,
+      );
+    });
+  }
+
+  async publishPdfUrl(
+    actor: Actor,
+    projectId: string,
+    url: string,
+    key: string,
+    pageCount: number,
+    bytes: Uint8Array,
+    reuseUrl = false,
+    topics: readonly string[] = [],
+    savedAt?: string,
+  ) {
+    return this.publishPdfWithDisposition(
+      actor,
+      projectId,
+      pdfUrlSource(url, key, pageCount),
+      pageCount,
+      bytes,
+      reuseUrl,
+      url,
+      topics,
+      savedAt,
+    );
+  }
+
   async publishPdf(
     actor: Actor,
     projectId: string,
@@ -1284,30 +1689,83 @@ export class ProjectLibrary {
     pageCount: number,
     bytes: Uint8Array,
   ) {
+    return (
+      await this.publishPdfWithDisposition(
+        actor,
+        projectId,
+        input,
+        pageCount,
+        bytes,
+      )
+    ).source;
+  }
+
+  private async publishPdfWithDisposition(
+    actor: Actor,
+    projectId: string,
+    input: CreateSourceRequest,
+    pageCount: number,
+    bytes: Uint8Array,
+    reuseUrl = false,
+    submittedUrl?: string,
+    topics: readonly string[] = [],
+    savedAt?: string,
+  ) {
     if (
       input.kind !== "pdf" ||
       !("pageCount" in input.details) ||
       input.details.pageCount !== pageCount ||
-      !input.idempotencyKey
+      !input.idempotencyKey ||
+      (reuseUrl && !input.bibliography.url?.value) ||
+      (submittedUrl !== undefined &&
+        input.bibliography.url?.value !== submittedUrl)
     )
       throw new CatalogConflictError("Invalid PDF publication metadata.");
-    const retry = createRetry(
-      CreateSourceRequestSchema.parse(input),
-      `pdf:${pdfDigest(bytes)}`,
-    );
+    const validated = CreateSourceRequestSchema.parse(input);
+    const retry = reuseUrl
+      ? this.pdfUrlRetry(
+          input.bibliography.url!.value,
+          input.idempotencyKey,
+          topics,
+        )
+      : createRetry(validated, `pdf:${pdfDigest(bytes)}`)!;
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
-      const existing = await readCreateReplay(
-        tx,
-        "library_sources",
-        projectId,
-        actor.userId,
-        retry,
-      );
-      if (existing) {
-        const ref = await readPdfDocumentRow(tx, projectId, existing);
-        await readPdfAsset(this.store, projectId, existing, ref);
-        return readLibrarySource(tx, projectId, existing);
+      if (reuseUrl) {
+        const reused = await this.reusePdfUrlInTransaction(
+          tx,
+          actor,
+          projectId,
+          input.bibliography.url!.value,
+          retry,
+          topics,
+        );
+        if (reused) return reused;
+      } else if (submittedUrl !== undefined) {
+        const replay = await this.replayPdfUrlImportInTransaction(
+          tx,
+          actor,
+          projectId,
+          submittedUrl,
+          retry.key,
+        );
+        if (replay) return replay;
+      } else {
+        const existing = await readCreateReplay(
+          tx,
+          "library_sources",
+          projectId,
+          actor.userId,
+          retry,
+        );
+        if (existing) {
+          const ref = await readPdfDocumentRow(tx, projectId, existing);
+          await readPdfAsset(this.store, projectId, existing, ref);
+          return {
+            source: await readLibrarySource(tx, projectId, existing),
+            disposition: "created" as const,
+          };
+        }
       }
       const id = randomUUID();
       if (
@@ -1316,7 +1774,7 @@ export class ProjectLibrary {
           projectId,
           id,
           actor.userId,
-          this.now().toISOString(),
+          savedAt ?? this.now().toISOString(),
           input,
           retry,
         ))
@@ -1325,8 +1783,160 @@ export class ProjectLibrary {
           "Could not create this PDF source. Try again.",
         );
       await insertPdfAsset(tx, this.store, projectId, id, bytes, { pageCount });
-      return readLibrarySource(tx, projectId, id);
+      await addSourceTopics(
+        tx,
+        projectId,
+        id,
+        topics,
+        this.now().toISOString(),
+      );
+      return {
+        source: await readLibrarySource(tx, projectId, id),
+        disposition: "created" as const,
+      };
     });
+  }
+
+  async getPdfPreparation(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readPdfPreparationStatus(this.db, projectId, sourceId);
+  }
+
+  async getPdfQuotePageSummary(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const document = await readPdfDocumentRow(this.db, projectId, sourceId);
+    const { rows } = await this.db.query<{ page: number; own: boolean }>(
+      `SELECT COALESCE(pdf_page_number, pdf_typed_page_number) AS page,
+         bool_or(created_by=$4) AS own
+       FROM library_items
+       WHERE project_id=$1 AND source_id=$2 AND kind='quote'
+         AND COALESCE(pdf_page_number, pdf_typed_page_number) BETWEEN 1 AND $3
+       GROUP BY 1 ORDER BY 1`,
+      [projectId, sourceId, document.pageCount, actor.userId],
+    );
+    return PdfQuotePageSummarySchema.parse({
+      documentSha256: document.sha256,
+      pages: rows.map((row) => row.page),
+      ownPages: rows.filter((row) => row.own).map((row) => row.page),
+    });
+  }
+
+  async getPdfThumbnail(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    return readPdfPreparationThumbnail(this.db, projectId, sourceId);
+  }
+
+  async changePdfPreparation(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    page: number,
+    input: PdfPreparationAction,
+  ) {
+    PdfPageNumberSchema.parse(page);
+    return this.write(actor, projectId, (tx) =>
+      changePdfPreparation(tx, projectId, sourceId, page, input),
+    );
+  }
+
+  // Only the unchanged, newly added, unused PDF may be removed. Lock its
+  // source row before examining dependents: concurrent FK inserts cannot
+  // sneak in after the check. Object versions are never deleted here.
+  async removeUnusedPdf(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    body: unknown,
+  ) {
+    const input = PdfRemoveRequestSchema.parse(body);
+    return this.write(actor, projectId, async (tx, role) => {
+      await lockSourceIdentity(tx, projectId);
+      const {
+        rows: [source],
+      } = await tx.query<{
+        kind: string;
+        version: number;
+        added_by: string | null;
+      }>(
+        `SELECT kind,version,added_by FROM library_sources
+         WHERE project_id=$1 AND id=$2 FOR UPDATE`,
+        [projectId, sourceId],
+      );
+      if (
+        !source ||
+        source.kind !== "pdf" ||
+        source.version !== 1 ||
+        input.expectedVersion !== source.version
+      )
+        throw new CatalogConflictError(
+          "This PDF has changed. Keep it or ask a Producer to hide it.",
+        );
+      if (
+        source.added_by !== actor.userId &&
+        role !== "owner" &&
+        role !== "administrator"
+      )
+        throw new AuthorizationError(
+          "Only the person who added this PDF, an Owner or a Producer can remove it.",
+        );
+      const doc = await readPdfDocumentRow(tx, projectId, sourceId, true);
+      const status = await readPdfPreparationStatus(tx, projectId, sourceId);
+      if (doc.sha256 !== input.documentSha256 || !status.stalled || status.open)
+        throw new CatalogConflictError(
+          "This PDF is no longer stalled. Reopen it before making changes.",
+        );
+      const {
+        rows: [used],
+      } = await tx.query<{ used: boolean }>(
+        `SELECT EXISTS(SELECT 1 FROM library_items WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_source_topics WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_pdf_pages WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM source_discussion_comments WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_source_reuse_receipts WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM extension_captures WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_reference_pictures WHERE project_id=$1 AND source_id=$2)
+          OR EXISTS(SELECT 1 FROM library_pdf_documents WHERE published_project_id=$1 AND published_owner_id=$2)
+          AS used`,
+        [projectId, sourceId],
+      );
+      if (used?.used || doc.published_project_id)
+        throw new CatalogConflictError(
+          "This PDF has saved or shared evidence. Keep it or ask a Producer to hide it.",
+        );
+      await tx.query(
+        "DELETE FROM library_sources WHERE project_id=$1 AND id=$2",
+        [projectId, sourceId],
+      );
+      return { sourceId };
+    });
+  }
+
+  async runPdfPreparationOnce(
+    prepare: (bytes: Uint8Array, page: number) => Promise<PdfPreparationResult>,
+  ) {
+    const claim = await catalogTransaction(this.db, claimPdfPreparation);
+    if (!claim) return false;
+    let result: PdfPreparationResult | null = null;
+    try {
+      const object = await readPdfAsset(
+        this.store,
+        claim.projectId,
+        claim.sourceId,
+        claim.document,
+      );
+      if (!(await mayRenderPdfPreparation(this.db, claim))) return true;
+      result = await prepare(object.bytes, claim.page);
+    } catch {
+      // Render/asset failures are recoverable per page; never expose raw parser errors.
+    }
+    await catalogTransaction(this.db, (tx) =>
+      finishPdfPreparation(tx, claim, result),
+    );
+    return true;
   }
 
   async getPdfDocument(actor: Actor, projectId: string, sourceId: string) {
@@ -1340,6 +1950,7 @@ export class ProjectLibrary {
     projectId: string,
     sourceId: string,
     page: number,
+    pin?: { quoteId: string; versionId: string; sha256: string },
   ) {
     await this.authorizeRead(actor, projectId);
     PdfPageNumberSchema.parse(page);
@@ -1348,27 +1959,106 @@ export class ProjectLibrary {
       throw new CatalogNotFoundError(
         "No picture has been saved for this PDF page.",
       );
+    if (pin) {
+      const quote = await this.getVisibleQuote(actor, projectId, pin.quoteId);
+      if (
+        quote.sourceId !== sourceId ||
+        (await this.pdfPassagePage(projectId, quote)) !== page
+      )
+        throw new CatalogNotFoundError("Quote passage picture not found.");
+    }
     const ref = await readPdfPageRow(this.db, projectId, sourceId, page);
-    if (!ref)
+    if (
+      !ref ||
+      (pin && (ref.versionId !== pin.versionId || ref.sha256 !== pin.sha256))
+    )
       throw new CatalogNotFoundError(
         "No picture has been saved for this PDF page.",
       );
     return readPdfAsset(this.store, projectId, sourceId, ref, page);
   }
 
-  async capturePdfQuote(
+  /** A PDF still uses the same canonical, qualification-safe page picture as a quote.
+   * No browser-supplied bytes or page identity can become its provenance. */
+  async preparePdfCropPage(
     actor: Actor,
     projectId: string,
     sourceId: string,
-    quote: PdfQuoteRequest,
+    page: number,
+    documentSha256: string,
     render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
     inspect?: (
       bytes: Uint8Array,
       page: number,
     ) => Promise<QualifiedPdfPageGeometry | null>,
   ) {
-    quote = PdfQuoteRequestSchema.parse(quote);
-    const { page } = quote.content.highlight;
+    PdfPageNumberSchema.parse(page);
+    const conflict = () =>
+      new CatalogConflictError(
+        "The PDF changed. Reopen it before saving the still.",
+      );
+    const prepared = await this.write(actor, projectId, async (tx) => {
+      const ref = await readPdfDocumentRow(tx, projectId, sourceId);
+      if (ref.sha256 !== documentSha256 || page > ref.pageCount)
+        throw conflict();
+      return {
+        ref,
+        picture: await readPdfPageRow(tx, projectId, sourceId, page),
+      };
+    });
+    const original = await readPdfAsset(
+      this.store,
+      projectId,
+      sourceId,
+      prepared.ref,
+    );
+    const picture = prepared.picture
+      ? undefined
+      : await render(original.bytes, page);
+    if (picture) assertPdfPagePicture(picture);
+    const geometry =
+      picture &&
+      inspect &&
+      original.bytes.byteLength <= 16 * 1024 * 1024 &&
+      prepared.ref.pageCount <= 100
+        ? await inspect(original.bytes, page).catch(() => null)
+        : null;
+    // Do not create a page record until the still itself is committed.
+    const bytes =
+      picture ??
+      (
+        await readPdfAsset(
+          this.store,
+          projectId,
+          sourceId,
+          prepared.picture!,
+          page,
+        )
+      ).bytes;
+    return {
+      document: prepared.ref,
+      page,
+      bytes,
+      geometry,
+    } satisfies PreparedPdfCropPage;
+  }
+
+  async capturePdfQuote(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    quote: PdfQuoteRequest | PdfTypedQuoteRequest,
+    render: (bytes: Uint8Array, page: number) => Promise<Uint8Array>,
+    inspect?: (
+      bytes: Uint8Array,
+      page: number,
+    ) => Promise<QualifiedPdfPageGeometry | null>,
+  ) {
+    quote =
+      "page" in quote
+        ? PdfTypedQuoteRequestSchema.parse(quote)
+        : PdfQuoteRequestSchema.parse(quote);
+    const page = "page" in quote ? quote.page : quote.content.highlight.page;
     const input = CreateItemRequestSchema.parse({
       idempotencyKey: quote.idempotencyKey,
       notes: quote.notes,
@@ -1379,7 +2069,9 @@ export class ProjectLibrary {
     });
     const retry = createRetry(
       input,
-      `pdf:captured-quote:${quote.documentSha256}`,
+      "page" in quote
+        ? `pdf:typed-quote:${quote.documentSha256}:${page}`
+        : `pdf:captured-quote:${quote.documentSha256}`,
     );
     const replay = async (tx: Session) => {
       const id = await readCreateReplay(
@@ -1498,19 +2190,41 @@ export class ProjectLibrary {
           "Could not save this PDF quote. Try again.",
         );
       }
-      await tx.query(
-        `UPDATE library_items SET pdf_page_number=$3 WHERE project_id=$1 AND id=$2`,
-        [projectId, id, page],
+      // A citation names the page as printed, for selected and typed words.
+      const { rows } = await tx.query<{ printed_label: string | null }>(
+        `SELECT printed_label FROM library_pdf_preparation
+         WHERE project_id=$1 AND source_id=$2 AND page_number=$3 AND document_sha256=$4`,
+        [projectId, sourceId, page, locked.sha256],
       );
-      await publishPdfQuoteRevision(
-        tx,
-        projectId,
-        sourceId,
-        id,
-        quote,
-        locked,
-        this.now().toISOString(),
-      );
+      const label = rows[0]?.printed_label?.trim() || null;
+      const location =
+        label && label !== String(page)
+          ? `p. ${label} (PDF page ${page})`
+          : `p. ${page}`;
+      if ("page" in quote) {
+        await tx.query(
+          `UPDATE library_items SET pdf_typed_page_number=$3,
+             content=jsonb_set(jsonb_set(content,'{pdfTypedPage}',$4::jsonb),'{location}',to_jsonb($5::text))
+             WHERE project_id=$1 AND id=$2`,
+          [projectId, id, page, JSON.stringify({ page, label }), location],
+        );
+      } else {
+        await tx.query(
+          `UPDATE library_items SET pdf_page_number=$3,
+             content=jsonb_set(content,'{location}',to_jsonb($4::text))
+           WHERE project_id=$1 AND id=$2`,
+          [projectId, id, page, quote.content.location ?? location],
+        );
+        await publishPdfQuoteRevision(
+          tx,
+          projectId,
+          sourceId,
+          id,
+          quote,
+          locked,
+          this.now().toISOString(),
+        );
+      }
       return (await readLibraryItemRow(tx, projectId, id)).item;
     });
   }
@@ -1561,6 +2275,18 @@ export class ProjectLibrary {
       let details = input.details;
       if (details) {
         LibrarySourceSchema.parse({ ...current, details });
+        if (current.kind === "offline") {
+          const originalEntry =
+            "entry" in current.details ? current.details.entry : undefined;
+          const proposedEntry = "entry" in details ? details.entry : undefined;
+          if (proposedEntry !== undefined && proposedEntry !== originalEntry)
+            throw new CatalogConflictError(
+              "A source's original entry method cannot be changed.",
+            );
+          // Older clients replace details without knowing the entry method.
+          if (originalEntry !== undefined)
+            details = { ...details, entry: originalEntry };
+        }
         if (current.kind === "pdf") {
           const retained = await tx.query<{ page_count: number }>(
             "SELECT page_count FROM library_pdf_documents WHERE project_id=$1 AND source_id=$2",
@@ -1796,6 +2522,7 @@ export class ProjectLibrary {
     input: CreateSourceRequest,
     analysis: Omit<AudioAssetManifest, "playbackSha256">,
     bytes: Uint8Array,
+    waveformDetail?: string,
   ) {
     if (input.kind !== "audio" || !input.idempotencyKey)
       throw new CatalogConflictError(
@@ -1846,6 +2573,7 @@ export class ProjectLibrary {
       id,
       manifest,
       bytes,
+      AudioWaveformDetailSchema.optional().parse(waveformDetail),
     );
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
@@ -1877,6 +2605,20 @@ export class ProjectLibrary {
     return ref.manifest;
   }
 
+  /** Null for a sound saved before fine waveform detail was kept. */
+  async getAudioWaveform(actor: Actor, projectId: string, sourceId: string) {
+    await this.authorizeRead(actor, projectId);
+    const {
+      rows: [row],
+    } = await this.db.query<{ detail: string | null }>(
+      `SELECT waveform_detail AS detail FROM library_audio_assets
+       WHERE project_id=$1 AND source_id=$2`,
+      [projectId, sourceId],
+    );
+    if (!row) throw new CatalogNotFoundError("This source has no kept audio.");
+    return { detail: row.detail };
+  }
+
   async publishLocalVisual(
     actor: Actor,
     projectId: string,
@@ -1898,19 +2640,38 @@ export class ProjectLibrary {
     const retry = {
       key: localFileRegistrationKey(identity),
       fingerprint: createHash("sha256")
-        .update(JSON.stringify({ kind: input.kind, identity }))
+        .update(
+          JSON.stringify({
+            kind: input.kind,
+            sha256: identity.sha256,
+            byteSize: identity.byteSize,
+          }),
+        )
         .digest("hex"),
     };
     return this.write(actor, projectId, async (tx) => {
       await lockSourceIdentity(tx, projectId);
-      const existing = await readCreateReplay(
+      const existing = await findCreateReceipt(
         tx,
         "library_sources",
         projectId,
         actor.userId,
-        retry,
+        retry.key,
       );
-      if (existing) return readLibrarySource(tx, projectId, existing);
+      if (existing) {
+        const source = await readLibrarySource(tx, projectId, existing.id);
+        // Legacy receipt fingerprints included the extension-derived format.
+        const saved = "localFile" in source.details && source.details.localFile;
+        if (
+          source.kind === input.kind &&
+          saved &&
+          sameLocalFile(saved, identity)
+        )
+          return source;
+        throw new CatalogConflictError(
+          "This idempotency key was already used for a different request.",
+        );
+      }
       const id = randomUUID();
       if (
         !(await insertLibrarySource(
@@ -2047,59 +2808,127 @@ export class ProjectLibrary {
       : AudioSpeechTranscriptSchema.parse(row.transcript);
   }
 
-  async publishAudioTranscript(
+  async getAudioTranscriptStatus(
     actor: Actor,
     projectId: string,
     sourceId: string,
-    input: AudioSpeechTranscript,
-    origin: "file" | "url",
   ) {
-    const transcript = AudioSpeechTranscriptSchema.parse(input);
-    return this.write(actor, projectId, async (tx) => {
-      const ref = await readAudioReference(tx, projectId, sourceId);
-      if (!ref)
-        throw new CatalogNotFoundError("This source has no kept audio.");
-      const source = await readLibrarySource(tx, projectId, sourceId);
-      if (
-        source.kind !== "audio" ||
-        !("role" in source.details) ||
-        source.details.role !== "speech"
-      )
-        throw new CatalogConflictError(
-          "Set the source role to Speech before transcribing.",
-        );
-      const { manifest } = ref;
-      const expected =
-        manifest.origin.kind === "file"
-          ? manifest.origin.originalSha256
-          : manifest.playbackSha256;
-      if (
-        manifest.origin.kind !== origin ||
-        transcript.audioSha256 !== expected ||
-        transcript.segments.some(
-          (segment) => segment.endMs > manifest.durationMs,
-        )
-      )
-        throw new CatalogConflictError(
-          "The transcript does not match this audio source.",
-        );
-      // Repeated or concurrent requests adopt the first complete transcript.
-      const {
-        rows: [row],
-      } = await tx.query<{ transcript: unknown }>(
-        `UPDATE library_audio_assets SET speech_transcript=COALESCE(speech_transcript, $3::jsonb)
-         WHERE project_id=$1 AND source_id=$2 RETURNING speech_transcript AS transcript`,
-        [projectId, sourceId, JSON.stringify(transcript)],
+    await this.authorizeRead(actor, projectId);
+    return readAudioTranscriptStatus(this.db, projectId, sourceId);
+  }
+
+  async claimAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptIdentity & { retry?: boolean },
+  ) {
+    const claim = AudioTranscriptClaimRequestSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        claimAudioTranscriptJob(tx, projectId, sourceId, actor.userId, claim),
+      true,
+    );
+  }
+
+  async renewAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptLease,
+  ) {
+    const lease = AudioTranscriptLeaseSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        renewAudioTranscriptJob(tx, projectId, sourceId, actor.userId, lease),
+      true,
+    );
+  }
+
+  async completeAudioTranscript(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    input: AudioTranscriptCompletion,
+  ) {
+    const completion = AudioTranscriptCompletionSchema.parse(input);
+    return this.write(
+      actor,
+      projectId,
+      (tx) =>
+        completeAudioTranscriptJob(
+          tx,
+          projectId,
+          sourceId,
+          actor.userId,
+          completion,
+        ),
+      true,
+    );
+  }
+
+  private async replayStillUrlInTransaction(
+    tx: Session,
+    actor: Actor,
+    projectId: string,
+    metadata: StillUpload,
+    url: string,
+  ) {
+    const receipt = await findCreateReceipt(
+      tx,
+      "library_items",
+      projectId,
+      actor.userId,
+      metadata.idempotencyKey,
+    );
+    if (!receipt) return undefined;
+    const conflict = () =>
+      new CatalogConflictError(
+        "This idempotency key was already used for a different request.",
       );
-      if (!row)
-        throw new CatalogNotFoundError("This source has no kept audio.");
-      return AudioSpeechTranscriptSchema.parse(row.transcript);
+    const retained = await tx.query(
+      `SELECT 1 FROM library_still_assets a
+       JOIN library_items i ON (i.project_id,i.id)=(a.project_id,a.item_id)
+       WHERE a.project_id=$1 AND a.item_id=$2 AND i.kind='still' AND a.role='original'`,
+      [projectId, receipt.id],
+    );
+    if (!retained.rows.length) throw conflict();
+    const { provenance } = await readStillManifest(tx, projectId, receipt.id);
+    if (provenance.kind !== "url" || provenance.sourceUrl !== url)
+      throw conflict();
+    const retry = stillCreateRetry(metadata, {
+      kind: "url",
+      sourceUrl: url,
+      inputSha256: provenance.inputSha256,
+    });
+    if (receipt.create_fingerprint !== retry.fingerprint) throw conflict();
+    return (await readLibraryItemRow(tx, projectId, receipt.id)).item;
+  }
+
+  async replayStillUrl(
+    actor: Actor,
+    projectId: string,
+    metadata: StillUpload,
+    url: string,
+  ) {
+    return this.write(actor, projectId, async (tx) => {
+      await lockSourceIdentity(tx, projectId);
+      return this.replayStillUrlInTransaction(
+        tx,
+        actor,
+        projectId,
+        metadata,
+        url,
+      );
     });
   }
 
   async publishStill(actor: Actor, projectId: string, input: StillPublication) {
-    const { idempotencyKey, title, credit, licence, usageNote, topics } =
-      input.metadata;
+    const { title, credit, licence, usageNote, topics } = input.metadata;
     const content: StillContent = { title, credit, licence, usageNote };
     const {
       kind,
@@ -2109,10 +2938,92 @@ export class ProjectLibrary {
       sourceUrl,
       capturePicture,
       pageUrl,
+      pdfPage,
     } = input.provenance;
     // Capture lineage is server-derived; independently bind it to the exact
     // immutable receipt inside both replay and final publication transactions.
-    const validateCapture = async (tx: Session) => {
+    const validateCapture = async (
+      tx: Session,
+      mode: "admit" | "replay" | "publish" = "admit",
+    ) => {
+      if (kind === "pdf_page_crop" || pdfPage || input.pdfCropPage) {
+        const conflict = () =>
+          new CatalogConflictError(
+            "The retained PDF page changed. Reopen it before cropping.",
+          );
+        if (
+          kind !== "pdf_page_crop" ||
+          !pdfPage ||
+          !input.pdfCropPage ||
+          !crop ||
+          parentItemId ||
+          capturePicture ||
+          sourceUrl ||
+          pageUrl ||
+          input.provenance.resolvedUrl ||
+          !("id" in input.source)
+        )
+          throw conflict();
+        const source = await readLibrarySource(tx, projectId, input.source.id);
+        if (source.kind !== "pdf") throw conflict();
+        const doc = await readPdfDocumentRow(tx, projectId, source.id, true);
+        const ref = await readPdfPageRow(
+          tx,
+          projectId,
+          source.id,
+          pdfPage.page,
+        );
+        const proof = input.pdfCropPage;
+        if (
+          doc.sha256 !== pdfPage.documentSha256 ||
+          doc.sha256 !== proof.document.sha256 ||
+          doc.key !== proof.document.key ||
+          doc.versionId !== proof.document.versionId ||
+          doc.byteSize !== proof.document.byteSize ||
+          doc.pageCount !== proof.document.pageCount ||
+          doc.published_project_id !== proof.document.published_project_id ||
+          doc.published_owner_id !== proof.document.published_owner_id ||
+          pdfPage.page !== proof.page ||
+          pdfPage.page > doc.pageCount ||
+          pdfDigest(proof.bytes) !== inputSha256 ||
+          (ref && ref.sha256 !== inputSha256)
+        )
+          throw conflict();
+        await readPdfAsset(this.store, projectId, source.id, doc);
+        if (ref) {
+          await readPdfAsset(
+            this.store,
+            projectId,
+            source.id,
+            ref,
+            pdfPage.page,
+          );
+        } else {
+          if (mode === "replay") throw conflict();
+          assertPdfPagePicture(proof.bytes);
+          if (mode === "publish") {
+            await insertPdfAsset(
+              tx,
+              this.store,
+              projectId,
+              source.id,
+              proof.bytes,
+              { page: pdfPage.page },
+            );
+            if (proof.geometry)
+              await retainQualifiedPdfObservation(
+                tx,
+                projectId,
+                source.id,
+                pdfPage.page,
+                doc,
+                proof.bytes,
+                proof.geometry,
+              );
+          }
+        }
+        return;
+      }
       if (!capturePicture) return;
       const conflict = () =>
         new CatalogConflictError(
@@ -2153,24 +3064,20 @@ export class ProjectLibrary {
       if (source.kind !== "web_page" || pageUrl !== expectedPageUrl)
         throw conflict();
     };
-    const retry = {
-      key: idempotencyKey,
-      fingerprint: createHash("sha256")
-        .update(
-          JSON.stringify({
-            metadata: input.metadata,
-            kind,
-            crop,
-            parentItemId,
-            inputSha256,
-            url: kind === "url" ? sourceUrl : undefined,
-            sourceId: "id" in input.source ? input.source.id : undefined,
-            ...(capturePicture ? { capturePicture, pageUrl } : {}),
-          }),
-        )
-        .digest("hex"),
-    };
+    const retry = stillCreateRetry(
+      input.metadata,
+      input.provenance,
+      "id" in input.source ? input.source.id : undefined,
+    );
     const replay = async (tx: Session) => {
+      if (kind === "url" && sourceUrl && !("id" in input.source))
+        return this.replayStillUrlInTransaction(
+          tx,
+          actor,
+          projectId,
+          input.metadata,
+          sourceUrl,
+        );
       const id = await readCreateReplay(
         tx,
         "library_items",
@@ -2182,7 +3089,9 @@ export class ProjectLibrary {
     };
     const existing = await this.write(actor, projectId, async (tx) => {
       await validateCapture(tx);
-      return replay(tx);
+      const saved = await replay(tx);
+      if (saved && pdfPage) await validateCapture(tx, "replay");
+      return saved;
     });
     if (existing) return existing;
 
@@ -2200,7 +3109,11 @@ export class ProjectLibrary {
       await lockSourceIdentity(tx, projectId);
       await validateCapture(tx);
       const winner = await replay(tx);
-      if (winner) return winner;
+      if (winner) {
+        if (pdfPage) await validateCapture(tx, "replay");
+        return winner;
+      }
+      if (pdfPage) await validateCapture(tx, "publish");
 
       let sourceId: string;
       if ("id" in input.source) {
@@ -2222,7 +3135,7 @@ export class ProjectLibrary {
             projectId,
             sourceId,
             actor.userId,
-            this.now().toISOString(),
+            input.savedAt ?? this.now().toISOString(),
             input.source.create,
           ))
         ) {
@@ -2236,7 +3149,7 @@ export class ProjectLibrary {
         projectId,
         id,
         actor.userId,
-        this.now().toISOString(),
+        input.savedAt ?? this.now().toISOString(),
         { kind: "still", sourceId, content, notes: "", topics },
         retry,
       );
@@ -2254,6 +3167,11 @@ export class ProjectLibrary {
     projectId: string,
     request: ExtensionCaptureRequest,
     rasters: ExtensionCaptureRasters,
+    loadAudio?: () => Promise<{
+      analysis: Omit<AudioAssetManifest, "playbackSha256">;
+      bytes: Uint8Array;
+    }>,
+    savedAt?: string,
   ): Promise<ExtensionCaptureReceipt> {
     const input = ExtensionCaptureRequestSchema.parse(request);
     if (input.kind !== "audio" && input.repairCaptureId) {
@@ -2392,6 +3310,35 @@ export class ProjectLibrary {
     });
     if (earlier) return earlier;
 
+    // Legacy/link-only audio saves retain their original receipt. Topic-bearing
+    // audio needs a real Library item and verified bounds, not a fictitious range.
+    // Do not touch the URL on a committed replay.
+    const taggedAudio = input.kind === "audio" && Boolean(input.topics?.length);
+    const preparedAudio = taggedAudio
+      ? await (async () => {
+          if (!loadAudio)
+            throw new CatalogConflictError(
+              "Import the audio before adding topics.",
+            );
+          const { analysis, bytes } = await loadAudio();
+          const manifest = AudioAssetManifestSchema.parse({
+            ...analysis,
+            playbackSha256: audioDigest(bytes),
+          });
+          const id = randomUUID();
+          return {
+            id,
+            ref: await keepAudioAsset(
+              this.store,
+              projectId,
+              id,
+              manifest,
+              bytes,
+            ),
+            durationMs: manifest.durationMs,
+          };
+        })()
+      : undefined;
     const references = await keepExtensionCaptureAssets(
       this.store,
       projectId,
@@ -2403,7 +3350,23 @@ export class ProjectLibrary {
       const alreadySaved = await replay(tx);
       if (alreadySaved) return alreadySaved;
 
-      const sourceRequest = captureSourceRequest(input);
+      const originalSource = captureSourceRequest(input);
+      const audioTitle =
+        input.kind === "audio"
+          ? input.title ||
+            new URL(input.url).pathname.split("/").pop()?.slice(0, 500) ||
+            "Audio"
+          : undefined;
+      const sourceRequest = preparedAudio
+        ? CreateSourceRequestSchema.parse({
+            ...originalSource,
+            bibliography: {
+              ...originalSource.bibliography,
+              title: automatic(audioTitle!),
+            },
+            details: { durationMs: preparedAudio.durationMs },
+          })
+        : originalSource;
       let sourceId: string | undefined;
       if (input.kind !== "audio") {
         await lockSourceIdentity(tx, projectId);
@@ -2415,14 +3378,14 @@ export class ProjectLibrary {
       const sourceDisposition = sourceId ? "reused" : "created";
       if (!sourceId) {
         const retry = createRetry(sourceRequest);
-        sourceId = randomUUID();
+        sourceId = preparedAudio?.id ?? randomUUID();
         if (
           !(await insertLibrarySource(
             tx,
             projectId,
             sourceId,
             actor.userId,
-            this.now().toISOString(),
+            savedAt ?? this.now().toISOString(),
             sourceRequest,
             retry,
           ))
@@ -2441,6 +3404,14 @@ export class ProjectLibrary {
         }
       }
 
+      if (input.kind === "page")
+        await addSourceTopics(
+          tx,
+          projectId,
+          sourceId,
+          input.topics,
+          savedAt ?? this.now().toISOString(),
+        );
       let itemId: string | undefined;
       if (input.kind === "quote") {
         const itemRequest = captureItemRequest(input, sourceId);
@@ -2460,7 +3431,7 @@ export class ProjectLibrary {
               projectId,
               itemId,
               actor.userId,
-              this.now().toISOString(),
+              savedAt ?? this.now().toISOString(),
               itemRequest,
               itemRetry,
             ))
@@ -2481,12 +3452,48 @@ export class ProjectLibrary {
         }
       }
 
-      const now = this.now().toISOString();
+      if (preparedAudio && input.kind === "audio") {
+        // The existing receipt CHECK requires item_id=NULL for audio. Keep that
+        // receipt shape; the real audio item, asset, topics and receipt commit
+        // together under the same project/actor/request lock.
+        if (sourceId !== preparedAudio.id)
+          throw new CatalogConflictError(
+            "The audio source already exists with different capture details.",
+          );
+        await insertAudioReference(tx, projectId, sourceId, preparedAudio.ref);
+        const item = CreateItemRequestSchema.parse({
+          kind: "audio",
+          sourceId,
+          idempotencyKey: input.requestId,
+          topics: input.topics,
+          notes: "",
+          content: {
+            title: audioTitle,
+            startMs: 0,
+            endMs: preparedAudio.durationMs,
+          },
+        });
+        if (
+          !(await insertLibraryItem(
+            tx,
+            projectId,
+            randomUUID(),
+            actor.userId,
+            savedAt ?? this.now().toISOString(),
+            item,
+            createRetry(item),
+          ))
+        )
+          throw new CatalogConflictError(
+            "The audio item could not be saved. Try again.",
+          );
+      }
+      const now = savedAt ?? this.now().toISOString();
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,
-             source_id,item_id,page_url,created_at,source_disposition
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             source_id,item_id,page_url,created_at,source_disposition,page_note
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           projectId,
           captureId,
@@ -2498,6 +3505,7 @@ export class ProjectLibrary {
           capturePageUrl(input),
           now,
           sourceDisposition,
+          input.kind === "page" ? (input.notes ?? null) : null,
         ],
       );
       await insertExtensionCaptureAssets(
@@ -2513,6 +3521,26 @@ export class ProjectLibrary {
       );
       return readExtensionCaptureReceipt(tx, projectId, captureId);
     });
+  }
+
+  /** Check ownership before the API reads the upload body. */
+  async requireSavedPageCaptureOwner(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+  ) {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM extension_captures
+       WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+         AND kind IN ('page','quote')
+       UNION ALL
+       SELECT 1 FROM library_saved_pages
+       WHERE project_id=$1 AND capture_id=$2 AND saved_by=$3
+       LIMIT 1`,
+      [projectId, captureId, actor.userId],
+    );
+    if (!rows.length)
+      throw new CatalogNotFoundError("Extension capture not found.");
   }
 
   /**
@@ -2781,6 +3809,84 @@ export class ProjectLibrary {
     });
   }
 
+  async annotateExtensionCapture(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+    request: CaptureAnnotation,
+  ) {
+    const input = CaptureAnnotationSchema.parse(request);
+    return this.write(actor, projectId, async (tx) => {
+      const capture = (
+        await tx.query<{
+          kind: "page" | "quote";
+          source_id: string;
+          item_id: string | null;
+          page_note: string | null;
+        }>(
+          `SELECT kind,source_id,item_id,page_note FROM extension_captures
+           WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+             AND kind IN ('page','quote') FOR UPDATE`,
+          [projectId, captureId, actor.userId],
+        )
+      ).rows[0];
+      if (!capture) throw new CatalogNotFoundError("Capture not found.");
+      const now = this.now().toISOString();
+      const checkNote = (current: string) => {
+        if (
+          input.note &&
+          current !== input.note.expected &&
+          current !== input.note.value
+        )
+          throw new CatalogConflictError(
+            "The saved note changed. Reload it before editing.",
+          );
+      };
+      if (capture.kind === "page") {
+        const current = capture.page_note ?? "";
+        checkNote(current);
+        if (input.note && input.note.value !== current)
+          await tx.query(
+            "UPDATE extension_captures SET page_note=$3 WHERE project_id=$1 AND capture_id=$2",
+            [projectId, captureId, input.note.value],
+          );
+        await addSourceTopics(
+          tx,
+          projectId,
+          capture.source_id,
+          input.topics,
+          now,
+        );
+        return { notes: input.note?.value ?? current };
+      }
+      const id = capture.item_id!;
+      // Serialize with ordinary Research edits; never replace another editor's
+      // note or remove topics added since the toolbar was opened.
+      await tx.query(
+        "SELECT id FROM library_items WHERE project_id=$1 AND id=$2 FOR UPDATE",
+        [projectId, id],
+      );
+      const { item } = await readLibraryItemRow(tx, projectId, id);
+      checkNote(item.notes);
+      const existing = new Set(item.topics.map(normalizeTagName));
+      const added = (input.topics ?? []).filter(
+        (name) => !existing.has(normalizeTagName(name)),
+      );
+      if (new Set([...existing, ...added.map(normalizeTagName)]).size > 50)
+        throw new CatalogConflictError("A quote can have at most 50 topics.");
+      if (added.length || (input.note && input.note.value !== item.notes)) {
+        await tx.query(
+          `UPDATE library_items SET notes=$3,version=version+1,updated_at=$4,
+           editorial_actor_id=$5,editorial_version=version+1
+           WHERE project_id=$1 AND id=$2`,
+          [projectId, id, input.note?.value ?? item.notes, now, actor.userId],
+        );
+        await addTopics(tx, false, projectId, id, added, now);
+      }
+      return { notes: input.note?.value ?? item.notes };
+    });
+  }
+
   async getExtensionCapture(
     actor: Actor,
     projectId: string,
@@ -2814,6 +3920,15 @@ export class ProjectLibrary {
     itemId: string,
   ) {
     await this.authorizeRead(actor, projectId);
+    const capture = await this.findExtensionCaptureForItem(projectId, itemId);
+    if (!capture)
+      throw new CatalogNotFoundError(
+        "No browser capture is linked to this item.",
+      );
+    return capture;
+  }
+
+  private async findExtensionCaptureForItem(projectId: string, itemId: string) {
     const { rows } = await this.db.query<{ capture_id: string }>(
       `SELECT capture_id FROM extension_captures
        WHERE project_id=$1 AND item_id=$2 ORDER BY created_at DESC, capture_id
@@ -2821,11 +3936,226 @@ export class ProjectLibrary {
       [projectId, itemId],
     );
     const captureId = rows[0]?.capture_id;
-    if (!captureId)
-      throw new CatalogNotFoundError(
-        "No browser capture is linked to this item.",
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
+  }
+
+  async getVisibleQuote(actor: Actor, projectId: string, itemId: string) {
+    const item = await this.getItem(actor, projectId, itemId);
+    if (item.kind !== "quote" || item.hidden)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    const source = await readLibrarySource(this.db, projectId, item.sourceId);
+    if (source.hidden)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    return item;
+  }
+
+  private async pdfPassagePage(
+    projectId: string,
+    item: Extract<LibraryItem, { kind: "quote" }>,
+  ) {
+    const page = item.content.highlight?.page;
+    if (page === undefined) return undefined;
+    // Only selected PDF quotes are bound to the retained page picture.
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM library_items
+       WHERE project_id=$1 AND id=$2 AND source_id=$3 AND pdf_page_number=$4`,
+      [projectId, item.id, item.sourceId, page],
+    );
+    return rows.length ? page : undefined;
+  }
+
+  private async savedPagePassage(
+    projectId: string,
+    item: Extract<LibraryItem, { kind: "quote" }>,
+  ) {
+    const link = await findSavedPageQuote(this.db, projectId, item.id);
+    if (!link) return undefined;
+    const { savedPageId, words } = link;
+    const page = await readSavedPage(this.db, projectId, savedPageId);
+    if (page.sourceId !== item.sourceId) return undefined;
+    const { text } = await readSavedPageWords(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+    );
+    if (words.end >= text.words.length) return undefined;
+    const selected = text.words.slice(words.start, words.end + 1);
+    const { scale } = page;
+    // One existing picture must contain the entire saved selection.
+    const first = selected[0];
+    if (!first) return undefined;
+    const strip = page.strips.find(
+      ({ top, height }) =>
+        first.y * scale >= top && first.y * scale < top + height,
+    );
+    if (!strip) return undefined;
+    const { top, width, height, index } = strip;
+    const rectangles = selected.map((word) => ({
+      x: word.x * scale,
+      y: word.y * scale - top,
+      width: word.width * scale,
+      height: word.height * scale,
+    }));
+    const pixelRectangles = rectangles.map((box) => {
+      const x = Math.floor(box.x);
+      const y = Math.floor(box.y);
+      return {
+        x,
+        y,
+        width: Math.ceil(box.x + box.width) - x,
+        height: Math.ceil(box.y + box.height) - y,
+      };
+    });
+    const normalizedRectangles = rectangles.map((box) => ({
+      x: box.x / width,
+      y: box.y / height,
+      width: box.width / width,
+      height: box.height / height,
+    }));
+    const geometry = { width, height, pixelRectangles, normalizedRectangles };
+    if (!hasPassageRectangles(geometry)) return undefined;
+    return { savedPageId, index, strip, geometry };
+  }
+
+  async getQuotePassageStrip(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    index: number,
+    pin: { quoteId: string; versionId: string; sha256: string },
+  ) {
+    const quote = await this.getVisibleQuote(actor, projectId, pin.quoteId);
+    const passage = await this.savedPagePassage(projectId, quote);
+    if (
+      passage?.savedPageId !== savedPageId ||
+      passage.index !== index ||
+      passage.strip.sha256 !== pin.sha256
+    )
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    const object = await readSavedPageStrip(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+      index,
+    );
+    if (object.versionId !== pin.versionId || object.sha256 !== pin.sha256)
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    return object;
+  }
+
+  async getQuotePassagePicture(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    itemId: string,
+  ) {
+    const item = await this.getVisibleQuote(actor, projectId, itemId);
+    if (item.sourceId !== sourceId)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    const capture = await this.findExtensionCaptureForItem(projectId, itemId);
+    const passage = capture?.assets.find(({ role }) => role === "passage");
+    if (
+      capture?.kind === "quote" &&
+      capture.sourceId === item.sourceId &&
+      passage &&
+      hasPassageRectangles(passage)
+    ) {
+      const {
+        revisionId,
+        versionId,
+        sha256,
+        byteCount,
+        mimeType,
+        width,
+        height,
+        normalizedRectangles,
+        pixelRectangles,
+      } = passage;
+      return {
+        state: "available" as const,
+        captureId: capture.captureId,
+        revisionId,
+        versionId,
+        sha256,
+        byteCount,
+        mimeType,
+        width,
+        height,
+        normalizedRectangles,
+        pixelRectangles,
+      };
+    }
+    const saved = await this.savedPagePassage(projectId, item);
+    if (saved) {
+      const { savedPageId, index, strip, geometry } = saved;
+      const { versionId, sha256 } = await readSavedPageStrip(
+        this.db,
+        this.store,
+        projectId,
+        savedPageId,
+        index,
       );
-    return readExtensionCaptureReceipt(this.db, projectId, captureId);
+      return {
+        state: "available" as const,
+        savedPageId,
+        index,
+        versionId,
+        sha256,
+        byteCount: strip.byteCount,
+        mimeType: strip.mimeType,
+        ...geometry,
+      };
+    }
+    const page = await this.pdfPassagePage(projectId, item);
+    if (page !== undefined) {
+      const ref = await readPdfPageRow(this.db, projectId, item.sourceId, page);
+      if (ref) {
+        const raster = await readPdfAsset(
+          this.store,
+          projectId,
+          item.sourceId,
+          ref,
+          page,
+        );
+        const png = Buffer.from(raster.bytes.subarray(0, 24));
+        const width = png.readUInt32BE(16);
+        const height = png.readUInt32BE(20);
+        const normalizedRectangles = item.content.highlight!.rectangles;
+        const pixelRectangles = normalizedRectangles.map((rectangle) => {
+          const x = Math.floor(rectangle.x * width);
+          const y = Math.floor(rectangle.y * height);
+          return {
+            x,
+            y,
+            width: Math.ceil((rectangle.x + rectangle.width) * width) - x,
+            height: Math.ceil((rectangle.y + rectangle.height) * height) - y,
+          };
+        });
+        const geometry = {
+          width,
+          height,
+          normalizedRectangles,
+          pixelRectangles,
+        };
+        if (hasPassageRectangles(geometry)) {
+          const { versionId, sha256, byteSize: byteCount } = ref;
+          return {
+            state: "available" as const,
+            page,
+            versionId,
+            sha256,
+            byteCount,
+            mimeType: "image/png" as const,
+            ...geometry,
+          };
+        }
+      }
+    }
+    return { state: "none" as const };
   }
 
   async getTopExtensionCaptureForSource(
@@ -2945,6 +4275,14 @@ export class ProjectLibrary {
           `SELECT pdf_page_number FROM library_items WHERE project_id=$1 AND id=$2 AND pdf_page_number IS NOT NULL`,
           [projectId, id],
         );
+        if (item.content.pdfTypedPage) {
+          if (updated.content.highlight)
+            throw new CatalogConflictError(
+              "A typed PDF quote cannot have a selected-text highlight.",
+            );
+          updated.content.pdfTypedPage = item.content.pdfTypedPage;
+          updated.content.location = item.content.location;
+        }
         if (rows.length) {
           if (updated.content.text !== item.content.text)
             throw new CatalogConflictError(
@@ -3124,33 +4462,64 @@ export class ProjectLibrary {
   }
 
   // #290: remove records only; published object versions are retained forever.
-  async deleteQuote(
+  /** `isUsed` asks Authoring whether any script uses the item; undefined means
+   * it could not say (#1058). It runs last, while the item is locked. */
+  async deleteItem(
     actor: Actor,
     projectId: string,
     id: string,
     expectedVersion: number,
+    isUsed?: (id: string) => Promise<boolean | undefined>,
   ) {
     await this.write(actor, projectId, async (tx) => {
-      const { item } = await readLibraryItemRow(tx, projectId, id);
-      if (item.kind !== "quote")
-        throw new CatalogNotFoundError("Quote not found.");
+      const { item, legacy } = await readLibraryItemRow(tx, projectId, id);
+      const table = legacy ? "clip_candidates" : "library_items";
       const { rows } = await tx.query(
-        `DELETE FROM library_items WHERE project_id=$1 AND id=$2 AND version=$3 AND kind='quote'
-         RETURNING id`,
+        `SELECT id FROM ${table} WHERE project_id=$1 AND id=$2 AND version=$3 FOR UPDATE`,
         [projectId, id, expectedVersion],
       );
       if (!rows.length)
         throw await editorialConflict(
           tx,
-          "library_items",
+          table,
           projectId,
           id,
-          "Reload the updated quote before deleting it.",
+          `Reload the updated ${item.kind} before deleting it.`,
         );
+      if (legacy) {
+        const exported = await tx.query(
+          `SELECT 1 FROM export_requests WHERE clip_id=$1
+           UNION ALL SELECT 1 FROM logged_export_batch_items WHERE clip_id=$1 LIMIT 1`,
+          [id],
+        );
+        if (exported.rows.length) throw new CatalogItemExportedError();
+      }
+      // Where Authoring is not connected, a quote deletes as it always has.
+      const unchecked = item.kind === "quote" ? false : undefined;
+      const used = isUsed ? await isUsed(id) : unchecked;
+      if (used === undefined) throw new CatalogItemUseUnknownError();
+      if (used) throw new CatalogItemInUseError();
+      await tx.query(`DELETE FROM ${table} WHERE project_id=$1 AND id=$2`, [
+        projectId,
+        id,
+      ]);
       await tx.query(
         "DELETE FROM library_item_hides WHERE project_id=$1 AND item_id=$2",
         [projectId, id],
       );
+      // Authoring's clip list pages by these events.
+      if (legacy)
+        await tx.query(
+          `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
+           VALUES($1,'clip_candidate.deleted',$2,$3,$4,$5)`,
+          [
+            projectId,
+            id,
+            expectedVersion + 1,
+            JSON.stringify({ clipId: id }),
+            this.now().toISOString(),
+          ],
+        );
     });
   }
 }

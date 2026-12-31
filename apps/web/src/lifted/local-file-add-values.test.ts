@@ -48,7 +48,7 @@ it.each([
   [false, true],
 ])("preserves disabled picker (canWrite=%s, busy=%s)", (canWrite, busy) => {
   expect(panel(canWrite, busy)).toContain(
-    '<button type="button" disabled="">File from this Mac</button>',
+    `<button type="button" disabled="" aria-description="${canWrite ? "Wait for the current operation to finish." : "Read-only — you cannot change this project."}">File from this Mac</button>`,
   );
 });
 

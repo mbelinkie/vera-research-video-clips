@@ -16,7 +16,6 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import fastifyStatic from "@fastify/static";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import {
@@ -28,9 +27,11 @@ import {
   ExportStoragePreflightSchema,
   ExportStorageSafetyReserveBytes,
 } from "@research-video/contracts";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { resolveExportSettings } from "@research-video/export-settings";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import type {
   IdentityProvider,
   VerifiedTokens,
@@ -42,6 +43,7 @@ import {
   seedHomeFixture,
   HOME_FIXTURE_MODES,
 } from "./shell-fixture.ts";
+import { seedSounds } from "./sound-fixture.ts";
 import { seedLocalVideo } from "./local-video-fixture.ts";
 import { seedSampleProject, seedSampleTranscript } from "./sample-data.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
@@ -59,6 +61,8 @@ if (
   mode !== "library-export" &&
   mode !== "library-extra-details" &&
   mode !== "local-video" &&
+  mode !== "sound" &&
+  mode !== "transcript-pending" &&
   !PAGE_FIXTURE_MODES.includes(mode as PageFixtureMode)
 )
   throw new Error("Unknown isolated app fixture mode: " + mode);
@@ -159,17 +163,26 @@ const user = await catalog.registerVerifiedSubject(subject, "Alex Rivera", {
   observedAt: new Date(FIXED_TIME),
 });
 const actor = { userId: user.id, externalSubject: user.externalSubject };
-const { project, pageSourceId } = await seedSampleProject(
+const { project, pageSourceId, creators } = await seedSampleProject(
   catalog,
   actor,
   pinClock,
   database,
   mode === "library-extra-details",
 );
-await seedSampleTranscript(catalog, actor, project.id, store, (bytes) =>
-  createHash("sha256").update(bytes).digest("hex"),
+const releaseTranscript = await seedSampleTranscript(
+  catalog,
+  actor,
+  project.id,
+  store,
+  (bytes) => createHash("sha256").update(bytes).digest("hex"),
+  mode === "transcript-pending",
 );
 
+const transcribePublicAudio =
+  mode === "sound"
+    ? await seedSounds(catalog, project.id, actor, creators.maya, pinClock)
+    : undefined;
 if (mode === "local-video") await seedLocalVideo(catalog, actor, project.id);
 
 // Local export is a synthetic bridge receipt, never a real download/render.
@@ -263,7 +276,9 @@ const pageFixture =
   homeMode ||
   mode === "library-export" ||
   mode === "library-extra-details" ||
-  mode === "local-video"
+  mode === "local-video" ||
+  mode === "sound" ||
+  mode === "transcript-pending"
     ? undefined
     : await seedPageFixture(
         catalog,
@@ -275,7 +290,7 @@ const pageFixture =
       );
 const shellFixture = homeMode
   ? {}
-  : await seedShellFixture(catalog, catalogNow, pinClock);
+  : await seedShellFixture(catalog, catalogNow, pinClock, database);
 const homeProjects = homeMode
   ? await seedHomeFixture(catalog, catalogNow, homeMode)
   : undefined;
@@ -313,8 +328,34 @@ const app = createCloudApi({
   // The accepted Members design has Alex, the project's owner, create accounts.
   accountCreatorSubject: fixtureIdentity("shell-owner").subject,
   localArtifacts: { store, issuer, objectRoot },
+  ...(transcribePublicAudio ? { transcribePublicAudio } : {}),
 });
-await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
+// The runtime's page preparation pump doesn't run here. Prepare an added PDF
+// as soon as it is saved, with the real renderer, so its reader can open.
+app.addHook("onResponse", async (request, reply) => {
+  if (
+    request.method === "POST" &&
+    reply.statusCode === 201 &&
+    /\/pdfs\/from-(?:file|url)$/u.test(request.url)
+  )
+    while (await catalog.library.runPdfPreparationOnce(preparePdfPage));
+});
+if (releaseTranscript)
+  app.post("/api/fixture/release-transcript", async (request, reply) => {
+    if ((await auth.authenticate(request)).userId !== actor.userId)
+      return reply.code(403).send();
+    // The fixture clock jumps a minute per catalog read. Concurrent browser
+    // polling must not spend the synthetic worker's lease during publication.
+    pinClock(catalogNow().toISOString());
+    try {
+      await releaseTranscript();
+    } finally {
+      pinClock(null);
+    }
+    return reply.code(204).send();
+  });
+// As in production, so a reload of an open project works (#287).
+await registerWebApp(app, webRoot);
 const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
 
 proxy.on("request", (request, response) => {

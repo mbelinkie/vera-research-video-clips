@@ -1,6 +1,8 @@
 import { PaidServicePolicySchema } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
 
+import { CatalogProjectArchivedError } from "./catalog-errors.ts";
+
 import type {
   PaidService,
   PaidServicePolicy,
@@ -70,6 +72,13 @@ export async function readPaidUseDecision(
   role: ProjectRole | undefined,
   service: PaidService,
 ): Promise<PaidServiceDecision> {
+  // Every new paid step decides here: asking, approving, starting and running (#286).
+  const project = await database.query<{ state: string }>(
+    "SELECT state FROM projects WHERE id = $1",
+    [projectId],
+  );
+  if (role && project.rows[0]?.state !== "active")
+    throw new CatalogProjectArchivedError();
   const policy = await database.query(
     "SELECT policy FROM project_paid_service_policies WHERE project_id = $1 AND service = $2",
     [projectId, service],

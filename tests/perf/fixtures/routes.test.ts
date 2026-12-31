@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LibrarySourceSchema,
+  SourceKeywordHitsPageSchema,
   LibraryItemSchema,
   ItemSnapshotRowSchema,
   SourceSnapshotRowSchema,
@@ -24,6 +25,7 @@ import {
   videoId,
 } from "./large-project.ts";
 import { createRouteModel } from "./routes.ts";
+import { buildKeywordProject, keywordLabels } from "./keyword-project.ts";
 import { BrowserSessionSchema } from "../../../apps/web/src/account-state.ts";
 
 const origin = "http://127.0.0.1:43118";
@@ -80,6 +82,17 @@ describe("offline production fixture route model", () => {
       ReviewInboxResponseSchema.parse(json(scope + "/review-inbox")),
     ).toEqual({ items: [] });
     expect(json(scope + "/clip-tags")).toEqual(["Evidence"]);
+  });
+
+  it("serves only the disabled registration capability without allowing registration writes", () => {
+    const capability = "/cloud-api/auth/registration-capability";
+    expect(json(capability)).toEqual({ enabled: false });
+    expect(get(capability + "?unexpected=1").kind).toBe("blocked");
+    expect(get("/cloud-api/api/account-requests").kind).toBe("blocked");
+    for (const path of [capability, "/cloud-api/auth/account-request"])
+      expect(route({ url: origin + path, method: "POST" }).kind).toBe(
+        "blocked",
+      );
   });
 
   it("paginates the entire project and filters before slicing", () => {
@@ -220,6 +233,90 @@ describe("offline production fixture route model", () => {
     ])
       expect(route({ url, method: "GET" }).kind).toBe("blocked");
     expect(route({ url: origin + path, method: "POST" }).kind).toBe("blocked");
+  });
+
+  it("answers a person's own home and remembers an opened project, and no more (#306)", () => {
+    const home = "/cloud-api/api/home";
+    expect(json(home)).toMatchObject({
+      projects: [{ projectId, opensIn: "research" }],
+    });
+    const opened = (path: string, method = "POST") =>
+      route({ url: origin + path, method }).kind;
+    expect(opened(scope + "/opened")).toBe("json");
+    for (const path of [
+      home,
+      scope + "/opened?x=1",
+      scope.replace(projectId, "wrong") + "/opened",
+    ])
+      expect(opened(path), path).toBe("blocked");
+    expect(opened(scope + "/opened", "GET")).toBe("blocked");
+    expect(opened(home + "?x=1", "GET")).toBe("blocked");
+  });
+
+  it("admits only scoped validated keyword projection POSTs and sorts the whole 500/50 fixture", () => {
+    const mixed = buildKeywordProject();
+    const model = createRouteModel(mixed, origin, { keywordLabels });
+    const url = origin + scope + "/sources/keyword-hits";
+    const post = (body: unknown) =>
+      model({ url, method: "POST", body: JSON.stringify(body) });
+    const page = (body: unknown) => {
+      const result = post(body);
+      if (result.kind !== "json") throw new Error(JSON.stringify(result));
+      return SourceKeywordHitsPageSchema.parse(result.json);
+    };
+    const first = page({ limit: 30, offset: 0 });
+    expect(first.visibleSourceCount).toBe(500);
+    expect(first.totals).toHaveLength(50);
+    expect(first.rows).toHaveLength(30);
+    const [a] = first.totals;
+    const selectedIds = first.totals
+      .slice(0, 10)
+      .map((total) => total.keywordId);
+    const selected = page({
+      selectedKeywordIds: selectedIds,
+      sort: "hits",
+      limit: 30,
+    });
+    expect(selected.matchedSourceCount).toBeGreaterThan(30);
+    expect(
+      selected.rows.every(
+        ({ hits }) => hits.state === "complete" && hits.total > 0,
+      ),
+    ).toBe(true);
+    const next = page({
+      selectedKeywordIds: selectedIds,
+      sort: "hits",
+      limit: 30,
+      offset: 30,
+    });
+    expect(next.rows.length).toBeGreaterThan(0);
+    expect(
+      next.rows.some((row) =>
+        selected.rows.some((previous) => previous.source.id === row.source.id),
+      ),
+    ).toBe(false);
+    expect(next.totals).toEqual(first.totals);
+    expect(next.rows[0]!.hits.total).toBeLessThanOrEqual(
+      selected.rows.at(-1)!.hits.total!,
+    );
+    expect(post({ limit: 101 }).kind).toBe("blocked");
+    expect(
+      post({ selectedKeywordIds: [a!.keywordId, a!.keywordId] }).kind,
+    ).toBe("blocked");
+    expect(model({ url, method: "POST", body: "not JSON" }).kind).toBe(
+      "blocked",
+    );
+    expect(
+      model({ url: url + "?unexpected=1", method: "POST", body: "{}" }).kind,
+    ).toBe("blocked");
+    expect(
+      model({
+        url: url.replace(projectId, "wrong"),
+        method: "POST",
+        body: "{}",
+      }).kind,
+    ).toBe("blocked");
+    expect(model({ url, method: "GET" }).kind).toBe("blocked");
   });
 
   it("blocks writes, foreign scopes, invalid queries, unknown endpoints and external requests", () => {

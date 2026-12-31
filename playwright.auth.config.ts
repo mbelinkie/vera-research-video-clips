@@ -2,7 +2,11 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: ["browser-auth.spec.ts", "hand-found-faults.spec.ts"],
+  testMatch: [
+    "browser-auth.spec.ts",
+    "hand-found-faults.spec.ts",
+    "project-closure.spec.ts",
+  ],
   fullyParallel: false,
   retries: 0,
   use: {

@@ -1,0 +1,82 @@
+/* #286. Every value is the approved project list's (TL1104 r2): its rows,
+   heading row, Owner tag, "Clear search" button and "added to a project" line. */
+.archived-projects,
+.archived-body {
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+}
+.archived-body {
+  width: 100%;
+}
+/* Project-release r7: the closed section's own button and its rows. */
+.research-frame-page .archived-link {
+  border: 1px solid transparent;
+  background: none;
+}
+.research-frame-page .archived-link:hover {
+  border-color: #3a4048;
+  background: #1c2028;
+}
+.archived-row:hover {
+  background: #171a20;
+}
+.research-frame-page .archived-button[aria-disabled="true"] {
+  border-color: #2f353e;
+  background: #171a20;
+  color: #7b828c;
+  cursor: default;
+}
+.archived-note {
+  margin: 0;
+  color: #9aa1ab;
+  font:
+    400 12px/1.45 Inter,
+    sans-serif;
+}
+.archived-failed {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #2a1a1c;
+  color: #f6d4d4;
+  font:
+    600 12px/1.45 Inter,
+    sans-serif;
+}
+.archived-retry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.project-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 28px 0;
+  padding: 12px 14px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+}
+.project-left-text {
+  overflow-wrap: anywhere;
+}
+.project-left-title {
+  color: #f2efe8;
+  font:
+    600 13px/1.4 Inter,
+    sans-serif;
+}
+.project-left-body {
+  color: #9aa1ab;
+  font:
+    400 11.5px/1.45 Inter,
+    sans-serif;
+  text-wrap: pretty;
+}
+@media (max-width: 1024px) {
+  .project-left {
+    margin-inline: 22px;
+  }
+}

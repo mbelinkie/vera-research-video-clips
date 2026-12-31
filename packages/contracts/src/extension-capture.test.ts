@@ -22,6 +22,17 @@ describe("browser captures", () => {
       capture.safeParse({ kind: "page", requestId, url, metadata: {} }).success,
     ).toBe(true);
   });
+  it("preserves an optional page note without changing legacy requests", () => {
+    const page = { kind: "page", requestId, url, metadata: {} };
+    expect(capture.parse(page)).toEqual(page);
+    expect(capture.parse({ ...page, notes: "Why\nnow" })).toEqual({
+      ...page,
+      notes: "Why\nnow",
+    });
+    expect(
+      capture.safeParse({ ...page, notes: "x".repeat(20001) }).success,
+    ).toBe(false);
+  });
   it("requires a passage image for supplied geometry", () => {
     const positioned = {
       ...quote,
@@ -119,4 +130,35 @@ describe("browser captures", () => {
       }).success,
     ).toBe(false);
   });
+});
+
+it("accepts bounded topics on audio and still drafts while preserving link-only audio shape", () => {
+  const audio = {
+    kind: "audio",
+    requestId,
+    url: "https://example.test/interview.mp3",
+    pageUrl: url,
+  };
+  expect(capture.parse(audio)).toEqual(audio);
+  expect(capture.parse({ ...audio, topics: ["News"] })).toMatchObject({
+    topics: ["News"],
+  });
+  expect(
+    capture.safeParse({ ...audio, topics: ["x".repeat(81)] }).success,
+  ).toBe(false);
+  expect(
+    capture.safeParse({ ...audio, topics: Array(51).fill("News") }).success,
+  ).toBe(false);
+  expect(
+    ExtensionDraftSchema.safeParse({
+      kind: "still",
+      requestId,
+      url,
+      pageUrl: url,
+      title: "Still",
+      mimeType: "image/png",
+      data: "YQ==",
+      topics: ["News"],
+    }).success,
+  ).toBe(true);
 });

@@ -14,6 +14,7 @@ import type {
   TranscriptSelection,
   NormalizedTranscript,
   PublishedClipEvidenceTracks,
+  TranscriptToken,
 } from "@research-video/contracts";
 import {
   allowsOverlappingCueTiming,
@@ -151,17 +152,58 @@ export function occ(W: readonly Word[], phrase: string) {
 }
 
 /** Words a time range covers (the design's `wordsIn`, line 235). */
-export function wordsIn(W: readonly Word[], a: number, b: number) {
+export function wordsIn(
+  W: readonly Word[],
+  a: number,
+  b: number,
+  first = 0,
+  end = W.length,
+) {
   const out: number[] = [];
-  W.forEach((w, i) => {
+  for (let i = first; i < end; i++) {
+    const w = W[i]!;
     if (
       w.gap
         ? w.s < b - 0.05 && w.e > a + 0.05
         : Math.min(b, w.e) - Math.max(a, w.s) >= 0.5 * (w.e - w.s) - 0.01
     )
       out.push(i);
-  });
+  }
   return out;
+}
+
+/** Index blocks rather than assuming monotone word times. Captions can
+ * overlap and unaligned tokens can carry the entire cue's time. Leave
+ * the design's 10 ms tolerance and final coverage decision to wordsIn. */
+function loggedWords(
+  W: Word[],
+  clips: readonly RailClip[] | undefined,
+  userId: string | undefined,
+) {
+  const lgOf = new Array<Logged | null>(W.length).fill(null);
+  if (!clips?.length) return lgOf;
+  const blocks = [];
+  for (let first = 0; first < W.length; first += 64) {
+    const end = Math.min(first + 64, W.length);
+    let startTime = Infinity,
+      endTime = -Infinity;
+    for (let i = first; i < end; i++) {
+      startTime = Math.min(startTime, W[i]!.s);
+      endTime = Math.max(endTime, W[i]!.e);
+    }
+    blocks.push({ first, end, startTime, endTime });
+  }
+  for (const clip of clips) {
+    const logged = { mine: Boolean(userId) && clip.createdBy === userId };
+    const a = clip.startMs / 1000,
+      b = clip.endMs / 1000;
+    for (const block of blocks) {
+      if (block.endTime < a - 0.01 || block.startTime > b + 0.01) continue;
+      for (const i of wordsIn(W, a, b, block.first, block.end))
+        if (!W[i]!.gap && (!lgOf[i] || logged.mine)) lgOf[i] = logged;
+    }
+  }
+  return lgOf;
 }
 
 /** The design's words and caption lines, from a published transcript. */
@@ -225,16 +267,8 @@ export function transcriptText(
       .slice()
       .sort((a, b) => a.ordinal - b.ordinal);
     const first = W.length;
-    // Auto-caption tracks can have exact persisted starts with derived ends.
-    // Keep the track's estimated precision; only use token boundaries for
-    // complete cues with explicit timing provenance.
-    const exactCaptionStarts =
-      transcript.track.timingPrecision === "estimated" &&
-      transcript.track.source === "youtube-auto" &&
-      timed.every((token) => token.endTiming === "derived") &&
-      timed.flatMap((token) => design.toks(token.text)).join(" ") ===
-        design.toks(segment.text).join(" ");
-    const lineTimed =
+    const wordTrack =
+      transcript.track.timingPrecision === "word" &&
       timed.length > 0 &&
       timed.every(
         (token) =>
@@ -242,18 +276,30 @@ export function transcriptText(
           token.endMs !== undefined &&
           token.alignmentStatus !== "unaligned",
       );
-    const wordTrack = transcript.track.timingPrecision === "word";
-    // Alignment that missed some words still measured the others, as long as
-    // its words are the line's own.
-    const partlyMeasured =
-      timed.some((token) => token.alignmentStatus === "acoustic") &&
+    const isMeasured = (token: TranscriptToken) =>
+      wordTrack || token.alignmentStatus === "acoustic";
+    // Automatic captions report where some words start; only the end is
+    // derived. That start is for seeking: the track stays estimated, or cue
+    // timed once alignment has missed the word, and it is never "measured".
+    const hasCaptionStart = (token: TranscriptToken) =>
+      token.endTiming === "derived" &&
+      token.startMs !== undefined &&
+      token.endMs !== undefined &&
+      transcript.track.source === "youtube-auto" &&
+      (transcript.track.timingPrecision === "estimated" ||
+        transcript.track.alignment !== undefined);
+    // Some words of a line can have their own time without the others, as long
+    // as they are the line's own words.
+    const partlyTimed =
+      !wordTrack &&
+      timed.some((token) => isMeasured(token) || hasCaptionStart(token)) &&
       timed.flatMap((token) => design.toks(token.text)).join(" ") ===
         design.toks(segment.text).join(" ");
-    if ((lineTimed && (wordTrack || exactCaptionStarts)) || partlyMeasured) {
+    if (wordTrack || partlyTimed) {
       for (const token of timed) {
-        const own = lineTimed || token.alignmentStatus === "acoustic";
-        const measured = own && !exactCaptionStarts;
-        if (!own) wordTimed = false;
+        const measured = isMeasured(token);
+        const own = measured || hasCaptionStart(token);
+        if (!measured) wordTimed = false;
         for (const { t, n } of split(token.text))
           W.push({
             t,
@@ -455,14 +501,7 @@ export function prepareVideoTranscript(
   M.forEach(([a, b], k) => {
     for (let i = a; i <= b; i++) mIdx[i] = Math.max(mIdx[i]!, k === mi ? 2 : 1);
   });
-  const lgOf = new Array<Logged | null>(W.length).fill(null);
-  for (const clip of input.clips ?? []) {
-    const l = {
-      mine: Boolean(input.userId) && clip.createdBy === input.userId,
-    };
-    for (const i of wordsIn(W, clip.startMs / 1_000, clip.endMs / 1_000))
-      if (!W[i]!.gap && (!lgOf[i] || l.mine)) lgOf[i] = l;
-  }
+  const lgOf = loggedWords(W, input.clips, input.userId);
   const highlight = captureHighlight(W, input.marks, input.selection);
   const designFor = (playing: boolean, playW: number) =>
     code(

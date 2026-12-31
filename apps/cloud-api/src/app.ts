@@ -1,10 +1,19 @@
-import type { SearchBudget } from "./youtube-search-budget.ts";
-import type { PdfProcessor } from "@research-video/media/pdf-documents";
-import { registerPdfRoutes } from "./pdf-import.ts";
+import { YouTubeCommentPreferencesSchema } from "@research-video/contracts";
+import type { YouTubeComments } from "./youtube-comments.ts";
+import {
+  budgetedYouTubeSearch,
+  type SearchBudget,
+} from "./youtube-search-budget.ts";
+import {
+  extractPdfText,
+  type PdfProcessor,
+} from "@research-video/media/pdf-documents";
+import { createPdfImporter, registerPdfRoutes } from "./pdf-import.ts";
 import type { PlannedDowntime } from "./planned-downtime.ts";
 import { createHash } from "node:crypto";
 
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { isResearchPageFile } from "./front-door/web-app.ts";
 import { installSharedHttpAdmission } from "./shared-http-admission.ts";
 import type { SharedProcessAdmission } from "../../../scripts/pilot-host/shared-process-admission.ts";
 import { z, ZodError } from "zod";
@@ -30,11 +39,13 @@ import {
   CatalogNotFoundError,
   CatalogMemberAccountUnavailableError,
   TranscriptIntegrityError,
+  sourceKeywordPageChanges,
   type SharedProjectCatalog,
   type PageEvidenceProvider,
 } from "@research-video/catalog";
 import {
   deterministicProviderOperationId,
+  batchProviderConsents,
   MonthlyLimitReachedError,
   type LanguageServiceControlPlane,
 } from "@research-video/catalog/language-services";
@@ -57,6 +68,7 @@ import {
   SourceDiscussionIdsSchema,
   SourceDiscussionReadSchema,
   SourceListQuerySchema,
+  SourceKeywordHitsReadRequestSchema,
   YouTubeSourceLookupQuerySchema,
   CatalogKnownRowsSchema,
   CreateItemRequestSchema,
@@ -66,6 +78,7 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
+  LibraryImportRequestSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -73,7 +86,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
-  encodeCompactClipEvidence,
+  encodeVerifiedCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -81,6 +94,12 @@ import {
   RevokeProjectInvitationRequestSchema,
   JoinOpenProjectRequestSchema,
   RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
+  ChangeProjectStateRequestSchema,
+  ProjectOpenedRequestSchema,
+  ProjectStateCommandSchema,
+  ProjectReleaseCommandSchema,
+  ReleaseVideoSchema,
   UpdateProjectGovernanceRequestSchema,
   AcceptLoggedExportDeliveryRequestSchema,
   ArtifactVersionHistoryQuerySchema,
@@ -103,6 +122,7 @@ import {
   ClaimLoggedExportDeliveryRequestSchema,
   ClipLibraryQuerySchema,
   AuthoringClipCatalogQuerySchema,
+  AuthoringLibraryClipQuerySchema,
   ClipCommentListQuerySchema,
   CreateClipCommentRequestSchema,
   UpdateClipCommentRequestSchema,
@@ -115,6 +135,7 @@ import {
   PublishDerivedTranslationRequestSchema,
   ProjectVideoWorklistQuerySchema,
   UpdateProjectLocalProcessingRequestSchema,
+  UpdateProjectRightsBasisRequestSchema,
   UpdateProjectSourceCaptionsRequestSchema,
   SuggestProjectKeywordRequestSchema,
   CreateProjectKeywordRequestSchema,
@@ -122,6 +143,7 @@ import {
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordAliasRequestSchema,
   ProjectBookmarkQuerySchema,
   CreateProjectBookmarkRequestSchema,
@@ -135,20 +157,17 @@ import {
   CreateProjectKeywordScanArtifactUploadRequestSchema,
   LookupDerivedTranslationSchema,
   LocalModelArtifactDownloadSchema,
-  CloudProviderAccessDecisionSchema,
   ClearCloudProviderPreferenceRequestSchema,
-  CreateCloudProviderAccessRequestSchema,
   EvaluateLocalModelCandidateRequestSchema,
-  IssueCloudProviderLaunchGrantRequestSchema,
   ProviderIdSchema,
   RefreshLocalModelSourceRequestSchema,
   RevokeCloudProviderLaunchGrantRequestSchema,
   UpdateCloudProviderConfigurationRequestSchema,
   UpdateCloudProviderPreferenceRequestSchema,
+  UpdateCloudProviderSelectionPreferenceRequestSchema,
   UpdateCloudProviderStateRequestSchema,
   UpdateLocalModelVersionAvailabilityRequestSchema,
   UpdateLocalModelSourceRequestSchema,
-  WithdrawCloudProviderAccessRequestSchema,
   RequestDerivedTranslationSchema,
   CancelTranscriptionBatchItemRequestSchema,
   RetryTranscriptionBatchItemRequestSchema,
@@ -177,6 +196,7 @@ import {
   hasPlatformCapability,
   FinalizeTranscriptRequestSchema,
   TranscriptArtifactSchema,
+  TranscriptWorkspaceResponseSchema,
   AddEnglishSubtitlesRequestSchema,
   KeepOriginalTranscriptRequestSchema,
   CreateManualTimedTranscriptImportRequestSchema,
@@ -210,6 +230,7 @@ import {
   StartLoggedExportExecutionRequestSchema,
   HeartbeatLoggedExportExecutionRequestSchema,
   RevokeExportWorkerRequestSchema,
+  type ActiveTranscriptBundle,
   type AuthenticatedActor,
   type BatchOptions,
   type BatchPreflightItem,
@@ -217,15 +238,21 @@ import {
   type SourceOperationCapability,
   type SourceProvider,
   type SourceSearchProviderOutcome,
+  type NormalizedTranscript,
 } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import {
   normalizeYouTubeUrl,
+  normalizeReleaseYouTubeLink,
+  looksLikeReleaseLink,
+  type ReleaseVideoProvider,
   SourceSearchProviderError,
   translateCanonicalTranscript,
   youtubeSourceIdentity,
   type SourceSearchProvider,
   type TranslationProvider,
   type VideoMetadata,
+  VideoMetadataLookupError,
   type VideoMetadataProvider,
 } from "@research-video/providers";
 import type { LanguageServiceRegistry } from "@research-video/providers/language-service-registry";
@@ -234,24 +261,48 @@ import type { LibraryAudioTranscriber } from "@research-video/providers/library-
 
 import {
   registerAudioRoutes,
+  createPublicAudioReader,
   type PublicAudioReader,
   type PublicAudioPreparation,
 } from "./audio-import.ts";
 import { batchMetadataScheduler } from "./batch-metadata.ts";
 import { BatchReviewMetadata, reviewScope } from "./batch-review-metadata.ts";
+import type { PublicClientKey } from "./public-client-limit.ts";
 import { registerChromeConnection } from "./chrome-connection.ts";
 import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
+import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
+import {
+  installPublicRegistrationLimits,
+  registerAccountRegistrationRoutes,
+  type RegistrationAdmission,
+} from "./account-registration-routes.ts";
+import {
+  registerWebPageReading,
+  type PublicPageReader,
+} from "./web-page-reading.ts";
 import {
   localFilesUnavailableInPilot,
   type BrowserAuth,
 } from "./browser-auth/routes.ts";
 import {
+  isAuthoringGated,
+  needsNamedAuthoringSession,
+  researchInstead,
+} from "./front-door/gate.ts";
+import { askLastChanges } from "./front-door/last-changes.ts";
+import {
+  authoringNotAvailable,
+  authoringPlaces,
   isAuthoringPageFile,
+  isAuthoringProblemReport,
+  isSharedSignOut,
+  sharedSignOut,
   isLiveConnection,
   registerAuthoringFrontDoor,
   type AuthoringFrontDoorOptions,
 } from "./front-door/adapter.ts";
+import { askItemUse } from "./front-door/handover.ts";
 import {
   PilotWriteGate,
   PilotWritesPausedError,
@@ -259,11 +310,14 @@ import {
 } from "./pilot-operations.ts";
 import {
   installUsageLimits,
+  libraryImportRoute,
+  mediaSlots,
   onWorkEnd,
   trackRequestWork,
   UsageControl,
   UsageLimitError,
 } from "./usage-control.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { registerStillRoutes, type PublicStillReader } from "./still-import.ts";
 import { registerLocalFilePublication } from "./local-files.ts";
 import { registerLibraryReferencePictureRoutes } from "./library-reference-pictures.ts";
@@ -274,13 +328,39 @@ export interface CloudApiDependencies {
   catalog: SharedProjectCatalog;
   /** Server-owned evidence adapter; absent in the current production wiring. */
   pageEvidenceProvider?: PageEvidenceProvider;
-  browserAuth?: Pick<BrowserAuth, "routes" | "register">;
+  browserAuth?: Pick<BrowserAuth, "routes" | "register"> &
+    Partial<
+      Pick<
+        BrowserAuth,
+        | "verifiedSubject"
+        | "admitPublicLogin"
+        | "onRequest"
+        | "frontDoor"
+        | "discordSignInEnabled"
+      >
+    >;
+  /** Only the configured public VERA tunnel listener may set this. */
+  publicClientKey?: PublicClientKey | undefined;
   /** Absent, no Authoring address exists (#287). */
-  authoring?: Omit<AuthoringFrontDoorOptions, "catalog" | "writesPaused">;
+  authoring?: Omit<
+    AuthoringFrontDoorOptions,
+    | "catalog"
+    | "writesPaused"
+    | "usage"
+    | "opened"
+    | "sharedSignOut"
+    | "sharedAdmission"
+  >;
   /** The private Mac listener also scopes paired extension keys to its owner. */
   ownerSubject?: string;
   /** Trusted server configuration, independent of project roles. */
   accountCreatorSubject?: string;
+  /** Explicitly provisioned private account-admission adapter; absent by default. */
+  registrationAdmission?: RegistrationAdmission;
+  registrationPassword?: import("./registration-mail.ts").RegistrationPassword;
+  registrationMail?: import("./registration-mail.ts").RegistrationMail;
+  /** Requires separate approval to enable; no production wiring yet. */
+  accountRegistrationEnabled?: boolean;
   plannedDowntime?: PlannedDowntime;
   languageServices?: LanguageServiceControlPlane;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
@@ -288,6 +368,7 @@ export interface CloudApiDependencies {
   verifyActiveTranscriptArtifacts?: boolean;
   videoMetadataProvider?: VideoMetadataProvider;
   publicStillReader?: PublicStillReader;
+  publicPageReader?: PublicPageReader;
   publicPdfReader?: (url: string, person?: string) => Promise<Uint8Array>;
   pdfProcessor?: PdfProcessor;
   publicAudioReader?: PublicAudioReader;
@@ -302,6 +383,7 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  authoringPassagePictures?: true;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -311,6 +393,8 @@ export interface CloudApiDependencies {
   counters?: OperatorCounters;
   sourceSearchProviders?: Partial<Record<SourceProvider, SourceSearchProvider>>;
   youtubeSearchBudget?: SearchBudget;
+  releaseVideoProvider?: ReleaseVideoProvider;
+  youtubeComments?: YouTubeComments;
   translationProvider?: TranslationProvider;
   languageServiceRegistry?: LanguageServiceRegistry;
   queueDeliveryRequired?: boolean;
@@ -394,7 +478,6 @@ const ProviderParamsSchema = z.object({ providerId: ProviderIdSchema });
 const ProviderPreferenceParamsSchema = z.object({
   service: z.enum(["translation", "transcription"]),
 });
-const AccessRequestParamsSchema = z.object({ requestId: z.uuid() });
 const GrantParamsSchema = z.object({ grantId: z.uuid() });
 const LocalModelSourceParamsSchema = z.object({ sourceId: ProviderIdSchema });
 const LocalModelCandidateParamsSchema = z.object({ candidateId: z.uuid() });
@@ -428,16 +511,54 @@ export async function authenticateDevBearer(
   return { userId: match[1], externalSubject: match[2] };
 }
 
+/** Encodes the legacy media identity in the transcript workspace wire format. */
+export function transcriptWorkspaceResponse(
+  providerMediaId: string,
+  workspace: Omit<
+    z.input<typeof TranscriptWorkspaceResponseSchema>,
+    "youtubeVideoId"
+  >,
+) {
+  return TranscriptWorkspaceResponseSchema.parse({
+    ...workspace,
+    youtubeVideoId: providerMediaId,
+  });
+}
+
+function serverErrorDiagnostic(error: Error & { code?: string }) {
+  // Database and provider messages can include input values. Keep the error
+  // type, machine code and call sites, without the message or other fields.
+  const heading = Error.prototype.toString.call(error);
+  const stack = error.stack;
+  const code = error.code ?? "";
+  return {
+    type: error.constructor.name,
+    code:
+      /^[a-z][a-z0-9_]{0,63}$/i.test(code) || /^[A-Z0-9]{5}$/.test(code)
+        ? code
+        : undefined,
+    stack: stack?.startsWith(`${heading}\n`)
+      ? stack.slice(heading.length + 1)
+      : undefined,
+  };
+}
+
 export function createCloudApi(
   options?: CloudApiDependencies,
 ): FastifyInstance {
   const usage =
     options?.usage ?? (options?.browserAuth ? new UsageControl() : undefined);
-  const dependencies = options && { ...options, ...(usage && { usage }) };
+  const dependencies = options && {
+    ...options,
+    ...(usage && { usage }),
+    publicAudioReader: options.publicAudioReader ?? createPublicAudioReader(),
+  };
   // Signed local-object capabilities may exceed Fastify's default 100-byte
   // dynamic parameter limit; the verifier still caps and validates the token.
   const app = Fastify({
     logger: false,
+    // Shared shutdown cuts off HTTP transfers, then waits for their work leases.
+    ...(dependencies?.sharedAdmission ? { forceCloseConnections: true } : {}),
     ...(dependencies?.authoring
       ? { http: { shouldUpgradeCallback: isLiveConnection } }
       : {}),
@@ -451,22 +572,89 @@ export function createCloudApi(
   // A stranger the ingress guard refuses must not cost a durable lease.
   if (dependencies?.ingressGuard)
     app.addHook("onRequest", dependencies.ingressGuard);
+  const browserBoundary = dependencies?.browserAuth;
+  if (browserBoundary?.admitPublicLogin)
+    app.addHook("onRequest", (request, reply) =>
+      browserBoundary.admitPublicLogin!(request, reply),
+    );
+  if (dependencies) installPublicRegistrationLimits(app, dependencies);
+  const researchSessions = dependencies?.browserAuth?.frontDoor;
+  const authoringSessions = dependencies?.authoring?.sessions;
+  const frontDoor = authoringSessions ?? researchSessions;
+  const signOut =
+    dependencies?.sharedAdmission && frontDoor
+      ? sharedSignOut(
+          app,
+          dependencies.sharedAdmission,
+          researchSessions,
+          authoringSessions,
+        )
+      : undefined;
+  const places =
+    usage &&
+    dependencies?.browserAuth &&
+    (dependencies.authoring || dependencies.sharedAdmission)
+      ? authoringPlaces(usage, frontDoor, {
+          authoring: dependencies.authoring,
+          shared: Boolean(dependencies.sharedAdmission),
+          publicClientKey: dependencies.publicClientKey,
+        })
+      : undefined;
+  trackRequestWork(
+    app,
+    usage,
+    (request) =>
+      isSavedPageDownload(request) || places?.tracks(request) === true,
+  );
+  // Nor may one person's queue for that lease be everybody's queue (#890).
+  if (places) app.addHook("onRequest", places.enter);
   if (dependencies?.sharedAdmission)
     installSharedHttpAdmission(
       app,
       dependencies.sharedAdmission,
-      dependencies.authoring ? isAuthoringPageFile : undefined,
+      (request) =>
+        isResearchPageFile(request) ||
+        isSharedSignOut(request) ||
+        (Boolean(dependencies.authoring) &&
+          isAuthoringPageFile(request) &&
+          !needsNamedAuthoringSession(dependencies.authoring, request)),
     );
-  trackRequestWork(app, usage);
-
-  app.setErrorHandler((error, _request, reply) => {
+  const serverErrors = new WeakMap<
+    FastifyRequest,
+    ReturnType<typeof serverErrorDiagnostic>
+  >();
+  const loggedServerErrors = new WeakSet<FastifyRequest>();
+  // A streamed response can reach the client without ever finishing.
+  app.addHook("onSend", (request, reply, _payload, done) => {
+    if (reply.statusCode === 500 && !loggedServerErrors.has(request)) {
+      loggedServerErrors.add(request);
+      console.error(
+        JSON.stringify({
+          event: "cloud_api_error",
+          method: request.method,
+          route: request.routeOptions.url ?? "<unmatched>",
+          statusCode: reply.statusCode,
+          error: serverErrors.get(request) ?? { code: "internal_error" },
+        }),
+      );
+    }
+    done();
+  });
+  app.setErrorHandler((error, request, reply) => {
     const candidate = error as Error & {
       statusCode?: number;
       code?: string;
       issues?: unknown;
     };
+    // The database's own refusal of a change to an archived or deleted project.
+    if (candidate.code === "VP409") {
+      candidate.statusCode = 409;
+      candidate.code = "project_archived";
+    }
     const statusCode =
       error instanceof ZodError ? 400 : (candidate.statusCode ?? 500);
+    if (statusCode === 500)
+      serverErrors.set(request, serverErrorDiagnostic(candidate));
     if (error instanceof UsageLimitError)
       reply.header("retry-after", error.retryAfterSeconds);
     return reply.status(statusCode).send({
@@ -541,7 +729,34 @@ export function createCloudApi(
       return payload;
     });
   }
-  browserAuth?.routes(app, dependencies.plannedDowntime);
+  const authoringGated = (request: FastifyRequest, verifiedUserId?: string) =>
+    isAuthoringGated(dependencies?.authoring, request, verifiedUserId);
+  browserAuth?.routes(
+    app,
+    dependencies.plannedDowntime,
+    authoringGated,
+    researchSessions && signOut,
+    dependencies.youtubeComments?.available === true,
+    dependencies.authoring?.people?.length
+      ? async (request) => {
+          // The report route is both an Authoring address and an /api mutation.
+          // Refuse outsiders before the generic browser mutation check can give
+          // a different authentication response or charge a denied person's quota.
+          // Allowed requests still take every original Origin/CSRF and usage check.
+          if (
+            !isAuthoringProblemReport(request) ||
+            !needsNamedAuthoringSession(dependencies.authoring, request)
+          )
+            return;
+          const session = await dependencies.authoring?.sessions.find(request);
+          if (authoringGated(request, session?.actor.userId))
+            throw authoringNotAvailable();
+        }
+      : undefined,
+    (request, verifiedUserId) =>
+      needsNamedAuthoringSession(dependencies.authoring, request) &&
+      !authoringGated(request, verifiedUserId),
+  );
 
   if (dependencies.localArtifacts) {
     const { store, issuer, objectRoot } = dependencies.localArtifacts;
@@ -557,10 +772,14 @@ export function createCloudApi(
     app.addHook("onRequest", async (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
       // Signing out writes nothing a backup copies, and must always work.
+      // Nor does Authoring's private credential exchange: a paused disk must
+      // not stop its reads. Only the private listener has that route (#287).
       if (
-        ["/auth/logout", "/authoring/account/sign-out"].includes(
-          request.routeOptions.url ?? "",
-        )
+        [
+          "/auth/logout",
+          "/authoring/account/sign-out",
+          "/internal/authoring/v1/credential",
+        ].includes(request.routeOptions.url ?? "")
       )
         return;
       if (await pilotBackupGateIsActive(objectRoot)) {
@@ -604,6 +823,11 @@ export function createCloudApi(
             .object({ token: z.string() })
             .parse(request.params).token;
           const capability = issuer.verify(token, "PUT");
+          if (capability.projectId)
+            await catalog.requireFileGrantProject(
+              capability.projectId,
+              "upload",
+            );
           const data = request.body;
           if (!Buffer.isBuffer(data))
             return reply
@@ -661,14 +885,17 @@ export function createCloudApi(
           .object({ token: z.string() })
           .parse(request.params).token;
         const capability = issuer.verify(token, "GET");
+        if (capability.projectId)
+          await catalog.requireFileGrantProject(
+            capability.projectId,
+            "download",
+          );
         if (browserAuth) {
-          const [namespace, projectId] = capability.key.split("/");
-          const project = z.uuid().safeParse(projectId);
-          if (namespace !== "projects" || !project.success)
+          if (!capability.projectId || !capability.key.startsWith("projects/"))
             return reply.code(404).send({ error: "Object version not found" });
           await catalog.getOwnMembership(
             await authenticate(request),
-            project.data,
+            capability.projectId,
           );
           reply
             .header("content-disposition", "attachment")
@@ -687,15 +914,52 @@ export function createCloudApi(
 
   // After sign-in, Origin and CSRF. These budgets protect Research's own catalog
   // and disk, so they cover `/api/` (a problem report included) and uploads.
-  // Authoring's `/authoring/` saves and live typing are not counted: Authoring
-  // limits those itself. Sign-in and browser limits hold for both.
+  // The front door charges Authoring's requests and live edits to the same
+  // allowance itself, after its own checks (#890). Sign-in limits hold for both.
   if (usage && browserAuth)
-    installUsageLimits(app, { usage, catalog, authenticate });
+    installUsageLimits(app, {
+      usage,
+      catalog,
+      authenticate,
+      verifiedSubject: browserAuth.verifiedSubject,
+    });
 
+  // A gated person's Authoring address opens the project in Research, which
+  // also explains having no access or no such project (#306).
+  if (browserAuth)
+    app.addHook("onRequest", async (request, reply) => {
+      const instead =
+        request.method === "GET" && authoringGated(request)
+          ? researchInstead(request.url)
+          : undefined;
+      if (
+        instead &&
+        needsNamedAuthoringSession(dependencies.authoring, request)
+      ) {
+        const session = await dependencies.authoring?.sessions.find(request);
+        if (!authoringGated(request, session?.actor.userId)) return;
+      }
+      if (instead)
+        return reply
+          .header("cache-control", "no-store")
+          .code(303)
+          .redirect(instead);
+    });
   if (browserAuth && dependencies.authoring)
     registerAuthoringFrontDoor(app, {
       ...dependencies.authoring,
+      ...(signOut && { sharedSignOut: signOut }),
+      ...(dependencies.sharedAdmission && {
+        sharedAdmission: dependencies.sharedAdmission,
+      }),
       catalog,
+      opened: (actor, { projectId, admissionEpoch }) =>
+        catalog.recordOwnObservedShellMode(actor, projectId, {
+          mode: "authoring",
+          admissionEpoch,
+          revision: String(Date.now()),
+        }),
+      ...(usage && { usage }),
       writesPaused: async () => {
         const local = dependencies.localArtifacts;
         return Boolean(
@@ -706,9 +970,16 @@ export function createCloudApi(
       },
     });
 
-  registerChromeConnection(app, dependencies);
-  registerExtensionCaptureRoutes(app, dependencies);
+  const captureSlots = {
+    picture: mediaSlots(),
+    savedPage: mediaSlots(usageLimits.savedPages),
+  };
+  const pdfImporter = createPdfImporter(dependencies);
+  registerChromeConnection(app, dependencies, captureSlots, pdfImporter);
+  registerExtensionCaptureRoutes(app, dependencies, captureSlots);
   registerPageRoutes(app, dependencies);
+  registerAccountRegistrationRoutes(app, dependencies);
+  registerWebPageReading(app, dependencies);
 
   // The browser BFF registers its own session route.
   if (!browserAuth)
@@ -720,11 +991,13 @@ export function createCloudApi(
   app.post("/api/session/register", async (request) => {
     const body = RegisterUserRequestSchema.parse(request.body);
     if (browserAuth) return browserAuth.register(request, body.displayName);
-    return catalog.registerUser(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    const user = await catalog.registerUser(
+      actor,
       body.displayName,
       body.handle,
     );
+    return { ...user, canStartProjects: await catalog.canStartProjects(actor) };
   });
 
   const languageServices = dependencies.languageServices;
@@ -743,40 +1016,41 @@ export function createCloudApi(
         ? "prefer-existing"
         : "force-generate"),
   });
-  const requireTranscriptionProviderAccess = async (
-    actor: AuthenticatedActor,
-    projectId: string,
-    options: BatchOptions,
-  ) => {
-    const policy = options.transcriptionExecutionPolicy;
-    if (!policy || policy.execution === "local") return undefined;
-    if (!policy.providerId) {
-      throw new CatalogInvalidRequestError(
-        "Cloud transcription requires a provider identifier.",
-      );
+  /** Keeps spending honest without a worker's report. It must never stop the
+   * request it runs beside; the next one tries again. */
+  const settleAbandonedPaidWork = async () => {
+    try {
+      await languageServices?.settleAbandonedOperations();
+    } catch {
+      // Still held, so nothing extra can be spent meanwhile.
     }
-    await catalog.requirePaidServiceAllowed(actor, projectId, "transcription");
-    if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    return languageServices.requireApprovedProviderAccess(
-      actor,
-      policy.providerId,
-      "transcription",
-    );
   };
-  const requireTranslationProviderAccess = async (
+
+  const requireBatchProviderConsent = async (
     actor: AuthenticatedActor,
     projectId: string,
     options: BatchOptions,
   ) => {
-    const consent = options.translationConsent;
-    if (!consent) return undefined;
-    await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
+    const paidTranscription =
+      options.transcriptionExecutionPolicy?.execution === "cloud";
+    const paidTranslation = Boolean(options.translationConsent);
+    if (!paidTranscription && !paidTranslation) return;
+    if (paidTranscription)
+      await catalog.requirePaidServiceAllowed(
+        actor,
+        projectId,
+        "transcription",
+      );
+    if (paidTranslation)
+      await catalog.requirePaidServiceAllowed(actor, projectId, "translation");
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    return languageServices.requireApprovedProviderAccess(
-      actor,
-      consent.provider,
-      "translation",
-    );
+    await settleAbandonedPaidWork();
+    for (const consent of batchProviderConsents(options))
+      await languageServices.prepareProjectProviderConsent(
+        actor,
+        projectId,
+        consent,
+      );
   };
   if (languageServices) {
     const authenticateLanguageAdmin = async (request: FastifyRequest) => {
@@ -828,36 +1102,59 @@ export function createCloudApi(
       },
     );
 
-    app.post("/api/account/cloud-provider-requests", async (request, reply) => {
-      const result = await languageServices.requestProviderAccess(
-        await authenticate(request),
-        CreateCloudProviderAccessRequestSchema.parse(request.body),
-      );
-      return reply.status(201).send(result);
-    });
-
-    app.post(
-      "/api/account/cloud-provider-access/:requestId/withdraw",
+    app.get(
+      "/api/account/cloud-provider-selection-preferences",
+      async (request) =>
+        languageServices.getAccountProviderSelectionPreferences(
+          await authenticate(request),
+        ),
+    );
+    app.put(
+      "/api/account/cloud-provider-selection-preferences/:service",
       async (request) => {
-        const { requestId } = AccessRequestParamsSchema.parse(request.params);
-        return languageServices.withdrawProviderAccess(
-          await authenticate(request),
-          requestId,
-          WithdrawCloudProviderAccessRequestSchema.parse(request.body),
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
         );
+        return languageServices.updateAccountProviderSelectionPreference(
+          await authenticate(request),
+          service,
+          UpdateCloudProviderSelectionPreferenceRequestSchema.parse(
+            request.body,
+          ),
+        );
+      },
+    );
+    app.delete(
+      "/api/account/cloud-provider-selection-preferences/:service",
+      async (request, reply) => {
+        const { service } = ProviderPreferenceParamsSchema.parse(
+          request.params,
+        );
+        await languageServices.clearAccountProviderPreference(
+          await authenticate(request),
+          service,
+          ClearCloudProviderPreferenceRequestSchema.parse(request.body),
+        );
+        return reply.status(204).send();
       },
     );
 
-    app.post(
-      "/api/account/cloud-provider-launch-grants",
-      async (request, reply) => {
-        const result = await languageServices.issueLaunchGrant(
-          await authenticate(request),
-          IssueCloudProviderLaunchGrantRequestSchema.parse(request.body),
-        );
-        return reply.status(201).send(result);
+    const retiredAccountAuthority = {
+      error: {
+        code: "account_provider_authority_retired",
+        message:
+          "Paid provider access is now set by the project. Update your app to start paid work.",
       },
-    );
+    };
+    for (const path of [
+      "/api/account/cloud-provider-requests",
+      "/api/account/cloud-provider-access/:requestId/withdraw",
+      "/api/account/cloud-provider-launch-grants",
+    ])
+      app.post(path, async (request, reply) => {
+        await authenticate(request);
+        return reply.status(410).send(retiredAccountAuthority);
+      });
 
     app.delete(
       "/api/account/cloud-provider-launch-grants/:grantId",
@@ -910,14 +1207,9 @@ export function createCloudApi(
 
     app.post(
       "/api/admin/cloud-provider-requests/:requestId/decision",
-      async (request) => {
-        const actor = await authenticateLanguageAdmin(request);
-        const { requestId } = AccessRequestParamsSchema.parse(request.params);
-        return languageServices.decideProviderAccess(
-          actor,
-          requestId,
-          CloudProviderAccessDecisionSchema.parse(request.body),
-        );
+      async (request, reply) => {
+        await authenticateLanguageAdmin(request);
+        return reply.status(410).send(retiredAccountAuthority);
       },
     );
 
@@ -1185,6 +1477,21 @@ export function createCloudApi(
   });
 
   app.patch(
+    "/api/projects/:projectId/keywords/:keywordId/details",
+    async (request) => {
+      const { projectId, keywordId } = ProjectKeywordParamsSchema.parse(
+        request.params,
+      );
+      return catalog.updateProjectKeywordDetails(
+        await authenticate(request),
+        projectId,
+        keywordId,
+        UpdateProjectKeywordDetailsRequestSchema.parse(request.body),
+      );
+    },
+  );
+
+  app.patch(
     "/api/projects/:projectId/keywords/:keywordId/aliases/:aliasId",
     async (request) => {
       const { projectId, keywordId, aliasId } =
@@ -1340,10 +1647,60 @@ export function createCloudApi(
     },
   );
 
+  if (dependencies.youtubeComments) {
+    const comments = dependencies.youtubeComments;
+    app.get("/api/session/youtube-comments", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return comments.preference(user.id);
+    });
+    app.patch("/api/session/youtube-comments", async (request) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      const { enabled } = YouTubeCommentPreferencesSchema.strict().parse(
+        request.body,
+      );
+      return comments.setPreference(user.id, enabled);
+    });
+    app.post("/api/session/youtube-comments/claim", async (request, reply) => {
+      const user = await catalog.getCurrentUser(await authenticate(request));
+      reply.header("cache-control", "no-store");
+      return { card: await comments.claim(user.id) };
+    });
+    app.post(
+      "/api/session/youtube-comments/present",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        const { reservationId } = z
+          .strictObject({ reservationId: z.uuid() })
+          .parse(request.body);
+        reply.header("cache-control", "no-store");
+        return { card: await comments.present(user.id, reservationId) };
+      },
+    );
+    app.post(
+      "/api/session/youtube-comments/guidance",
+      async (request, reply) => {
+        const user = await catalog.getCurrentUser(await authenticate(request));
+        reply.header("cache-control", "no-store");
+        return { show: await comments.claimGuidance(user.id) };
+      },
+    );
+  }
+  // The authenticated actor always keeps the real canonical subject on the
+  // server. The historical profile wire field is not an authentication proof;
+  // do not expose a standalone Discord snowflake to the browser.
+  const publicSessionProfile = (
+    user: Awaited<ReturnType<typeof catalog.getCurrentUser>>,
+  ) =>
+    user.externalSubject.startsWith("discord:")
+      ? { ...user, externalSubject: `account:${user.id}` }
+      : user;
+
   app.get("/api/session/profile", async (request) => {
     const actor = await authenticate(request);
     return SessionProfileSchema.parse({
-      ...(await catalog.getCurrentUser(actor)),
+      ...publicSessionProfile(await catalog.getCurrentUser(actor)),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1361,7 +1718,10 @@ export function createCloudApi(
       throw parsed.error;
     }
     return SessionProfileSchema.parse({
-      ...(await catalog.updateSessionProfile(actor, parsed.data)),
+      ...publicSessionProfile(
+        await catalog.updateSessionProfile(actor, parsed.data),
+      ),
+      canStartProjects: await catalog.canStartProjects(actor),
       platformAdministrator: hasPlatformCapability(
         actor,
         "manage_language_services",
@@ -1422,8 +1782,182 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects", async (request) =>
-    catalog.listProjects(await authenticate(request)),
+  app.get("/api/projects", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { state } = z
+      .object({ state: z.enum(["active", "archived"]).default("active") })
+      .parse(request.query);
+    return catalog.listProjects(await authenticate(request), false, state);
+  });
+
+  /** Each person's own view of their projects, never anyone else's (#306). */
+  app.get("/api/home", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const actor = await authenticate(request);
+    const gated = authoringGated(request, actor.userId);
+    const { authoring } = dependencies;
+    return catalog.getOwnHomeState(
+      actor,
+      gated,
+      // Nobody asks Authoring anything for a person it is closed to.
+      gated || !authoring
+        ? undefined
+        : await askLastChanges(authoring, actor.userId),
+    );
+  });
+
+  app.post("/api/projects/:projectId/opened", async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    await catalog.recordOwnResearchOpened(
+      actor,
+      projectId,
+      ProjectOpenedRequestSchema.parse(request.body),
+    );
+    return reply.status(204).send();
+  });
+
+  app.post("/api/projects/:projectId/state/:command", async (request) => {
+    const { projectId, command } = IdParamsSchema.extend({
+      command: ProjectStateCommandSchema,
+    }).parse(request.params);
+    return catalog.changeProjectState(
+      await authenticate(request),
+      projectId,
+      command,
+      ChangeProjectStateRequestSchema.parse(request.body),
+    );
+  });
+
+  const resolveReleaseVideo = async (videoId: string) => {
+    try {
+      if (!dependencies.releaseVideoProvider) throw new Error();
+      const raw = (
+        await dependencies.releaseVideoProvider.resolveMany([videoId])
+      ).get(videoId);
+      if (!raw) return null;
+      const video = ReleaseVideoSchema.parse(raw);
+      if (video.videoId !== videoId) throw new Error();
+      return video;
+    } catch {
+      throw Object.assign(
+        new Error("YouTube video details are temporarily unavailable."),
+        {
+          statusCode: 503,
+          code: "release_video_unavailable",
+        },
+      );
+    }
+  };
+
+  app.get("/api/projects/:projectId/release", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectSummary(await authenticate(request), projectId);
+  });
+
+  app.post(
+    "/api/projects/:projectId/release/lookup",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      const { link } = z
+        .object({ link: z.string().trim().min(1).max(2048) })
+        .strict()
+        .parse(request.body);
+      const { videoId } = normalizeReleaseYouTubeLink(link);
+      const video = await resolveReleaseVideo(videoId);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      return { video };
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/release/search",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      await catalog.authorizeProjectRelease(actor, projectId);
+      const { query } = z
+        .object({ query: z.string().trim().min(1).max(500) })
+        .strict()
+        .parse(request.body);
+      if (looksLikeReleaseLink(query)) {
+        throw Object.assign(
+          new Error("Use the video link lookup for URLs or video IDs."),
+          {
+            statusCode: 400,
+            code: "invalid_release_search",
+          },
+        );
+      }
+      const adapter = dependencies.sourceSearchProviders?.youtube;
+      const budget = dependencies.youtubeSearchBudget;
+      const outcome = adapter
+        ? await budgetedYouTubeSearch(budget, () =>
+            adapter.search({ query, pageSize: 12, releaseSearch: true }),
+          )
+        : {
+            state: "unavailable" as const,
+            explanation:
+              "YouTube search is not configured for this deployment.",
+          };
+      await catalog.authorizeProjectRelease(actor, projectId);
+      return SourceSearchResponseSchema.parse({
+        outcomes: [
+          "page" in outcome
+            ? {
+                provider: "youtube",
+                state: "success",
+                candidates: outcome.page.candidates.filter(
+                  (candidate) => candidate.publishedAt,
+                ),
+              }
+            : { provider: "youtube", candidates: [], ...outcome },
+        ],
+        ...(budget ? { youtubeSearchBudget: await budget.read() } : {}),
+      });
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/release/:command",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, command } = IdParamsSchema.extend({
+        command: z.enum(["mark", "change-video", "undo", "put-back"]),
+      }).parse(request.params);
+      const actor = await authenticate(request);
+      const body = z.record(z.string(), z.unknown()).parse(request.body);
+      if ("command" in body)
+        throw Object.assign(new Error("Release command belongs in the URL."), {
+          statusCode: 400,
+          code: "invalid_request",
+        });
+      const input = ProjectReleaseCommandSchema.parse({ ...body, command });
+      const prepared = await catalog.prepareProjectRelease(
+        actor,
+        projectId,
+        input,
+      );
+      if ("receipt" in prepared) return prepared.receipt;
+      const video = prepared.videoId
+        ? await resolveReleaseVideo(prepared.videoId)
+        : undefined;
+      if (video === null && command !== "put-back") {
+        throw Object.assign(
+          new Error("This YouTube video is no longer available."),
+          {
+            statusCode: 409,
+            code: "release_video_missing",
+          },
+        );
+      }
+      return catalog.changeProjectRelease(actor, projectId, input, video);
+    },
   );
 
   app.get("/api/account/paid-services", async (request) =>
@@ -1506,13 +2040,7 @@ export function createCloudApi(
     const { projectId } = IdParamsSchema.parse(request.params);
     const body = CreatePaidServiceRequestSchema.parse(request.body);
     const actor = await authenticate(request);
-    // Without the provider's own access the requester could never start.
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    await languageServices.requireApprovedProviderAccess(
-      actor,
-      body.providerId,
-      body.service,
-    );
     return reply
       .status(201)
       .send(
@@ -1565,32 +2093,18 @@ export function createCloudApi(
     if (context.batchId)
       return catalog.getTranscriptionBatch(actor, projectId, context.batchId);
     if (!languageServices) throw new PaidServiceNotAllowedError("not_set_up");
-    const access = await languageServices.requireApprovedProviderAccess(
-      actor,
-      context.providerId,
-      context.service,
-    );
-    const grant = await languageServices.requireActiveLaunchGrant(
-      actor,
-      context.providerId,
-      context.service,
-      access.id,
-    );
-    const started = await catalog.startPaidServiceRequest(
-      actor,
-      projectId,
-      {
-        requestId,
-        expectedVersion: body.expectedVersion,
-        estimateMicros: body.estimateMicros,
-        durationMs: await paidSourceDuration(
-          actor,
-          projectId,
-          context.sourceId,
-        ),
-      },
-      { accessRequestId: access.id, grantId: grant.id },
-    );
+    const started = await catalog.startPaidServiceRequest(actor, projectId, {
+      requestId,
+      expectedVersion: body.expectedVersion,
+      estimateMicros: body.estimateMicros,
+      ...(body.disclosureVersion !== undefined
+        ? { disclosureVersion: body.disclosureVersion }
+        : {}),
+      ...(body.consentAccepted === true
+        ? { consentAccepted: true as const }
+        : {}),
+      durationMs: await paidSourceDuration(actor, projectId, context.sourceId),
+    });
     return reply.status(201).send(started);
   });
 
@@ -1631,9 +2145,19 @@ export function createCloudApi(
     );
   });
 
-  app.get("/api/projects/:projectId/members", async (request) => {
+  app.get("/api/projects/:projectId/members", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    return catalog.listProjectMembers(await authenticate(request), projectId);
+    const actor = await authenticate(request);
+    const includeDiscordContact =
+      browserAuth?.discordSignInEnabled === true &&
+      z
+        .object({ discordContact: z.literal("1").optional() })
+        .safeParse(request.query).data?.discordContact === "1";
+    if (includeDiscordContact) {
+      reply.header("cache-control", "no-store");
+      return catalog.listProjectMembers(actor, projectId, true);
+    }
+    return catalog.listProjectMembers(actor, projectId);
   });
 
   app.get("/api/projects/:projectId/governance-events", async (request) => {
@@ -1653,10 +2177,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/invitations", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
+    const { names, inviteeNames } = ProjectInvitationListQuerySchema.parse(
+      request.query,
+    );
     return catalog.listProjectInvitations(
       await authenticate(request),
       projectId,
-      ...askedForNames(request.query),
+      ...(inviteeNames
+        ? ([names === "1", true] as const)
+        : askedForNames(request.query)),
     );
   });
 
@@ -1681,6 +2210,15 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       RenameProjectRequestSchema.parse(request.body),
+    );
+  });
+
+  app.patch("/api/projects/:projectId/description", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectDescription(
+      await authenticate(request),
+      projectId,
+      UpdateProjectDescriptionRequestSchema.parse(request.body),
     );
   });
 
@@ -1841,11 +2379,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/my-membership", async (request) => {
     const { projectId } = IdParamsSchema.parse(request.params);
-    const membership = await catalog.getOwnMembership(
+    return catalog.getOwnProjectAccess(await authenticate(request), projectId);
+  });
+
+  app.get("/api/projects/:projectId/research-access", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getResearchProjectAccess(
       await authenticate(request),
       projectId,
     );
-    return { membership };
   });
 
   app.post("/api/projects/:projectId/members", async (request, reply) => {
@@ -1992,28 +2534,8 @@ export function createCloudApi(
                   : `${providerDisplayName(provider)} official search is not available for this deployment.`,
             };
           }
-          // Keep ledger failures outside the provider failure mapper: fail
-          // closed rather than dispatching or reporting a fictitious count.
-          const reservation =
-            provider === "youtube" ? await budget?.reserve() : undefined;
-          if (provider === "youtube" && !reservation)
-            return {
-              provider,
-              state: "unavailable",
-              candidates: [],
-              explanation: "YouTube search budget is unavailable.",
-            };
-          if (reservation && !reservation.admitted)
-            return {
-              provider,
-              state: "quota-limited",
-              candidates: [],
-              explanation:
-                "The team daily YouTube search limit has been reached.",
-            };
-          let page;
-          try {
-            page = await adapter.search({
+          const search = () =>
+            adapter.search({
               query: body.query,
               pageSize: body.pageSize,
               ...(body.cursors?.[provider]
@@ -2023,26 +2545,30 @@ export function createCloudApi(
                 ? { youtubeFilters: body.youtubeFilters }
                 : {}),
             });
-          } catch (error) {
-            if (error instanceof SourceSearchProviderError) {
-              if (reservation && error.dailyQuotaExhausted)
-                await budget!.exhaust(reservation.day);
+          let page;
+          if (provider === "youtube") {
+            const outcome = await budgetedYouTubeSearch(budget, search);
+            if (!("page" in outcome))
+              return { provider, candidates: [], ...outcome };
+            page = outcome.page;
+          } else {
+            try {
+              page = await search();
+            } catch (error) {
               return {
                 provider,
-                state: error.state,
+                state:
+                  error instanceof SourceSearchProviderError
+                    ? error.state
+                    : "failed",
                 candidates: [],
-                explanation: error.message,
+                explanation:
+                  error instanceof SourceSearchProviderError
+                    ? error.message
+                    : `${providerDisplayName(provider)} search failed. Try again.`,
               };
             }
-            return {
-              provider,
-              state: "failed",
-              candidates: [],
-              explanation: `${providerDisplayName(provider)} search failed. Try again.`,
-            };
           }
-          if (reservation && page.dailyQuotaExhausted)
-            await budget!.exhaust(reservation.day);
           const present =
             provider === "youtube" && page.candidates.length
               ? await catalog.findProjectYouTubeMediaIds(
@@ -2083,6 +2609,23 @@ export function createCloudApi(
       await authenticate(request),
       projectId,
       ProjectVideoWorklistQuerySchema.parse(request.query),
+    );
+  });
+
+  app.get("/api/projects/:projectId/rights-basis", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.getProjectRightsBasis(
+      await authenticate(request),
+      projectId,
+    );
+  });
+
+  app.put("/api/projects/:projectId/rights-basis", async (request) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.updateProjectRightsBasis(
+      await authenticate(request),
+      projectId,
+      UpdateProjectRightsBasisRequestSchema.parse(request.body),
     );
   });
 
@@ -2525,7 +3068,7 @@ export function createCloudApi(
     registerLocalFilePublication(localFiles, dependencies);
   });
   app.register(async (pdfRoutes) => {
-    registerPdfRoutes(pdfRoutes, dependencies);
+    registerPdfRoutes(pdfRoutes, dependencies, pdfImporter);
   });
   app.register(async (pictureRoutes) => {
     registerLibraryReferencePictureRoutes(pictureRoutes, dependencies);
@@ -2560,6 +3103,40 @@ export function createCloudApi(
       CatalogKnownRowsSchema.parse(known),
     );
   });
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-hits",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(
+        request.body,
+      );
+      reply.header("cache-control", "private, no-store");
+      const page = await catalog.listSourceKeywordHits(actor, projectId, query);
+      // The response is a coherent snapshot; derive missing text counts off
+      // the request path. A later authorized refresh sees the new revision.
+      void catalog
+        .refreshSourceKeywordText(actor, projectId, extractPdfText)
+        .catch(() => {
+          request.log.warn("Source keyword text refresh failed");
+        });
+      return known === undefined ? page : sourceKeywordPageChanges(page, known);
+    },
+  );
+
+  app.post(
+    "/api/projects/:projectId/sources/keyword-first-hit",
+    async (request, reply) => {
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const actor = await authenticate(request);
+      const input = SourceKeywordResolveRequestSchema.parse(request.body);
+      reply.header("cache-control", "private, no-store");
+      return {
+        target: await catalog.resolveSourceKeywordHit(actor, projectId, input),
+      };
+    },
+  );
 
   app.get(
     "/api/projects/:projectId/sources/youtube-lookup",
@@ -2777,6 +3354,16 @@ export function createCloudApi(
     );
   });
 
+  app.post(libraryImportRoute, async (request, reply) => {
+    const { projectId } = IdParamsSchema.parse(request.params);
+    const actor = await authenticate(request);
+    const input = LibraryImportRequestSchema.parse(request.body);
+    reply.header("cache-control", "private, no-store");
+    return catalog.importLibrary(actor, projectId, input, (records) =>
+      usage?.chargeLibraryImport(request, records),
+    );
+  });
+
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     reply.header("cache-control", "private, no-store");
@@ -2897,11 +3484,13 @@ export function createCloudApi(
         request.params,
       );
       const { expectedVersion } = DeleteQuoteRequestSchema.parse(request.body);
-      await catalog.library.deleteQuote(
+      const { authoring } = dependencies;
+      await catalog.library.deleteItem(
         await authenticate(request),
         projectId,
         itemId,
         expectedVersion,
+        authoring && ((id) => askItemUse(authoring.port, authoring.secret, id)),
       );
       return reply.status(204).send();
     },
@@ -2982,11 +3571,15 @@ export function createCloudApi(
 
   app.get("/api/projects/:projectId/clips/:clipId", async (request) => {
     const { projectId, clipId } = ProjectClipParamsSchema.parse(request.params);
-    return catalog.getClipCandidate(
-      await authenticate(request),
+    const actor = await authenticate(request);
+    // Timing first: if it settles in between, the clip read is the newer one.
+    const wordTiming = await catalog.getClipWordTiming(
+      actor,
       projectId,
       clipId,
     );
+    const clip = await catalog.getClipCandidate(actor, projectId, clipId);
+    return wordTiming ? { ...clip, wordTiming } : clip;
   });
 
   app.get(
@@ -3065,6 +3658,28 @@ export function createCloudApi(
   });
 
   app.get(
+    "/api/authoring/projects/:projectId/my-role-changed-by",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId } = IdParamsSchema.parse(request.params);
+      const { membershipVersion } = z
+        .strictObject({
+          membershipVersion: z.coerce
+            .number()
+            .int()
+            .positive()
+            .max(2_147_483_647),
+        })
+        .parse(request.query);
+      return catalog.getOwnRoleChangedBy(
+        await authenticate(request),
+        projectId,
+        membershipVersion,
+      );
+    },
+  );
+
+  app.get(
     "/api/authoring/projects/:projectId/clip-catalog",
     async (request, reply) => {
       reply.header("cache-control", "private, no-store");
@@ -3073,6 +3688,22 @@ export function createCloudApi(
         await authenticate(request),
         projectId,
         AuthoringClipCatalogQuerySchema.parse(request.query),
+      );
+    },
+  );
+
+  app.get(
+    "/api/authoring/projects/:projectId/library-clips/:clipId",
+    async (request, reply) => {
+      reply.header("cache-control", "private, no-store");
+      const { projectId, clipId } = ProjectClipParamsSchema.parse(
+        request.params,
+      );
+      return catalog.getAuthoringLibraryClip(
+        await authenticate(request),
+        projectId,
+        clipId,
+        AuthoringLibraryClipQuerySchema.parse(request.query),
       );
     },
   );
@@ -3309,6 +3940,8 @@ export function createCloudApi(
       "/api/projects/:projectId/videos/resolve",
       async (request, reply) => {
         const { projectId } = IdParamsSchema.parse(request.params);
+        const actor = await authenticate(request);
+        await catalog.authorizeSourceWrite(actor, projectId);
         const { url } = z
           .object({ url: z.string().trim().min(1) })
           .parse(request.body);
@@ -3317,7 +3950,7 @@ export function createCloudApi(
           normalized.videoId,
         );
         const video = await catalog.addVideo(
-          await authenticate(request),
+          actor,
           projectId,
           {
             youtubeVideoId: normalized.videoId,
@@ -3343,8 +3976,12 @@ export function createCloudApi(
       const actor = await authenticate(request);
       const body = BatchPreflightRequestSchema.parse(request.body);
       const options = await resolveBatchOptions(actor, projectId, body);
-      await requireTranscriptionProviderAccess(actor, projectId, options);
-      await requireTranslationProviderAccess(actor, projectId, options);
+      await catalog.requireRightsBasisForBatchOptions(
+        actor,
+        projectId,
+        options,
+      );
+      await requireBatchProviderConsent(actor, projectId, options);
       const collected = new Map<string, VideoMetadata>();
       const preflight = await preflightTranscriptionBatch(
         catalog,
@@ -3355,7 +3992,7 @@ export function createCloudApi(
         options,
         Boolean(dependencies.verifyActiveTranscriptArtifacts),
         false,
-        { collected },
+        { collected, sourcePolicyInherited: body.sourcePolicy === undefined },
       );
       await markAlreadyInProject(catalog, actor, projectId, preflight.items);
       // Only validated, provider-origin fields from ready rows are retained.
@@ -3389,33 +4026,55 @@ export function createCloudApi(
         const { projectId } = IdParamsSchema.parse(request.params);
         const actor = await authenticate(request);
         const body = CreateTranscriptionBatchRequestSchema.parse(request.body);
-        const options = await resolveBatchOptions(actor, projectId, body);
-        const transcriptionAccess = await requireTranscriptionProviderAccess(
+        // Checking a batch again can change the review ID, inherited policy,
+        // price and translation consent. A replay returns the admitted batch
+        // without starting new work.
+        const {
+          submissionId,
+          reviewId: _reviewId,
+          reviewedSourcePolicy,
+          acceptedEstimateMicros: _accepted,
+          translationConsent: _consent,
+          ...intent
+        } = body;
+        const submission = submissionId
+          ? {
+              id: submissionId,
+              fingerprint: createHash("sha256")
+                .update(JSON.stringify(intent))
+                .digest("hex"),
+            }
+          : undefined;
+        if (submission) {
+          const replay = await catalog.replayTranscriptionBatch(
+            actor,
+            projectId,
+            submission,
+          );
+          if (replay) return reply.status(201).send(replay);
+        }
+        const {
+          directAdd,
+          reviewedSourcePolicy: _reviewedPolicy,
+          ...batchBody
+        } = body;
+        if (directAdd) await catalog.authorizeSourceWrite(actor, projectId);
+        const sourcePolicyInherited = batchBody.sourcePolicy === undefined;
+        const options = await resolveBatchOptions(actor, projectId, batchBody);
+        if (
+          reviewedSourcePolicy !== undefined &&
+          options.sourcePolicy !== reviewedSourcePolicy
+        )
+          throw Object.assign(
+            new Error("Run preflight for the selected project."),
+            { statusCode: 409, code: "batch_source_policy_changed" },
+          );
+        await catalog.requireRightsBasisForBatchOptions(
           actor,
           projectId,
           options,
         );
-        const translationAccess = await requireTranslationProviderAccess(
-          actor,
-          projectId,
-          options,
-        );
-        const transcriptionGrant = transcriptionAccess
-          ? await languageServices!.requireActiveLaunchGrant(
-              actor,
-              body.transcriptionExecutionPolicy!.providerId!,
-              "transcription",
-              transcriptionAccess.id,
-            )
-          : undefined;
-        const translationGrant = translationAccess
-          ? await languageServices!.requireActiveLaunchGrant(
-              actor,
-              body.translationConsent!.provider,
-              "translation",
-              translationAccess.id,
-            )
-          : undefined;
+        await requireBatchProviderConsent(actor, projectId, options);
         const preflight = await preflightTranscriptionBatch(
           catalog,
           dependencies.videoMetadataProvider!,
@@ -3426,6 +4085,7 @@ export function createCloudApi(
           Boolean(dependencies.verifyActiveTranscriptArtifacts),
           true,
           {
+            sourcePolicyInherited,
             reviewed: batchReviews.get(
               body.reviewId,
               reviewScope(actor, projectId, body.inputs, options),
@@ -3439,26 +4099,34 @@ export function createCloudApi(
             preflight.paidEstimate.estimateMicros,
             body.acceptedEstimateMicros,
           );
+        if (
+          directAdd &&
+          preflight.items.length === 1 &&
+          preflight.items[0]?.status === "metadata-failed"
+        ) {
+          // This specific refusal precedes any catalog admission, so a
+          // direct Link caller can safely retry after metadata recovers.
+          throw Object.assign(new Error("Video details are unavailable."), {
+            statusCode: 422,
+            code: "direct_youtube_metadata_unavailable",
+          });
+        }
         const created = await catalog.createTranscriptionBatch(actor, {
           projectId,
           name: body.name,
+          ...(submission ? { submission } : {}),
           options: preflight.options,
           items: preflight.items,
-          ...(transcriptionAccess
-            ? { transcriptionAccessRequestId: transcriptionAccess.id }
-            : {}),
-          ...(transcriptionGrant
-            ? { transcriptionGrantId: transcriptionGrant.id }
-            : {}),
-          ...(translationGrant
-            ? { translationGrantId: translationGrant.id }
+          sourcePolicyInherited,
+          ...(body.acceptedEstimateMicros !== undefined
+            ? { acceptedEstimateMicros: body.acceptedEstimateMicros }
             : {}),
           trustVerifiedPreflight: Boolean(
             dependencies.verifyActiveTranscriptArtifacts,
           ),
         });
-        // A named batch is newly created even when its individual sources or jobs
-        // were reused. The catalog records each source disposition transactionally.
+        // New submissions create a named batch even when sources or jobs are
+        // reused. The catalog records the submission and dispositions atomically.
         return reply.status(201).send(created);
       },
     );
@@ -3586,10 +4254,13 @@ export function createCloudApi(
   app.post(
     "/api/transcription-jobs/word-timing/claim",
     async (request, reply) => {
-      const { leaseSeconds } = ClaimWordTimingRequestSchema.parse(request.body);
+      const { leaseSeconds, savedBefore } = ClaimWordTimingRequestSchema.parse(
+        request.body,
+      );
       const claimed = await catalog.claimWordTimingJob(
         await authenticate(request),
         leaseSeconds,
+        ...(savedBefore ? [new Date(savedBefore)] : []),
       );
       return claimed === undefined
         ? reply.status(204).send()
@@ -3645,6 +4316,7 @@ export function createCloudApi(
       body.leaseSeconds,
       dependencies.queueDeliveryRequired ?? false,
     );
+    await settleAbandonedPaidWork();
     return claimed === undefined
       ? reply.status(204).send()
       : reply.status(200).send(claimed);
@@ -3731,6 +4403,38 @@ export function createCloudApi(
       body.attempt,
       body.consent.provider,
     );
+    const paidFor = {
+      sourceSha256: body.sourceArtifact.sha256,
+      targetLanguage: body.targetLanguage,
+    };
+    const alreadyPaid = () =>
+      languageServices.readPaidTranslation({
+        ...paidFor,
+        operationId,
+        grantId,
+        jobId,
+        attempt: body.attempt,
+        workerId: actor.userId,
+      });
+    const publish = async (transcript: NormalizedTranscript) => {
+      try {
+        return await catalog.publishClaimedTranscriptTranslation(actor, jobId, {
+          attempt: body.attempt,
+          consent: body.consent,
+          uploadId: body.uploadId,
+          sourceArtifact: body.sourceArtifact,
+          targetLanguage: body.targetLanguage,
+          transcript,
+          subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
+        });
+      } catch (error) {
+        // A retry can't mend a result that doesn't fit its source.
+        if (error instanceof TranscriptIntegrityError) throw error;
+        throw new PaidTranslationSavedError({ cause: error });
+      }
+    };
+    const paidTranscript = await alreadyPaid();
+    if (paidTranscript) return publish(paidTranscript);
     const estimatedQuantity = source.segments.reduce(
       (total, segment) => total + segment.text.length,
       0,
@@ -3779,27 +4483,49 @@ export function createCloudApi(
     if (!translationProvider) {
       throw new CloudTranslationUnavailableError();
     }
-    await languageServices.beginProviderOperation(operation);
-    let transcript;
-    try {
-      transcript = await translateCanonicalTranscript(
-        translationProvider,
-        source,
+    // Refuse what cannot work before anything is sent or held.
+    if (
+      translationProvider.checkLanguagePair?.(
+        source.track.language,
         body.targetLanguage,
-      );
-      await languageServices.finishProviderOperation({
+      ).state === "unsupported"
+    )
+      throw new CloudTranslationUnavailableError();
+    // One call per paid operation: whoever finds it running waits for its
+    // result, and an operation that ended without one refuses here.
+    while (
+      (await languageServices.beginProviderOperation(operation)) ===
+      "in_progress"
+    ) {
+      while (await languageServices.isProviderCallRunning(operationId))
+        await new Promise((resolve) =>
+          setTimeout(resolve, paidTranslationPollMs),
+        );
+      const paid = await alreadyPaid();
+      if (paid) return publish(paid);
+    }
+    const paidProvider = translationProvider;
+    let transcript: NormalizedTranscript;
+    try {
+      transcript = await languageServices.whileProviderCallRuns(
         operationId,
-        attempt: body.attempt,
-        state: "succeeded",
-        cleanup: "completed",
-        quantity: estimatedQuantity,
-      });
+        () =>
+          translateCanonicalTranscript(
+            paidProvider,
+            source,
+            body.targetLanguage,
+          ),
+      );
     } catch (error) {
+      // The text goes out in parts, and what was billed before the error is
+      // unknown, so it counts as spent.
       await languageServices.finishProviderOperation({
         operationId,
         attempt: body.attempt,
         state: "failed",
         cleanup: "completed",
+        billed: true,
+        quantity: estimatedQuantity,
         sanitizedFailureCode:
           error instanceof Error && "code" in error
             ? String(error.code)
@@ -3807,15 +4533,18 @@ export function createCloudApi(
       });
       throw error;
     }
-    return catalog.publishClaimedTranscriptTranslation(actor, jobId, {
-      attempt: body.attempt,
-      consent: body.consent,
-      uploadId: body.uploadId,
-      sourceArtifact: body.sourceArtifact,
-      targetLanguage: body.targetLanguage,
-      transcript,
-      subtitleBytes: new TextEncoder().encode(transcriptToSrt(transcript)),
-    });
+    const settle = () =>
+      languageServices.finishProviderOperation({
+        operationId,
+        attempt: body.attempt,
+        state: "succeeded",
+        cleanup: "completed",
+        quantity: estimatedQuantity,
+        result: { ...paidFor, transcript },
+      });
+    // Settling twice records once, and losing this loses what was paid for.
+    await settle().catch(settle);
+    return publish(transcript);
   });
 
   app.post("/api/transcription-jobs/:jobId/fail", async (request, reply) => {
@@ -3919,9 +4648,14 @@ export function createCloudApi(
         uploadId: body.uploadId,
         idempotencyKey: body.idempotencyKey,
         manifest: body.manifest,
-        ...(body.wordTiming ? { wordTiming: true } : {}),
       },
-      { jobId, attempt: body.attempt },
+      {
+        jobId,
+        attempt: body.attempt,
+        ...(body.paidTranslationMissed
+          ? { paidTranslationMissed: body.paidTranslationMissed }
+          : {}),
+      },
     );
     return finalized;
   });
@@ -4039,6 +4773,26 @@ export function createCloudApi(
     ),
   );
 
+  const withArtifactUrls = (
+    projectId: string,
+    videoId: string,
+    bundle: ActiveTranscriptBundle,
+  ) => {
+    if (!dependencies?.publicApiOrigin) return bundle;
+    const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
+    return {
+      ...bundle,
+      downloads: bundle.downloads.map((artifact) =>
+        artifact.downloadUrl.startsWith("memory-download:")
+          ? {
+              ...artifact,
+              downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
+            }
+          : artifact,
+      ),
+    };
+  };
+
   app.get(
     "/api/projects/:projectId/videos/:videoId/transcripts/active",
     async (request, reply) => {
@@ -4046,24 +4800,36 @@ export function createCloudApi(
       const { projectId, videoId } = ProjectVideoParamsSchema.parse(
         request.params,
       );
-      const bundle = await catalog.getActiveTranscript(
-        await authenticate(request),
+      return withArtifactUrls(
         projectId,
         videoId,
-      );
-      if (!dependencies?.publicApiOrigin) return bundle;
-      const origin = dependencies.publicApiOrigin.replace(/\/$/, "");
-      return {
-        ...bundle,
-        downloads: bundle.downloads.map((artifact) =>
-          artifact.downloadUrl.startsWith("memory-download:")
-            ? {
-                ...artifact,
-                downloadUrl: `${origin}/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(videoId)}/transcripts/${encodeURIComponent(bundle.transcriptVersionId)}/artifacts/${encodeURIComponent(artifact.type)}`,
-              }
-            : artifact,
+        await catalog.getActiveTranscript(
+          await authenticate(request),
+          projectId,
+          videoId,
         ),
-      };
+      );
+    },
+  );
+
+  // A clip whose words were timed overnight has its own transcript version.
+  app.get(
+    "/api/projects/:projectId/clips/:clipId/transcript",
+    async (request, reply) => {
+      if (browserAuth) reply.header("cache-control", "no-store");
+      const { projectId, clipId } = z
+        .object({ projectId: z.uuid(), clipId: z.uuid() })
+        .parse(request.params);
+      const bundle = await catalog.getClipTranscript(
+        await authenticate(request),
+        projectId,
+        clipId,
+      );
+      return withArtifactUrls(
+        projectId,
+        bundle.manifest.catalogVideoId,
+        bundle,
+      );
     },
   );
 
@@ -4104,20 +4870,6 @@ export function createCloudApi(
           projectId,
           youtubeVideoId,
         ),
-      );
-    },
-  );
-
-  app.get(
-    "/api/projects/:projectId/transcripts/word-timing/:youtubeVideoId",
-    async (request, reply) => {
-      reply.header("cache-control", "no-store");
-      const { projectId, youtubeVideoId } =
-        PublishedTranscriptParamsSchema.parse(request.params);
-      return catalog.getTranscriptWordTimingStatus(
-        await authenticate(request),
-        projectId,
-        youtubeVideoId,
       );
     },
   );
@@ -4203,10 +4955,10 @@ export function createCloudApi(
         projectId,
         youtubeVideoId,
       );
-      // Only a page that asks for the smaller form gets it (#777). Older pages
-      // and installed desktop apps never do.
+      // The catalog has already verified and parsed each track. Pack that
+      // result for callers asking for the compact form (#777).
       return (request.query as { form?: unknown }).form === "compact"
-        ? encodeCompactClipEvidence(tracks)
+        ? encodeVerifiedCompactClipEvidence(tracks)
         : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );
@@ -4235,6 +4987,18 @@ class PilotWritesBlockedError extends Error {
   readonly code = "pilot_backup_in_progress";
   constructor() {
     super("Pilot writes are paused for a backup");
+  }
+}
+
+const paidTranslationPollMs = 250;
+
+/** Paid for and kept, but not in the project yet. Anything else a worker could
+ * do now would replace it or pay again (#1022). */
+class PaidTranslationSavedError extends Error {
+  readonly statusCode = 409;
+  readonly code = "paid_translation_saved";
+  constructor(options: ErrorOptions) {
+    super("The paid translation is saved. Retry to use it.", options);
   }
 }
 
@@ -4378,8 +5142,12 @@ export async function preflightTranscriptionBatch(
   review: {
     reviewed?: ReadonlyMap<string, VideoMetadata> | undefined;
     collected?: Map<string, VideoMetadata>;
+    sourcePolicyInherited?: boolean;
   } = {},
 ): Promise<BatchPreflightResponse> {
+  // The project default controls acquisition when there is no transcript.
+  const reuseActiveTranscript =
+    options.sourcePolicy !== "force-generate" || review.sourcePolicyInherited;
   const normalized = inputs.map((input, inputIndex) => {
     try {
       return {
@@ -4443,7 +5211,7 @@ export async function preflightTranscriptionBatch(
     if (
       verifyActiveTranscriptArtifacts &&
       projectState?.activeTranscriptVersionId &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       activeTranscriptAvailable = false;
       try {
@@ -4465,7 +5233,7 @@ export async function preflightTranscriptionBatch(
     if (
       projectState?.activeTranscriptVersionId &&
       activeTranscriptAvailable &&
-      options.sourcePolicy !== "force-generate"
+      reuseActiveTranscript
     ) {
       items[entry.inputIndex] = {
         inputIndex: entry.inputIndex,
@@ -4516,7 +5284,25 @@ export async function preflightTranscriptionBatch(
             ? { catalogVideoId: projectState.catalogVideoId }
             : {}),
         };
-      } catch {
+      } catch (error) {
+        const failure = error instanceof Error ? error : undefined;
+        const lookupError =
+          error instanceof VideoMetadataLookupError ? error : undefined;
+        const cause = failure?.cause;
+        const rootCause =
+          cause instanceof Error ? (cause.cause ?? cause) : cause;
+        console.warn(
+          JSON.stringify({
+            event: "youtube_metadata_lookup_failed",
+            reason: lookupError?.reason ?? "unexpected",
+            upstreamStatus: lookupError?.upstreamStatus,
+            error: failure ? serverErrorDiagnostic(failure) : undefined,
+            cause:
+              rootCause instanceof Error
+                ? serverErrorDiagnostic(rootCause)
+                : undefined,
+          }),
+        );
         items[entry.inputIndex] = {
           inputIndex: entry.inputIndex,
           input: entry.input,

@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  confirmRightsBasis,
+  everyRow,
+} from "../../../tests/fixtures/rights-basis.ts";
 
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -151,8 +155,8 @@ describe("provider-neutral language-service API", () => {
     );
   });
 
-  it("supports provider-specific request, approval, and one-time launch grant", async () => {
-    const { app } = await fixture();
+  it("retires account authority commands without issuing a new request or grant", async () => {
+    const { app, db } = await fixture();
     const enable = await app.inject({
       method: "POST",
       url: "/api/admin/language-service-providers/third-transcribe/state",
@@ -189,48 +193,371 @@ describe("provider-neutral language-service API", () => {
         idempotencyKey: "request-third-transcribe",
       },
     });
-    expect(requested.statusCode).toBe(201);
-    const request = requested.json();
-
-    const decided = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${request.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-third-transcribe",
-      },
-    });
-    expect(decided.statusCode).toBe(200);
-    expect(decided.json().state).toBe("approved");
-
-    const granted = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-launch-grants",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        accessRequestId: request.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: "grant-third-transcribe",
-      },
-    });
-    expect(granted.statusCode).toBe(201);
-    expect(granted.json()).toMatchObject({
-      providerId: "third-transcribe",
-      service: "transcription",
-      version: 1,
-    });
-    expect(granted.json().grantReference).toMatch(/^lsg_/u);
+    expect(requested.statusCode).toBe(410);
+    expect(requested.json().error.code).toBe(
+      "account_provider_authority_retired",
+    );
+    const historicalId = randomUUID();
+    for (const [url, actor] of [
+      [`/api/admin/cloud-provider-requests/${historicalId}/decision`, "admin"],
+      [`/api/account/cloud-provider-access/${historicalId}/withdraw`, "user"],
+      ["/api/account/cloud-provider-launch-grants", "user"],
+    ]) {
+      const result = await app.inject({
+        method: "POST",
+        url: url!,
+        headers: { authorization: `Bearer ${actor}` },
+        payload: {},
+      });
+      expect(result.statusCode).toBe(410);
+      expect(result.json().error.code).toBe(
+        "account_provider_authority_retired",
+      );
+    }
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+    ).toEqual([]);
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_launch_grants")).rows,
+    ).toEqual([]);
   });
 
-  it("persists the exact approved transcription provider on a new batch", async () => {
+  it("refuses paid sends and exports over HTTP until the rights basis is confirmed", async () => {
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:rights-outsider",
+    };
+    const { app, db, catalog, controlPlane, admin, user, resolveMetadata } =
+      await fixture(undefined, { "Bearer outsider": outsider });
+    await catalog.registerUser(outsider, "Outsider", "rights_outsider");
+    const project = await catalog.createProject(user, { name: "Rights" });
+    const paid = [
+      ["transcription", "third-transcribe"],
+      ["translation", "third-translate"],
+    ] as const;
+    for (const [service, providerId] of paid) {
+      await controlPlane.updateProviderState(admin, providerId, {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: `enable-${service}`,
+      });
+      await catalog.updateProjectPaidService(user, project.id, service, {
+        policy: "producers",
+        expectedVersion: 0,
+      });
+    }
+    const call = (
+      method: "GET" | "PUT" | "POST",
+      path: string,
+      payload?: object,
+      who = "user",
+    ) =>
+      app.inject({
+        method,
+        url: `/api/projects/${project.id}/${path}`,
+        headers: { authorization: `Bearer ${who}` },
+        ...(payload ? { payload } : {}),
+      });
+    const trackId = randomUUID();
+    const evidence = {
+      language: "en",
+      text: "Rights fixture",
+      trackId,
+      trackVersion: 1,
+      timingPrecision: "word",
+    };
+    const logClip = (idempotencyKey: string) =>
+      call("POST", "clips", {
+        idempotencyKey,
+        video: {
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Rights fixture",
+        },
+        selection: {
+          trackId,
+          transcriptVersion: 1,
+          firstSegmentId: randomUUID(),
+          lastSegmentId: randomUUID(),
+          firstTokenId: randomUUID(),
+          lastTokenId: randomUUID(),
+          transcriptStartMs: 300,
+          transcriptEndMs: 2_900,
+          exportStartMs: 0,
+          exportEndMs: 3_400,
+          text: "Rights fixture",
+          timingPrecision: "word",
+        },
+        languageEvidence: {
+          schemaVersion: 2,
+          native: { role: "native", ...evidence },
+          english: { role: "english", ...evidence },
+        },
+        notes: "",
+        tags: [],
+      });
+    const clip = await logClip("rights-clip");
+    const sibling = await logClip("rights-sibling");
+    expect(sibling.statusCode).toBe(201);
+    expect(clip.statusCode).toBe(201);
+    const exportCommand = {
+      idempotencyKey: "rights-export",
+      sourceLanguageClass: "confirmed_english",
+      preset: {
+        presetVersion: 1,
+        name: "MP4",
+        settings: {
+          container: "mp4",
+          videoCodec: "h264",
+          videoRateControl: { mode: "crf", value: 20 },
+          maxWidth: 1_920,
+          frameRate: "source",
+          audioCodec: "aac",
+          audioKilobitsPerSecond: 192,
+          omitSubtitleFilesForConfirmedEnglish: false,
+          embedEnglishSubtitleTrack: false,
+        },
+      },
+      sourceRights: {
+        schemaVersion: 1,
+        source: "youtube",
+        youtubeVideoId: "M7lc1UVf-VE",
+        confirmation: "authorized_to_process",
+        disclosureVersion: 1,
+      },
+    };
+    const exportPath = `clips/${clip.json().id}/exports`;
+    const speech = {
+      inputs: ["M7lc1UVf-VE"],
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "cloud",
+        providerId: "third-transcribe",
+        fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "third-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
+      },
+    };
+    const translation = {
+      inputs: ["French00001"],
+      translationConsent: {
+        provider: "third-translate",
+        disclosureVersion: 1,
+        transcriptTextTransferAccepted: true,
+      },
+    };
+    const options = { sourcePolicy: "force-generate" };
+    const refused = [
+      ["videos/preflight", { ...options, ...speech }],
+      ["videos/preflight", { ...options, ...translation }],
+      [
+        "transcription-batches",
+        // The 90 seconds of audio at the fixture price (#334).
+        { ...options, ...speech, name: "Speech", acceptedEstimateMicros: 90 },
+      ],
+      [
+        "transcription-batches",
+        // The 1.001 seconds of audio round up to 26 estimated characters.
+        {
+          ...options,
+          ...translation,
+          name: "Text",
+          acceptedEstimateMicros: 26,
+        },
+      ],
+      [exportPath, exportCommand],
+      [exportPath, { ...exportCommand, requestOrigin: "authoring_build" }],
+      [
+        "export-batches",
+        {
+          idempotencyKey: "rights-batch",
+          items: [clip, sibling].map((logged) => ({
+            clipId: logged.json().id,
+            export: exportCommand,
+          })),
+        },
+      ],
+    ] as const;
+    for (const [path, payload] of refused) {
+      const before = await everyRow(db);
+      const response = await call("POST", path, payload);
+      expect(response.statusCode, path).toBe(409);
+      expect(response.json(), path).toEqual({
+        error: {
+          code: "rights_basis_required",
+          message:
+            "A Producer must confirm this project's rights basis before paid online work or media export.",
+          retryable: false,
+        },
+      });
+      expect(await everyRow(db), path).toEqual(before);
+    }
+    // Refused before anything was looked up at YouTube.
+    expect(resolveMetadata).not.toHaveBeenCalled();
+    expect(
+      (
+        await call("POST", "transcription-batches", {
+          name: "Free",
+          inputs: ["Fixture0001"],
+        })
+      ).statusCode,
+    ).toBe(201);
+
+    expect((await call("GET", "rights-basis")).json()).toEqual({
+      projectId: project.id,
+      version: 0,
+      state: "not_confirmed",
+      exportsCovered: 0,
+    });
+    const confirm = {
+      basis: "permission_on_file",
+      expectedVersion: 0,
+      idempotencyKey: "confirm-over-http",
+    };
+    for (const [method, payload] of [
+      ["GET", undefined],
+      ["PUT", confirm],
+    ] as const)
+      expect(
+        (await call(method, "rights-basis", payload, "outsider")).statusCode,
+      ).toBe(403);
+    expect(
+      (await call("PUT", "rights-basis", { ...confirm, note: "extra" }))
+        .statusCode,
+    ).toBe(400);
+    const confirmed = await call("PUT", "rights-basis", confirm);
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json()).toMatchObject({
+      version: 1,
+      state: "confirmed",
+      basis: "permission_on_file",
+      confirmedBy: { userId: user.userId, displayName: "Research User" },
+    });
+    expect(
+      (
+        await call("PUT", "rights-basis", {
+          ...confirm,
+          idempotencyKey: "stale-over-http",
+        })
+      ).json().error,
+    ).toEqual({
+      code: "conflict",
+      message:
+        "Another Producer changed the rights basis; reload before trying again.",
+      retryable: false,
+    });
+
+    for (const [path, payload] of refused.slice(0, 4))
+      expect((await call("POST", path, payload)).statusCode, path).toBe(
+        path === "videos/preflight" ? 200 : 201,
+      );
+    const exported = await call("POST", exportPath, {
+      ...exportCommand,
+      requestOrigin: "authoring_build",
+    });
+    expect(exported.statusCode).toBe(201);
+    expect(exported.json().rightsBasis).toEqual({
+      version: 1,
+      basis: "permission_on_file",
+    });
+    expect((await call("GET", "rights-basis")).json().exportsCovered).toBe(1);
+  });
+
+  it("saves a provider selection without creating account authority or consent", async () => {
+    const { app, db } = await fixture();
+    await app.inject({
+      method: "POST",
+      url: "/api/admin/language-service-providers/third-translate/state",
+      headers: { authorization: "Bearer admin" },
+      payload: {
+        state: "enabled",
+        expectedVersion: 1,
+        idempotencyKey: "enable-for-selection",
+      },
+    });
+    const url = "/api/account/cloud-provider-selection-preferences";
+    const headers = { authorization: "Bearer user" };
+    const payload = {
+      providerId: "third-translate",
+      expectedVersion: 0,
+      idempotencyKey: "save-selection",
+    };
+    const saved = await app.inject({
+      method: "PUT",
+      url: url + "/translation",
+      headers,
+      payload,
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      service: "translation",
+      providerId: "third-translate",
+      version: 1,
+    });
+    expect(saved.json()).not.toHaveProperty("accessRequestId");
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual([
+      saved.json(),
+    ]);
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload,
+        })
+      ).json(),
+    ).toEqual(saved.json());
+    expect(
+      (
+        await app.inject({
+          method: "PUT",
+          url: url + "/translation",
+          headers,
+          payload: { ...payload, idempotencyKey: "stale-selection" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/account/cloud-provider-preferences",
+          headers,
+        })
+      ).json(),
+    ).toEqual([]);
+    for (const table of [
+      "cloud_provider_access_requests",
+      "cloud_provider_launch_grants",
+    ]) {
+      expect((await db.query(`SELECT id FROM ${table}`)).rows).toEqual([]);
+    }
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: url + "/translation",
+          headers,
+          payload: { expectedVersion: 1, idempotencyKey: "clear-selection" },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await app.inject({ method: "GET", url, headers })).json()).toEqual(
+      [],
+    );
+  });
+
+  it("persists the exact project-authorized transcription provider on a new batch", async () => {
     const { app, db, catalog, admin, user, resolveMetadata } = await fixture();
     const project = await catalog.createProject(user, {
       name: "Provider-specific batch",
     });
+    await confirmRightsBasis(catalog, user, project.id);
     await app.inject({
       method: "POST",
       url: "/api/admin/language-service-providers/third-transcribe/state",
@@ -241,42 +568,6 @@ describe("provider-neutral language-service API", () => {
         idempotencyKey: "enable-batch-provider",
       },
     });
-    const requested = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-requests",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        disclosureVersion: 1,
-        consentAccepted: true,
-        idempotencyKey: "request-batch-provider",
-      },
-    });
-    const access = requested.json();
-    await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${access.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-batch-provider",
-      },
-    });
-    await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-launch-grants",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-transcribe",
-        service: "transcription",
-        accessRequestId: access.id,
-        expectedAccessVersion: 2,
-        idempotencyKey: "launch-batch-provider",
-      },
-    });
-
     const payload = {
       inputs: ["M7lc1UVf-VE"],
       sourcePolicy: "force-generate",
@@ -285,6 +576,12 @@ describe("provider-neutral language-service API", () => {
         execution: "cloud",
         providerId: "third-transcribe",
         fallback: "local",
+      },
+      transcriptionConsent: {
+        providerId: "third-transcribe",
+        service: "transcription",
+        disclosureVersion: 1,
+        consentAccepted: true,
       },
     };
     const preflight = (overrides: object = {}) =>
@@ -403,12 +700,14 @@ describe("provider-neutral language-service API", () => {
           operations: number;
           attempts: number;
           usage: number;
+          grants: number;
         }>(
           `SELECT (SELECT count(*) FROM transcription_batches) AS batches,
               (SELECT count(*) FROM jobs) AS jobs,
               (SELECT count(*) FROM cloud_provider_operations) AS operations,
               (SELECT count(*) FROM cloud_provider_operation_attempts) AS attempts,
-              (SELECT count(*) FROM cloud_provider_usage) AS usage`,
+              (SELECT count(*) FROM cloud_provider_usage) AS usage,
+              (SELECT count(*) FROM cloud_provider_launch_grants) AS grants`,
         )
       ).rows;
     const completed = randomUUID();
@@ -574,31 +873,6 @@ describe("provider-neutral language-service API", () => {
       policy: "everyone_except_viewers",
       expectedVersion: 2,
     });
-    const translationRequest = await app.inject({
-      method: "POST",
-      url: "/api/account/cloud-provider-requests",
-      headers: { authorization: "Bearer user" },
-      payload: {
-        providerId: "third-translate",
-        service: "translation",
-        disclosureVersion: 1,
-        consentAccepted: true,
-        idempotencyKey: "request-batch-translation",
-      },
-    });
-    expect(translationRequest.statusCode).toBe(201);
-    const translationAccess = translationRequest.json();
-    const approvedTranslation = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${translationAccess.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "approve",
-        expectedVersion: 1,
-        idempotencyKey: "approve-batch-translation",
-      },
-    });
-    expect(approvedTranslation.statusCode).toBe(200);
     const translationConsent = {
       provider: "third-translate",
       disclosureVersion: 1,
@@ -609,8 +883,10 @@ describe("provider-neutral language-service API", () => {
       translationConsent,
     });
     expect(mixed.statusCode).toBe(200);
+    // Either video can reach the translator. The transcription estimate is
+    // 92 micros and translation adds 2,250 and 26 estimated characters.
     expect(mixed.json().paidEstimate).toMatchObject({
-      estimateMicros: 118,
+      estimateMicros: 2_368,
       fits: false,
     });
     const localTranslation = await preflight({
@@ -631,12 +907,35 @@ describe("provider-neutral language-service API", () => {
       fits: false,
     });
     expect((await setLimit(170, 3)).statusCode).toBe(200);
-    const finalReview = await preflight();
+    const captionsOff = await app.inject({
+      method: "PATCH",
+      url: `/api/projects/${project.id}/settings/source-captions`,
+      headers: { authorization: "Bearer user" },
+      payload: {
+        preferred: false,
+        expectedVersion: 1,
+        idempotencyKey: "disable-preferred-captions",
+      },
+    });
+    expect(captionsOff.statusCode).toBe(200);
+    const inherited = { sourcePolicy: undefined, executionLocation: "hosted" };
+    const finalReview = await preflight(inherited);
+    expect(finalReview.statusCode).toBe(200);
+    expect(finalReview.json()).toMatchObject({
+      options: { sourcePolicy: "force-generate" },
+      paidEstimate: { estimateMicros: 90, fits: true },
+    });
+    const reviewed = {
+      ...inherited,
+      reviewId: finalReview.json().reviewId,
+      reviewedSourcePolicy: finalReview.json().options.sourcePolicy,
+    };
+    const beforePaidCreation = await counts();
     resolveMetadata.mockClear();
     // Paid work needs the estimate the person saw, no lower than today's.
     for (const shown of [{}, { acceptedEstimateMicros: 89 }]) {
       const unseen = await create({
-        reviewId: finalReview.json().reviewId,
+        ...reviewed,
         ...shown,
       });
       expect(unseen.statusCode).toBe(409);
@@ -645,11 +944,57 @@ describe("provider-neutral language-service API", () => {
         details: { estimateMicros: 90 },
       });
     }
+    expect(await counts()).toEqual(beforePaidCreation);
     const created = await create({
-      reviewId: finalReview.json().reviewId,
-      acceptedEstimateMicros: 90,
+      ...reviewed,
+      acceptedEstimateMicros: finalReview.json().paidEstimate.estimateMicros,
     });
     expect(created.statusCode).toBe(201);
+    expect(created.json().batch).toMatchObject({
+      sourcePolicy: "force-generate",
+      hostedApproval: { state: "pending", version: 1 },
+    });
+    const jobId = created.json().items[0].jobId;
+    expect(jobId).toEqual(expect.any(String));
+    const headers = { authorization: "Bearer user" };
+    const claim = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/transcription-jobs/claim",
+        headers,
+        payload: { executionLocation: "hosted", leaseSeconds: 120 },
+      });
+    expect(
+      await catalog.listUndispatchedTranscriptionJobs(),
+    ).not.toContainEqual({
+      jobId,
+      executionLocation: "hosted",
+    });
+    await expect(catalog.markTranscriptionJobDispatched(jobId)).resolves.toBe(
+      false,
+    );
+    await expect(
+      catalog.markTranscriptionJobQueueDelivered(jobId, "hosted"),
+    ).resolves.toBe(false);
+    expect((await claim()).statusCode).toBe(204);
+    const approved = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/transcription-batches/${created.json().batch.id}/hosted-approval`,
+      headers,
+      payload: {
+        action: "approve",
+        expectedVersion: 1,
+        idempotencyKey: "approve-inherited-policy",
+      },
+    });
+    expect(approved.statusCode).toBe(200);
+    expect(await catalog.listUndispatchedTranscriptionJobs()).toContainEqual({
+      jobId,
+      executionLocation: "hosted",
+    });
+    const claimed = await claim();
+    expect(claimed.statusCode).toBe(200);
+    expect(claimed.json()).toMatchObject({ job: { id: jobId } });
     expect(resolveMetadata).not.toHaveBeenCalled();
     expect((await counts())[0]).toMatchObject({
       operations: before[0]!.operations,
@@ -662,18 +1007,33 @@ describe("provider-neutral language-service API", () => {
       providerId: "third-transcribe",
       fallback: "local",
     });
-    const stored = await db.query<{
-      transcription_access_request_id: string;
-    }>(
-      "SELECT transcription_access_request_id FROM transcription_batches WHERE id = $1",
+    const stored = await db.query(
+      `SELECT b.transcription_access_request_id, g.project_id, g.account_id,
+              g.provider_id, g.service, g.project_disclosure_version, g.access_request_id
+         FROM transcription_batches b
+         JOIN cloud_provider_launch_grants g ON g.id = b.transcription_grant_id
+         WHERE b.id = $1`,
       [created.json().batch.id],
     );
-    expect(stored.rows[0]?.transcription_access_request_id).toBe(access.id);
+    expect(stored.rows).toEqual([
+      {
+        transcription_access_request_id: null,
+        project_id: project.id,
+        account_id: user.userId,
+        provider_id: "third-transcribe",
+        service: "transcription",
+        project_disclosure_version: 1,
+        access_request_id: null,
+      },
+    ]);
+    expect(
+      (await db.query("SELECT id FROM cloud_provider_access_requests")).rows,
+    ).toEqual([]);
     expect((await setLimit(0, 4)).statusCode).toBe(200);
     const beforeRefusal = await counts();
     resolveMetadata.mockClear();
     const loweredLimit = await create({
-      reviewId: finalReview.json().reviewId,
+      ...reviewed,
     });
     expect(loweredLimit.statusCode).toBe(409);
     expect(loweredLimit.json().error.code).toBe("monthly_limit_reached");
@@ -706,29 +1066,50 @@ describe("provider-neutral language-service API", () => {
       "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
       [project.id, user.userId],
     );
-    await db.query(
-      "UPDATE cloud_provider_launch_grants SET revoked_at=now() WHERE account_id=$1 AND provider_id='third-transcribe'",
-      [user.userId],
-    );
-    const revokedGrant = await create({ reviewId: currentReviewId });
-    expect(revokedGrant.statusCode).toBe(400);
-    expect(revokedGrant.json().error.message).toMatch(/active launch grant/i);
-    expect(await counts()).toEqual(beforeRevocation);
-    const revokedAccess = await app.inject({
-      method: "POST",
-      url: `/api/admin/cloud-provider-requests/${access.id}/decision`,
-      headers: { authorization: "Bearer admin" },
-      payload: {
-        action: "revoke",
-        expectedVersion: 2,
-        idempotencyKey: "revoke-reviewed-batch-provider",
-      },
+    // A different or stale disclosure must not use the previous review.
+    for (const [transcriptionConsent, status] of [
+      [undefined, 400],
+      [{ ...payload.transcriptionConsent, disclosureVersion: 2 }, 409],
+      [
+        { ...payload.transcriptionConsent, providerId: "other-transcribe" },
+        400,
+      ],
+    ] as const) {
+      const refused = await create({
+        transcriptionConsent,
+        reviewId: currentReviewId,
+        acceptedEstimateMicros: 90,
+      });
+      expect(refused.statusCode).toBe(status);
+      expect(await counts()).toEqual(beforeRevocation);
+    }
+    // A translation-only Start needs no account access either.
+    const translated = await create({
+      ...free,
+      inputs: ["French00001"],
+      translationConsent,
+      acceptedEstimateMicros: 26,
     });
-    expect(revokedAccess.statusCode).toBe(200);
-    const consentDenied = await create({ reviewId: currentReviewId });
-    expect(consentDenied.statusCode).toBe(400);
-    expect(consentDenied.json().error.message).toMatch(/approved access/i);
-    expect(await counts()).toEqual(beforeRevocation);
+    expect(translated.statusCode).toBe(201);
+    expect(
+      (
+        await db.query(
+          `SELECT g.project_id, g.account_id, g.service, g.provider_id, g.access_request_id, g.project_disclosure_version
+         FROM transcription_batches b JOIN cloud_provider_launch_grants g ON g.id = b.translation_grant_id
+         WHERE b.id = $1`,
+          [translated.json().batch.id],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        project_id: project.id,
+        account_id: user.userId,
+        service: "translation",
+        provider_id: "third-translate",
+        access_request_id: null,
+        project_disclosure_version: 1,
+      },
+    ]);
     expect(admin.userId).not.toBe(user.userId);
   });
 

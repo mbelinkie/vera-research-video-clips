@@ -138,6 +138,121 @@ test.each(["[data-home-empty] button", "[data-newp-btn]"])(
   },
 );
 
+test("286 someone whose projects are all archived is told they have no open ones", async () => {
+  const archived = {
+    id: "11111111-1111-4111-8111-111111111111",
+    name: "Archived",
+    description: "",
+    kind: "shared",
+    visibility: "invitation_only",
+    version: 2,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+    state: "archived",
+    currentUserRole: "viewer",
+    memberCount: 2,
+  };
+  for (const [answer, title] of [
+    [async () => [archived], "You have no open projects"],
+    [async () => [], "You haven’t been added to a project yet"],
+    [
+      async () => {
+        throw new Error("offline");
+      },
+      "You haven’t been added to a project yet",
+    ],
+  ] as const) {
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const panel = await renderPanel(
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        onSignOut={vi.fn()}
+        onCreate={vi.fn(async () => {})}
+        request={async (path) => {
+          if (path !== "/api/projects?state=archived") return [];
+          await held;
+          return answer();
+        }}
+        onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    try {
+      // Neither sentence before the answer is known.
+      expect(panel.host.querySelector("[data-home-empty]")).toBeNull();
+      expect(panel.host.textContent).toContain("Loading your projects");
+      await act(async () => release());
+      expect(panel.find("[data-home-empty] h2").textContent).toBe(title);
+      // The Archived link is under it (4: it follows in the document).
+      expect(
+        panel
+          .find("[data-home-empty]")
+          .compareDocumentPosition(panel.find("[data-archived-link]")) & 4,
+      ).toBeTruthy();
+    } finally {
+      await panel.unmount();
+    }
+  }
+});
+
+test.each([false, true])(
+  "944 denies creation after the archived-project lookup (archived=%s)",
+  async (hasArchived) => {
+    const onCreate = vi.fn(async () => {});
+    const panel = await renderPanel(
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        canStartProjects={false}
+        onSignOut={vi.fn()}
+        onCreate={onCreate}
+        request={async (path) =>
+          path === "/api/projects?state=archived" && hasArchived
+            ? [
+                {
+                  id: "11111111-1111-4111-8111-111111111111",
+                  name: "Archived",
+                  description: "",
+                  kind: "shared",
+                  visibility: "invitation_only",
+                  version: 2,
+                  createdAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-02T00:00:00.000Z",
+                  state: "archived",
+                  currentUserRole: "viewer",
+                  memberCount: 2,
+                },
+              ]
+            : []
+        }
+        onRefresh={vi.fn(async () => {})}
+      />,
+    );
+    try {
+      const card = panel.find("[data-home-empty]");
+      expect(card.querySelector("h2")?.textContent).toBe(
+        hasArchived
+          ? "You have no open projects"
+          : "You haven’t been added to a project yet",
+      );
+      expect(card.textContent).toContain(
+        "Ask the VERA administrator to add you to a project.",
+      );
+      expect(card.querySelector("button")).toBeNull();
+      expect(panel.host.querySelector("[data-newp-btn]")).toBeNull();
+      expect(card.textContent).not.toContain(
+        "You can invite people once the project exists.",
+      );
+      expect(onCreate).not.toHaveBeenCalled();
+    } finally {
+      await panel.unmount();
+    }
+  },
+);
+
 test("611 Home lists admitted projects, opens the chosen row and creates through the existing command", async () => {
   const onOpen = vi.fn();
   const onCreate = vi.fn(async () => {});
@@ -258,6 +373,18 @@ test("611 New project validates duplicate and description, blocks same-tick subm
     );
     expect(name.value).toBe(" New ");
     expect(description.value).toBe(" Context ");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("848 the welcome page has the small logo, without the full name", async () => {
+  const panel = await renderPanel(<ProfileSetup {...profile()} />);
+  try {
+    const main = panel.find("main[data-onb]");
+    expect(panel.find("main .vera-logo").getAttribute("width")).toBe("26");
+    expect(main.textContent).toMatch(/^Welcome to VERA/);
+    expect(main.textContent).not.toContain("Video Essay");
   } finally {
     await panel.unmount();
   }

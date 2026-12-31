@@ -1,3 +1,4 @@
+import { syntheticSound } from "./sound-fixture.ts";
 import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts";
 /**
  * Fixed sample data for the design-fidelity app host (RS-DF-01, #249). It
@@ -8,11 +9,14 @@ import { inviteAndAcceptFixtureMember } from "../fixtures/project-membership.ts"
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { SharedProjectCatalog } from "@research-video/catalog";
+import type {
+  CreateClaimedTranscriptUploadInput,
+  SharedProjectCatalog,
+} from "@research-video/catalog";
 import { prepareStill } from "@research-video/media/still-images";
 import {
-  AudioPeakCount,
-  AudioPreviewLimitMs,
+  TranscriptionJobPayloadSchema,
+  type ClaimedTranscriptionJob,
   type CreateItemRequest,
   type CreateSourceRequest,
 } from "@research-video/contracts";
@@ -415,47 +419,23 @@ export const SAMPLE_STILLS = [
 ] as const;
 
 /**
- * The interview's kept audio (RS-DF-18, #261), published through the
- * catalog's own audio path so the Sources view opens a real waveform. The
- * waveform is a fixed synthetic shape and the 15 s preview is silence; the
- * original stays on its owner's machine, so only its checksum is recorded.
+ * The interview's kept audio (RS-DF-18, #261), published through the catalog's
+ * own audio path so the Sources view opens a waveform and a recording of the
+ * same length.
  */
-function sampleAudioAnalysis(durationMs: number) {
-  return {
-    durationMs,
-    peaks: Array.from(
-      { length: AudioPeakCount },
-      (_, index) =>
-        Math.round((0.35 + 0.3 * Math.sin(index / 5) ** 2) * 1000) / 1000,
-    ),
-    playbackDurationMs: AudioPreviewLimitMs,
-    origin: {
-      kind: "file" as const,
-      originalSha256: createHash("sha256")
-        .update("fidelity-audio:ortiz-interview")
-        .digest("hex"),
+function interviewAudio(durationMs: number) {
+  const sound = syntheticSound(durationMs);
+  return [
+    {
+      durationMs,
+      peaks: sound.peaks,
+      playbackDurationMs: durationMs,
+      origin: { kind: "url" as const },
+      mimeType: "audio/wav" as const,
     },
-    mimeType: "audio/wav" as const,
-  };
-}
-
-/** Silence in Research's fixed preview layout: PCM, 8 kHz, mono, 16-bit. */
-function sampleAudioPreview() {
-  const dataSize = (AudioPreviewLimitMs / 1000) * 16_000;
-  const wav = Buffer.alloc(44 + dataSize);
-  wav.write("RIFF", 0, "ascii");
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8, "ascii");
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24);
-  wav.writeUInt32LE(16_000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36, "ascii");
-  wav.writeUInt32LE(dataSize, 40);
-  return wav;
+    sound.recording(),
+    sound.waveformDetail,
+  ] as const;
 }
 
 /** Create the sample project for `actor`. Runs once, in order, at host start. */
@@ -522,10 +502,9 @@ export async function seedSampleProject(
             creators[creator],
             project.id,
             { ...source, idempotencyKey: `fidelity-audio:${key}` },
-            sampleAudioAnalysis(
+            ...interviewAudio(
               (source.details as { durationMs: number }).durationMs,
             ),
-            sampleAudioPreview(),
           )
         : await catalog.library.createSource(
             creators[creator],
@@ -652,6 +631,7 @@ export async function seedSampleProject(
   }
   pinClock(null);
   return {
+    creators,
     project,
     pageSourceId: ids.get("shade-came-back")!,
     hearingSourceId: ids.get("council-hearing")!,
@@ -753,13 +733,14 @@ type Store = {
   }): Promise<{ versionId: string }>;
 };
 
-/** Add the keywords and publish the video's English transcript. */
+/** Add the sample keywords and publish, or queue the video for a controlled release. */
 export async function seedSampleTranscript(
   catalog: SharedProjectCatalog,
   actor: Actor,
   projectId: string,
   store: Store,
   sha256: (bytes: Uint8Array) => string,
+  pending = false,
 ) {
   let set = (await catalog.listProjectKeywords(actor, projectId))
     .keywordSetVersion;
@@ -788,13 +769,79 @@ export async function seedSampleTranscript(
 
   const roofs = SAMPLE_SOURCES.find(({ key }) => key === "reflective-roofs")!;
   const youtubeVideoId = roofs.sourceIdentity!.providerMediaId;
-  const video = await catalog.addVideo(actor, projectId, {
+  const metadata = {
     youtubeVideoId,
     canonicalUrl: roofs.sourceIdentity!.canonicalUrl,
     title: roofs.bibliography.title!.value as string,
     durationMs: 862_000,
     sourceLanguage: "en",
+  };
+  const video = await catalog.addVideo(actor, projectId, metadata);
+  if (!pending) {
+    await publishSampleTranscript(
+      catalog,
+      actor,
+      projectId,
+      store,
+      sha256,
+      video,
+    );
+    return;
+  }
+
+  const batch = await catalog.createTranscriptionBatch(actor, {
+    projectId,
+    name: "Video recheck transcript",
+    options: {
+      targetLanguage: "en",
+      transcriptionProfile: "default",
+      sourcePolicy: "force-generate",
+      executionLocation: "local",
+      priority: "normal",
+    },
+    items: [
+      {
+        ...metadata,
+        inputIndex: 0,
+        input: metadata.canonicalUrl,
+        status: "ready",
+        processingNeed: "transcription",
+      },
+    ],
   });
+  const item = batch.items[0];
+  if (
+    item?.state !== "queued" ||
+    item.catalogVideoId !== video.id ||
+    !item.jobId
+  )
+    throw new Error("Expected a queued transcription for the sample video");
+  return async () => {
+    const claimed = await catalog.claimTranscriptionJob(actor, "local", 600);
+    if (!claimed || claimed.job.id !== item.jobId)
+      throw new Error("Expected to claim the sample transcription");
+    await publishSampleTranscript(
+      catalog,
+      actor,
+      projectId,
+      store,
+      sha256,
+      video,
+      claimed,
+    );
+  };
+}
+
+async function publishSampleTranscript(
+  catalog: SharedProjectCatalog,
+  actor: Actor,
+  projectId: string,
+  store: Store,
+  sha256: (bytes: Uint8Array) => string,
+  video: { id: string; youtubeVideoId: string },
+  claimed?: ClaimedTranscriptionJob,
+) {
+  const { youtubeVideoId } = video;
   // The design's word times (line 182): each word 0.16 s + 0.045 s a letter,
   // 0.04 s apart, rounded to tenths; a pause after each sentence.
   const trackId = "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000001";
@@ -842,7 +889,7 @@ export async function seedSampleTranscript(
       videoId: youtubeVideoId,
       language: "en",
       kind: "english",
-      source: "youtube-manual",
+      source: claimed ? "generated" : "youtube-manual",
       provider: "fidelity-sample",
       timingPrecision: "word",
       schemaVersion: 1,
@@ -852,13 +899,29 @@ export async function seedSampleTranscript(
     segments,
     tokens,
   };
-  const grant = await catalog.createTranscriptUpload(actor, {
-    projectId,
-    catalogVideoId: video.id,
+  const uploadRequest: CreateClaimedTranscriptUploadInput = {
     lineageId: "7a3c2e10-5b1d-4e8f-9c2a-0d13a0000002",
     version: 1,
     artifactTypes: ["english-normalized", "english-srt"],
-  });
+  };
+  const claim = claimed
+    ? { jobId: claimed.job.id, attempt: claimed.lease.attempt }
+    : undefined;
+  const languageDecision = claimed
+    ? TranscriptionJobPayloadSchema.parse(claimed.job.payload).languageDecision
+    : undefined;
+  const grant = claim
+    ? await catalog.createClaimedTranscriptUpload(
+        actor,
+        claim.jobId,
+        claim.attempt,
+        uploadRequest,
+      )
+    : await catalog.createTranscriptUpload(actor, {
+        ...uploadRequest,
+        projectId,
+        catalogVideoId: video.id,
+      });
   const upload = async <
     T extends "english-normalized" | "english-srt" | "manifest",
   >(
@@ -910,12 +973,17 @@ export async function seedSampleTranscript(
       jobId: grant.jobId,
       createdBy: actor.userId,
       createdAt: "2026-08-21T14:30:00.000Z",
+      ...(languageDecision ? { languageDecision } : {}),
       artifacts: [normalized, srt],
     }),
   );
-  await catalog.finalizeTranscript(actor, {
-    uploadId: grant.uploadId,
-    idempotencyKey: `fidelity:${transcriptId}`,
-    manifest,
-  });
+  await catalog.finalizeTranscript(
+    actor,
+    {
+      uploadId: grant.uploadId,
+      idempotencyKey: `fidelity:${transcriptId}`,
+      manifest,
+    },
+    claim,
+  );
 }

@@ -14,6 +14,7 @@ import {
   type JournalCheckpoint,
 } from "./authority-journal.ts";
 import type { ExactAuthorityIntent } from "./authority-receipts.ts";
+import { deletedSince } from "./shared-lost.ts";
 
 /** The journal needs two devices; /dev/shm is the second one in CI. */
 const twoDisks = (() => {
@@ -70,7 +71,10 @@ describe.skipIf(!twoDisks)("the second journal folder on its own", () => {
     );
     expect(unconfirmed).toBe(false);
     expect(changesSince(start, latest)).toEqual([
-      { action: remove.denial.actions[0], generation: 5 },
+      {
+        confirmed: false,
+        actions: [{ action: remove.denial.actions[0], generation: 5 }],
+      },
     ]);
   });
 
@@ -127,7 +131,65 @@ describe.skipIf(!twoDisks)("the second journal folder on its own", () => {
     }
   });
 
-  it("refuses a closure, which needs the product's own closing step", async () => {
+  it("keeps a deleted project's removals together, and says whether they were confirmed (#286)", async () => {
+    const actions: ExactAuthorityIntent["actions"] = [
+      { ...remove.denial.actions[0]!, priorRole: "owner" } as never,
+      {
+        kind: "member-remove",
+        project,
+        user: randomUUID(),
+        generation: 6,
+        priorRole: "editor",
+      },
+    ];
+    const op = randomUUID();
+    const journal = new AuthorityJournal(paths);
+    const { sequence, head } = await journal.append({
+      kind: "intent",
+      op,
+      denial: { kind: "exact-actions", epoch: 1, actions },
+    });
+    const read = async () => {
+      const { latest } = await readSurvivingJournal(paths.independent);
+      const changes = changesSince(start, latest);
+      return { changes, deleted: deletedSince(changes) };
+    };
+    const uncertain = await read();
+    expect(uncertain.changes).toHaveLength(1);
+    expect(uncertain.deleted).toEqual(
+      new Map([[project, { confirmed: false }]]),
+    );
+    await journal.append({
+      kind: "receipt-committed",
+      op,
+      proof: {
+        op,
+        deployment: paths.deployment,
+        sequence,
+        hash: head,
+        epoch: 1,
+        writerXid: "1",
+        receipts: actions.map((action, index) => ({
+          index,
+          action,
+          generation: 20 + index,
+        })),
+      },
+    });
+    const made = await read();
+    expect(made.changes).toEqual([
+      {
+        confirmed: true,
+        actions: actions.map((action, index) => ({
+          action,
+          generation: 20 + index,
+        })),
+      },
+    ]);
+    expect(made.deleted).toEqual(new Map([[project, { confirmed: true }]]));
+  });
+
+  it("refuses the older closure record, which no release has written", async () => {
     await new AuthorityJournal(paths).append({
       kind: "intent",
       op: randomUUID(),

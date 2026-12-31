@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { loginCookieName } from "../../apps/cloud-api/src/browser-auth/sessions.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
+import type { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
 import {
   authoringCheckout,
   canRehearse,
@@ -34,11 +36,33 @@ async function freePort(): Promise<number> {
 
 /** Needs a Script to Timeline checkout and what the #1256 rehearsal needs. */
 export const canRunStack = canRehearse && authoringCheckout !== undefined;
-export type SignedIn = { cookie: string; csrf: string; userId: string };
+export type Transport = "local" | "outside";
+export type SignedIn = {
+  cookie: string;
+  csrf: string;
+  userId: string;
+  transport: Transport;
+};
+
+/** A simulated outside request, not an actual tunnel or Cloudflare proof. */
+export const transportHeaders = (
+  transport: Transport,
+): Record<string, string> =>
+  transport === "outside" ? { "cf-ray": "synthetic-front-door" } : {};
+
+export const personTransport = (
+  namedEditor: boolean,
+  who: Person,
+): Transport => (namedEditor && who === "editor" ? "outside" : "local");
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
-/** `web` is a built Research app; without one only the services are served. */
-export async function startStack(web?: string) {
+/** `web` is a built Research app; without one only the services are served.
+ * `usage` replaces the ordinary usage limits, to compare with none. */
+export async function startStack(
+  web?: string,
+  usage?: UsageControl,
+  { namedEditor = false }: { namedEditor?: boolean } = {},
+) {
   const checkout = authoringCheckout;
   if (!checkout || !canRehearse)
     throw new Error(
@@ -127,6 +151,21 @@ export async function startStack(web?: string) {
         revoke: async () => undefined,
       },
     });
+    // Register the synthetic Editor before constructing the listener. The list
+    // contains the canonical stored catalog UUID, never the provider subject.
+    // The ordinary fixture still registers both people through the HTTP API.
+    const authoringPeople = Object.freeze(
+      namedEditor
+        ? [
+            (
+              await catalog.registerUser(
+                { userId: randomUUID(), externalSubject: subjects.editor },
+                "editor",
+              )
+            ).id,
+          ]
+        : [],
+    );
     const app = createCloudApi({
       catalog,
       browserAuth: auth,
@@ -135,8 +174,10 @@ export async function startStack(web?: string) {
         port: authoringPort,
         secret,
         throughTunnel: false,
+        ...(namedEditor && { people: authoringPeople }),
         sessions: auth.frontDoor,
       },
+      ...(usage && { usage }),
     });
     if (web) await registerWebApp(app, web);
     await app.listen({ host: "127.0.0.1", port });
@@ -150,19 +191,30 @@ export async function startStack(web?: string) {
     /** Sign in as a browser would: login, provider, callback. */
     async function signIn(who: Person): Promise<SignedIn> {
       next.who = who;
-      const begun = await fetch(origin + "/auth/login", { redirect: "manual" });
-      const done = await fetch(begun.headers.get("location")!, {
+      const transport = personTransport(namedEditor, who);
+      const marker = transportHeaders(transport);
+      const begun = await fetch(origin + "/auth/login", {
         redirect: "manual",
-        headers: { cookie: cookieOf(begun, "__Host-vera_login")! },
+        headers: marker,
+      });
+      const callback = begun.headers.get("location")!;
+      const state = new URL(callback).searchParams.get("state")!;
+      const done = await fetch(callback, {
+        redirect: "manual",
+        headers: {
+          ...marker,
+          cookie: cookieOf(begun, loginCookieName(state))!,
+        },
       });
       const cookie = cookieOf(done, "__Host-vera_session")!;
       const session = (await (
-        await fetch(origin + "/api/session", { headers: { cookie } })
+        await fetch(origin + "/api/session", { headers: { ...marker, cookie } })
       ).json()) as { csrfToken: string; user: { id: string } | null };
       return {
         cookie,
         csrf: session.csrfToken,
         userId: session.user?.id ?? "",
+        transport,
       };
     }
     const call = (
@@ -175,6 +227,7 @@ export async function startStack(web?: string) {
         method,
         redirect: "manual",
         headers: {
+          ...transportHeaders(who.transport),
           cookie: who.cookie,
           "sec-fetch-site": "same-origin",
           "x-vera-authoring": "1",
@@ -215,21 +268,28 @@ export async function startStack(web?: string) {
       "editor",
     );
     // First open of a script belongs to #286; this is the fixture's own.
-    await scripts.createScript(projectId, owner.userId, {
-      researchProjectId: projectId,
-      revisionId: randomUUID(),
-      ownerKind: "quote",
-      ownerId: randomUUID(),
-      original: { sha256: "a".repeat(64), byteCount: 1 },
-    });
+    const createScript = (project: string, who: SignedIn) =>
+      scripts.createScript(project, who.userId, {
+        researchProjectId: project,
+        revisionId: randomUUID(),
+        ownerKind: "quote",
+        ownerId: randomUUID(),
+        original: { sha256: "a".repeat(64), byteCount: 1 },
+      });
+    await createScript(projectId, owner);
 
     const collaboration = await load("project-collaboration/src/index.ts");
     const { WebSocket: Socket } = createRequire(
       join(checkout, "packages/project-collaboration/package.json"),
     )("ws");
     /** The product's own live-editing client, through the front door. */
-    async function edit(who: SignedIn) {
-      const base = `/authoring/projects/${projectId}`;
+    async function edit(
+      who: SignedIn,
+      project = projectId,
+      // Allows the negative control: a local ticket cannot open outside.
+      upgradeTransport = who.transport,
+    ) {
+      const base = `/authoring/projects/${project}`;
       const access = await expectOk(await call(who, "GET", base + "/access"));
       const { ticket } = await expectOk(
         await call(who, "POST", base + "/collaboration-ticket", {
@@ -241,7 +301,13 @@ export async function startStack(web?: string) {
       const socket = new Socket(
         origin.replace("http", "ws") + base + "/collaboration",
         ["vera-collaboration-v1", "vera-ticket." + String(ticket)],
-        { headers: { cookie: who.cookie, origin } },
+        {
+          headers: {
+            ...transportHeaders(upgradeTransport),
+            cookie: who.cookie,
+            origin,
+          },
+        },
       );
       const client = new collaboration.CollaborationClient();
       socket.binaryType = "nodebuffer";
@@ -272,6 +338,20 @@ export async function startStack(web?: string) {
         closedWith: () => code,
         close: () => socket.close(),
         unsynced: () => Boolean(client.hasUnsyncedChanges),
+        /** Adds `count` pieces of footage to the end of the script. */
+        async addFootage(count: number) {
+          const { researchOccurrence } = await load(
+            "contracts/test/issue-367-fixture.ts",
+          );
+          client.change((value: { document: NarrationDocument }) => {
+            for (let n = 0; n < count; n++)
+              value.document.activeDraft.blocks.push({
+                ...researchOccurrence(900_000 + 2 * n),
+                orderKey: `z${String(n).padStart(4, "0")}`,
+              });
+          });
+          await client.whenSynced();
+        },
         type(text: string) {
           client.change((value: { document: NarrationDocument }) => {
             narration(value.document).text += text;
@@ -285,6 +365,7 @@ export async function startStack(web?: string) {
     return {
       origin,
       authoringPort,
+      authoringPeople,
       projectId,
       catalog,
       next,
@@ -292,6 +373,16 @@ export async function startStack(web?: string) {
       call,
       edit,
       stop,
+      /** A project of this person's own, with a script, that nobody else is in. */
+      async addProject(who: SignedIn) {
+        const { id } = await expectOk(
+          await call(who, "POST", "/api/projects", {
+            name: `Elsewhere ${randomUUID()}`,
+          }),
+        );
+        await createScript(String(id), who);
+        return String(id);
+      },
       async savedText(who: SignedIn) {
         const saved = await expectOk(
           await call(who, "GET", `/authoring/projects/${projectId}/document`),

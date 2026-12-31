@@ -15,6 +15,7 @@ import type { TranscriptTimingSample } from "./transcript-timing.ts";
 import {
   ClaimingTranscriptionWorker,
   ActionableLanguageGateError,
+  SpeechLaneRequiredError,
   HttpTranscriptionWorkerControlPlane,
   TranscriptionWorkerService,
   Worker,
@@ -125,6 +126,27 @@ describe("claiming transcription worker", () => {
     await expect(worker.runOnce()).resolves.toBe("idle");
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["sent-to-speech", async (): Promise<void> => {}],
+    [
+      "lease-lost",
+      async (): Promise<void> => {
+        throw new Error("canceling");
+      },
+    ],
+  ] as const)(
+    "hands a job that needs audio to the speech lane without failing it: %s",
+    async (outcome, send) => {
+      const plane = controlPlane({ sendToSpeechLane: vi.fn(send) });
+      const worker = new ClaimingTranscriptionWorker(plane, async () => {
+        throw new SpeechLaneRequiredError();
+      });
+      await expect(worker.runOnce()).resolves.toBe(outcome);
+      expect(plane.sendToSpeechLane).toHaveBeenCalledExactlyOnceWith(job.id, 1);
+      expect(plane.fail).not.toHaveBeenCalled();
+    },
+  );
 
   it("sends speech progress right away and keeps its time running", async () => {
     vi.useFakeTimers();
@@ -259,35 +281,47 @@ describe("claiming transcription worker", () => {
     [
       "paid_service_not_allowed",
       "This project does not allow this paid service for your role.",
+      true,
     ],
     [
       "monthly_limit_reached",
       "This project's monthly limit for paid services is reached. Use the free local route instead.",
+      true,
     ],
     [
       "paid_estimate_unavailable",
       "The paid service estimate is unavailable. Use the free local route instead.",
+      true,
     ],
     [
       "paid_estimate_rose",
       "The estimate is now above the approved maximum. Ask a Producer again.",
+      false,
     ],
     [
       "paid_approval_used",
       "The paid attempt you had approval for did not finish. Ask a Producer for a new approval.",
+      false,
     ],
     [
       "cloud_transcription_failed",
       "The paid transcription service could not transcribe this source. Use the free local route instead.",
+      false,
+    ],
+    [
+      "paid_terms_changed",
+      "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
+      false,
     ],
   ] as const)(
-    "records %s as a safe nonretryable failure",
-    async (code, message) => {
+    // Retry is offered only where the project itself can lift the refusal.
+    "records %s safely, and only a refusal the project can lift is retryable",
+    async (code, message, retryable) => {
       const api = controlPlane();
       const worker = new ClaimingTranscriptionWorker(api, async () => {
         throw Object.assign(new Error("private fixture detail"), {
           code,
-          retryable: true,
+          retryable: !retryable,
           details: { remainingMicros: 123, private: "secret" },
         });
       });
@@ -296,10 +330,27 @@ describe("claiming transcription worker", () => {
         attempt: 1,
         code,
         message,
-        retryable: false,
+        retryable,
       });
     },
   );
+
+  it("tells the person to get the rights basis confirmed, then allows Retry failed", async () => {
+    const api = controlPlane();
+    const worker = new ClaimingTranscriptionWorker(api, async () => {
+      throw Object.assign(new Error("private fixture detail"), {
+        code: "rights_basis_required",
+      });
+    });
+    await expect(worker.runOnce()).resolves.toBe("failed");
+    expect(api.fail).toHaveBeenCalledExactlyOnceWith(job.id, {
+      attempt: 1,
+      code: "rights_basis_required",
+      message:
+        "A Producer must confirm this project's rights basis before paid online work or media export.",
+      retryable: true,
+    });
+  });
 
   it("keeps missing Producer pilot tools safely retryable", async () => {
     const api = controlPlane();

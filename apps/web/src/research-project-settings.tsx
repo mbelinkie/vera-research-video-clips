@@ -3,19 +3,25 @@
  * The existing Members region and command adapter preserve their role rules.
  */
 import {
+  type ReactNode,
   useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { dialogTabStops } from "./dialog-focus.ts";
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 
 import {
   ProjectMemberRosterEntrySchema,
   ProjectInvitationSchema,
   ProjectSummarySchema,
+  ResearchProjectAccessSchema,
   type ProjectInvitation,
+  type ProjectKind,
+  type ProjectSummary,
+  type ResearchProjectAccess,
 } from "@research-video/contracts";
 
 import {
@@ -25,7 +31,7 @@ import {
   staleRoleMessage,
   type MemberCommand,
 } from "./project-settings-command.ts";
-import { INVITATION_NAMES } from "./invitation-names.ts";
+import { MANAGED_INVITATION_NAMES } from "./invitation-names.ts";
 import type { UnavailableReason } from "./browser-api.ts";
 import { requestProjectSettings } from "./project-settings-request.ts";
 import {
@@ -36,15 +42,30 @@ import {
 } from "./lifted/vera-project-settings-values.ts";
 import { LiftedVeraProjectMembers } from "./lifted/vera-project-members.generated.tsx";
 import { ResearchSettingsR7 } from "./research-settings-r7.tsx";
+import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
   projectName: string;
+  initialKeywords?: boolean | undefined;
+  projectDescription?: string | undefined;
+  projectKind?: ProjectKind | undefined;
   selfUserId: string;
+  veraAdministrator?: boolean;
+  discordContact?: boolean | undefined;
+  /** This person can open the project in Authoring at this same address. */
+  authoringSettings?: boolean | undefined;
   openToJoin: boolean;
   projectVersion?: number | undefined;
+  /** Nobody changes an archived project, so each person sees a Viewer's panel. */
+  archived?: boolean | undefined;
   isCurrent?: (() => boolean) | undefined;
   onChanged?: (() => void) | undefined;
+  onDescriptionOpen?: (() => void) | undefined;
+  onKeywordsChanged?: (() => void) | undefined;
+  onKeywordPermissionDenied?: (() => void) | undefined;
+  onOpenKeywordSources?:
+    ((keyword: { id: string; label: string }) => void) | undefined;
   auth: {
     authorization: string;
     csrfToken?: string | undefined;
@@ -52,7 +73,34 @@ export type ProjectSettingsSource = Readonly<{
   };
 }>;
 
-export const SETTINGS_DRAFT = "header:settings";
+/** The approved box under the member list (released r7, #973). Nothing is
+ * added when VERA has no Administrator, because then nobody has this access. */
+function MembersWithAdministrator({
+  administrator,
+  selfUserId,
+  children,
+}: {
+  administrator: ResearchProjectAccess["veraAdministrator"];
+  selfUserId: string;
+  children: ReactNode;
+}) {
+  if (!administrator) return children;
+  return (
+    <div className="ps-members">
+      {children}
+      <div className="ps-card" data-vera-administrator="1">
+        <span className="ps-title">VERA’s administrator</span>
+        <span className="ps-note">
+          {administrator.userId === selfUserId
+            ? "You"
+            : administrator.displayName}{" "}
+          can open every project, including this one, and do anything its owner
+          can.
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function ResearchProjectSettings(
   props: ProjectSettingsSource & { onClose(): void },
@@ -74,20 +122,45 @@ export function ResearchProjectSettings(
       );
   }, [drafts, section, invEmail, invRole]);
   const [members, setMembers] = useState<SettingsMember[]>();
-  const [failure, setFailure] = useState<string>();
+  const [verifiedAdministrator, setVerifiedAdministrator] = useState(false);
+  const [veraAdministrator, setVeraAdministrator] =
+    useState<ResearchProjectAccess["veraAdministrator"]>();
+  const [failure, setFailure] = useState<{
+    message: string;
+    roleUserId?: string;
+  }>();
 
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [status, setStatus] = useState<string>();
   const [inviteError, setInviteError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [visibility, setVisibility] = useState<{
-    version: number;
-    open: boolean;
-  }>();
+  const [savedSummary, setSavedSummary] = useState<ProjectSummary>();
+  // Members and General write the same project version. Share each save
+  // response while the project list is catching up.
+  const source =
+    savedSummary?.id === props.projectId &&
+    savedSummary.version > (props.projectVersion ?? 0)
+      ? {
+          ...props,
+          projectName: savedSummary.name,
+          projectDescription: savedSummary.description,
+          projectKind: savedSummary.kind,
+          openToJoin: savedSummary.visibility === "open_to_join",
+          projectVersion: savedSummary.version,
+        }
+      : props;
   const operation = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  const rememberSummary = (summary: ProjectSummary) => {
+    if (summary.id !== latest.current.projectId) return;
+    setSavedSummary((previous) =>
+      previous?.id === summary.id && previous.version > summary.version
+        ? previous
+        : summary,
+    );
+  };
   const active = (controller: AbortController) =>
     lifetime.current === controller &&
     !controller.signal.aborted &&
@@ -110,18 +183,53 @@ export function ResearchProjectSettings(
     );
   }
   async function load(controller: AbortController) {
-    const roster = ProjectMemberRosterEntrySchema.array().parse(
-      await request(controller, "/members"),
+    const reading = request(controller, "/research-access").then((payload) =>
+      ResearchProjectAccessSchema.parse(payload),
     );
+    // Only the Administrator's own controls depend on this read. For everyone
+    // else it names the Administrator, and Members works without it.
+    const naming = reading.catch(() => undefined);
+    const access = props.veraAdministrator ? await reading : undefined;
+    const administrator =
+      access?.kind === "vera-administrator" &&
+      access.userId === props.selfUserId &&
+      access.project.id === props.projectId;
+    if (props.veraAdministrator && !administrator)
+      throw new Error("You no longer have Administrator access.");
+    const roster = ProjectMemberRosterEntrySchema.array()
+      .parse(
+        await request(
+          controller,
+          props.discordContact ? "/members?discordContact=1" : "/members",
+        ),
+      )
+      .map((member) =>
+        props.archived && !administrator && member.userId === props.selfUserId
+          ? { ...member, role: "viewer" as const }
+          : member,
+      );
     const me = roster.find((m) => m.userId === props.selfUserId);
+    if (
+      administrator &&
+      (me?.role ?? null) !== (access?.membership?.role ?? null)
+    )
+      throw new Error("Project membership changed; try again.");
     const pending =
-      me?.role === "owner" || me?.role === "administrator"
+      !props.archived &&
+      (administrator || me?.role === "owner" || me?.role === "administrator")
         ? ProjectInvitationSchema.array().parse(
-            await request(controller, "/invitations" + INVITATION_NAMES),
+            await request(
+              controller,
+              "/invitations" + MANAGED_INVITATION_NAMES,
+            ),
           )
         : [];
+    const named = (await naming)?.veraAdministrator;
     if (!active(controller)) return;
-    if (!me) throw new Error("You no longer have access to this project.");
+    if (!me && !administrator)
+      throw new Error("You no longer have access to this project.");
+    setVerifiedAdministrator(administrator);
+    setVeraAdministrator(named);
     setMembers(roster);
     setInvitations(pending);
   }
@@ -131,14 +239,16 @@ export function ResearchProjectSettings(
       return true;
     } catch (error) {
       if (!active(controller)) return false;
+      setVerifiedAdministrator(false);
       setMembers([]);
       setInvitations([]);
-      setFailure(
-        (error instanceof Error
-          ? error.message
-          : "Membership request failed.") +
+      setFailure({
+        message:
+          (error instanceof Error
+            ? error.message
+            : "Membership request failed.") +
           " Close and reopen Project settings to retry.",
-      );
+      });
       return false;
     }
   }
@@ -167,16 +277,15 @@ export function ResearchProjectSettings(
         method: req.method,
         body: JSON.stringify(req.body),
       });
-      if (command.kind === "visibility") {
-        const project = ProjectSummarySchema.parse(payload);
-        setVisibility({
-          version: project.version,
-          open: project.visibility === "open_to_join",
-        });
-      }
+      if (command.kind === "visibility")
+        rememberSummary(ProjectSummarySchema.parse(payload));
       if (command.kind === "invite") {
         ProjectInvitationSchema.parse(payload);
-        setUiState((current) => ({ ...current, invEmail: "" }));
+        setUiState((current) =>
+          current.invEmail === command.email
+            ? { ...current, invEmail: "" }
+            : current,
+        );
       }
       if (command.kind === "remove" && command.userId === props.selfUserId) {
         latest.current.onChanged?.();
@@ -209,14 +318,19 @@ export function ResearchProjectSettings(
               command.kind === "role"
                 ? members?.find((member) => member.userId === command.userId)
                 : undefined;
+            const roleConflict = staleRoleMessage(
+              error,
+              props.projectId,
+              command,
+              target?.displayName || "This member",
+            );
             setFailure(
-              staleRoleMessage(
-                error,
-                props.projectId,
-                command,
-                target?.displayName || "This member",
-              ) ??
-                "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+              roleConflict && command.kind === "role"
+                ? { message: roleConflict, roleUserId: command.userId }
+                : {
+                    message:
+                      "This membership changed in another session, or your access changed. Review the refreshed list and try again.",
+                  },
             );
           }
           latest.current.onChanged?.();
@@ -225,7 +339,7 @@ export function ResearchProjectSettings(
         const message =
           error instanceof Error ? error.message : "Membership request failed.";
         if (command.kind === "invite") setInviteError(message);
-        else setFailure(message);
+        else setFailure({ message });
       }
     } finally {
       if (active(controller)) {
@@ -234,6 +348,14 @@ export function ResearchProjectSettings(
       }
     }
   }
+  useLayoutEffect(() => {
+    if (!ui.menu) return;
+    const menu = document.querySelector<HTMLElement>(
+      "#tl-settings [data-mem-menu]",
+    );
+    if (menu) dialogTabStops(menu)[0]?.focus();
+  }, [ui.menu]);
+
   // Escape closes a person's open ⋯ menu first, back to its button, as the
   // Library's ⋯ menu does (#836). A menu left open in a hidden section is not
   // on screen, so Escape then closes the panel.
@@ -250,21 +372,19 @@ export function ResearchProjectSettings(
   };
 
   const values = projectSettingsValues({
-    projectName: props.projectName,
+    projectName: source.projectName,
+    projectKind: source.projectKind,
     selfUserId: props.selfUserId,
+    veraAdministrator: verifiedAdministrator,
+    readOnly: Boolean(props.archived),
     members: members ?? [],
-    openToJoin:
-      visibility && visibility.version >= (props.projectVersion ?? 0)
-        ? visibility.open
-        : props.openToJoin,
-    projectVersion: Math.max(
-      visibility?.version ?? 0,
-      props.projectVersion ?? 0,
-    ),
+    openToJoin: source.openToJoin,
+    projectVersion: source.projectVersion,
     invitations,
     busy,
     status,
-    failure,
+    failure: failure?.message,
+    failureRoleUserId: failure?.roleUserId,
     inviteError,
     onCommand: (command) => void perform(command),
     ui,
@@ -274,17 +394,52 @@ export function ResearchProjectSettings(
   });
   return (
     <ResearchSettingsR7
-      source={props}
-      role={members?.find((member) => member.userId === props.selfUserId)?.role}
+      source={{
+        ...source,
+        veraAdministrator: verifiedAdministrator,
+        onKeywordPermissionDenied: () => {
+          const controller = lifetime.current;
+          if (!controller || !active(controller)) return;
+          // The open panel's cached role is no longer authoritative.
+          setVerifiedAdministrator(false);
+          setMembers(undefined);
+          setInvitations([]);
+          void refresh(controller).then(() => {
+            if (active(controller)) latest.current.onChanged?.();
+          });
+        },
+      }}
+      onProjectSaved={rememberSummary}
+      role={
+        props.archived
+          ? "viewer"
+          : verifiedAdministrator
+            ? "owner"
+            : members?.find((member) => member.userId === props.selfUserId)
+                ?.role
+      }
       onClose={props.onClose}
       onEscape={closeMemberMenu}
+      producerNames={
+        members
+          ?.filter(
+            (member) =>
+              member.role === "owner" || member.role === "administrator",
+          )
+          .map((member) => member.displayName) ?? []
+      }
       members={
         members ? (
-          <LiftedVeraProjectMembers
-            {...values}
-            secMembers={true}
-            secOther={false}
-          />
+          <MembersWithAdministrator
+            administrator={veraAdministrator}
+            selfUserId={props.selfUserId}
+          >
+            <LiftedVeraProjectMembers
+              {...values}
+              secMembers={true}
+              secOther={false}
+            />
+          </MembersWithAdministrator>
         ) : (
           <div className="ps-body">
             <p role="status" className="ps-about">

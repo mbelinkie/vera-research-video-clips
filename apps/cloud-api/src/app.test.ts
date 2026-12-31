@@ -3,21 +3,37 @@ import {
   fixtureHttpRequest,
   inviteAndAcceptHttpFixtureMember,
 } from "../../../tests/fixtures/project-membership.ts";
-import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { get } from "node:http";
+import {
+  copyFile,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { AuthorizationError } from "@research-video/auth";
-import { asCloudDatabase } from "@research-video/db-cloud";
+import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
-import { SourceSearchProviderError } from "@research-video/providers";
+import {
+  SourceSearchProviderError,
+  VideoMetadataLookupError,
+} from "@research-video/providers";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   ClipCandidateSchema,
+  type ClipCandidate,
   ClipRangeRevisionListSchema,
   HealthResponseSchema,
   SessionProfileSchema,
@@ -27,6 +43,7 @@ import {
   ClipEvidenceTracksResponseSchema,
   PublishedClipEvidenceTracksSchema,
   type CreateTranscriptionBatchResponse,
+  type ProjectSummary,
   type TranscriptManifest,
   type NormalizedTranscript,
 } from "@research-video/contracts";
@@ -35,6 +52,7 @@ import {
   FfprobeVideoInspector,
   hashMediaFile,
   SpawnMediaCommandRunner,
+  YtDlpFullVideoAcquirer,
 } from "@research-video/media";
 import { createLocalAgent } from "../../local-agent/src/app.ts";
 import {
@@ -65,6 +83,7 @@ import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrate
 import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-multilingual.json" with { type: "json" };
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -197,6 +216,7 @@ describe("cloud API", () => {
       apps.add(app);
       const putUrl = await issuer.issuePutUrl({
         objectKey: "projects/test/transcripts/caption.json",
+        projectId: null,
         expiresInSeconds: 60,
       });
       const path = new URL(putUrl).pathname;
@@ -215,6 +235,7 @@ describe("cloud API", () => {
       expect(objectVersionId).toMatch(/^[0-9a-f-]{36}$/u);
       const getUrl = await issuer.issueGetUrl({
         objectKey: "projects/test/transcripts/caption.json",
+        projectId: null,
         objectVersionId,
         expiresInSeconds: 1,
       });
@@ -565,6 +586,45 @@ describe("cloud API", () => {
     );
     expect(joinOpenProject).toHaveBeenCalledWith(actor, projectId, joinRequest);
     expect(listProjectMembers).toHaveBeenCalledWith(actor, projectId);
+    // A bearer/managed client cannot opt into Discord contact disclosure.
+    await app.inject({
+      method: "GET",
+      url: `/api/projects/${projectId}/members?discordContact=1`,
+    });
+    expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+    for (const enabled of [false, true]) {
+      const hosted = createCloudApi({
+        catalog: { listProjectMembers } as unknown as SharedProjectCatalog,
+        authenticate: async () => actor,
+        browserAuth: {
+          discordSignInEnabled: enabled,
+          routes: () => {},
+          register: vi.fn(),
+        },
+      });
+      apps.add(hosted);
+      const roster = `/cloud-api/api/projects/${projectId}/members`;
+      expect(
+        (await hosted.inject({ method: "GET", url: roster })).statusCode,
+      ).toBe(200);
+      expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+      expect(
+        (
+          await hosted.inject({
+            method: "GET",
+            url: roster + "?discordContact=1",
+          })
+        ).statusCode,
+      ).toBe(200);
+      if (enabled)
+        expect(listProjectMembers).toHaveBeenLastCalledWith(
+          actor,
+          projectId,
+          true,
+        );
+      else
+        expect(listProjectMembers).toHaveBeenLastCalledWith(actor, projectId);
+    }
     expect(listGovernanceEvents).toHaveBeenCalledWith(actor, projectId);
     expect(createProjectInvitation).toHaveBeenCalledWith(
       actor,
@@ -604,6 +664,8 @@ describe("cloud API", () => {
     apps.add(cloud);
     const root = await mkdtemp(join(tmpdir(), "vera121-http-cut-"));
     let local: ReturnType<typeof createLocalAgent> | undefined;
+    let privateResearch:
+      ReturnType<typeof createAuthoringResearchApi> | undefined;
     try {
       const cloudUrl = await cloud.listen({ host: "127.0.0.1", port: 0 });
       const owner = {
@@ -641,6 +703,7 @@ describe("cloud API", () => {
       const project = await catalog.createProject(owner, {
         name: "Synthetic HTTP range acceptance",
       });
+      await confirmRightsBasis(catalog, owner, project.id);
       const transcript = normalizeTranscriptFixture(wordFixture);
       const video = {
         youtubeVideoId: transcript.track.videoId,
@@ -738,13 +801,35 @@ describe("cloud API", () => {
       );
       const reader = new HttpProjectClipCatalog(cloudUrl);
       const exportDirectory = join(root, "exports");
+      const media = {
+        exportDirectory,
+        inspector: new FfprobeVideoInspector(),
+        renderer: new FfmpegVideoRangeRenderer(),
+        acquirer: {
+          acquireAuthorizedVideo: async ({
+            videoId,
+            scratchDirectory,
+          }: {
+            videoId: string;
+            scratchDirectory: string;
+          }) => {
+            const scratchPath = join(scratchDirectory, `video-${videoId}.mp4`);
+            await copyFile(source, scratchPath);
+            return {
+              videoId,
+              scratchPath,
+              format: "mp4" as const,
+              byteSize: (await stat(scratchPath)).size,
+              contentSha256: await hashMediaFile(scratchPath),
+            };
+          },
+        },
+      };
       local = createLocalAgent({
         cutLoggedClips: (input) =>
           cutLoggedClips(input, {
+            ...media,
             catalog: reader,
-            exportDirectory,
-            inspector: new FfprobeVideoInspector(),
-            renderer: new FfmpegVideoRangeRenderer(),
             transcripts: {
               getVerifiedTracks: async ({ clip, authorization }) => {
                 const response = await fetch(
@@ -759,22 +844,6 @@ describe("cloud API", () => {
                   english: tracks.english,
                   transcriptVersionId: tracks.transcriptVersionId,
                   ...(tracks.original ? { original: tracks.original } : {}),
-                };
-              },
-            },
-            acquirer: {
-              acquireAuthorizedVideo: async ({ videoId, scratchDirectory }) => {
-                const scratchPath = join(
-                  scratchDirectory,
-                  `video-${videoId}.mp4`,
-                );
-                await copyFile(source, scratchPath);
-                return {
-                  videoId,
-                  scratchPath,
-                  format: "mp4",
-                  byteSize: (await stat(scratchPath)).size,
-                  contentSha256: await hashMediaFile(scratchPath),
                 };
               },
             },
@@ -876,7 +945,344 @@ describe("cloud API", () => {
         state: "unavailable",
         reason: "bytes_unverifiable",
       });
+
+      const secret = "synthetic shared front-door secret";
+      const privateExports = join(root, "authoring-exports");
+      await catalog.createProject(outsider, { name: "Other project" });
+      const editor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:range-editor",
+      };
+      await catalog.registerUser(editor, "Second editor", "range_http_editor");
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        editor.userId,
+        "editor",
+      );
+      let signalStarted!: () => void;
+      let releaseAcquisition!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        releaseAcquisition = resolve;
+      });
+      // Replaced below by a real process that never finishes downloading.
+      let slowDownload: YtDlpFullVideoAcquirer | undefined;
+      const acquireAuthorizedVideo = vi.fn(
+        async (
+          input: Parameters<
+            YtDlpFullVideoAcquirer["acquireAuthorizedVideo"]
+          >[0],
+        ) => {
+          if (slowDownload) return slowDownload.acquireAuthorizedVideo(input);
+          signalStarted();
+          await released;
+          return media.acquirer.acquireAuthorizedVideo(input);
+        },
+      );
+      let proofTime = Date.now();
+      const createPrivateResearch = () =>
+        createAuthoringResearchApi({
+          catalog,
+          database: asCloudDatabase(database),
+          secret,
+          cutMedia: {
+            ...media,
+            exportDirectory: privateExports,
+            acquirer: { acquireAuthorizedVideo },
+          },
+          now: () => proofTime,
+        });
+      privateResearch = createPrivateResearch();
+      let privateUrl = await privateResearch.listen({
+        host: "127.0.0.1",
+        port: 0,
+      });
+      const mint = async (person: typeof owner) => {
+        const body = JSON.stringify({
+          personId: person.userId,
+          admissionGeneration: "0",
+          issuedAt: ++proofTime,
+        });
+        const proof = createHmac("sha256", secret)
+          .update("vera-authoring-research/v1\n")
+          .update(body)
+          .digest("base64url");
+        const exchange = await fetch(
+          privateUrl + "/internal/authoring/v1/credential",
+          {
+            method: "POST",
+            body,
+            headers: {
+              "content-type": "application/json",
+              "x-vera-authoring-proof": proof,
+            },
+          },
+        );
+        expect(exchange.status, await exchange.text()).toBe(204);
+        return `Bearer ${exchange.headers.get("x-vera-research-credential")}`;
+      };
+      const authorization = await mint(owner);
+      const editorAuthorization = await mint(editor);
+      const outsiderAuthorization = await mint(outsider);
+      const workspaceVideo = await catalog.addVideo(
+        owner,
+        project.id,
+        {
+          youtubeVideoId: "English0001",
+          canonicalUrl: "https://www.youtube.com/watch?v=English0001",
+          title: "English with original artifact",
+          sourceLanguage: "en-US",
+        },
+        { automaticLocalProcessing: false },
+      );
+      const workspaceEnglish = {
+        ...transcript,
+        track: { ...transcript.track, videoId: workspaceVideo.youtubeVideoId },
+      };
+      await publishReadFixture(
+        catalog,
+        store,
+        owner,
+        project.id,
+        workspaceVideo.id,
+        workspaceEnglish,
+        "en-US",
+        {
+          ...workspaceEnglish,
+          track: {
+            ...workspaceEnglish.track,
+            id: randomUUID(),
+            kind: "original",
+          },
+        },
+      );
+      const workspace = await fetch(
+        `${privateUrl}/api/projects/${project.id}/videos/${workspaceVideo.id}/transcript?preferredLanguage=en`,
+        { headers: { authorization } },
+      );
+      expect(workspace.status, await workspace.clone().text()).toBe(200);
+      expect(await workspace.json()).toMatchObject({
+        projectId: project.id,
+        catalogVideoId: workspaceVideo.id,
+        catalogState: "active_verified",
+        english: workspaceEnglish,
+        original: workspaceEnglish,
+      });
+      const authoringCut = (
+        expectedClipVersion: number,
+        bearer = authorization,
+        clipId = revised.id,
+        signal?: AbortSignal,
+      ) =>
+        fetch(privateUrl + clipsPath + "/cut", {
+          method: "POST",
+          ...(signal ? { signal } : {}),
+          headers: {
+            authorization: bearer,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            clipIds: [clipId],
+            expectedClipVersion,
+            authorizationConfirmed: true,
+          }),
+        });
+      expect((await authoringCut(first.version)).status).toBe(422);
+      const firstCut = authoringCut(revised.version);
+      let secondCut: Promise<Response>;
+      try {
+        await Promise.race([
+          started,
+          firstCut.then(async (response) => {
+            throw new Error(
+              `Cut completed before acquisition: ${response.status} ${await response.clone().text()}`,
+            );
+          }),
+        ]);
+        secondCut = authoringCut(revised.version, editorAuthorization);
+        expect(
+          (await authoringCut(revised.version, outsiderAuthorization)).status,
+        ).toBe(403);
+        expect(
+          await Promise.race([
+            secondCut.then(() => "completed"),
+            delay(150, "cutting"),
+          ]),
+        ).toBe("cutting");
+      } finally {
+        releaseAcquisition();
+      }
+      const [exact, joined] = await Promise.all([firstCut, secondCut]);
+      expect(exact.status, await exact.clone().text()).toBe(200);
+      expect(joined.status, await joined.clone().text()).toBe(200);
+      const result = await exact.json();
+      expect(await joined.json()).toEqual(result);
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        clips: [
+          {
+            clipId: revised.id,
+            folder: join(privateExports, `${revised.id}-v${revised.version}`),
+          },
+        ],
+      });
+
+      // Every role may read the clip; only the ones that can edit may cut it.
+      for (const [role, status] of [
+        ["administrator", 422],
+        ["editor", 422],
+        ["researcher", 422],
+        ["viewer", 403],
+      ] as const) {
+        const person = {
+          userId: randomUUID(),
+          externalSubject: `fixture:range-role-${role}`,
+        };
+        await catalog.registerUser(person, role, `range_role_${role}`);
+        await inviteAndAcceptFixtureMember(
+          catalog,
+          owner,
+          project.id,
+          person.userId,
+          role,
+        );
+        const bearer = await mint(person);
+        const read = await fetch(privateUrl + clipPath, {
+          headers: { authorization: bearer },
+        });
+        expect(read.status, role).toBe(200);
+        // The clip is already cut, so a permitted request gets as far as that.
+        const response = await authoringCut(revised.version, bearer);
+        expect(response.status, role).toBe(status);
+        expect((await response.json()).error, role).toMatchObject(
+          status === 403
+            ? { code: "project_access_denied" }
+            : { message: expect.stringContaining("already exists") },
+        );
+      }
+      expect((await authoringCut(revised.version)).status).toBe(422); // Owner.
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(1);
+
+      const more = [];
+      for (const name of ["left", "second", "third"]) {
+        const response = await call(cloudUrl, clipsPath, {
+          idempotencyKey: `synthetic-http-${name}`,
+          video,
+          ...range(0),
+          notes: name,
+          tags: [],
+        });
+        expect(response.status, await response.clone().text()).toBe(201);
+        more.push(ClipCandidateSchema.parse(await response.json()));
+      }
+      const [leftClip, secondClip, thirdClip] = more as [
+        ClipCandidate,
+        ClipCandidate,
+        ClipCandidate,
+      ];
+      const downloadLog = join(root, "downloads.txt");
+      const fakeYtDlp = join(root, "yt-dlp");
+      await writeFile(
+        fakeYtDlp,
+        `#!/bin/sh
+while [ "$1" != "--output" ]; do shift; done
+echo partial > "$(dirname "$2")/partial.mp4"
+echo $$ >> '${downloadLog}'
+exec sleep 100
+`,
+        { mode: 0o700 },
+      );
+      const downloads = async () =>
+        (await readFile(downloadLog, "utf8").catch(() => ""))
+          .split("\n")
+          .filter(Boolean)
+          .map(Number);
+      const downloading = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const partialFiles = async () => [
+        ...(await readdir(privateExports)).filter(
+          (name) => name.startsWith(".scratch-") || name.startsWith(".stage-"),
+        ),
+        ...(await readdir(join(privateExports, ".locks"))),
+      ];
+      const cutClip = (
+        clip: ClipCandidate,
+        bearer = authorization,
+        signal?: AbortSignal,
+      ) => authoringCut(clip.version, bearer, clip.id, signal);
+      slowDownload = new YtDlpFullVideoAcquirer({ executable: fakeYtDlp });
+
+      // A shared cut goes on until the last person waiting for it leaves.
+      const firstCaller = new AbortController();
+      const secondCaller = new AbortController();
+      const gone = [
+        cutClip(leftClip, authorization, firstCaller.signal),
+        cutClip(leftClip, editorAuthorization, secondCaller.signal),
+      ].map((cut) => cut.catch((error: Error) => error.name));
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      const [abandoned] = (await downloads()) as [number];
+      expect(await partialFiles()).toHaveLength(2);
+      await delay(150); // Both callers are in before one leaves.
+      firstCaller.abort();
+      await delay(150);
+      expect(downloading(abandoned)).toBe(true);
+      secondCaller.abort();
+      expect(await Promise.all(gone)).toEqual(["AbortError", "AbortError"]);
+      await vi.waitFor(
+        async () => {
+          expect(downloading(abandoned)).toBe(false);
+          expect(await partialFiles()).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Two cuts at once, and a third is told to try again.
+      const running = [cutClip(leftClip), cutClip(secondClip)];
+      await vi.waitFor(async () => expect(await downloads()).toHaveLength(3), {
+        timeout: 5_000,
+      });
+      const refusedCut = await cutClip(thirdClip);
+      expect(refusedCut.status).toBe(503);
+      expect(refusedCut.headers.get("retry-after")).toBe("30");
+      expect((await refusedCut.json()).error).toMatchObject({
+        code: "clip_cuts_busy",
+        message: expect.stringContaining("Try again"),
+        retryable: true,
+      });
+      expect(await downloads()).toHaveLength(3);
+
+      // Closing the service stops both and answers the people still waiting.
+      await privateResearch.close();
+      for (const response of await Promise.all(running)) {
+        expect(response.status).toBe(503);
+        expect((await response.json()).error.code).toBe("clip_cut_stopped");
+      }
+      expect((await downloads()).some(downloading)).toBe(false);
+      expect(await partialFiles()).toEqual([]);
+      expect(
+        (await readdir(privateExports)).filter((name) => !name.startsWith(".")),
+      ).toEqual([`${revised.id}-v${revised.version}`]);
+
+      // The next start can cut the clip whose download was stopped.
+      slowDownload = undefined;
+      privateResearch = createPrivateResearch();
+      privateUrl = await privateResearch.listen({ host: "127.0.0.1", port: 0 });
+      const again = await cutClip(leftClip, await mint(owner));
+      expect(again.status, await again.clone().text()).toBe(200);
     } finally {
+      await privateResearch?.close();
       await local?.close();
       await cloud.close();
       apps.delete(cloud);
@@ -1460,6 +1866,78 @@ describe("cloud API", () => {
     expect(
       (await patch(aliasPath, aliasEdit, researcher.headers)).statusCode,
     ).toBe(403);
+    const detailsPath = keywordPath + "/details";
+    const details = {
+      label: "New climate",
+      description: null,
+      expectedKeywordVersion: 2,
+      aliases: aliasEdited
+        .json()
+        .keyword.aliases.map(
+          ({
+            id,
+            version,
+            language,
+            phrase,
+            enabled,
+          }: {
+            id: string;
+            version: number;
+            language: string;
+            phrase: string;
+            enabled: boolean;
+          }) => ({
+            id,
+            expectedAliasVersion: version,
+            language,
+            phrase,
+            enabled,
+          }),
+        ),
+      idempotencyKey: "details",
+    };
+    for (const member of [researcher, editor, viewer, outsider]) {
+      expect(
+        (await patch(detailsPath, details, member.headers)).statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (await patch(detailsPath, { ...details, enabled: true })).statusCode,
+    ).toBe(400);
+    const detailConflict = await patch(detailsPath, {
+      ...details,
+      aliases: [
+        ...details.aliases,
+        { language: "de", phrase: "Ocean", enabled: true },
+      ],
+    });
+    expect(detailConflict.statusCode).toBe(409);
+    expect(detailConflict.json().error.code).toBe("phrase_owned");
+    const detailSaved = await patch(detailsPath, details, admin.headers);
+    expect(detailSaved.statusCode).toBe(200);
+    expect(detailSaved.json()).toMatchObject({
+      keywordSetVersion: 7,
+      keyword: {
+        label: "New climate",
+        version: 3,
+        aliases: expect.arrayContaining([
+          expect.objectContaining({
+            language: "mul",
+            phrase: "New climate",
+            enabled: true,
+          }),
+        ]),
+      },
+    });
+    expect((await patch(detailsPath, details, admin.headers)).json()).toEqual(
+      detailSaved.json(),
+    );
+    const detailStale = await patch(detailsPath, {
+      ...details,
+      idempotencyKey: "stale-details",
+    });
+    expect(detailStale.statusCode).toBe(409);
+    expect(detailStale.json().error.code).toBe("stale_change");
     const suggestion = await catalog.suggestProjectKeyword(
       researcher.actor,
       project.id,
@@ -1479,7 +1957,7 @@ describe("cloud API", () => {
       payload: {
         action: "approve",
         expectedSuggestionVersion: 1,
-        expectedKeywordSetVersion: 6,
+        expectedKeywordSetVersion: 7,
         idempotencyKey: "review-owned",
       },
     });
@@ -2917,6 +3395,131 @@ describe("cloud API", () => {
     );
   });
 
+  it("logs 500s with the route and error location without logging private input", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    app.post("/test-errors/:id", async () => {
+      throw Object.assign(new TypeError("private-transcript-text"), {
+        code: "EIO",
+        detail: "private-error-detail",
+      });
+    });
+    app.get("/test-explicit-error", async (_request, reply) => {
+      return reply.code(500).send({ detail: "private-response-text" });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/test-errors/private-path?token=private-query",
+        headers: {
+          authorization: "Bearer private-token",
+          cookie: "session=private-cookie",
+        },
+        payload: { text: "private-body" },
+      });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.message).toBe("Internal server error.");
+      expect((await app.inject("/test-explicit-error")).statusCode).toBe(500);
+      expect((await app.inject("/missing")).statusCode).toBe(404);
+      expect(log).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "POST",
+        route: "/test-errors/:id",
+        statusCode: 500,
+        error: {
+          type: "TypeError",
+          code: "EIO",
+          stack: expect.stringContaining("app.test.ts"),
+        },
+      });
+      expect(JSON.parse(String(log.mock.calls[1]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-explicit-error",
+        statusCode: 500,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["23505", "42P01"])(
+    "retains PostgreSQL SQLSTATE %s without logging the error message",
+    async (code) => {
+      const app = createCloudApi();
+      apps.add(app);
+      app.get("/test-database-error", async () => {
+        throw Object.assign(new Error("private-database-message"), { code });
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = await app.inject("/test-database-error");
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe(code);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          route: "/test-database-error",
+          error: { code },
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("logs a streamed 500 once even when the client disconnects mid-body", async () => {
+    const app = createCloudApi();
+    apps.add(app);
+    const stream = new PassThrough();
+    const closed = new Promise<void>((resolve) => {
+      app.get("/test-stream-error/:id", async (_request, reply) => {
+        reply.raw.once("close", resolve);
+        stream.write("private-stream-body");
+        return reply.code(500).type("text/plain").send(stream);
+      });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const received = await new Promise((resolve, reject) => {
+        const client = get(
+          `${address}/test-stream-error/private-path`,
+          (response) => {
+            response.once("error", reject);
+            response.once("data", (chunk: Buffer) => {
+              resolve({
+                status: response.statusCode,
+                body: chunk.toString(),
+                logsAtFirstChunk: log.mock.calls.length,
+              });
+              response.destroy();
+            });
+          },
+        );
+        client.once("error", reject);
+      });
+      await closed;
+      expect(received).toEqual({
+        status: 500,
+        body: "private-stream-body",
+        logsAtFirstChunk: 1,
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        method: "GET",
+        route: "/test-stream-error/:id",
+        statusCode: 500,
+        error: { code: "internal_error" },
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-");
+    } finally {
+      stream.destroy();
+      log.mockRestore();
+    }
+  });
+
   it("validates a runtime caller without exposing session identity", async () => {
     const authenticate = vi.fn(async () => ({
       userId: randomUUID(),
@@ -3917,6 +4520,11 @@ describe("cloud API", () => {
       payload: { name: "Clip research" },
     });
     const projectId = projectResponse.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:clip-owner" },
+      projectId,
+    );
     await inviteAndAcceptFixtureMember(
       catalog,
       { userId, externalSubject: "fixture:clip-owner" },
@@ -4140,6 +4748,27 @@ describe("cloud API", () => {
       });
       expect(invalid.statusCode).toBe(400);
       expect(invalid.json()).not.toHaveProperty("clips");
+    }
+    const opted = await app.inject({
+      method: "GET",
+      url: compactPath + "?includeLibraryClips=true",
+      headers: { authorization },
+    });
+    expect(opted.statusCode).toBe(200);
+    expect(opted.json().clips).toEqual(compact.json().clips);
+    const libraryClipPath = `/api/authoring/projects/${projectId}/library-clips/${commentClipId}`;
+    for (const [query, headers, statusCode] of [
+      ["?version=1", { authorization }, 404],
+      ["", { authorization }, 400],
+      ["?version=1", {}, 401],
+    ] as const) {
+      const read = await app.inject({
+        method: "GET",
+        url: libraryClipPath + query,
+        headers,
+      });
+      expect(read.statusCode).toBe(statusCode);
+      expect(read.headers["cache-control"]).toBe("private, no-store");
     }
     const denied = await app.inject({ method: "GET", url: compactPath });
     expect(denied.statusCode).toBe(401);
@@ -4698,6 +5327,11 @@ describe("cloud API", () => {
       payload: { name: "Player range API" },
     });
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:player-range-owner" },
+      projectId,
+    );
     const noSpeechAttestation = {
       schemaVersion: 1,
       actor: {
@@ -5085,7 +5719,30 @@ describe("cloud API", () => {
         retryable: false,
       },
     });
-    for (const invalidHandle of ["ab", "a".repeat(34), "bad-handle", null]) {
+    for (const acceptedHandle of ["ab", "jordan.okafor"]) {
+      const accepted = await patch({ handle: acceptedHandle });
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.json()).toMatchObject({
+        id: first,
+        handle: acceptedHandle,
+        displayName: "Final Name",
+        platformAdministrator: false,
+      });
+    }
+    const restored = await patch({ handle: "new_name" });
+    expect(restored.statusCode).toBe(200);
+    const restoredProfile = SessionProfileSchema.parse(restored.json());
+    expect(restoredProfile).toEqual({
+      ...language.json(),
+      updatedAt: restoredProfile.updatedAt,
+    });
+    for (const invalidHandle of [
+      "a",
+      "a..b",
+      "a".repeat(34),
+      "bad-handle",
+      null,
+    ]) {
       const invalid = await patch({ handle: invalidHandle });
       expect(invalid.statusCode).toBe(400);
       expect(invalid.json()).toMatchObject({
@@ -5116,7 +5773,7 @@ describe("cloud API", () => {
         )
       ).statusCode,
     ).toBe(404);
-    expect((await get()).json()).toEqual(language.json());
+    expect((await get()).json()).toEqual(restoredProfile);
     expect((await get(otherHeaders)).json()).toEqual(otherProfile);
     const ordinary = await patch(
       { displayName: "Other Updated" },
@@ -6261,6 +6918,309 @@ describe("cloud API", () => {
     expect(await counts()).toEqual(before);
   });
 
+  it("#1028 refuses a failed direct YouTube add before persistence and admits one retry", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    let available = false;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        async resolve(id) {
+          resolved.push(id);
+          if (!available || id === "FailedVid01")
+            throw new VideoMetadataLookupError(
+              "http",
+              "private-provider-response",
+              503,
+            );
+          return {
+            videoId: id,
+            title: "Synthetic video",
+            sourceLanguage: "en",
+            durationMs: 90_000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const actor = {
+      userId: randomUUID(),
+      externalSubject: "fixture:r1028-owner",
+    };
+    await catalog.registerUser(actor, "R1028 Owner", "r1028_owner");
+    const project = await catalog.createProject(actor, {
+      name: "R1028 fixture",
+    });
+    const projectId = project.id;
+    await confirmRightsBasis(catalog, actor, projectId);
+    const authorization = `Bearer ${actor.userId}|${actor.externalSubject}`;
+    const url = `/api/projects/${projectId}/transcription-batches`;
+    const body = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      directAdd: true,
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const submit = (payload: object) =>
+      app.inject({
+        method: "POST",
+        url,
+        headers: { authorization },
+        payload,
+      });
+    const list = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url,
+        headers: { authorization },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().batches;
+    };
+    const counts = async () => ({
+      batches: (
+        await database.query(
+          "SELECT id FROM transcription_batches WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows.length,
+      items: (
+        await database.query(
+          "SELECT bi.id FROM transcription_batch_items bi JOIN transcription_batches b ON b.id=bi.batch_id WHERE b.project_id=$1",
+          [projectId],
+        )
+      ).rows.length,
+      sources: (
+        await database.query(
+          "SELECT id FROM library_sources WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows.length,
+      jobs: (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [projectId],
+        )
+      ).rows.length,
+    });
+    expect(await counts()).toEqual({
+      batches: 0,
+      items: 0,
+      sources: 0,
+      jobs: 0,
+    });
+    const warnings: string[] = [];
+    const warning = vi.spyOn(console, "warn").mockImplementation((entry) => {
+      warnings.push(String(entry));
+    });
+    const refused = await submit(body).finally(() => warning.mockRestore());
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: "youtube_metadata_lookup_failed",
+      reason: "http",
+      upstreamStatus: 503,
+    });
+    expect(warnings[0]).not.toContain("private-provider-response");
+    expect(warnings[0]).not.toContain(canonicalUrl);
+    // Assert DB state independently of the HTTP status; a 422 sent after
+    // insert is still a defect.
+    expect(
+      await counts(),
+      `HTTP ${refused.statusCode}: ${refused.body}`,
+    ).toEqual({ batches: 0, items: 0, sources: 0, jobs: 0 });
+    expect(await list()).toEqual([]);
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json()).toMatchObject({
+      error: { code: "direct_youtube_metadata_unavailable" },
+    });
+    expect(resolved).toEqual([videoId]);
+    available = true;
+    const retry = await submit(body);
+    expect(retry.statusCode).toBe(201);
+    const receipt = retry.json<CreateTranscriptionBatchResponse>();
+    expect(receipt.items).toHaveLength(1);
+    expect(receipt.items[0]).toMatchObject({
+      status: "ready",
+      canonicalUrl,
+      youtubeVideoId: videoId,
+    });
+    expect(receipt.items[0]?.catalogVideoId).toBeTruthy();
+    expect(receipt.items[0]?.jobId).toBeTruthy();
+    expect(await counts()).toEqual({
+      batches: 1,
+      items: 1,
+      sources: 1,
+      jobs: 1,
+    });
+    expect(await list()).toEqual([
+      expect.objectContaining({
+        batch: expect.objectContaining({
+          id: receipt.batch.id,
+          name: "Immediate review",
+        }),
+      }),
+    ]);
+    expect(resolved).toEqual([videoId, videoId]);
+
+    // Same literal name does NOT make a named submission a direct add.
+    available = false;
+    const bad = "FailedVid01";
+    const named = await submit({
+      name: "Immediate review",
+      inputs: [bad],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+    });
+    expect(named.statusCode).toBe(201);
+    expect(named.json().items).toEqual([
+      expect.objectContaining({
+        input: bad,
+        status: "metadata-failed",
+        error: expect.objectContaining({ code: "metadata_lookup_failed" }),
+      }),
+    ]);
+    const failure = {
+      input: bad,
+      status: "metadata-failed",
+      state: "blocked",
+      error: expect.objectContaining({ code: "metadata_lookup_failed" }),
+    };
+    const namedId = named.json<CreateTranscriptionBatchResponse>().batch.id;
+    const detail = await app.inject({
+      method: "GET",
+      url: url + "/" + namedId,
+      headers: { authorization },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().items).toEqual([expect.objectContaining(failure)]);
+    expect(await counts()).toEqual({
+      batches: 2,
+      items: 2,
+      sources: 1,
+      jobs: 1,
+    });
+    expect(await list()).toHaveLength(2);
+
+    const preview = await app.inject({
+      method: "POST",
+      url: `/api/projects/${projectId}/videos/preflight`,
+      headers: { authorization },
+      payload: {
+        inputs: [bad],
+        sourcePolicy: "prefer-existing",
+        executionLocation: "local",
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({
+      summary: { metadataFailed: 1 },
+      items: [{ status: "metadata-failed" }],
+    });
+
+    const namedOther = await submit({
+      name: "Explicit group",
+      inputs: [bad],
+      sourcePolicy: "prefer-existing",
+    });
+    expect(namedOther.statusCode).toBe(201);
+    expect(namedOther.json().items).toEqual([expect.objectContaining(failure)]);
+    const otherDetail = await app.inject({
+      method: "GET",
+      url:
+        url +
+        "/" +
+        namedOther.json<CreateTranscriptionBatchResponse>().batch.id,
+      headers: { authorization },
+    });
+    expect(otherDetail.statusCode).toBe(200);
+    expect(otherDetail.json().items).toEqual([
+      expect.objectContaining(failure),
+    ]);
+
+    const viewer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:r1028-viewer",
+    };
+    await catalog.registerUser(viewer, "R1028 Viewer");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      actor,
+      projectId,
+      viewer.userId,
+      "viewer",
+    );
+    const lookupsBefore = resolved.length;
+    const forbidden = await app.inject({
+      method: "POST",
+      url,
+      headers: {
+        authorization: `Bearer ${viewer.userId}|${viewer.externalSubject}`,
+      },
+      payload: { ...body, inputs: [bad] },
+    });
+    expect(forbidden.statusCode).toBe(403);
+    for (const malformed of [
+      { ...body, directAdd: false },
+      { ...body, directAdd: "true" },
+      { ...body, inputs: [bad, videoId] },
+      { ...body, inputs: [] },
+    ]) {
+      expect((await submit(malformed)).statusCode).toBe(400);
+    }
+    expect(resolved).toHaveLength(lookupsBefore);
+    expect(await counts()).toEqual({
+      batches: 3,
+      items: 3,
+      sources: 1,
+      jobs: 1,
+    });
+
+    available = true;
+    const mixed = await submit({
+      name: "Mixed group",
+      inputs: ["ReadyVideo1", bad],
+      sourcePolicy: "prefer-existing",
+    });
+    expect(mixed.statusCode).toBe(201);
+    expect(mixed.json().items).toEqual([
+      expect.objectContaining({
+        status: "ready",
+        youtubeVideoId: "ReadyVideo1",
+        catalogVideoId: expect.any(String),
+        jobId: expect.any(String),
+      }),
+      expect.objectContaining(failure),
+    ]);
+    const mixedDetail = await app.inject({
+      method: "GET",
+      url: url + "/" + mixed.json<CreateTranscriptionBatchResponse>().batch.id,
+      headers: { authorization },
+    });
+    expect(mixedDetail.statusCode).toBe(200);
+    expect(mixedDetail.json().items).toEqual(mixed.json().items);
+    expect(await counts()).toEqual({
+      batches: 4,
+      items: 5,
+      sources: 2,
+      jobs: 2,
+    });
+    expect(await list()).toHaveLength(4);
+  });
+
   it("admits one ordinary pasted YouTube URL without a review ID using server policy and one durable job", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -6307,10 +7267,16 @@ describe("cloud API", () => {
     });
     expect(project.statusCode).toBe(201);
     const projectId = project.json<{ id: string }>().id;
+    await confirmRightsBasis(
+      catalog,
+      { userId, externalSubject: "fixture:r715-owner" },
+      projectId,
+    );
     const path = `/api/projects/${projectId}/transcription-batches`;
     const payload = {
       name: "Immediate review",
       inputs: [canonicalUrl],
+      directAdd: true,
       sourcePolicy: "prefer-existing",
       executionLocation: "local",
       priority: "normal",
@@ -6378,6 +7344,202 @@ describe("cloud API", () => {
         )
       ).rows,
     ).toEqual([{ id: sourceId }]);
+  });
+
+  it("replays a named desktop batch submission without creating a duplicate", async () => {
+    const database = await createApiTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+    );
+    const videoId = "R715Fixture";
+    const canonicalUrl = "https://www.youtube.com/watch?v=" + videoId;
+    const resolved: string[] = [];
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async (id) => {
+          resolved.push(id);
+          return {
+            videoId: id,
+            title: "R715 synthetic",
+            sourceLanguage: "en",
+            durationMs: 90000,
+          };
+        },
+      },
+    });
+    apps.add(app);
+    const userId = randomUUID();
+    const authorization = `Bearer ${userId}|fixture:r715-owner`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/session/register",
+          headers: { authorization },
+          payload: { displayName: "R715 Owner" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const project = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Ordinary single-link" },
+    });
+    expect(project.statusCode).toBe(201);
+    const projectId = project.json<{ id: string }>().id;
+    const path = `/api/projects/${projectId}/transcription-batches`;
+    const payload = {
+      name: "Immediate review",
+      inputs: [canonicalUrl],
+      sourcePolicy: "prefer-existing",
+      executionLocation: "local",
+      priority: "normal",
+      transcriptionExecutionPolicy: {
+        schemaVersion: 1,
+        execution: "local",
+        fallback: "local",
+      },
+    };
+    const submissionId = randomUUID();
+    const submit = (body: object) =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: { authorization },
+        payload: body,
+      });
+    const first = await submit({ ...payload, submissionId });
+    expect(first.statusCode).toBe(201);
+    const providerCalls = [...resolved];
+    const replay = await submit({
+      ...payload,
+      submissionId,
+      reviewId: randomUUID(),
+    });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json().batch.id).toBe(first.json().batch.id);
+    expect(replay.json().items).toEqual(first.json().items);
+    expect(resolved).toEqual(providerCalls);
+    const countBatches = async () =>
+      (
+        await database.query(
+          "SELECT id FROM transcription_batches WHERE project_id=$1",
+          [projectId],
+        )
+      ).rows.length;
+    expect(await countBatches()).toBe(1);
+    // Checking the same batch again can change the price it was shown.
+    const repriced = await submit({
+      ...payload,
+      submissionId,
+      acceptedEstimateMicros: 1_240_000,
+    });
+    expect(repriced.statusCode).toBe(201);
+    expect(repriced.json().batch.id).toBe(first.json().batch.id);
+    const changed = await submit({
+      ...payload,
+      name: "Different",
+      submissionId,
+    });
+    expect(changed.statusCode).toBe(409);
+    expect(await countBatches()).toBe(1);
+    const fresh = await submit({ ...payload, submissionId: randomUUID() });
+    expect(fresh.statusCode).toBe(201);
+    expect(fresh.json().batch.id).not.toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(2);
+
+    // A new API/catalog instance has no review cache or in-memory receipt.
+    const restarted = createCloudApi({
+      catalog: new SharedProjectCatalog(
+        database,
+        new MemoryTranscriptObjectStore(),
+      ),
+      authenticate: authenticateDevBearer,
+      videoMetadataProvider: {
+        resolve: async () => {
+          throw new Error("Replay must not resolve provider metadata");
+        },
+      },
+    });
+    apps.add(restarted);
+    const afterRestart = await restarted.inject({
+      method: "POST",
+      url: path,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(afterRestart.statusCode).toBe(201);
+    expect(afterRestart.json().batch.id).toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(2);
+
+    const member = {
+      userId: randomUUID(),
+      externalSubject: "fixture:976-member",
+    };
+    const owner = { userId, externalSubject: "fixture:r715-owner" };
+    await catalog.registerUser(member, "Batch member");
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      member.userId,
+      "editor",
+    );
+    const submitAsMember = () =>
+      app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          authorization: `Bearer ${member.userId}|${member.externalSubject}`,
+        },
+        payload: { ...payload, submissionId },
+      });
+    const memberBatch = await submitAsMember();
+    expect(memberBatch.statusCode).toBe(201);
+    expect(memberBatch.json().batch.id).not.toBe(first.json().batch.id);
+    expect(await countBatches()).toBe(3);
+    const membership = (await catalog.listMembers(owner, projectId)).find(
+      (row) => row.userId === member.userId,
+    )!;
+    await catalog.changeMemberRole(
+      owner,
+      projectId,
+      member.userId,
+      "viewer",
+      membership.version,
+    );
+    expect((await submitAsMember()).statusCode).toBe(403);
+    expect(await countBatches()).toBe(3);
+
+    const otherProject = await app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { authorization },
+      payload: { name: "Another project" },
+    });
+    const otherId = otherProject.json<{ id: string }>().id;
+    const elsewhere = await app.inject({
+      method: "POST",
+      url: `/api/projects/${otherId}/transcription-batches`,
+      headers: { authorization },
+      payload: { ...payload, submissionId },
+    });
+    expect(elsewhere.statusCode).toBe(201);
+    expect(elsewhere.json().batch).toMatchObject({ projectId: otherId });
+    expect(elsewhere.json().batch.id).not.toBe(first.json().batch.id);
+
+    const together = { ...payload, submissionId: randomUUID() };
+    const [left, right] = await Promise.all([
+      submit(together),
+      submit(together),
+    ]);
+    expect([left.statusCode, right.statusCode]).toEqual([201, 201]);
+    expect(left.json().batch.id).toBe(right.json().batch.id);
+    expect(await countBatches()).toBe(4);
   });
 
   it("preflights and persists a deduplicated required-project batch while reusing a shared transcript", async () => {
@@ -7214,7 +8376,40 @@ describe("cloud API", () => {
     expect((await patch(off, administrator.headers)).json()).toEqual(
       changed.json(),
     );
-    await expectPreflight(await preflight(), "force-generate", "ready");
+    const rejectedReview = await create("Stale reviewed policy", {
+      reviewedSourcePolicy: "prefer-existing",
+    });
+    expect(rejectedReview.statusCode).toBe(409);
+    expect(rejectedReview.json().error.code).toBe(
+      "batch_source_policy_changed",
+    );
+    expect(
+      await catalog.listTranscriptionBatches(owner.actor, project.id),
+    ).toMatchObject({
+      batches: [{ batch: { id: before.json().batch.id } }],
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    const newVideoId = "NewCaptions";
+    const listInputs = [videoId, newVideoId];
+    const listPreflight = await preflight({ inputs: listInputs });
+    expect(listPreflight.statusCode).toBe(200);
+    expect(listPreflight.json()).toMatchObject({
+      options: { sourcePolicy: "force-generate" },
+      items: [{ status: "existing-transcript" }, { status: "ready" }],
+    });
+    const immediate = await create("Immediate review", { priority: "high" });
+    expect(immediate.statusCode).toBe(201);
+    expect(immediate.json()).toMatchObject({
+      batch: { sourcePolicy: "force-generate", priority: "high" },
+      items: [
+        {
+          state: "ready_for_review",
+          catalogVideoId: existing.id,
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+      ],
+    });
+    expect(immediate.json().items[0]).not.toHaveProperty("jobId");
     await expectPreflight(
       await preflight({ sourcePolicy: "prefer-existing" }),
       "prefer-existing",
@@ -7236,14 +8431,33 @@ describe("cloud API", () => {
     expect(
       (await create("Forbidden", {}, project.id, outsider.headers)).statusCode,
     ).toBe(403);
-    const forced = await create("Default off");
+    const forced = await create("Default off", {
+      inputs: listInputs,
+      reviewedSourcePolicy: "force-generate",
+    });
     expect(forced.statusCode).toBe(201);
     expect(forced.json()).toMatchObject({
       batch: { sourcePolicy: "force-generate" },
-      items: [{ state: "queued", status: "ready" }],
+      items: [
+        {
+          state: "ready_for_review",
+          activeTranscriptVersionId: transcriptVersionId,
+        },
+        { state: "queued", status: "ready" },
+      ],
     });
+    expect(forced.json().items[0]).not.toHaveProperty("jobId");
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM jobs WHERE project_id=$1 AND kind='transcription'",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ id: forced.json().items[1].jobId }]);
     const override = await create("Explicit reuse", {
       sourcePolicy: "prefer-existing",
+      reviewedSourcePolicy: "prefer-existing",
     });
     expect(override.statusCode).toBe(201);
     expect(override.json()).toMatchObject({
@@ -8768,6 +9982,392 @@ describe("logged export delivery API", () => {
     expect(home.json()).toMatchObject([{ id, name: "After" }]);
   });
 
+  it("735 saves, replays, reads and clears a Producer's project description", async () => {
+    const catalog = new SharedProjectCatalog(
+      await createApiTestDatabase(),
+      new MemoryTranscriptObjectStore(),
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const user = async (label: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:" + label,
+      };
+      await catalog.registerUser(actor, label);
+      return actor;
+    };
+    const owner = await user("Owner");
+    const producer = await user("Producer");
+    const project = await catalog.createProject(owner, {
+      name: "Description fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    const headers = {
+      authorization: `Bearer ${producer.userId}|${producer.externalSubject}`,
+    };
+    const path = `/api/projects/${project.id}`;
+    const patch = (url: string, payload: object) =>
+      app.inject({ method: "PATCH", url, headers, payload });
+    const save = (payload: object) => patch(path + "/description", payload);
+    const read = async () => {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/projects",
+        headers,
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<ProjectSummary[]>()[0];
+    };
+    const { version } = await catalog.getProject(producer, project.id);
+    const description = "x".repeat(2_000);
+    const request = {
+      description: `  ${description}\n`,
+      expectedVersion: version,
+      idempotencyKey: "save-description",
+    };
+    for (const invalid of [
+      { description: undefined },
+      { description: null },
+      { description: "x".repeat(2_001) },
+      { expectedVersion: 0 },
+      { idempotencyKey: " " },
+      { name: "Unexpected rename" },
+    ]) {
+      expect((await save({ ...request, ...invalid })).statusCode).toBe(400);
+    }
+    expect((await patch(path, request)).statusCode).toBe(400);
+    const saved = await save(request);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      id: project.id,
+      name: project.name,
+      description,
+      version: version + 1,
+    });
+    expect(await read()).toEqual({
+      ...saved.json(),
+      // Never in a saved receipt (#980): read fresh every time.
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    const unchanged = await save({
+      ...request,
+      expectedVersion: version + 1,
+      idempotencyKey: "unchanged-description",
+    });
+    expect(unchanged.statusCode).toBe(200);
+    expect(unchanged.json()).toEqual(saved.json());
+    const sameKey = await save({ ...request, description: "Different" });
+    expect(sameKey.statusCode).toBe(409);
+    expect(sameKey.json().error.code).toBe("idempotency_conflict");
+
+    const rename = {
+      name: "After rename",
+      expectedVersion: version + 1,
+      idempotencyKey: "rename-after-description",
+    };
+    const renamed = await patch(path, rename);
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({
+      name: rename.name,
+      description,
+      version: version + 2,
+    });
+    const stale = await save({
+      description: "Stale",
+      expectedVersion: rename.expectedVersion,
+      idempotencyKey: "stale-after-rename",
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("conflict");
+
+    const clear = {
+      description: "",
+      expectedVersion: version + 2,
+      idempotencyKey: "clear-description",
+    };
+    const cleared = await save(clear);
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json()).toMatchObject({
+      name: rename.name,
+      description: "",
+      version: version + 3,
+    });
+    const replay = await save(request);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(saved.json());
+    expect(await read()).toEqual({
+      ...cleared.json(),
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+  });
+
+  async function createRoleAttributionFixture() {
+    const database = await createApiTestDatabase();
+    let now = new Date("2026-12-26T12:00:00Z");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const app = createCloudApi({
+      catalog,
+      authenticate: authenticateDevBearer,
+    });
+    apps.add(app);
+    const register = async (name: string) => {
+      const actor = {
+        userId: randomUUID(),
+        externalSubject: `fixture:${name}`,
+      };
+      await catalog.registerUser(actor, name);
+      return actor;
+    };
+    const owner = await register("Mira Chen");
+    const producer = await register("Ravi Shah");
+    const target = await register("Sam Villanueva");
+    const { id } = await catalog.createProject(owner, { name: "Role notices" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    const version = async (actor = target) =>
+      (await catalog.getOwnMembership(actor, id)).version;
+    const path = `/api/authoring/projects/${id}/my-role-changed-by`;
+    const read = (
+      actor: typeof target | undefined,
+      generation: number,
+      extra = "",
+    ) =>
+      app.inject({
+        method: "GET",
+        url: `${path}?membershipVersion=${generation}${extra}`,
+        headers: actor
+          ? { authorization: `Bearer ${actor.userId}|${actor.externalSubject}` }
+          : {},
+      });
+    const expectName = async (
+      generation: number,
+      roleChangedBy: string | null,
+    ) => {
+      const response = await read(target, generation);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ roleChangedBy });
+    };
+    return {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime: (time: string) => {
+        now = new Date(time);
+      },
+    };
+  }
+
+  it("returns the current role changer's name only to the affected member", async () => {
+    const {
+      database,
+      catalog,
+      register,
+      owner,
+      producer,
+      target,
+      id,
+      version,
+      read,
+      expectName,
+      setTime,
+    } = await createRoleAttributionFixture();
+    const outsider = await register("Lou Vega");
+    const initial = await version();
+    await expectName(initial, null);
+
+    setTime("2026-12-26T12:01:00Z");
+    await catalog.changeMemberRole(owner, id, target.userId, "viewer", initial);
+    const first = await version();
+    await expectName(first, "Mira Chen");
+
+    const setRole = async (role: "viewer" | "researcher", key: string) =>
+      catalog.updateProjectGovernance(producer, id, {
+        expectedVersion: (await catalog.getProject(producer, id)).version,
+        idempotencyKey: key,
+        action: {
+          type: "set_member_role",
+          userId: target.userId,
+          role,
+          expectedMemberVersion: await version(),
+        },
+      });
+    await setRole("viewer", "same-role-no-op");
+    await expectName(first, "Mira Chen");
+    // The second change happens at the same timestamp as the first.
+    await setRole("researcher", "second-role-change");
+    const second = await version();
+    const { rows: changes } = await database.query(
+      `SELECT actor_user_id, target_member_version FROM project_governance_audit_events
+       WHERE project_id = $1 AND target_user_id = $2 AND event_type = 'member_role_changed'
+       ORDER BY target_member_version`,
+      [id, target.userId],
+    );
+    expect(changes).toEqual([
+      { actor_user_id: owner.userId, target_member_version: first },
+      { actor_user_id: producer.userId, target_member_version: second },
+    ]);
+    await expectName(second, "Ravi Shah");
+    await expectName(first, null);
+
+    expect((await read(owner, second)).json()).toEqual({ roleChangedBy: null });
+    expect(
+      (await read(owner, second, `&userId=${target.userId}`)).statusCode,
+    ).toBe(400);
+    expect((await read(outsider, second)).statusCode).toBe(403);
+    expect(
+      (
+        await read(
+          { ...target, externalSubject: outsider.externalSubject },
+          second,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect((await read(undefined, second)).statusCode).toBe(401);
+    expect((await read(target, 2_147_483_648)).statusCode).toBe(400);
+
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "   ",
+    ]);
+    await expectName(second, null);
+    await database.query("UPDATE users SET display_name = $2 WHERE id = $1", [
+      producer.userId,
+      "Ravi Shah",
+    ]);
+    await catalog.removeMember(
+      owner,
+      id,
+      producer.userId,
+      await version(producer),
+    );
+    await expectName(second, null);
+    await catalog.removeMember(owner, id, target.userId, second);
+    expect((await read(target, second)).statusCode).toBe(403);
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      id,
+      target.userId,
+      "researcher",
+    );
+    await expectName(await version(), null);
+  });
+
+  it.each(["active", "archived", "restored", "tied", "transferred"] as const)(
+    "backfills legacy role attribution when %s",
+    async (scenario) => {
+      const {
+        database,
+        catalog,
+        owner,
+        producer,
+        target,
+        id,
+        version,
+        expectName,
+        setTime,
+      } = await createRoleAttributionFixture();
+      setTime("2026-12-26T12:01:00Z");
+      await catalog.changeMemberRole(
+        owner,
+        id,
+        target.userId,
+        "viewer",
+        await version(),
+      );
+      if (scenario !== "tied") setTime("2026-12-26T12:02:00Z");
+      await catalog.changeMemberRole(
+        producer,
+        id,
+        target.userId,
+        "administrator",
+        await version(),
+      );
+      if (scenario === "transferred") {
+        setTime("2026-12-26T12:03:00Z");
+        await catalog.transferOwnership(
+          owner,
+          id,
+          target.userId,
+          await version(owner),
+          await version(),
+        );
+      }
+      const beforeLifecycle = await catalog.getOwnMembership(target, id);
+      const manager = scenario === "transferred" ? target : owner;
+      const changeState = async (
+        command: "archive" | "restore",
+        time: string,
+      ) => {
+        setTime(time);
+        await catalog.changeProjectState(manager, id, command, {
+          expectedVersion: (await catalog.getProject(manager, id)).version,
+          idempotencyKey: command,
+        });
+      };
+      if (scenario !== "active") {
+        await changeState("archive", "2026-12-26T12:04:00Z");
+        if (scenario !== "archived") {
+          await changeState("restore", "2026-12-26T12:05:00Z");
+        }
+      }
+      const membership = await catalog.getOwnMembership(target, id);
+      expect(membership.version).toBe(beforeLifecycle.version);
+      expect(membership.role).toBe(beforeLifecycle.role);
+      if (scenario !== "active")
+        expect(membership.updatedAt).not.toBe(beforeLifecycle.updatedAt);
+
+      // Recreate the pre-0119 schema with its populated audit history intact.
+      await database.exec(`
+        ALTER TABLE project_governance_audit_events DROP COLUMN target_member_version;
+        DELETE FROM schema_migrations WHERE version = '0119_role_change_member_version';
+      `);
+      expect(await runCloudMigrations(database)).toEqual([
+        "0119_role_change_member_version",
+      ]);
+      await expectName(
+        membership.version,
+        scenario === "tied" || scenario === "transferred" ? null : "Ravi Shah",
+      );
+    },
+  );
+
   it("307 refuses removed open-join requests and exposes only live own admission epochs", async () => {
     const database = await createApiTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -9535,3 +11135,163 @@ function apiSuccessResultFixture() {
     ],
   };
 }
+
+describe("project release API", () => {
+  it("shares search allowance with source search, rejects non-Producers and links before spending, and resolves writes on the server", async () => {
+    const database = await createApiTestDatabase();
+    const now = new Date("2026-12-26T00:00:00Z");
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => now,
+    );
+    const owner = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-owner",
+    };
+    const viewer = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-viewer",
+    };
+    const outsider = {
+      userId: randomUUID(),
+      externalSubject: "fixture:release-outsider",
+    };
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [viewer, "Viewer"],
+      [outsider, "Outsider"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release API fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Server-only title",
+      publishedAt: "2026-10-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const budget = new SqlYouTubeSearchBudget(
+      asCloudDatabase(database),
+      "fixture-release",
+      2,
+      () => now,
+    );
+    const search = vi.fn<SourceSearchProvider["search"]>(async () => ({
+      candidates: [],
+    }));
+    const resolveMany = vi.fn(
+      async (_ids: readonly string[]) => new Map([[video.videoId, video]]),
+    );
+    let current = owner;
+    const app = createCloudApi({
+      catalog,
+      authenticate: async () => current,
+      youtubeSearchBudget: budget,
+      sourceSearchProviders: { youtube: { provider: "youtube", search } },
+      releaseVideoProvider: { resolveMany },
+    });
+    apps.add(app);
+    const post = (path: string, payload: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/projects/${project.id}/${path}`,
+        payload,
+      });
+    const read = () =>
+      app.inject({ method: "GET", url: `/api/projects/${project.id}/release` });
+    const mark = {
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    };
+    for (const actor of [viewer, outsider]) {
+      current = actor;
+      for (const [path, payload] of [
+        ["release/search", { query: "fixture video" }],
+        ["release/lookup", { link: "https://youtu.be/M7lc1UVf-VE" }],
+        ["release/mark", mark],
+      ] as const)
+        expect((await post(path, payload)).statusCode).toBe(403);
+    }
+    expect((await read()).statusCode).toBe(403);
+    expect(search).not.toHaveBeenCalled();
+    expect(resolveMany).not.toHaveBeenCalled();
+    expect(await budget.read()).toMatchObject({ remaining: 2 });
+    current = owner;
+    expect(
+      (await post("release/search", { query: "https://example.com" }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (await post("release/lookup", { link: "https://example.com" }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await post("release/lookup", { link: "https://youtu.be/M7lc1UVf-VE" })
+      ).json(),
+    ).toEqual({ video });
+    expect(await budget.read()).toMatchObject({ remaining: 2 });
+    expect(
+      (await post("release/search", { query: "immigration" })).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 1 } });
+    // An ordinary eleven-letter word is a search, not a video ID (#980).
+    expect(search).toHaveBeenLastCalledWith({
+      query: "immigration",
+      pageSize: 12,
+      releaseSearch: true,
+    });
+    expect(
+      (
+        await post("source-search", {
+          query: "fixture video",
+          providers: ["youtube"],
+        })
+      ).json(),
+    ).toMatchObject({ youtubeSearchBudget: { remaining: 0 } });
+    expect(
+      (await post("release/search", { query: "another fixture" })).json(),
+    ).toMatchObject({ outcomes: [{ state: "quota-limited" }] });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(
+      (await post("release/mark", { ...mark, title: "Forged" })).statusCode,
+    ).toBe(400);
+    const marked = await post("release/mark", mark);
+    expect(marked.statusCode).toBe(200);
+    expect(marked.json()).toMatchObject({ revision: 1 });
+    expect(marked.body).not.toContain(video.title);
+    expect((await post("release/mark", mark)).json()).toEqual(marked.json());
+    expect(resolveMany).toHaveBeenCalledTimes(2);
+    current = viewer;
+    expect((await read()).json()).toMatchObject({ release: { video } });
+    current = owner;
+    const change = {
+      expectedRevision: 1,
+      idempotencyKey: "change",
+      videoId: "abcdefghijk",
+    };
+    resolveMany.mockRejectedValueOnce(new Error("upstream failed"));
+    expect((await post("release/change-video", change)).statusCode).toBe(503);
+    resolveMany.mockResolvedValueOnce(new Map());
+    expect((await post("release/change-video", change)).statusCode).toBe(409);
+    expect((await read()).json()).toMatchObject({
+      releaseRevision: 1,
+      release: { video },
+    });
+    expect(
+      (await post("release/change-video", { ...change, videoId: null }))
+        .statusCode,
+    ).toBe(200);
+    expect((await read()).json().release.video).toBeUndefined();
+    expect(await budget.read()).toMatchObject({ remaining: 0 });
+  });
+});

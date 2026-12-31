@@ -1,7 +1,6 @@
 // TL#1256: the four supported shared operations. Each stops and drains both
 // services first and ends either open, or closed with nothing lost.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +11,7 @@ import {
 import type { AuthorityJournal } from "./authority-journal.ts";
 import type { ReconciliationInput } from "./authority-reconciliation.ts";
 import {
+  overlapsBackupDestination,
   runSharedBackup,
   runSharedHistoricalStage,
   type HostSettings,
@@ -22,6 +22,11 @@ import type {
   SharedAdmissionGate,
   SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
+import {
+  authoringPicturesRoot,
+  checkPictureFolder,
+  readRetainedPicture,
+} from "./shared-backup-inventory.ts";
 import {
   openSharedDatabase,
   type DatabaseFenceConnection,
@@ -573,13 +578,27 @@ export class SharedUpdateRolledBack extends Error {
  * people; nothing issued before this point is a shared credential. */
 export async function activateSharedCatalog(input: {
   gate: SharedAdmissionGate;
+  authoringHome: string;
+  backupDestination: string;
+  retainedPicturesRoot: string;
   journal: { initialize(ceiling: number): Promise<AuthorityJournal> };
   deployment: string;
+  /** Names the gate, so recovery can tell whose opening it was. */
+  operation: string;
   database: SharedDatabaseIdentity;
   operatorLogin: string;
   connectOperator(): Promise<DatabaseFenceConnection>;
   approved: ReleaseDigests;
 }): Promise<{ identity: AdmissionIdentity; journal: AuthorityJournal }> {
+  if (
+    overlapsBackupDestination(
+      input.retainedPicturesRoot,
+      input.backupDestination,
+    )
+  )
+    throw new Error(
+      "Nothing was opened. Keep the pictures folder and backup destination separate. Neither folder can be inside the other. Then run `shared-activate` again.",
+    );
   const db = await input.connectOperator();
   try {
     const { rows } = await db.query<{
@@ -591,26 +610,41 @@ export async function activateSharedCatalog(input: {
     );
     const clock = rows[0];
     if (rows.length !== 1 || !clock || clock.enabled) throw refuse();
-    await verifySharedRelease(db, input.approved);
+    const inventory = await verifySharedRelease(db, input.approved);
+    try {
+      // The first future save must go to the same place as today's backup.
+      const root = authoringPicturesRoot(input.authoringHome);
+      if (input.retainedPicturesRoot.replace(/\/+$/u, "") !== root)
+        throw refuse();
+      await checkPictureFolder(root);
+      for (const pin of inventory.pictures)
+        await readRetainedPicture(root, pin);
+    } catch {
+      throw new Error(
+        "Nothing was opened. Use Authoring’s pictures folder at ~/.local/state/vera/research-quote-pictures. Check that it is private and contains every saved picture, then run `shared-activate` again.",
+      );
+    }
     const journal = await input.journal.initialize(
       clock.generation + generationBlock,
     );
     const closed = await input.gate.initializeClosed(
       { deployment: input.deployment, database: input.database, epoch: 1 },
-      randomUUID(),
+      input.operation,
     );
     const open = await input.gate.openVerified(closed, async (exact) => {
       const latest = await journal.verify();
       await db.query("BEGIN");
       try {
-        await db.query(
-          "UPDATE public.authoring_membership_clock SET ceiling=$1 WHERE singleton AND generation=$2",
+        const numbers = await db.query(
+          "UPDATE public.authoring_membership_clock SET ceiling=$1 WHERE singleton AND generation=$2 RETURNING 1",
           [latest.ceiling, clock.generation],
         );
-        await db.query(
-          "UPDATE public.authority_enforcement_state SET enabled=true,deployment=$1,epoch=$2 WHERE singleton AND NOT enabled",
+        const enforced = await db.query(
+          "UPDATE public.authority_enforcement_state SET enabled=true,deployment=$1,epoch=$2 WHERE singleton AND NOT enabled RETURNING 1",
           [exact.deployment, exact.epoch],
         );
+        if (numbers.rows.length !== 1 || enforced.rows.length !== 1)
+          throw refuse();
         await db.query("COMMIT");
       } catch (error) {
         await db.query("ROLLBACK").catch(() => undefined);

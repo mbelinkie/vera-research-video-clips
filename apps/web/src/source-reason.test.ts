@@ -199,6 +199,26 @@ describe("Why controller", () => {
     controller.cancel();
     expect(resolved).toHaveBeenCalledTimes(1);
   });
+  it("closes an untouched edit on Escape and keeps a changed one", async () => {
+    const controller = new SourceReasonController(
+      vi.fn(async () => response(saved)),
+      projectId,
+      sourceId,
+      true,
+    );
+    await controller.load();
+    controller.edit();
+    controller.change("Changed words");
+    controller.escape();
+    expect(controller.snapshot()).toMatchObject({
+      open: true,
+      draft: "Changed words",
+    });
+    controller.cancel();
+    controller.edit();
+    controller.escape();
+    expect(controller.snapshot()).toMatchObject({ open: false });
+  });
   it("rejects a late response after leaving the exact scope", async () => {
     let resolve!: (value: Response) => void;
     const request = vi

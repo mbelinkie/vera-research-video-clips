@@ -64,6 +64,12 @@ const type = async (value: string) =>
   act(async () => panel!.type(name(), value));
 const press = async (label: string) =>
   act(async () => panel!.click(panel!.button(label)));
+const enter = async () =>
+  act(async () => {
+    const event = new window.Event("keydown", { bubbles: true });
+    Object.defineProperty(event, "key", { value: "Enter" });
+    name().dispatchEvent(event);
+  });
 const text = () => panel!.host.textContent ?? "";
 const body = (fetch: ReturnType<typeof vi.fn>, call: number) =>
   JSON.parse(String((fetch.mock.calls[call]![1] as RequestInit).body)) as {
@@ -141,6 +147,150 @@ describe("the project's name in Project settings (#286)", () => {
     expect(text()).toContain("Saved · “Mine”");
   });
 
+  it("#1034 saves against the version typing started from despite a list refresh", async () => {
+    const fetch = await open(card("owner"));
+    let stored = { name: "Before", version: 3 };
+    fetch.mockImplementation(async () => {
+      const request = body(fetch, fetch.mock.calls.length - 1);
+      if (request.expectedVersion !== stored.version)
+        return refusal(409, "conflict", "The project version is stale.");
+      stored = { name: request.name, version: stored.version + 1 };
+      return summary(stored.name, stored.version);
+    });
+    await type("Mine");
+    stored = { name: "Theirs", version: 5 };
+    await panel!.rerender(card("owner", stored.name, stored.version));
+    expect(name().value).toBe("Mine");
+    await type("Mine again");
+    expect(fetch).not.toHaveBeenCalled();
+    await press("Save name");
+    expect(body(fetch, 0)).toMatchObject({
+      name: "Mine again",
+      expectedVersion: 3,
+    });
+    expect(stored).toEqual({ name: "Theirs", version: 5 });
+    expect(text()).toContain("The project changed meanwhile");
+    expect(text()).toContain("Current: “Theirs”. Your change: “Mine again”.");
+    expect(text()).not.toContain("Saved");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await press("Apply again");
+    expect(body(fetch, 1)).toMatchObject({
+      name: "Mine again",
+      expectedVersion: 5,
+    });
+    expect(body(fetch, 1).idempotencyKey).not.toBe(
+      body(fetch, 0).idempotencyKey,
+    );
+    expect(stored).toEqual({ name: "Mine again", version: 6 });
+    expect(text()).toContain("Saved · “Mine again”");
+  });
+
+  it("#1034 starts a fresh draft from the current version after Cancel", async () => {
+    const fetch = await open(card("owner"), summary("Next", 6));
+    await type("Discard me");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    await press("Cancel");
+    expect(name().value).toBe("Theirs");
+    await type("Next");
+    await press("Save name");
+    expect(body(fetch, 0)).toMatchObject({ name: "Next", expectedVersion: 5 });
+    expect(text()).toContain("Saved · “Next”");
+  });
+
+  it("#1034 returning to the current name ends the draft before a later refresh", async () => {
+    const fetch = await open(card("owner"), summary("Next", 6));
+    await type("Discard me");
+    await type("Before");
+    expect(text()).not.toContain("Save name");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    expect(name().value).toBe("Theirs");
+    await type("Next");
+    await press("Save name");
+    expect(body(fetch, 0)).toMatchObject({ name: "Next", expectedVersion: 5 });
+  });
+
+  it("#1034 Enter preserves the starting version and cannot silently apply a conflict", async () => {
+    const fetch = await open(card("owner"), refusal(409, "conflict"));
+    await type("Mine");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    await enter();
+    expect(body(fetch, 0)).toMatchObject({ name: "Mine", expectedVersion: 3 });
+    expect(text()).toContain("The project changed meanwhile");
+    await enter();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await press("Keep current");
+    expect(name().value).toBe("Theirs");
+  });
+
+  it("#1034 cannot apply a conflict after the Producer role is lost", async () => {
+    const fetch = await open(card("owner"), refusal(409, "conflict"));
+    await type("Mine");
+    await press("Save name");
+    await panel!.rerender(card("viewer", "Theirs", 5));
+    expect(name().disabled).toBe(true);
+    await press("Apply again");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(text()).toContain("The project changed meanwhile");
+    await press("Keep current");
+    expect(name().value).toBe("Theirs");
+  });
+
+  it("#1034 uses the refreshed version when typing starts after a refresh", async () => {
+    const fetch = await open(card("owner"), summary("Next", 6));
+    await panel!.rerender(card("owner", "Theirs", 5));
+    await type("Next");
+    await press("Save name");
+    expect(body(fetch, 0)).toMatchObject({ name: "Next", expectedVersion: 5 });
+  });
+
+  it("#1034 requires another explicit Apply again after a repeat conflict", async () => {
+    const fetch = await open(
+      card("owner"),
+      refusal(409, "conflict"),
+      refusal(409, "conflict"),
+      summary("Mine", 7),
+    );
+    await type("Mine");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    await press("Save name");
+    expect(body(fetch, 0).expectedVersion).toBe(3);
+    await press("Apply again");
+    expect(body(fetch, 1).expectedVersion).toBe(5);
+    await panel!.rerender(card("owner", "Latest", 6));
+    expect(text()).toContain("Current: “Latest”. Your change: “Mine”.");
+    expect(text()).not.toContain("Saved");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await press("Apply again");
+    expect(body(fetch, 2).expectedVersion).toBe(6);
+    expect(
+      new Set([0, 1, 2].map((call) => body(fetch, call).idempotencyKey)).size,
+    ).toBe(3);
+    expect(text()).toContain("Saved · “Mine”");
+  });
+
+  it("#1034 retries an uncertain request verbatim across refresh, then Keep current discards it", async () => {
+    const fetch = await open(
+      card("owner"),
+      new Response("{}", { status: 502 }),
+      refusal(409, "conflict"),
+      summary("Next", 6),
+    );
+    await type("Mine");
+    await press("Save name");
+    await panel!.rerender(card("owner", "Theirs", 5));
+    await press("Try again");
+    expect(body(fetch, 1)).toEqual(body(fetch, 0));
+    expect(text()).toContain("Current: “Theirs”. Your change: “Mine”.");
+    await press("Keep current");
+    expect(name().value).toBe("Theirs");
+    expect(text()).not.toContain("The project changed meanwhile");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await type("Next");
+    await press("Save name");
+    expect(body(fetch, 2)).toMatchObject({ name: "Next", expectedVersion: 5 });
+  });
+
   it("never says an unclear answer was saved, and asks again with the same request", async () => {
     const fetch = await open(
       card("owner"),
@@ -164,6 +314,32 @@ describe("the project's name in Project settings (#286)", () => {
     expect(text()).toContain("The name wasn’t changed. Producers only.");
     expect(name().value).toBe("After");
     expect(text()).not.toContain("Saved");
+  });
+
+  it("renames again from the newest version, before the list has been read", async () => {
+    const fetch = await open(
+      card("owner"),
+      summary("One", 4),
+      summary("Two", 5),
+    );
+    await type("One");
+    await press("Save name");
+    await type("Two");
+    await press("Save name");
+    expect(body(fetch, 1)).toMatchObject({ name: "Two", expectedVersion: 4 });
+    expect(text()).toContain("Saved · “Two”");
+  });
+
+  it("finishes a save when the panel closes, and still refreshes the list", async () => {
+    const late = deferredResponse();
+    const fetch = await open(card("owner"), late.promise);
+    await type("After");
+    await press("Save name");
+    await panel!.rerender(null);
+    const { signal } = fetch.mock.calls[0]![1] as RequestInit;
+    expect(signal?.aborted ?? false).toBe(false);
+    await act(async () => late.resolve(summary("After", 4)));
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
   it("sends once however often it is asked while saving", async () => {

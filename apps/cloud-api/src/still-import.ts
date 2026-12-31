@@ -151,6 +151,10 @@ export async function publishKeptStill(
   bytes: Buffer,
   provenance: Omit<StillAssetManifest["provenance"], "inputSha256">,
   sourceId?: string,
+  pdfCropPage?: Awaited<
+    ReturnType<CloudApiDependencies["catalog"]["library"]["preparePdfCropPage"]>
+  >,
+  savedAt?: string,
 ) {
   if (bytes.byteLength > MAX_STILL_BYTES)
     throw new StillImportError(413, "This image exceeds the size limit.");
@@ -191,6 +195,8 @@ export async function publishKeptStill(
     images,
     provenance: { altText: metadata.altText, ...provenance, inputSha256 },
     source,
+    ...(pdfCropPage && { pdfCropPage }),
+    ...(savedAt && { savedAt }),
   });
 }
 
@@ -260,13 +266,25 @@ export function registerStillRoutes(
 
   app.post(base + "/from-url", async (request, reply) => {
     const { url, ...metadata } = StillUrlImportSchema.parse(request.body);
+    const { actor, projectId } = writeContext(request);
+    let target;
+    try {
+      target = inspectPublicUrl(url);
+    } catch (error) {
+      if (error instanceof CaptureDenied)
+        throw new StillImportError(400, error.safeMessage);
+      throw error;
+    }
+    const replay = await catalog.library.replayStillUrl(
+      actor,
+      projectId,
+      metadata,
+      url,
+    );
+    if (replay) return reply.code(201).send(replay);
     let image;
     try {
-      const target = inspectPublicUrl(url);
-      image = await readPublicStill(
-        target.canonicalUrl,
-        writeContext(request).actor.userId,
-      );
+      image = await readPublicStill(target.canonicalUrl, actor.userId);
       inspectPublicUrl(image.finalUrl);
     } catch (error) {
       if (error instanceof CaptureDenied) {

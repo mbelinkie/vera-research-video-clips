@@ -1,17 +1,23 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactDOM from "react-dom/client";
+import { z } from "zod";
 
 import {
   ApiErrorSchema,
   ProjectSummarySchema,
   UserSchema,
-  type CloudTranslationConsent,
   type DesktopAuthStatus,
   type DesktopNotificationNavigationTarget,
   type ProjectSummary,
-  type TranscriptionExecutionPolicy,
   type User,
 } from "@research-video/contracts";
 
@@ -21,6 +27,9 @@ import {
   desktopBridge,
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
+import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { help } from "./help/help-state.ts";
+import { VeraAdministratorContext } from "./video-rail-records.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -43,22 +52,16 @@ import {
   BatchTranscriptionProviderPanel,
   PlatformLanguageServicesPanel,
   createLanguageServiceClient,
+  useProjectLanguageServices,
 } from "./language-service-panels.tsx";
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const recentProjectValidation = useRef<string | undefined>(undefined);
   const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
     useState<string>();
   const [authorization, setAuthorization] = useState("");
-  const [transcriptionExecutionPolicy, setTranscriptionExecutionPolicy] =
-    useState<TranscriptionExecutionPolicy>({
-      schemaVersion: 1,
-      execution: "local",
-      fallback: "local",
-    });
-  const [translationConsent, setTranslationConsent] =
-    useState<CloudTranslationConsent>();
   const languageServicesClient = useMemo(
     () =>
       createLanguageServiceClient((path, options) =>
@@ -66,52 +69,11 @@ function App() {
       ),
     [authorization],
   );
-  useEffect(() => {
-    if (!authorization) return;
-    const controller = new AbortController();
-    void Promise.all([
-      languageServicesClient.listAccountAccess(controller.signal),
-      languageServicesClient.listProviderPreferences(controller.signal),
-      languageServicesClient.listEnabledProviders(controller.signal),
-    ])
-      .then(async ([access, preferences, providers]) => {
-        const preference = preferences.find(
-          (entry) => entry.service === "translation",
-        );
-        const approved = preference
-          ? access.find(
-              (entry) =>
-                entry.id === preference.accessRequestId &&
-                entry.providerId === preference.providerId &&
-                entry.service === "translation" &&
-                entry.state === "approved",
-            )
-          : undefined;
-        const provider = approved
-          ? providers.find(
-              (entry) =>
-                entry.id === approved.providerId &&
-                entry.service === "translation" &&
-                entry.state === "enabled",
-            )
-          : undefined;
-        if (!approved || !provider) {
-          setTranslationConsent(undefined);
-          return;
-        }
-        await languageServicesClient.issueLaunchGrant(approved);
-        setTranslationConsent({
-          provider: provider.id,
-          disclosureVersion: provider.disclosure.version,
-          transcriptTextTransferAccepted: true,
-        });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [authorization, languageServicesClient]);
   const [desktopAuthStatus, setDesktopAuthStatus] =
     useState<DesktopAuthStatus>();
-  const [user, setUser] = useState<User>();
+  const [user, setUser] = useState<
+    User & { canStartProjects?: boolean | undefined }
+  >();
   const [profileState, setProfileState] = useState<DesktopProfileState>("idle");
   const [preferredLanguageDraft, setPreferredLanguageDraft] = useState("en");
   const [preferenceMessage, setPreferenceMessage] = useState(
@@ -130,6 +92,12 @@ function App() {
   // Kept across projects and screens: only a read that succeeds clears it.
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{ scope: object }>();
+  const [keywordSources, setKeywordSources] = useState<{
+    scope: object;
+    id: string;
+    label: string;
+  }>();
   const [researchSource, setResearchSource] = useState<{
     projectId: string;
     sourceId: string;
@@ -410,7 +378,12 @@ function App() {
               : "Unable to load account settings.",
           );
         }
-        return { state: "ready" as const, profile: UserSchema.parse(payload) };
+        return {
+          state: "ready" as const,
+          profile: UserSchema.extend({
+            canStartProjects: z.boolean().optional(),
+          }).parse(payload),
+        };
       })
       .then((result) => {
         if (controller.signal.aborted) return;
@@ -569,7 +542,9 @@ function App() {
             : "Unable to save preferred language.",
         );
       }
-      const profile = UserSchema.parse(payload);
+      const profile = UserSchema.extend({
+        canStartProjects: z.boolean().optional(),
+      }).parse(payload);
       setUser(profile);
       setPreferredLanguageDraft(profile.preferredLanguage);
       setPreferenceMessage(
@@ -606,7 +581,9 @@ function App() {
             : "Unable to create the account profile.",
         );
       }
-      const profile = UserSchema.parse(payload);
+      const profile = UserSchema.extend({
+        canStartProjects: z.boolean().optional(),
+      }).parse(payload);
       setUser(profile);
       setProfileState("ready");
       setPreferredLanguageDraft(profile.preferredLanguage);
@@ -651,6 +628,28 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  useLayoutEffect(() => {
+    if (
+      !authorization ||
+      (projectId && projectsLoaded && !projectsFailed && !activeProject)
+    )
+      help.dismiss();
+  }, [authorization, projectId, projectsLoaded, projectsFailed, activeProject]);
+  // Above Research, which goes away while Authoring is open: a transcript that
+  // has started, and the sounds waiting behind it, carry on.
+  const audioRequest = useMemo(
+    () => researchRequest({ authorization }),
+    [authorization],
+  );
+  const audioTranscripts = useAudioTranscriptController(
+    audioRequest,
+    activeProject?.id ?? "",
+    user?.id,
+    Boolean(
+      user && activeProject && activeProject.currentUserRole !== "viewer",
+    ),
+    true,
+  );
   const { scope: batchScope } = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -661,8 +660,53 @@ function App() {
     () => ({}),
     [projectId, authorization, user?.id, activeProject?.currentUserRole],
   );
+  const languageChoices = useProjectLanguageServices(
+    languageServicesClient,
+    user ? activeProject?.id : undefined,
+    sourceScope,
+    readAgain,
+  );
+  const {
+    transcriptionExecutionPolicy,
+    transcriptionConsent,
+    translationConsent,
+  } = languageChoices;
   const currentSourceScope = useRef(sourceScope);
   currentSourceScope.current = sourceScope;
+  const refreshSettingsProjects = () => {
+    if (currentSourceScope.current === sourceScope)
+      setProjectsRefresh((value) => value + 1);
+  };
+  async function refreshDescriptionSummary(project: ProjectSummary) {
+    const active = () => currentSourceScope.current === sourceScope;
+    if (!active()) return;
+    try {
+      const response = await apiFetch(
+        "cloud",
+        "/api/projects",
+        {},
+        authorization,
+      );
+      if (!response.ok || !active()) return;
+      const summaries = ProjectSummarySchema.array().parse(
+        await response.json(),
+      );
+      const summary = summaries.find((row) => row.id === project.id);
+      if (!summary || summary.currentUserRole !== project.currentUserRole)
+        return;
+      setProjects((current) =>
+        active()
+          ? current.map((row) =>
+              row.id === summary.id && row.version <= summary.version
+                ? summary
+                : row,
+            )
+          : current,
+      );
+    } catch {
+      // Keep the open project and last known summary if this read fails.
+    }
+  }
   const activeResearchSource =
     researchSource?.projectId === projectId &&
     researchSource.scope === sourceScope
@@ -707,6 +751,7 @@ function App() {
       authorization={authorization}
       {...(desktopAuthStatus ? { authStatus: desktopAuthStatus } : {})}
       profileState={profileState}
+      canStartProjects={user?.canStartProjects === true}
       projects={projects}
       projectId={projectId}
       onProjectsChange={(nextProjects) => {
@@ -720,9 +765,26 @@ function App() {
       onSignOut={completeDesktopSignOut}
     />
   );
+  const youtubeComments = useYouTubeComments(
+    authorization ? user?.id : undefined,
+    async (path, init) => {
+      const response = await apiFetch(
+        "cloud",
+        path,
+        {
+          method: init?.method ?? "GET",
+          ...(init?.body ? { body: init.body } : {}),
+        },
+        authorization,
+      );
+      if (!response.ok) throw new Error("Comment request unavailable");
+      return response.json();
+    },
+  );
   const accountSettings = (
     <>
       <AccountLanguageServicesPanel
+        key={user?.id ?? "signed-out"}
         client={languageServicesClient}
         signedIn={Boolean(authorization)}
         preferredLanguage={preferredLanguageDraft}
@@ -730,29 +792,23 @@ function App() {
         message={preferenceMessage}
         onPreferredLanguageChange={setPreferredLanguageDraft}
         onSavePreference={() => void savePreferredLanguage()}
-        onCloudTranslationProviderChange={(provider) =>
-          setTranslationConsent(
-            provider
-              ? {
-                  provider: provider.id,
-                  disclosureVersion: provider.disclosure.version,
-                  transcriptTextTransferAccepted: true,
-                }
-              : undefined,
-          )
-        }
       />
       <PlatformLanguageServicesPanel
         client={languageServicesClient}
         signedIn={Boolean(authorization)}
       />
       <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+      {youtubeComments.settings}
     </>
   );
   const frameHeader =
     activeProject && user && desktopBridge() && authorization ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         key={user.id}
+        keywordSettingsIntent={
+          keywordSettings?.scope === sourceScope ? keywordSettings : undefined
+        }
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -786,15 +842,32 @@ function App() {
         settings={{
           projectId: activeProject.id,
           projectName: activeProject.name,
+          projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
           auth: { authorization },
           isCurrent: () => currentSourceScope.current === sourceScope,
-          onChanged: () => {
-            if (currentSourceScope.current === sourceScope)
-              setProjectsRefresh((value) => value + 1);
+          archived: activeProject.state === "archived",
+          onOpenKeywordSources: (keyword) => {
+            if (currentSourceScope.current !== sourceScope) return;
+            clearNotification();
+            setResearchSource(undefined);
+            setKeywordSources({
+              scope: sourceScope,
+              id: keyword.id,
+              label: keyword.label,
+            });
+            setDestination("videos");
           },
+          onKeywordsChanged: () => {
+            if (currentSourceScope.current === sourceScope)
+              setReadAgain((value) => value + 1);
+          },
+          onChanged: refreshSettingsProjects,
+          onDescriptionOpen: () =>
+            void refreshDescriptionSummary(activeProject),
         }}
         tab={
           destination === "videos"
@@ -816,6 +889,7 @@ function App() {
         onTab={(tab) => {
           if (currentSourceScope.current !== sourceScope) return;
           clearNotification();
+          setKeywordSources(undefined);
           setResearchSource(undefined);
           setDestination(tab === "sources" ? "videos" : "clips");
         }}
@@ -827,16 +901,18 @@ function App() {
 
   return (
     <WorkspaceShell
+      overlay={youtubeComments.overlay}
       projects={projects}
       frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
-      {...(user ? { user } : {})}
+      {...(authorization && user ? { user } : {})}
       unreadCount={unreadActivityCount}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
         clearNotification();
         setResearchSource(undefined);
+        setKeywordSources(undefined);
         setDestination(next);
       }}
       sourceOpen={
@@ -850,65 +926,93 @@ function App() {
           )}
           {activeProject &&
             (destination === "videos" || destination === "clips") && (
-              <ResearchProject
-                key={JSON.stringify([
-                  projectId,
-                  authorization,
-                  user?.id,
-                  activeProject.currentUserRole,
-                ])}
-                project={activeProject}
-                userId={user?.id}
-                onCounts={reportCounts}
-                onSync={setProjectSync}
-                readAgain={readAgain}
-                auth={{ authorization }}
-                browserSession={false}
-                desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
-                openSingleDesktopVideo
-                desktopExportAuthorization={authorization}
-                localImport
-                canWrite={activeProject.currentUserRole !== "viewer"}
-                viewer={activeProject.currentUserRole === "viewer"}
-                canHide={
-                  activeProject.currentUserRole === "owner" ||
-                  activeProject.currentUserRole === "administrator"
-                }
-                tab={destination === "clips" ? "library" : "sources"}
-                sourceId={activeResearchSource}
-                notificationTarget={
-                  activeNotificationTarget?.kind === "mention" ||
-                  activeNotificationTarget?.kind === "logged_export"
-                    ? activeNotificationTarget
-                    : undefined
-                }
-                onNotificationHandled={clearNotification}
-                sourceTarget={
-                  activeResearchSource ? researchSource?.target : undefined
-                }
-                onOpenSource={openResearchSource}
-                onCloseSource={() => setResearchSource(undefined)}
-                onOpenLibrary={() => {
-                  setResearchSource(undefined);
-                  setDestination("clips");
-                }}
-                onOpenSources={() => {
-                  setResearchSource(undefined);
-                  setDestination("videos");
-                }}
-                bulkPolicy={{
-                  transcriptionExecutionPolicy,
-                  ...(translationConsent ? { translationConsent } : {}),
-                  providerSelector: (
-                    <BatchTranscriptionProviderPanel
-                      client={languageServicesClient}
-                      signedIn={Boolean(authorization)}
-                      value={transcriptionExecutionPolicy}
-                      onChange={setTranscriptionExecutionPolicy}
-                    />
-                  ),
-                }}
-              />
+              <VeraAdministratorContext.Provider
+                value={activeProject.veraAdministrator}
+              >
+                <ResearchProject
+                  viewSettings={{
+                    size: researchTextSize,
+                    onSize: setResearchTextSize,
+                  }}
+                  key={JSON.stringify([
+                    projectId,
+                    authorization,
+                    user?.id,
+                    activeProject.currentUserRole,
+                  ])}
+                  project={activeProject}
+                  userId={user?.id}
+                  onCounts={reportCounts}
+                  onSync={setProjectSync}
+                  readAgain={readAgain}
+                  keywordSources={
+                    keywordSources?.scope === sourceScope
+                      ? keywordSources
+                      : undefined
+                  }
+                  onClearKeywordSources={() => setKeywordSources(undefined)}
+                  onEditKeywords={
+                    activeProject.state === "archived"
+                      ? undefined
+                      : () => {
+                          if (
+                            currentSourceScope.current !== sourceScope ||
+                            activeProject.state === "archived" ||
+                            !["owner", "administrator"].includes(
+                              activeProject.currentUserRole,
+                            )
+                          )
+                            return;
+                          setKeywordSettings({ scope: sourceScope });
+                        }
+                  }
+                  auth={{ authorization }}
+                  browserSession={false}
+                  desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
+                  openSingleDesktopVideo
+                  desktopExportAuthorization={authorization}
+                  localImport
+                  audioTranscriptRunner={audioTranscripts}
+                  canWrite={activeProject.currentUserRole !== "viewer"}
+                  viewer={activeProject.currentUserRole === "viewer"}
+                  canHide={
+                    activeProject.currentUserRole === "owner" ||
+                    activeProject.currentUserRole === "administrator"
+                  }
+                  tab={destination === "clips" ? "library" : "sources"}
+                  sourceId={activeResearchSource}
+                  notificationTarget={
+                    activeNotificationTarget?.kind === "mention" ||
+                    activeNotificationTarget?.kind === "logged_export"
+                      ? activeNotificationTarget
+                      : undefined
+                  }
+                  onNotificationHandled={clearNotification}
+                  sourceTarget={
+                    activeResearchSource ? researchSource?.target : undefined
+                  }
+                  onOpenSource={openResearchSource}
+                  onCloseSource={() => setResearchSource(undefined)}
+                  onOpenLibrary={() => {
+                    setResearchSource(undefined);
+                    setDestination("clips");
+                  }}
+                  onOpenSources={() => {
+                    setResearchSource(undefined);
+                    setDestination("videos");
+                  }}
+                  bulkPolicy={{
+                    transcriptionExecutionPolicy,
+                    ...(transcriptionConsent ? { transcriptionConsent } : {}),
+                    ...(translationConsent ? { translationConsent } : {}),
+                    providerSelector: (
+                      <BatchTranscriptionProviderPanel
+                        choices={languageChoices}
+                      />
+                    ),
+                  }}
+                />
+              </VeraAdministratorContext.Provider>
             )}
         </>
       }
@@ -927,12 +1031,6 @@ function App() {
             explicitHomeUser.current = undefined;
             setRecentProjectReadyIdentity(undefined);
             setAuthorization(value);
-            setTranscriptionExecutionPolicy({
-              schemaVersion: 1,
-              execution: "local",
-              fallback: "local",
-            });
-            setTranslationConsent(undefined);
             setProjects([]);
             setProjectsLoaded(false);
             selectProject("");
@@ -990,14 +1088,10 @@ function App() {
           projects={projects}
           destination={destination}
           transcriptionExecutionPolicy={transcriptionExecutionPolicy}
+          {...(transcriptionConsent ? { transcriptionConsent } : {})}
           {...(translationConsent ? { translationConsent } : {})}
           batchProviderSelector={
-            <BatchTranscriptionProviderPanel
-              client={languageServicesClient}
-              signedIn={Boolean(authorization)}
-              value={transcriptionExecutionPolicy}
-              onChange={setTranscriptionExecutionPolicy}
-            />
+            <BatchTranscriptionProviderPanel choices={languageChoices} />
           }
           {...(activeNotificationTarget
             ? { notificationTarget: activeNotificationTarget }

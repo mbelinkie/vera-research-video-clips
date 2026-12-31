@@ -6,9 +6,11 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "@playwright/test";
+import { chromium, type Browser, type Page } from "@playwright/test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { busyPerson, openPage } from "./busy-person.ts";
 import { liveEdit, passed } from "./live-edit.ts";
+import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { canRunStack, startStack, type Stack } from "./stack.ts";
 
 describe.skipIf(!canRunStack)("one front door over both real services", () => {
@@ -53,6 +55,68 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     expect(result.edits).toBeGreaterThan(50);
   }, 60_000);
 
+  // #890. The page itself asks for at most 6 footage pictures at once.
+  it("opens a script with 60 pieces of footage without meeting the limit on requests at once", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const plain = await openPage(browser, stack, "owner", project);
+    expect(plain.refused).toBe(0);
+    expect(plain.most).toBeLessThanOrEqual(
+      usageLimits.writes.inFlight.perPerson,
+    );
+    const script = await stack.edit(owner, project);
+    await script.addFootage(60);
+    script.close();
+    const opened = await openPage(browser, stack, "owner", project);
+    expect(opened).toMatchObject({ pictures: 60, refused: 0 });
+    // An Authoring checkout from before that change asks for all 60 together. They
+    // wait their turn, and are still not refused.
+    expect(opened.most).toBeLessThanOrEqual(
+      usageLimits.writes.inFlight.perPerson +
+        usageLimits.writes.waiting.perPerson,
+    );
+  }, 60_000);
+
+  it("saves every edit of a key held down for 20 seconds, on one connection", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const writer = await stack.edit(owner, project);
+    const before = writer.text();
+    // About 30 repeats a second: more than the 20 that pass, so many wait.
+    const until = Date.now() + 20_000;
+    let typed = "";
+    for (let n = 0; Date.now() < until; n++) {
+      const text = `${n},`;
+      typed += text;
+      writer.type(text);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    expect(writer.unsynced()).toBe(true);
+    await expect
+      .poll(() => writer.unsynced(), { timeout: 40_000, interval: 200 })
+      .toBe(false);
+    expect(writer.closedWith()).toBeUndefined();
+    const reader = await stack.edit(owner, project);
+    expect(reader.text()).toBe(before + typed);
+    reader.close();
+    writer.close();
+  }, 80_000);
+
+  it("lets someone in another project open a script and type while one person sends 512 requests at once", async () => {
+    const result = await busyPerson(stack, 512, 5);
+    const told = JSON.stringify(result);
+    // The flood was real: some of it ran, and most was refused.
+    expect(result.answers["200"], told).toBeGreaterThan(20);
+    expect(result.answers["429"], told).toBeGreaterThan(392);
+    expect(result.failed, told).toBe(0);
+    expect(result.joinedMs, told).toBeDefined();
+    expect(result.closedEarly, told).toEqual([undefined, undefined]);
+    // Without the limit these were about 5,600 and 9,300 ms on this machine.
+    expect(result.openingMs.middle, told).toBeLessThan(2_000);
+    expect(result.joinedMs, told).toBeLessThan(5_000);
+    expect(result.typingMs.middle, told).toBeLessThan(1_000);
+  }, 60_000);
+
   it("opens both modes in one tab after one sign-in, and signing out in one tab closes the other", async () => {
     const authoring = `${stack.origin}/p/${stack.projectId}/authoring`;
     const research = `${stack.origin}/p/${stack.projectId}/research`;
@@ -83,7 +147,17 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         `/authoring/projects/${stack.projectId}/collaboration`,
       );
 
-      await page.goto(research);
+      // Home uses the last mode recorded through the browser's Cloud API URL (#306).
+      const [opened] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() ===
+              `${stack.origin}/cloud-api/api/projects/${stack.projectId}/opened` &&
+            response.request().method() === "POST",
+        ),
+        page.goto(research),
+      ]);
+      expect(opened.status()).toBe(204);
       await page
         .getByText("Front door")
         .filter({ visible: true })
@@ -168,6 +242,108 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     ).toBe(403);
   });
 
+  // #286, with nothing pretended but the sign-in page.
+  it("archives, restores and deletes from either mode, and tells whoever has it open", async () => {
+    const owner = await stack.signIn("owner");
+    const editor = await stack.signIn("editor");
+    const api = async (
+      who: typeof owner,
+      method: string,
+      path: string,
+      body?: unknown,
+    ) => {
+      const response = await stack.call(who, method, "/api" + path, body);
+      expect(response.status, path).toBeLessThan(300);
+      return (await response.json()) as Record<string, never>;
+    };
+    const name = "Both modes";
+    const { id } = await api(owner, "POST", "/projects", { name });
+    const { handle } = await api(editor, "GET", "/session/profile");
+    const invitation = await api(owner, "POST", `/projects/${id}/invitations`, {
+      handle,
+      role: "editor",
+      idempotencyKey: randomUUID(),
+      expiresInDays: 7,
+    });
+    await api(editor, "PATCH", `/project-invitations/${invitation.id}`, {
+      decision: "accept",
+      expectedVersion: invitation.version,
+      idempotencyKey: randomUUID(),
+    });
+    const errors: string[] = [];
+    const enter = async (who: "owner" | "editor") => {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      stack.next.who = who;
+      const page = await context.newPage();
+      page.on("pageerror", (error) => errors.push(error.message));
+      return page;
+    };
+    const authoring = async (page: Page) => {
+      await page.goto(`${stack.origin}/p/${id}/authoring`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    const left = async (page: Page, kind: string) => {
+      await page
+        .locator(`[data-project-left="${kind}"]`)
+        .waitFor({ timeout: 20_000 });
+      expect(new URL(page.url()).pathname).toBe("/");
+      expect(await page.locator("[data-project-left]").innerText()).toContain(
+        name,
+      );
+      expect(await page.locator(`[data-popen="${id}"]`).count()).toBe(0);
+    };
+    const ownerPage = await enter("owner");
+    await authoring(ownerPage);
+    const editorPage = await enter("editor");
+    await authoring(editorPage);
+    try {
+      // Archived in Authoring. The editor was in Authoring too.
+      await ownerPage.locator("[data-gear]").click();
+      await ownerPage.locator('[data-set-nav="general"]').click();
+      await ownerPage.locator('[data-closure-open="archive"]').click();
+      await ownerPage.locator("[data-closure-confirm]:enabled").click();
+      await left(ownerPage, "archived");
+      await left(editorPage, "archived");
+      // Restored from the list, and open for work again in both modes.
+      await ownerPage.locator("[data-archived-link]").click();
+      await ownerPage.locator(`[data-restore="${id}"]`).click();
+      const restored = ownerPage.locator(`[data-popen="${id}"]`);
+      // The row can appear before /api/home supplies the owner's last mode.
+      await restored
+        .and(ownerPage.locator(`[href="/p/${id}/authoring"]`))
+        .click();
+      await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
+      await ownerPage.goto(`${stack.origin}/p/${id}/research`);
+      await ownerPage
+        .locator(".research-frame-header")
+        .getByRole("heading", { name, exact: true })
+        .waitFor();
+      await authoring(editorPage);
+      // Research moved Delete to the project's menu on Home (#980).
+      await ownerPage.locator("[data-vera-home]").click();
+      await ownerPage.waitForURL(`${stack.origin}/`);
+      await ownerPage.locator(`[data-release-menu-trigger="${id}"]`).click();
+      await ownerPage.locator('[data-closure-open="delete"]').click();
+      await ownerPage.locator("[data-closure-name]").fill(name);
+      await ownerPage.locator("[data-closure-confirm]:enabled").click();
+      await ownerPage.getByText(`${name} was deleted for everyone.`).waitFor();
+      await restored.waitFor({ state: "detached" });
+      await left(editorPage, "gone");
+      for (const who of [owner, editor])
+        for (const path of [
+          `/api/projects/${id}/my-membership`,
+          `/authoring/projects/${id}/document`,
+        ])
+          expect((await stack.call(who, "GET", path)).status, path).toBe(403);
+      expect(errors).toEqual([]);
+    } finally {
+      await ownerPage.context().close();
+      await editorPage.context().close();
+    }
+  }, 90_000);
+
   it("ends a removed member's access in both modes at once", async () => {
     const editor = await stack.signIn("editor");
     const open = await stack.edit(editor);
@@ -200,3 +376,54 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     expect(page.headers.get("location")).toBe(`/p/${stack.projectId}/research`);
   }, 30_000);
 });
+
+// Separate stack: the legacy fixture above stays local/local, with no list.
+describe.skipIf(!canRunStack)(
+  "named Editor through both real services (#1191)",
+  () => {
+    let stack: Stack;
+    beforeAll(async () => {
+      stack = await startStack(undefined, undefined, { namedEditor: true });
+    }, 120_000);
+    afterAll(async () => {
+      await stack?.stop();
+    }, 60_000);
+
+    it("admits only the named outside Editor while the local Owner loses no edit", async () => {
+      const owner = await stack.signIn("owner");
+      const editor = await stack.signIn("editor");
+      expect(owner.transport).toBe("local");
+      expect(editor.transport).toBe("outside");
+      expect(editor.userId).not.toBe(owner.userId);
+      expect(stack.authoringPeople).toEqual([editor.userId]);
+      expect(Object.isFrozen(stack.authoringPeople)).toBe(true);
+      const base = `/authoring/projects/${stack.projectId}`;
+      expect((await stack.call(owner, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      expect((await stack.call(editor, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      const outsideOwner = { ...owner, transport: "outside" as const };
+      expect(
+        (await stack.call(outsideOwner, "GET", base + "/access")).status,
+      ).toBe(403);
+      expect(
+        (
+          await stack.call(
+            { ...outsideOwner, cookie: "" },
+            "GET",
+            base + "/access",
+          )
+        ).status,
+      ).toBe(403);
+      // Ticket obtained locally, then the identical outside marker on the upgrade.
+      await expect(
+        stack.edit(owner, stack.projectId, "outside"),
+      ).rejects.toThrow(/403/u);
+      const result = await liveEdit(stack, 12);
+      expect(result, JSON.stringify(result)).toSatisfy(passed);
+      expect(result.edits).toBeGreaterThan(50);
+    }, 60_000);
+  },
+);

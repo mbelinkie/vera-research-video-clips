@@ -479,7 +479,8 @@ async function verifyCanonicalOriginal(
   )
     throw sharedMaintenanceRefusal();
 
-  // F3 is not implemented: a missing affected project is a contradiction.
+  // Projects are closed, never erased: a missing one is a contradiction. A
+  // closed project has nobody left in it (#286).
   // Only an anchored user deletion can explain a cascaded pair tombstone.
   const deletedUsers = expected
     .filter((e) => e.action.kind === "user-delete")
@@ -499,6 +500,8 @@ async function verifyCanonicalOriginal(
          LEFT JOIN public.revoked_project_member_versions t
            ON t.project_id=m.project_id AND t.user_id=m.user_id
          WHERE m.version>$3::integer OR t.last_version>=m.version)
+       AND NOT EXISTS (SELECT 1 FROM public.projects c WHERE c.state='closed'
+         AND EXISTS (SELECT 1 FROM public.project_members m WHERE m.project_id=c.id))
        AND NOT EXISTS (SELECT 1 FROM public.revoked_project_member_versions
          WHERE last_version>$3::integer)
        AND NOT EXISTS (

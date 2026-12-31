@@ -330,7 +330,7 @@
               },
               {
                 "x": 15,
-                "y": 92,
+                "y": 127,
                 "width": 207,
                 "height": 13
               }
@@ -522,13 +522,13 @@
               },
               {
                 "x": 0,
-                "y": 113,
+                "y": 148,
                 "width": 8,
                 "height": 8
               },
               {
                 "x": 292,
-                "y": 113,
+                "y": 148,
                 "width": 8,
                 "height": 8
               }
@@ -574,21 +574,6 @@
               }
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "account-menu-downtime",
-      "difference": "The account menu has no “Planned downtime notice…” item for admins.",
-      "reason": "The existing planned-downtime control stays below the header for admins for now (pinned in tests/e2e/browser-auth.spec.ts).",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/253#issuecomment-7575870570"
-      },
-      "applies": [
-        {
-          "region": "research.frame.account-menu",
-          "difference": "The design's admin menu has a “Planned downtime notice…” item; the app's menu does not, so the menu is compared with the design's non-admin menu (state research-viewer)."
         }
       ]
     },
@@ -1517,13 +1502,13 @@
             "rectangles": [
               {
                 "x": 0,
-                "y": 660,
+                "y": 598,
                 "width": 9,
                 "height": 9
               },
               {
                 "x": 1271,
-                "y": 660,
+                "y": 598,
                 "width": 9,
                 "height": 9
               }
@@ -1537,13 +1522,13 @@
             "rectangles": [
               {
                 "x": 0,
-                "y": 660,
+                "y": 598,
                 "width": 9,
                 "height": 9
               },
               {
                 "x": 1271,
-                "y": 660,
+                "y": 598,
                 "width": 9,
                 "height": 9
               }
@@ -1557,13 +1542,13 @@
             "rectangles": [
               {
                 "x": 0,
-                "y": 630,
+                "y": 564,
                 "width": 9,
                 "height": 9
               },
               {
                 "x": 1015,
-                "y": 630,
+                "y": 564,
                 "width": 9,
                 "height": 9
               }
@@ -1577,13 +1562,13 @@
             "rectangles": [
               {
                 "x": 0,
-                "y": 599,
+                "y": 533,
                 "width": 9,
                 "height": 9
               },
               {
                 "x": 1015,
-                "y": 599,
+                "y": 533,
                 "width": 9,
                 "height": 9
               }
@@ -2019,6 +2004,546 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 246,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 214,
+                "y": 201,
+                "width": 308,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -2410,6 +2935,756 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 216,
+                "y": 81,
+                "width": 496,
+                "height": 10
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 353,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 184,
+                "y": 294,
+                "width": 496,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 495.88,
+                    "app": 497.89
+                  }
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -2725,6 +4000,766 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 215,
+                "y": 220,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 494,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 435,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 183,
+                "y": 188,
+                "width": 495,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 494.98,
+                    "app": 442.94
+                  }
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -3011,6 +5046,736 @@
               {
                 "x": 185,
                 "y": 654,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 219,
+                "y": 718,
+                "width": 423,
+                "height": 1
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 219,
+                "y": 718,
+                "width": 423,
+                "height": 1
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 219,
+                "y": 718,
+                "width": 423,
+                "height": 1
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 671,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 217,
+                "y": 353,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-20",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-long",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-long",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-pending",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-make-producer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 671,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-remove",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 568,
+                "width": 449,
+                "height": 12
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 335.64,
+                    "app": 451.83
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-hand-ownership",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 185,
+                "y": 321,
                 "width": 449,
                 "height": 12
               }
@@ -3380,6 +6145,353 @@
                   {
                     "design": 198.06,
                     "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-producer-view",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-owner-protected",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:7>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 198.06,
+                    "app": 194.17
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "session-expired-research-words",
+      "difference": "Four lines of the notice are written for Research: “this tab” for “this browser”, “Source address” and “Source reason” for the two sample script rows, and “Sign in again as Jonah Lee. VERA brings them back … this project.” for “Sign in again as jonah@harborlights.org. VERA saves them … this script.”",
+      "reason": "Producer sign-off of the four Research lines, December 24, 2026. The design's words are about an Authoring script. Research's drafts live in one tab, its session has no email address, and nothing is saved automatically (#772, PR #897).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/903#issuecomment-8049382835"
+      },
+      "applies": [
+        {
+          "region": "research.account.signin-session-expired",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 17,
+                "y": 67,
+                "width": 193,
+                "height": 11
+              },
+              {
+                "x": 35,
+                "y": 93,
+                "width": 319,
+                "height": 13
+              },
+              {
+                "x": 35,
+                "y": 114,
+                "width": 345,
+                "height": 13
+              },
+              {
+                "x": 117,
+                "y": 140,
+                "width": 417,
+                "height": 13
+              },
+              {
+                "x": 173,
+                "y": 159,
+                "width": 46,
+                "height": 13
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+                    "app": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 4 · “The tide gauge has read high since spring”",
+                    "app": "Source address"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 318.98,
+                    "app": 96.38
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 9 · “Two readings a day, logged by hand until 2019”",
+                    "app": "Source reason"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 345.25,
+                    "app": 89.19
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+                    "app": "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 517.25,
+                    "app": 473.84
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.signin-session-expired",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              {
+                "x": 17,
+                "y": 67,
+                "width": 193,
+                "height": 11
+              },
+              {
+                "x": 35,
+                "y": 93,
+                "width": 319,
+                "height": 13
+              },
+              {
+                "x": 35,
+                "y": 114,
+                "width": 345,
+                "height": 13
+              },
+              {
+                "x": 117,
+                "y": 140,
+                "width": 417,
+                "height": 13
+              },
+              {
+                "x": 173,
+                "y": 159,
+                "width": 46,
+                "height": 13
+              }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this browser and haven’t been sent:",
+                    "app": "VERA signed you out after a long time away. These 2 unsaved edits are kept in this tab and haven’t been sent:"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 4 · “The tide gauge has read high since spring”",
+                    "app": "Source address"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:0>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 318.98,
+                    "app": 96.38
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Row 9 · “Two readings a day, logged by hand until 2019”",
+                    "app": "Source reason"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>ul:1>li:1>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 345.25,
+                    "app": 89.19
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Sign in again as jonah@harborlights.org. VERA saves them only after it confirms that account can still edit this script.",
+                    "app": "Sign in again as Jonah Lee. VERA brings them back only after it confirms that account can still edit this project."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [
+                  {
+                    "design": 517.25,
+                    "app": 473.84
                   }
                 ]
               }

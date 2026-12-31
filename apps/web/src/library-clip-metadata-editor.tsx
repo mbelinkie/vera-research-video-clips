@@ -49,7 +49,8 @@ export function LibraryClipMetadataEditor({
     [request, item.projectId, item.id, item.sourceId, canWrite],
   );
   const registry = useContext(ProjectDraftContext);
-  const editorKey = `clip-metadata:${item.id}:${item.sourceId}:${item.version}`;
+  const prefix = `clip-metadata:${item.id}:${item.sourceId}:`;
+  const editorKey = prefix + item.version;
   const current = useRef<typeof scope | undefined>(undefined);
   const inFlight = useRef<typeof scope | undefined>(undefined);
   const [editing, setEditing] = useState<{
@@ -64,12 +65,14 @@ export function LibraryClipMetadataEditor({
     canWrite && editing?.scope === scope ? editing.draft : undefined;
   useLayoutEffect(() => {
     current.current = scope;
+    const pendingKey = registry?.pendingVersion(prefix) ?? editorKey;
     const saved = canWrite
       ? registry?.peek<{ notes: string; topics: string; refused: boolean }>(
-          editorKey,
+          pendingKey,
         )?.value
       : undefined;
-    if (!canWrite) registry?.consume(editorKey);
+    if (!canWrite) registry?.consume(pendingKey);
+    if (saved && pendingKey !== editorKey) saved.refused = true;
     setEditing(
       saved ? { scope, draft: { baseline: item, ...saved } } : undefined,
     );
@@ -83,7 +86,7 @@ export function LibraryClipMetadataEditor({
     if (!registry || !draft || draft.baseline.version !== item.version) return;
     // Used up only once the editor holds it: React may run the effect that
     // restores it twice, and the second run must still find it.
-    registry.consume(editorKey);
+    registry.consume(registry.pendingVersion(prefix) ?? editorKey);
     return registry.bind(
       editorKey,
       { notes: draft.notes, topics: draft.topics, refused: draft.refused },

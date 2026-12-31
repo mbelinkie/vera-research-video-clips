@@ -147,7 +147,7 @@ describe("typed quote offline source payload", () => {
       createOfflineSourceRequest(sourceDraft({ subtype }), "fixture-key"),
     ).toMatchObject({
       kind: "offline",
-      details: { subtype },
+      details: { subtype, entry: "typed" },
     });
   });
   it("uses an explicit offline subtype, title and confirmed bibliographic fields", () => {
@@ -184,6 +184,7 @@ describe("typed quote offline source payload", () => {
       },
       details: {
         subtype: "print_article",
+        entry: "typed",
         notes: "  Private bibliography note\n",
       },
     });
@@ -197,12 +198,40 @@ describe("typed quote offline source payload", () => {
     expect(payload.bibliography).toEqual({
       title: { value: "A Great History", state: "confirmed" },
     });
-    expect(payload.details).toEqual({ subtype: "letter" });
+    expect(payload.details).toEqual({ subtype: "letter", entry: "typed" });
     expect(payload).not.toHaveProperty("sourceIdentity");
     expect(
       createOfflineSourceRequest(sourceDraft({ subtype: "other" }), "other-key")
         .details,
-    ).toEqual({ subtype: "other" });
+    ).toEqual({ subtype: "other", entry: "typed" });
+  });
+
+  it("accepts explicit typed entry only in offline details, without defaulting old requests", () => {
+    const body = {
+      kind: "offline",
+      idempotencyKey: "typed-entry-contract",
+      bibliography: { title: { value: "Article", state: "confirmed" } },
+      details: { subtype: "print_article", entry: "typed" },
+    };
+    expect(CreateSourceRequestSchema.parse(body)).toEqual(body);
+    const legacy = { ...body, details: { subtype: "print_article" } };
+    expect(CreateSourceRequestSchema.parse(legacy)).toEqual(legacy);
+    expect(
+      CreateSourceRequestSchema.safeParse({
+        ...body,
+        details: { subtype: "print_article", entry: "imported" },
+      }).success,
+    ).toBe(false);
+    for (const kind of ["web_page", "pdf", "image", "audio", "local_video"]) {
+      const other = { ...body, kind, details: {} };
+      expect(CreateSourceRequestSchema.safeParse(other).success).toBe(true);
+      expect(
+        CreateSourceRequestSchema.safeParse({
+          ...other,
+          details: { entry: "typed" },
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("requires a real title and rejects malformed URLs and over-bounded metadata", () => {

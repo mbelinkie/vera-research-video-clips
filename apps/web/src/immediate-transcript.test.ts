@@ -62,7 +62,6 @@ describe("immediate Research transcript adapter", () => {
       inputs: [url],
       targetLanguage: "en",
       transcriptionProfile: "default",
-      sourcePolicy: "prefer-existing",
       executionLocation: "local",
       priority: "high",
     });
@@ -145,6 +144,23 @@ describe("immediate Research transcript adapter", () => {
     expect(immediateProgress(item({ state: "canceled" }))).toMatchObject({
       kind: "failed",
       message: expect.stringContaining("canceled"),
+    });
+    // Refused paid work says why, not that something broke (#963).
+    expect(
+      immediateProgress(
+        item({
+          state: "failed",
+          error: {
+            code: "paid_terms_changed",
+            message: "/private/detail",
+            retryable: false,
+          },
+        }),
+      ),
+    ).toEqual({
+      kind: "failed",
+      message:
+        "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
     });
     expect(
       immediateProgress(

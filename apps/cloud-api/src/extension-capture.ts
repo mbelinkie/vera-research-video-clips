@@ -19,7 +19,13 @@ import {
 
 import type { CloudApiDependencies } from "./app.ts";
 import { registerSavedPageRoutes } from "./saved-pages.ts";
-import { mediaSlots } from "./usage-control.ts";
+import { extensionAudioLoader } from "./audio-import.ts";
+import type { mediaSlots } from "./usage-control.ts";
+
+export type CaptureSlots = {
+  picture: ReturnType<typeof mediaSlots>;
+  savedPage: ReturnType<typeof mediaSlots>;
+};
 
 const ProjectCaptureParams = z.object({ projectId: z.uuid() });
 const CaptureParams = ProjectCaptureParams.extend({ captureId: z.uuid() });
@@ -140,6 +146,8 @@ export async function ingestChromeCapture(
   actor: AuthenticatedActor,
   projectId: string,
   parsed: ExtensionCaptureRequest,
+  loadAudio?: ReturnType<typeof extensionAudioLoader>,
+  savedAt?: string,
 ) {
   const rasters = await decodeExtensionCaptureRasters(parsed);
   return catalog.library.createExtensionCapture(
@@ -147,16 +155,21 @@ export async function ingestChromeCapture(
     projectId,
     parsed,
     rasters,
+    parsed.kind === "audio" && loadAudio
+      ? () => loadAudio(parsed.url, actor.userId)
+      : undefined,
+    savedAt,
   );
 }
 
 export function registerExtensionCaptureRoutes(
   app: FastifyInstance,
   dependencies: CloudApiDependencies,
+  slots: CaptureSlots,
 ) {
   const { catalog, authenticate } = dependencies;
-  registerSavedPageRoutes(app, dependencies);
-  const enterSlot = mediaSlots();
+  const loadAudio = extensionAudioLoader(dependencies);
+  registerSavedPageRoutes(app, dependencies, slots.savedPage);
   app.post(
     "/api/projects/:projectId/extension-captures",
     {
@@ -165,7 +178,7 @@ export function registerExtensionCaptureRoutes(
         const { projectId } = ProjectCaptureParams.parse(request.params);
         const actor = await authenticate(request);
         await catalog.authorizeSourceWrite(actor, projectId);
-        if (!enterSlot(request, actor.userId, projectId))
+        if (!slots.picture(request, actor.userId, projectId))
           throw Object.assign(
             new Error("Other captures are saving. Try again shortly."),
             { statusCode: 429, code: "captures_busy" },
@@ -181,6 +194,7 @@ export function registerExtensionCaptureRoutes(
         actor,
         projectId,
         parsed,
+        loadAudio,
       );
       // A new capture may reuse its source; preserve the catalog receipt rather
       // than deriving source disposition from the capture HTTP status.
@@ -253,20 +267,53 @@ export function registerExtensionCaptureRoutes(
         ])
         .parse(request.query);
       const actor = await authenticate(request);
-      if ("role" in query) {
-        const capture = await catalog.library.getTopExtensionCaptureForSource(
-          actor,
-          projectId,
-          sourceId,
-        );
-        return capture ? [capture] : [];
-      }
-      return catalog.library.listExtensionCapturesForSource(
+      const quoteId = dependencies.authoringPassagePictures
+        ? z
+            .uuid()
+            .optional()
+            .parse(request.headers["x-vera-quote-id"])
+            ?.toLowerCase()
+        : undefined;
+      const captures =
+        "role" in query
+          ? await catalog.library
+              .getTopExtensionCaptureForSource(actor, projectId, sourceId)
+              .then((capture) => (capture ? [capture] : []))
+          : await catalog.library.listExtensionCapturesForSource(
+              actor,
+              projectId,
+              sourceId,
+              query.offset,
+            );
+      if (!quoteId) return captures;
+      // Older listeners ignore the header and return the usual receipt array.
+      const picture = await catalog.library.getQuotePassagePicture(
         actor,
         projectId,
         sourceId,
-        query.offset,
+        quoteId,
       );
+      if (picture.state === "none")
+        return { captures, passagePicture: picture };
+      const base = `/api/projects/${projectId}`;
+      if ("captureId" in picture) {
+        const { captureId, ...asset } = picture;
+        const path = `${base}/extension-captures/${captureId}/assets/passage?revisionId=${asset.revisionId}`;
+        return { captures, passagePicture: { ...asset, path } };
+      }
+      const pin = new URLSearchParams({
+        quoteId,
+        versionId: picture.versionId,
+        sha256: picture.sha256,
+      });
+      if ("savedPageId" in picture) {
+        const { savedPageId, index, ...asset } = picture;
+        const path = `${base}/saved-pages/${savedPageId}/strips/${index}?${pin}`;
+        return { captures, passagePicture: { ...asset, path } };
+      }
+      const { page, ...asset } = picture;
+      const path = `${base}/pdfs/${sourceId}/pages/${page}/picture?${pin}`;
+      return { captures, passagePicture: { ...asset, path } };
     },
   );
 }

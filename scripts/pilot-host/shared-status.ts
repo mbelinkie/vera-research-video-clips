@@ -1,4 +1,5 @@
 // #287: what `status` adds in shared mode. It only reads.
+import { join } from "node:path";
 import {
   launchdJob,
   ownerStillRunning,
@@ -7,6 +8,7 @@ import {
 } from "./operations.ts";
 import type { HostSettings } from "./operations.ts";
 import type { SharedSettings } from "./shared-config.ts";
+import { snapshotStatus, uploadedToICloud } from "./journal-snapshot.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { authoringAnswer, describeBackups } from "./shared-host.ts";
 import { gateProblem, versionProblems } from "./shared-start.ts";
@@ -63,9 +65,9 @@ export async function addSharedStatus(
         "The running release was never committed; saving is closed.",
       );
   }
-  const answer = status.api.running
+  const { authoring: answer, problemReportsConfigured } = status.api.running
     ? await authoringAnswer({ settings })
-    : "unknown";
+    : { authoring: "unknown" };
   if (status.access.intent.api && !running) {
     for (const [job, name, state] of [
       ["broker", "The journal broker", broker],
@@ -95,7 +97,25 @@ export async function addSharedStatus(
     )
       problems.push("Research cannot reach Authoring's port.");
   }
+  const snapshot =
+    record && !operation && shared.journalSnapshot
+      ? await snapshotStatus(
+          shared.journalSnapshot,
+          shared.journalSecond,
+          record.identity.deployment,
+        ).catch(tell)
+      : undefined;
+  problems.push(...(snapshot?.problems ?? []));
   const backups = await describeBackups(home).catch(tell);
+  const recentBackups = backups?.slice(0, 5) ?? [];
+  const backupUploads =
+    shared.journalSnapshot && recentBackups.length
+      ? await uploadedToICloud(
+          recentBackups.map(({ operation }) =>
+            join(settings.destination, `vera-shared-${operation}.verabk`),
+          ),
+        )
+      : undefined;
   // First: these explain most of what the ordinary checks then report.
   status.problems.unshift(...problems);
   status.shared = {
@@ -107,6 +127,7 @@ export async function addSharedStatus(
     database: record?.identity.database.databaseName ?? null,
     jobs: { broker, authoring },
     authoringAnswers: answer,
+    problemReportsConfigured: problemReportsConfigured ?? null,
     backups: (backups ?? []).map(({ operation: id, at, kind }) => ({
       operation: id,
       at,
@@ -117,10 +138,27 @@ export async function addSharedStatus(
   status.lines = [
     `Shared catalog: ${fence?.mode ?? "never opened"}${operation ? ` (${operation.kind} ${running ? "running" : "unfinished"})` : ""}`,
     `Journal broker running: ${yes(broker.running)}; Authoring running: ${yes(authoring.running)}, answers Research: ${answer}`,
+    problemReportsConfigured === true
+      ? "Report a problem: set up"
+      : problemReportsConfigured === false
+        ? "Report a problem: needs setup. Save the GitHub token as intake.token in the secrets folder with owner-only permissions, then stop and start."
+        : "Report a problem: setup unknown. Check that Authoring is running and up to date.",
     `Releases open together: Research ${record?.releases.research ?? "none"}, Authoring ${record?.releases.authoring ?? "none"}`,
+    ...(snapshot ? [snapshot.line] : []),
     "Backups of both that can be restored (newest first):",
-    ...(backups?.length
-      ? backups.slice(0, 5).map((b) => `  ${b.operation}  ${b.at}  ${b.kind}`)
+    ...(recentBackups.length
+      ? recentBackups.map((b, index) => {
+          const line = `  ${b.operation}  ${b.at}  ${b.kind}`;
+          if (!backupUploads) return line;
+          const uploaded = backupUploads[index];
+          const state =
+            uploaded === undefined
+              ? "upload unknown"
+              : uploaded
+                ? "uploaded"
+                : "WAITING to upload";
+          return `${line}  ${state}`;
+        })
       : ["  none yet"]),
   ];
 }

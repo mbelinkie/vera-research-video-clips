@@ -28,13 +28,14 @@ const actions: ExactAuthorityAction[] = [
 async function fixture(
   run: (path: string, events: string[]) => Promise<void>,
   deadline = 500,
+  expected = actions,
 ) {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "v1256-"));
   const path = join(dir, "broker.sock");
   const events: string[] = [];
   const broker: CatalogAuthorityBroker = {
     async begin(value) {
-      expect(value).toEqual(actions);
+      expect(value).toEqual(expected);
       events.push("begin");
       return op;
     },
@@ -85,6 +86,29 @@ it("reconciles a disconnected or timed-out writer without acknowledging it", asy
       wire.destroy();
     });
   }
+});
+
+it("carries the deletion of a project with a thousand members", async () => {
+  const project = randomUUID();
+  const everyone: ExactAuthorityAction[] = Array.from(
+    { length: 1_000 },
+    (_, i) => ({
+      kind: "member-remove",
+      project,
+      user: randomUUID(),
+      generation: i + 1,
+      priorRole: i ? "administrator" : "owner",
+    }),
+  );
+  await fixture(
+    async (path, events) => {
+      const client = localAuthorityBrokerClient(path);
+      await client.complete(await client.begin(everyone));
+      expect(events).toEqual(["begin", "complete"]);
+    },
+    5_000,
+    everyone,
+  );
 });
 
 it("refuses an invalid frame before begin", async () => {

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VERA for Chrome</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body class="options">
+    <main>
+      <h1>
+        <img src="icons/vera-32.png" width="32" height="32" alt="" /> VERA for
+        Chrome
+      </h1>
+      <section id="welcome">
+        <h2>Welcome! Let’s catch your best finds.</h2>
+        <p>
+          When you come across a great quote, article or video, VERA keeps it
+          for you, with the source and a picture of the page.
+        </p>
+        <ol>
+          <li>
+            <strong>Find something</strong>
+            <p>
+              You can save the whole page, or select the specific text you want
+              to capture.
+            </p>
+          </li>
+          <li>
+            <strong>Click VERA</strong>
+            <p>It’s in Chrome’s toolbar.</p>
+          </li>
+          <li>
+            <strong>It’s in your project</strong>
+            <p>Ready when you start writing.</p>
+          </li>
+        </ol>
+        <a
+          class="primary-link"
+          id="ask-account"
+          hidden
+          target="_blank"
+          rel="noopener noreferrer"
+          >Ask for an account</a
+        >
+        <a class="primary-link" href="options.html?welcome"
+          >I have an account</a
+        >
+      </section>
+      <section id="ready" hidden>
+        <h2>✓ Connected to VERA</h2>
+        <p>Here’s what you can save:</p>
+        <ul>
+          <li>Quotes</li>
+          <li>Whole pages</li>
+          <li>Moments in a video</li>
+          <li>Whole videos</li>
+          <li>PDFs</li>
+          <li>Images</li>
+          <li>Audio</li>
+          <li>
+            Topics on pages, quotes, images and audio; notes on pages and quotes
+          </li>
+        </ul>
+        <a class="primary-link" id="open-vera" hidden>Open VERA</a>
+      </section>
+    </main>
+    <script type="module" src="welcome.js"></script>
+  </body>
+</html>

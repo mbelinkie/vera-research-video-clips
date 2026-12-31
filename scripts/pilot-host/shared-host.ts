@@ -13,7 +13,6 @@ import {
   readAccessIntent,
   type AccessLaunchd,
 } from "./access-intent.ts";
-import { initializeAuthorityJournal } from "./authority-journal.ts";
 import { signInsPath, syncDirectory, writeState } from "./files.ts";
 import {
   sha256File,
@@ -29,11 +28,9 @@ import {
 import {
   SharedAdmissionGate,
   type AdmissionFence,
-  type SharedDatabaseIdentity,
 } from "./shared-admission-fence.ts";
 import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
 import {
-  activateSharedCatalog,
   releaseMigrator,
   reopenSharedOriginal,
   runSharedNightlyBackup,
@@ -45,6 +42,7 @@ import {
   type SharedHost,
 } from "./shared-release.ts";
 import { recoverRebuild } from "./shared-lost.ts";
+import { recoverOpening } from "./shared-opening.ts";
 import { journalOf, versionProblems } from "./shared-start.ts";
 import {
   adoptOperation,
@@ -74,7 +72,7 @@ import {
 
 /** Both services and the broker, which must outlive the writers it serves. */
 const writers = ["worker", "api", "authoring"] as const;
-const services = [...writers, "broker"] as const;
+export const services = [...writers, "broker"] as const;
 const serviceNames = {
   research: "Research",
   authoring: "Authoring",
@@ -82,6 +80,8 @@ const serviceNames = {
 } as const;
 
 export type SharedHostContext = {
+  /** The service account's HOME, distinct from PILOT_HOME. */
+  authoringHome: string;
   settings: HostSettings;
   shared: SharedSettings;
   launchd: AccessLaunchd;
@@ -258,7 +258,7 @@ export async function startServices(
     if (
       !missing.length &&
       !problems.length &&
-      (await authoringAnswer(ctx)) !== "ok"
+      (await authoringAnswer(ctx)).authoring !== "ok"
     )
       missing = ["authoring"];
     if (!missing.length || !(await wanted())) break;
@@ -279,16 +279,25 @@ export async function startServices(
 /** What the running Research says about Authoring, with the secret it holds. */
 export async function authoringAnswer(
   ctx: Pick<SharedHostContext, "settings">,
-): Promise<string> {
+): Promise<{ authoring: string; problemReportsConfigured?: boolean }> {
   try {
     const response = await fetch(
       `http://127.0.0.1:${ctx.settings.operatorPort}/__operator/diagnostics`,
       { signal: AbortSignal.timeout(4_000), redirect: "error" },
     );
-    const body = (await response.json()) as { authoring?: string };
-    return body.authoring ?? "unknown";
+    const body = (await response.json()) as {
+      authoring?: string;
+      problemReportsConfigured?: boolean;
+    };
+    return {
+      authoring: body.authoring ?? "unknown",
+      ...(body.authoring === "ok" &&
+        typeof body.problemReportsConfigured === "boolean" && {
+          problemReportsConfigured: body.problemReportsConfigured,
+        }),
+    };
   } catch {
-    return "unknown";
+    return { authoring: "unknown" };
   }
 }
 
@@ -491,7 +500,6 @@ async function listBackup(
 /** Today's retention rule, on the listed shared backups only. */
 export function sharedBackupsToPrune(
   list: readonly SharedBackupEntry[],
-  now: Date,
   keep: readonly (string | undefined)[] = [],
 ): SharedBackupEntry[] {
   const named = new Map(
@@ -500,14 +508,14 @@ export function sharedBackupsToPrune(
       entry,
     ]),
   );
-  return backupsToPrune([...named.keys()], now)
+  return backupsToPrune([...named.keys()])
     .map((name) => named.get(name)!)
     .filter((entry) => !keep.includes(entry.operation));
 }
 
 export async function sharedBackup(
   ctx: SharedHostContext,
-  options: { drill?: boolean; now?: Date } = {},
+  options: { drill?: boolean } = {},
 ): Promise<BackupResult & { operation: string; problems: string[] }> {
   const { home, destination } = ctx.settings;
   await access(destination).catch(() => {
@@ -527,7 +535,7 @@ export async function sharedBackup(
     },
   );
   const list = await readBackups(home);
-  const doomed = sharedBackupsToPrune(list, options.now ?? new Date());
+  const doomed = sharedBackupsToPrune(list);
   for (const entry of doomed)
     if (entry.file === `vera-shared-${entry.operation}.verabk`)
       await rm(join(destination, entry.file), { force: true });
@@ -559,7 +567,7 @@ const migratorFor = (shared: SharedSettings, roots: ReleasePair) =>
   );
 
 export type StagedPair = { research: PilotRelease; authoring: PilotRelease };
-const pairOf = (staged: StagedPair) => ({
+export const pairOf = (staged: StagedPair) => ({
   releases: {
     research: staged.research.commit,
     authoring: staged.authoring.commit,
@@ -612,17 +620,21 @@ export async function sharedUpdate(
 }
 
 /** The point of no return, durable before anyone can save on the new pair. */
-async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
+async function completeUpdate(ctx: SharedHostContext) {
   const { home } = ctx.settings;
   const operation = await readOperation(home);
   const record = await requireRecord(home);
   if (operation?.kind !== "update") return;
-  problems ??= operation.committed ? [] : await startServices(ctx, record);
-  if (!(await readAccessIntent(home)).intent.api)
-    problems.push("Research is saved as stopped");
+  const problems = await startServices(ctx, record);
+  const wanted = (await readAccessIntent(home)).intent.api;
+  if (!wanted) problems.push("Research is saved as stopped");
   if (problems.length && !operation.committed)
     throw new Error(
       `The new releases are open but not healthy, and saving is still closed: ${problems.join("; ")}. Run \`npm run pilot -- update --recover\` to try again, or \`update --undo\` to go back.`,
+    );
+  if (problems.length && wanted)
+    throw new Error(
+      `The update is final. ${problems.join("; ")}. Run \`npm run pilot -- update --recover\` to try again.`,
     );
   await writeOperation(home, { ...operation, committed: true });
   await rm(pendingReleasePath(record.roots.research), { force: true });
@@ -635,7 +647,9 @@ async function completeUpdate(ctx: SharedHostContext, problems?: string[]) {
   );
   await restoreTunnel(ctx);
   ctx.log(
-    `Research ${record.releases.research} and Authoring ${record.releases.authoring} are running.`,
+    wanted
+      ? `Research ${record.releases.research} and Authoring ${record.releases.authoring} are running.`
+      : "The update is complete. Research and Authoring are saved as stopped.",
   );
 }
 
@@ -785,6 +799,9 @@ export async function recoverShared(
         kind: "recover",
         ...(record && { from: record }),
       });
+  // With a record people may already have been in, and what follows is for that.
+  if (operation.kind === "activate" && !record)
+    return recoverOpening(ctx, operation);
   // Login may have reloaded every entry since. Stop them all, then prove that
   // nobody is left who could own a lock, a lease or a journal write.
   await stopServices(ctx);
@@ -816,18 +833,18 @@ export async function recoverShared(
     }
     if (current !== record) await writeRecord(home, current);
     await ctx.writePlists(current);
-    if (
-      operation.kind === "undo" &&
-      operation.update &&
-      current.operation !== operation.operation
-    ) {
-      // The undo never began, so the update it belongs to is unfinished again.
-      await writeOperation(home, {
-        ...operation.update,
-        owner: operation.owner,
-      });
-      await startServices(ctx, current);
-      return { problems: ["The update is still unfinished."] };
+    if (operation.kind === "undo") {
+      // A failed undo can reopen the newer pair under the undo's own number.
+      if (operation.update && isPairOf(operation.update, current)) {
+        const result = await resumeUpdate(home, operation, current.operation);
+        await startServices(ctx, current);
+        return result;
+      }
+      if (
+        current.operation !== operation.operation ||
+        !isPairOf(operation, current)
+      )
+        throw unknownState();
     }
     if (
       operation.kind === "update" &&
@@ -864,7 +881,7 @@ export async function recoverShared(
   return reopen(ctx, record, operation);
 }
 
-const unknownState = () =>
+export const unknownState = () =>
   new Error(
     "The gate, the host's record and the operation do not belong together. Nothing was changed; keep both services closed and look at state/shared-*.json and shared/gate/fence.json.",
   );
@@ -916,18 +933,6 @@ function recordFor(
     operation: fence.operation,
     openedAt: new Date().toISOString(),
   };
-  if (operation.kind === "activate") {
-    if (
-      record ||
-      fence.epoch !== 1 ||
-      !to?.objects ||
-      !to.pictures ||
-      fence.database.databaseName !== to.candidateName
-    )
-      throw unknownState();
-    const { releases, roots, approved, objects, pictures } = to;
-    return { ...base, releases, roots, approved, objects, pictures };
-  }
   if (
     !from ||
     !record ||
@@ -990,6 +995,27 @@ async function renameOperation(
   return next;
 }
 
+async function resumeUpdate(
+  home: string,
+  undo: SharedOperation,
+  openedBy: string,
+) {
+  const { update } = undo;
+  if (!update || (openedBy !== undo.operation && openedBy !== update.operation))
+    throw unknownState();
+  await writeOperation(home, {
+    ...update,
+    owner: undo.owner,
+    operation: openedBy,
+    sourceOperation: undo.sourceOperation ?? update.operation,
+  });
+  return {
+    problems: [
+      "The undo did not finish. Saving is still closed. Run `update --recover` to finish the update or `update --undo` to go back.",
+    ],
+  };
+}
+
 async function reopen(
   ctx: SharedHostContext,
   record: SharedRecord,
@@ -998,20 +1024,8 @@ async function reopen(
   const run = await buildHost(ctx, record, operation);
   await reopenSharedOriginal(run.host);
   if (operation.kind === "drill") await dropDrillCopy(ctx, operation, record);
-  if (operation.kind === "undo" && operation.update) {
-    // The new pair is open again under a new number, still uncommitted.
-    await writeOperation(ctx.settings.home, {
-      ...operation.update,
-      owner: operation.owner,
-      operation: operation.operation,
-      sourceOperation: operation.sourceOperation ?? operation.update.operation,
-    });
-    return {
-      problems: [
-        "The undo did not finish; the update is still open and saving is closed.",
-      ],
-    };
-  }
+  if (operation.kind === "undo")
+    return resumeUpdate(ctx.settings.home, operation, operation.operation);
   await finishOperation(ctx, operation, run.host);
   await restoreTunnel(ctx);
   return { problems: run.started ?? [] };
@@ -1051,94 +1065,6 @@ async function clearAbandonedAccessLock(ctx: SharedHostContext) {
     }
     await sleep(500);
   }
-}
-
-/** The very first opening of a provisioned catalog. Only the cutover runs it. */
-export async function activateShared(
-  ctx: SharedHostContext,
-  input: {
-    database: string;
-    pictures: string;
-    staged: StagedPair;
-    journalKey: Uint8Array;
-    rehearse: (
-      from: undefined,
-      to: ReleasePair,
-      database: string,
-    ) => Promise<ReleaseDigests>;
-  },
-): Promise<string[]> {
-  const { home } = ctx.settings;
-  await assertNoSharedOperation(home);
-  if (
-    (await readRecord(home)) ||
-    (await new SharedAdmissionGate(ctx.shared.gateRoot).current())
-  )
-    throw new Error("The shared catalog was already opened on this Mac.");
-  await assertPasswordsAreChecked(ctx.shared);
-  const pair = pairOf(input.staged);
-  const mismatch = await versionProblems(pair);
-  if (mismatch.length) throw new SharedRefusal(mismatch, "Nothing was opened:");
-  for (const job of services)
-    if (await ctx.launchd.loaded(job))
-      throw new Error(
-        "Stop Research and Authoring before the shared catalog is opened.",
-      );
-  const approved = await input.rehearse(undefined, pair.roots, input.database);
-  const operator = await connectOperator(ctx.shared, input.database);
-  let database: SharedDatabaseIdentity;
-  try {
-    const { rows } = await operator.query<SharedDatabaseIdentity>(
-      `SELECT system_identifier::text AS "systemIdentifier",current_database()::text AS "databaseName",
-         (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()`,
-    );
-    database = rows[0]!;
-  } finally {
-    operator.release();
-  }
-  const operation = await beginOperation(home, {
-    operation: randomUUID(),
-    kind: "activate",
-    to: {
-      ...pair,
-      approved,
-      candidateName: input.database,
-      objects: ctx.settings.objectRoot,
-      pictures: input.pictures,
-    },
-  });
-  const deployment = randomUUID();
-  const { identity } = await activateSharedCatalog({
-    gate: new SharedAdmissionGate(ctx.shared.gateRoot),
-    deployment,
-    database,
-    operatorLogin: ctx.shared.operatorLogin,
-    connectOperator: () => connectOperator(ctx.shared, input.database),
-    approved,
-    journal: {
-      initialize: async (ceiling) => {
-        await initializeAuthorityJournal(
-          {
-            primary: ctx.shared.journalPrimary,
-            independent: ctx.shared.journalSecond,
-            deployment,
-          },
-          input.journalKey,
-          ceiling,
-        );
-        return journalOf(ctx.shared, deployment);
-      },
-    },
-  });
-  const fence = await new SharedAdmissionGate(ctx.shared.gateRoot).current();
-  if (!fence || !sameOpening(fence, identity)) throw unknownState();
-  const record = recordFor(ctx, fence, operation, undefined);
-  await rm(pendingReleasePath(record.roots.research), { force: true });
-  await writeRecord(home, record);
-  await ctx.writePlists(record);
-  const problems = await startServices(ctx, record);
-  await clearOperation(home);
-  return problems;
 }
 
 /** For `status`: which listed backups there are, newest first. */

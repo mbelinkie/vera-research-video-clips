@@ -162,6 +162,27 @@ function clipFixture(idempotencyKey: string, identity = sourceIdentity) {
   };
 }
 
+// Today's API asks for the project's state (#286). Like added_by, these historical
+// fixtures borrow the column and drop it again before migrating.
+const addProjectState =
+  "ALTER TABLE projects ADD COLUMN state text NOT NULL DEFAULT 'active'";
+
+// A server never answers on a schema this old: a standalone one migrates before
+// it listens and a shared one refuses to start (runtime.test.ts,
+// shared-research-database.test.ts). These fixtures ask today's API to read a
+// clip there anyway, so they lend it 0074's column for just that read.
+async function readBeforeRangeRevisions<T>(
+  database: PGlite,
+  read: () => Promise<T>,
+): Promise<T> {
+  await database.exec(
+    "ALTER TABLE clip_candidates ADD COLUMN range_revision integer NOT NULL DEFAULT 1",
+  );
+  const result = await read();
+  await database.exec("ALTER TABLE clip_candidates DROP COLUMN range_revision");
+  return result;
+}
+
 async function migrateBefore(database: PGlite, upperExclusive: string) {
   const migrations = fileURLToPath(
     new URL("../../../packages/db-cloud/migrations/", import.meta.url),
@@ -308,6 +329,7 @@ describe("project Library API", () => {
     // The current clip writer needs the transport column. Discard it before
     // migrating so the fixture has exactly the historical schema and evidence.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const owner = await register("recent-history-fixture");
     const project = await owner.read("POST", "/api/projects", {
       name: "Chronology fixture",
@@ -338,6 +360,7 @@ describe("project Library API", () => {
       [project.id, unlinked],
     );
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     await migrateBefore(database, "0063_");
     const id = (n: number) =>
       `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -533,7 +556,7 @@ describe("project Library API", () => {
       ).rows,
       items: (
         await database.query(
-          "SELECT (to_jsonb(i)-'editorial_actor_id'-'editorial_version'-'pdf_page_number')::text AS row FROM library_items i ORDER BY id",
+          "SELECT (to_jsonb(i)-'editorial_actor_id'-'editorial_version'-'pdf_page_number'-'pdf_typed_page_number')::text AS row FROM library_items i ORDER BY id",
         )
       ).rows,
       clips: (
@@ -549,7 +572,7 @@ describe("project Library API", () => {
       ).rows,
       captures: (
         await database.query(
-          "SELECT (to_jsonb(c)-'source_disposition')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
+          "SELECT (to_jsonb(c)-'source_disposition'-'page_note')::text AS row FROM extension_captures c ORDER BY project_id,capture_id",
         )
       ).rows,
       submissions: (
@@ -577,6 +600,12 @@ describe("project Library API", () => {
     ]);
     expect(itemsAfter.every(({ hidden }) => hidden === false)).toBe(true);
     expect(await snapshot()).toEqual(before);
+    // 0136 must not invent a note for a page saved before notes existed.
+    const { rows: pageNotes } = await database.query<{
+      page_note: string | null;
+    }>("SELECT page_note FROM extension_captures");
+    expect(pageNotes.length).toBeGreaterThan(0);
+    expect(pageNotes.every(({ page_note }) => page_note === null)).toBe(true);
     // 0070 must not invent editors for historical rows or lose Why history.
     const assertHistoricalAttribution = async () => {
       for (const table of [
@@ -807,9 +836,16 @@ describe("project Library API", () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0069_");
     const owner = await register("historical-creator");
-    const project = await owner.read("POST", "/api/projects", {
-      name: "Historical creators",
-    });
+    // Seeded: today's create needs a project state, which came later (0108).
+    const project = { id: randomUUID() };
+    await database.query(
+      "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Historical creators',$2,'shared','invitation_only')",
+      [project.id, owner.id],
+    );
+    await database.query(
+      "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+      [project.id, owner.id],
+    );
     const base = `/api/projects/${project.id}`;
     const historical = randomUUID();
     const article = randomUUID();
@@ -1059,6 +1095,113 @@ describe("project Library API", () => {
         addedBy: owner.id,
       }).success,
     ).toBe(false);
+  }, 120_000);
+
+  it("persists typed entry through create, replay, detail, list, changes and versioned details edits", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Typed creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Typed evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Printed article") },
+      details: { subtype: "print_article", entry: "typed" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const get = async () =>
+      LibrarySourceSchema.parse(await actor.read("GET", path));
+    const assertReads = async (expected: typeof saved) => {
+      expect(await get()).toMatchObject(expected);
+      expect(await actor.read("GET", base)).toEqual(
+        expect.arrayContaining([expect.objectContaining(expected)]),
+      );
+      expect(await actor.read("GET", base + "?known=")).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: expected.id,
+            row: expect.objectContaining(expected),
+          }),
+        ]),
+      );
+      expect(await actor.read("POST", base, body)).toMatchObject(expected);
+    };
+    await assertReads(saved);
+    const edit = async (version: number, details: Record<string, unknown>) =>
+      LibrarySourceSchema.parse(
+        await actor.read("PATCH", path, {
+          expectedVersion: version,
+          details,
+        }),
+      );
+    const changed = await edit(saved.version, {
+      subtype: "print_article",
+      notes: "Corrected note",
+    });
+    expect(changed.details).toEqual({
+      subtype: "print_article",
+      notes: "Corrected note",
+      entry: "typed",
+    });
+    expect(changed.version).toBe(saved.version + 1);
+    expect(changed.addedBy).toBe(actor.id);
+    await assertReads(changed);
+    const emptied = await edit(changed.version, {});
+    expect(emptied.details).toEqual({ entry: "typed" });
+    const explicit = await edit(emptied.version, body.details);
+    expect(explicit.details).toEqual(body.details);
+    expect(explicit.version).toBe(emptied.version + 1);
+    const stale = await actor.request("PATCH", path, {
+      expectedVersion: saved.version,
+      details: {},
+    });
+    expect(stale.statusCode).toBe(409);
+    await assertReads(explicit);
+  }, 120_000);
+
+  it("keeps unmarked offline sources unmarked and refuses retroactive typed entry", async () => {
+    const { register } = await createMigratedFixture();
+    const actor = await register("Offline creator");
+    const project = await actor.read("POST", "/api/projects", {
+      name: "Offline evidence",
+    });
+    const base = `/api/projects/${project.id}/sources`;
+    const body = {
+      kind: "offline",
+      idempotencyKey: randomUUID(),
+      bibliography: { title: confirmed("Existing article") },
+      details: { subtype: "print_article" },
+    };
+    const saved = LibrarySourceSchema.parse(
+      await actor.read("POST", base, body),
+    );
+    expect(saved.details).toEqual(body.details);
+    expect(saved.addedBy).toBe(actor.id);
+    const path = `${base}/${saved.id}`;
+    const updated = LibrarySourceSchema.parse(
+      await actor.read("PATCH", path, {
+        expectedVersion: saved.version,
+        details: { subtype: "print_article", notes: "Edited" },
+      }),
+    );
+    expect(updated.details).toEqual({
+      subtype: "print_article",
+      notes: "Edited",
+    });
+    const rejected = await actor.request("PATCH", path, {
+      expectedVersion: updated.version,
+      details: { ...updated.details, entry: "typed" },
+    });
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(await actor.read("GET", path)).toMatchObject(updated);
+    expect(await actor.read("POST", base, body)).toMatchObject(updated);
   }, 120_000);
 
   it("dates a video added through project ingest by the catalog clock", async () => {
@@ -1700,7 +1843,7 @@ describe("project Library API", () => {
           expectedVersion: 1,
         })
       ).statusCode,
-    ).toBe(404);
+    ).toBe(503);
     expect(
       (await request("DELETE", item, { expectedVersion: 4 })).statusCode,
     ).toBe(204);
@@ -2909,6 +3052,7 @@ describe("project Library API", () => {
 
     // Permit current clip creation solely to prepare pre-Library fixtures.
     await database.exec("ALTER TABLE project_videos ADD COLUMN added_by uuid");
+    await database.exec(addProjectState);
     const { id: ownerId, read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy Library",
@@ -2922,6 +3066,12 @@ describe("project Library API", () => {
     const unrelatedProject = await read("POST", "/api/projects", {
       name: "Unrelated project",
     });
+    // Temporarily add the columns used by today's export writer.
+    await database.exec(`
+      CREATE TABLE project_rights_bases (project_id uuid, version integer, basis text);
+      ALTER TABLE projects ADD COLUMN rights_basis_version integer DEFAULT 1;
+      ALTER TABLE export_requests ADD COLUMN rights_basis_version integer;
+      ALTER TABLE export_requests ADD COLUMN target_worker_id uuid;`);
     const exported = await read("POST", `${clipUrl}/exports`, {
       idempotencyKey: "fixture:legacy-library-export",
       sourceLanguageClass: "confirmed_english",
@@ -2948,7 +3098,14 @@ describe("project Library API", () => {
         },
       },
     });
-    const savedClip = await read("GET", clipUrl);
+    await database.exec(`
+      DROP TABLE project_rights_bases;
+      ALTER TABLE projects DROP COLUMN rights_basis_version;
+      ALTER TABLE export_requests DROP COLUMN rights_basis_version;
+      ALTER TABLE export_requests DROP COLUMN target_worker_id;`);
+    const savedClip = await readBeforeRangeRevisions(database, () =>
+      read("GET", clipUrl),
+    );
     const exportRows = () =>
       database.query(
         `SELECT id, job_id, video_snapshot, selection_snapshot, preset_snapshot
@@ -3023,6 +3180,7 @@ describe("project Library API", () => {
     );
 
     await database.exec("ALTER TABLE project_videos DROP COLUMN added_by");
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     expect(await runCloudMigrations(database)).toEqual([]);
     expect(await read("GET", clipUrl)).toEqual(savedClip);
@@ -3166,6 +3324,7 @@ describe("project Library API", () => {
   it("attributes concurrent legacy and Library edits without inventing historical or system writers", async () => {
     const { database, register } = createFixture(new PGlite());
     await migrateBefore(database, "0070_");
+    await database.exec(addProjectState);
     const { read, request } = await register("legacy-owner");
     const project = await read("POST", "/api/projects", {
       name: "Legacy edit attribution",
@@ -3179,8 +3338,11 @@ describe("project Library API", () => {
       "UPDATE clip_candidates SET version=version+1 WHERE id=$1",
       [legacy.id],
     );
-    const savedClip = await read("GET", clipUrl);
+    const savedClip = await readBeforeRangeRevisions(database, () =>
+      read("GET", clipUrl),
+    );
     expect(savedClip.version).toBeGreaterThan(1);
+    await database.exec("ALTER TABLE projects DROP COLUMN state");
     expect(await runCloudMigrations(database)).not.toHaveLength(0);
     const itemUrl = `${base}/items/${legacy.id}`;
     const item = await read<VersionedRecord & { sourceId: string }>(
@@ -3489,4 +3651,142 @@ it("records Library visits privately and lets a viewer use New", async () => {
   expect(await viewer.read("GET", `${base}/items/snapshot?${query}`)).toEqual(
     [],
   );
+});
+
+it("#1046 authorizes and validates the keyword-hit read independently of legacy Sources", async () => {
+  const fixture = await createMigratedFixture();
+  const owner = await fixture.register("Keyword hits owner");
+  const outsider = await fixture.register("Keyword hits outsider");
+  const viewer = await fixture.register("Keyword hits viewer");
+  const project = await owner.read("POST", "/api/projects", {
+    name: "Keyword hits",
+    kind: "shared",
+  });
+  const path = `/api/projects/${project.id}/sources/keyword-hits`;
+  const result = await owner.request("POST", path, {});
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.headers["cache-control"]).toBe("private, no-store");
+  expect(result.json()).toMatchObject({
+    projectId: project.id,
+    keywordSetVersion: 1,
+    visibleSourceCount: 0,
+    matchedSourceCount: 0,
+    totals: [],
+    rows: [],
+  });
+  const forbidden = await outsider.request("POST", path, {});
+  expect(forbidden.statusCode).toBe(403);
+  const base = `/api/projects/${project.id}`;
+  await inviteAndAcceptHttpFixtureMember(
+    owner.request,
+    viewer.request,
+    base,
+    "viewer",
+  );
+  const source = await owner.read("POST", `${base}/sources`, {
+    kind: "offline",
+    bibliography: { title: confirmed("Keyword fixture") },
+    details: { subtype: "book" },
+  });
+  await owner.read("POST", `${base}/items`, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Fixture quote" },
+  });
+  const visible = await viewer.request("POST", path, {
+    kind: "offline",
+    subtype: "book",
+    q: "fixture",
+  });
+  expect(visible.statusCode, visible.body).toBe(200);
+  expect(visible.json()).toMatchObject({
+    matchedSourceCount: 1,
+    visibleSourceCount: 1,
+    rows: [
+      {
+        source: {
+          id: source.id,
+          projectId: project.id,
+          loggedCounts: [{ kind: "quote", count: 1 }],
+        },
+        hits: { state: "no_text", total: null, counts: [], identity: null },
+      },
+    ],
+  });
+  const firstPage = await viewer.request("POST", path, { known: [] });
+  expect(firstPage.statusCode, firstPage.body).toBe(200);
+  const entry = firstPage.json().rows[0];
+  expect(entry).toMatchObject({
+    id: source.id,
+    row: { source: { id: source.id } },
+  });
+  expect(entry.revision).toMatch(/^[a-f0-9]{64}$/);
+  const idle = await viewer.request("POST", path, { known: [entry.revision] });
+  expect(idle.statusCode, idle.body).toBe(200);
+  expect(idle.json().rows).toEqual([
+    { id: source.id, revision: entry.revision },
+  ]);
+  await owner.read("POST", `${base}/items`, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Another fixture quote" },
+  });
+  const changed = await viewer.request("POST", path, {
+    known: [entry.revision],
+  });
+  expect(changed.statusCode, changed.body).toBe(200);
+  expect(changed.json().rows[0]).toMatchObject({
+    id: source.id,
+    row: { source: { loggedCounts: [{ kind: "quote", count: 2 }] } },
+  });
+  expect(changed.json().rows[0].revision).not.toBe(entry.revision);
+  expect(
+    (await outsider.request("POST", path, { known: [entry.revision] }))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (await owner.request("POST", path, { known: ["bad"] })).statusCode,
+  ).toBe(400);
+  const resolver = base + "/sources/keyword-first-hit";
+  const hitInput = {
+    sourceId: source.id,
+    keywordSetVersion: 1,
+    query: {},
+    identity: {
+      kind: "web_page",
+      contentKey: "a".repeat(64),
+      matcherVersion: 1,
+    },
+  };
+  expect((await outsider.request("POST", resolver, hitInput)).statusCode).toBe(
+    403,
+  );
+  const missing = await viewer.request("POST", resolver, hitInput);
+  expect(missing.statusCode, missing.body).toBe(200);
+  expect(missing.json()).toEqual({ target: null });
+  expect(
+    (await owner.request("POST", resolver, { ...hitInput, seekMs: 0 }))
+      .statusCode,
+  ).toBe(400);
+  const uppercase = await viewer.request(
+    "POST",
+    `/api/projects/${project.id.toUpperCase()}/sources/keyword-hits`,
+    {},
+  );
+  expect(uppercase.statusCode, uppercase.body).toBe(200);
+  expect(uppercase.json().projectId).toBe(project.id);
+  const duplicate = randomUUID();
+  expect(
+    (
+      await owner.request("POST", path, {
+        selectedKeywordIds: [duplicate, duplicate],
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await owner.request("POST", path, { sort: "injected" })).statusCode,
+  ).toBe(400);
+  expect(
+    await owner.read("GET", `/api/projects/${project.id}/sources`),
+  ).toMatchObject([{ id: source.id }]);
 });

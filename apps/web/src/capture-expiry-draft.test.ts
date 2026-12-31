@@ -46,7 +46,10 @@ describe("Capture Frame tab-local expiry draft", () => {
       projectId: "project",
       sourceId: "source",
     });
-    expect(recovery.take(2, "alice", identity, 7)).toEqual(draft);
+    expect(recovery.take(2, "alice", identity, 7)).toEqual({
+      kind: "exact",
+      draft,
+    });
     expect(recovery.take(2, "alice", identity, 7)).toBeUndefined();
   });
   it("rejects a different or unregistered account and destroys the quarantined draft", () => {
@@ -91,11 +94,10 @@ describe("Capture Frame tab-local expiry draft", () => {
     ).toBeUndefined();
     expect(changedGeneration.hasPending).toBe(false);
   });
-  it("drops mismatched source, video, publication, project and generation rather than retrying them", () => {
+  it("drops mismatched source, video, project and generation rather than retrying them", () => {
     for (const change of [
       { sourceId: "other" },
       { videoId: "other" },
-      { publication: "changed" },
       { projectId: "other" },
     ]) {
       const recovery = expired();
@@ -109,6 +111,65 @@ describe("Capture Frame tab-local expiry draft", () => {
     recovery.admit(2, "alice", "project", true, 7);
     expect(recovery.take(3, "alice", identity, 7)).toBeUndefined();
     expect(recovery.hasPending).toBe(false);
+  });
+  it("preserves authorized metadata on a changed publication exactly once", () => {
+    const recovery = expired();
+    const changed = { ...identity, publication: "changed" };
+    expect(recovery.take(2, "alice", changed, 7)).toBeUndefined();
+    recovery.admit(2, "alice", "project", true, 7);
+    expect(recovery.take(2, "alice", changed, 7)).toEqual({
+      kind: "changed",
+      draft,
+    });
+    expect(recovery.take(2, "alice", changed, 7)).toBeUndefined();
+  });
+  it.each([
+    [3, "alice", {}, 7],
+    [2, "bob", {}, 7],
+    [2, "alice", { projectId: "other" }, 7],
+    [2, "alice", { sourceId: "other" }, 7],
+    [2, "alice", { videoId: "other" }, 7],
+    [2, "alice", {}, 8],
+  ] as const)(
+    "refuses changed-publication metadata outside scope (%s, %s, %j, %s)",
+    (generation, user, change, epoch) => {
+      const recovery = expired();
+      recovery.admit(2, "alice", "project", true, 7);
+      expect(
+        recovery.take(
+          generation,
+          user,
+          { ...identity, ...change, publication: "changed" },
+          epoch,
+        ),
+      ).toBeUndefined();
+      expect(recovery.take(2, "alice", identity, 7)).toBeUndefined();
+    },
+  );
+  it("retains only recovered text across another expiry, never historical selection", () => {
+    const metadata = {
+      ...identity,
+      description: "  private\ncontext ",
+      topics: "a, b",
+    };
+    const recovery = new CaptureExpiryDraft();
+    recovery.record(2, "alice", metadata, 7);
+    recovery.expire(2, "alice");
+    expect(recovery.take(3, "alice", identity, 7)).toBeUndefined();
+    recovery.admit(3, "alice", "project", true, 7);
+    expect(
+      recovery.take(3, "alice", { ...identity, publication: "new" }, 7),
+    ).toEqual({ kind: "metadata", draft: metadata });
+    expect(recovery.take(3, "alice", identity, 7)).toBeUndefined();
+    for (const [user, epoch] of [
+      ["bob", 7],
+      ["alice", 8],
+    ] as const) {
+      recovery.record(3, "alice", metadata, 7);
+      recovery.expire(3, "alice");
+      recovery.admit(4, user, "project", true, epoch);
+      expect(recovery.take(4, user, identity, epoch)).toBeUndefined();
+    }
   });
   it("#307 refuses a new admission even when account, project and publication are identical", () => {
     const recovery = expired();
@@ -127,7 +188,10 @@ describe("Capture Frame tab-local expiry draft", () => {
     expect(recovery.hasPending).toBe(true);
     expect(recovery.take(2, "alice", identity, 7)).toBeUndefined();
     recovery.admit(2, "alice", "project", true, 7);
-    expect(recovery.take(2, "alice", identity, 7)).toEqual(draft);
+    expect(recovery.take(2, "alice", identity, 7)).toEqual({
+      kind: "exact",
+      draft,
+    });
     const live = new CaptureExpiryDraft();
     live.record(1, "alice", draft, 7);
     live.quarantine(1, "alice");
@@ -136,7 +200,10 @@ describe("Capture Frame tab-local expiry draft", () => {
       projectId: "project",
       sourceId: "source",
     });
-    expect(live.take(1, "alice", identity, 7)).toEqual(draft);
+    expect(live.take(1, "alice", identity, 7)).toEqual({
+      kind: "exact",
+      draft,
+    });
   });
   it("rejects absent/invalid epochs at record time", () => {
     const recovery = new CaptureExpiryDraft();

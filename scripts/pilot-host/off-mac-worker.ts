@@ -3,6 +3,13 @@
 const retryScript =
   'document.getElementById("try-now").addEventListener("click",()=>location.reload());';
 
+// The same drawing as apps/web/public/vera-icon.svg.
+const icon =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="9" fill="#171a20"/><g transform="translate(6 6) scale(.75)"><path fill="#c49b50" d="M4 8H15L27 40H16Z"/><path fill="#76a5dc" d="M33 8H44L32 40H29.5L25.25 28.67Z"/></g></svg>',
+  );
+
 // The page is deliberately self-contained: the Mac may be completely offline.
 export const unavailablePage = `<!doctype html>
 <html lang="en">
@@ -10,6 +17,7 @@ export const unavailablePage = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="30">
+<link rel="icon" type="image/svg+xml" href="${icon}">
 <title>VERA is unavailable</title>
 <style>
 *{box-sizing:border-box}
@@ -67,7 +75,7 @@ function unavailable(): Response {
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-aO+JcvtBXER2PslzPRESwXmMq4hSGi4qx05wTlgGWBw='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-aO+JcvtBXER2PslzPRESwXmMq4hSGi4qx05wTlgGWBw='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     },
   });
 }

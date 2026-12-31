@@ -1,4 +1,9 @@
 import { inviteAndAcceptFixtureMember } from "../../../tests/fixtures/project-membership.ts";
+import {
+  confirmRightsBasis,
+  everyRow,
+} from "../../../tests/fixtures/rights-basis.ts";
+import { allowFixturePaidTranslation } from "../../../tests/fixtures/paid-translation.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -26,6 +31,9 @@ import {
   type NormalizedTranscript,
   type ReviseClipRangeRequest,
   type TranscriptManifest,
+  LoggedExportAccessEndedCode,
+  type UpdateProjectKeywordDetailsRequest,
+  type SourceKeywordHitsQuery,
 } from "@research-video/contracts";
 import {
   canonicalJson,
@@ -49,6 +57,7 @@ import {
 } from "@research-video/storage";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
+import { createSourceKeywordGuardDatabase } from "../../../tests/fixtures/source-keyword-guard-database.ts";
 
 import {
   CatalogConflictError,
@@ -56,7 +65,7 @@ import {
   SharedProjectCatalog,
 } from "./index.ts";
 
-const databases = new Set<PGlite>();
+const databases = new Set<{ close(): Promise<void> }>();
 
 async function createCatalogTestDatabase() {
   const database = await createMigratedCloudTestDatabase();
@@ -91,6 +100,22 @@ async function authorityCatalog(now: () => Date = () => new Date()) {
     catalog: new SharedProjectCatalog(database, store, now),
   };
 }
+
+it("durably and idempotently revokes only the named browser session digest", async () => {
+  const { database, store, catalog } = await authorityCatalog();
+  const first = digest(Buffer.from("first browser"));
+  const other = digest(Buffer.from("other browser"));
+  expect(await catalog.isBrowserSessionRevoked(first)).toBe(false);
+  await catalog.revokeBrowserSession(first);
+  await catalog.revokeBrowserSession(first);
+  const restarted = new SharedProjectCatalog(database, store);
+  expect(await restarted.isBrowserSessionRevoked(first)).toBe(true);
+  expect(await restarted.isBrowserSessionRevoked(other)).toBe(false);
+  expect(
+    (await database.query("SELECT * FROM browser_session_revocations")).rows,
+  ).toEqual([{ session_key_digest: first }]);
+  await expect(catalog.revokeBrowserSession("not-a-digest")).rejects.toThrow();
+});
 
 function authorityActor(name: string): AuthenticatedActor {
   return {
@@ -616,6 +641,7 @@ describe("hosted transcription approval", () => {
     const project = await catalog.createProject(owner, {
       name: "Hosted approval project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const otherProject = await catalog.createProject(owner, {
       name: "Other hosted approval project",
     });
@@ -1025,6 +1051,7 @@ describe("derived caption provenance through the cloud catalog", () => {
         embedEnglishSubtitleTrack: false,
       },
     };
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
     const exported = await f.catalog.createClipExport(
       f.owner,
       f.project.id,
@@ -1428,6 +1455,130 @@ describe("unified membership transitions", () => {
       f.catalog.renameProject(people.administrator, f.project.id, request),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
+  it("735 checks the live project role and state for description commands", async () => {
+    const f = await membershipFixture();
+    const producer = await f.register("Producer");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "administrator",
+    );
+    const denied = [await f.register("Outsider")];
+    for (const role of ["editor", "researcher", "viewer"] as const) {
+      const actor = await f.register(role);
+      await inviteAndAcceptFixtureMember(
+        f.catalog,
+        f.owner,
+        f.project.id,
+        actor.userId,
+        role,
+      );
+      denied.push(actor);
+    }
+    const before = await f.catalog.getProject(f.owner, f.project.id);
+    const request = {
+      description: "New description",
+      expectedVersion: before.version,
+      idempotencyKey: "description-permissions",
+    };
+    const save = (actor: AuthenticatedActor, input = request) =>
+      f.catalog.updateProjectDescription(actor, f.project.id, input);
+    for (const actor of denied) {
+      await expect(save(actor)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(await f.catalog.getProject(f.owner, f.project.id)).toEqual(before);
+    const saved = await save(producer);
+    await f.catalog.changeMemberRole(
+      f.owner,
+      f.project.id,
+      producer.userId,
+      "viewer",
+      await f.version(producer.userId),
+    );
+    await expect(save(producer)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+
+    const current = await f.catalog.getProject(f.owner, f.project.id);
+    const archived = await f.catalog.changeProjectState(
+      f.owner,
+      f.project.id,
+      "archive",
+      {
+        expectedVersion: current.version,
+        idempotencyKey: "archive-description",
+      },
+    );
+    await expect(
+      save(f.owner, {
+        ...request,
+        expectedVersion: archived.version,
+        description: "",
+      }),
+    ).rejects.toMatchObject({
+      code: "project_archived",
+      statusCode: 409,
+    });
+    expect(await f.catalog.getProjectSummary(f.owner, f.project.id)).toEqual({
+      ...archived,
+      // Never in a saved receipt (#980): read fresh every time.
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+      archivedByDisplayName: "Owner",
+      archivedAt: archived.updatedAt,
+    });
+    expect(archived.description).toBe(saved.description);
+  });
+
+  it.each(["rename", "description"] as const)(
+    "735 detects concurrent changes to the shared project version (%s)",
+    async (otherChange) => {
+      const f = await membershipFixture();
+      const request = {
+        description: "Description A",
+        expectedVersion: f.project.version,
+        idempotencyKey: "description-a",
+      };
+      const save = () =>
+        f.catalog.updateProjectDescription(f.owner, f.project.id, request);
+      const compete = () =>
+        otherChange === "rename"
+          ? f.catalog.renameProject(f.owner, f.project.id, {
+              name: "Renamed",
+              expectedVersion: f.project.version,
+              idempotencyKey: "rename-b",
+            })
+          : f.catalog.updateProjectDescription(f.owner, f.project.id, {
+              ...request,
+              description: "Description B",
+              idempotencyKey: "description-b",
+            });
+      const outcomes = await Promise.allSettled([save(), compete()]);
+      const successes = outcomes.filter(
+        (result) => result.status === "fulfilled",
+      );
+      const failures = outcomes.filter(
+        (result) => result.status === "rejected",
+      );
+      expect(successes).toHaveLength(1);
+      expect(failures).toMatchObject([
+        {
+          reason: { statusCode: 409, message: "The project version is stale." },
+        },
+      ]);
+      const current = await f.catalog.getProjectSummary(f.owner, f.project.id);
+      expect(current).toEqual({
+        ...successes[0]!.value,
+        // Never in a saved receipt (#980): read fresh every time.
+        releaseRevision: 0,
+        ownerDisplayName: "Owner",
+      });
+      expect(current.version).toBe(f.project.version + 1);
+    },
+  );
+
   it("second Producer invites Editor by verified email, closes visibility, removes and regrants with a fresh version", async () => {
     const f = await membershipFixture();
     const producer = await f.register("Second Producer");
@@ -3836,6 +3987,16 @@ describe("project local processing policy", () => {
     ).rejects.toMatchObject({ code: "idempotency_conflict" });
 
     const keywordId = approved.keyword!.id;
+    // The keyword itself always matches, as when a Producer adds it directly.
+    expect(
+      approved.keyword!.aliases.map(({ language, phrase }) => [
+        language,
+        phrase,
+      ]),
+    ).toEqual([
+      ["en", "Climate   CHANGE"],
+      ["mul", "Climate change"],
+    ]);
     const duplicateLabel = await catalog.suggestProjectKeyword(
       researcher,
       project.id,
@@ -3976,6 +4137,249 @@ describe("project local processing policy", () => {
     ).toBe("1");
   });
 
+  it("#1033 exact-ID readback refuses a real suggestion from another project", async () => {
+    const { catalog } = await authorityCatalog();
+    const owner = authorityActor("1033-boundary-owner");
+    await catalog.registerUser(owner, "Boundary Owner", "boundary_owner");
+    const project = await catalog.createProject(owner, {
+      name: "Local project",
+    });
+    const foreign = await catalog.createProject(owner, {
+      name: "Foreign project",
+    });
+    const pending = await catalog.suggestProjectKeyword(owner, foreign.id, {
+      proposedLabel: "Foreign coast",
+      language: "en",
+      phrase: "Foreign coast",
+      idempotencyKey: "1033-boundary-suggestion",
+    });
+    if (pending.resolution === "already_approved")
+      throw new Error("Expected pending");
+    const id = pending.suggestion.id;
+    // Exercise the private query boundary directly: the public write path's
+    // earlier project-scoped lock would otherwise mask a readback scope mutant.
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](foreign.id, id),
+    ).resolves.toMatchObject({ id, projectId: foreign.id });
+    await expect(
+      catalog["loadProjectKeywordSuggestion"](project.id, id),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it.each(["approve", "reject", "withdraw"] as const)(
+    "#1033 resolves an old suggestion by ID when reviewed history exceeds the catalog limit (%s)",
+    async (action) => {
+      const { catalog, database, store } = await authorityCatalog(
+        () => new Date("2026-01-01T00:00:00Z"),
+      );
+      const owner = authorityActor("1033-owner");
+      const researcher = authorityActor("1033-researcher");
+      await catalog.registerUser(owner, "History Owner", "history_owner");
+      await catalog.registerUser(
+        researcher,
+        "History Researcher",
+        "history_researcher",
+      );
+      const project = await catalog.createProject(owner, {
+        name: "Long suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        researcher.userId,
+        "researcher",
+      );
+      const pending = await catalog.suggestProjectKeyword(
+        researcher,
+        project.id,
+        {
+          proposedLabel: "Old coast",
+          language: "en",
+          phrase: "Old coast",
+          rationale: "Retained context",
+          idempotencyKey: "1033-create-old",
+        },
+      );
+      if (pending.resolution === "already_approved")
+        throw new Error("Expected pending");
+      const id = pending.suggestion.id;
+      await database.query(
+        `INSERT INTO project_keyword_suggestions
+          (id, project_id, proposed_label, language, phrase, normalized_phrase,
+           state, version, proposed_by, reviewed_by, reviewed_at, created_at, updated_at)
+         SELECT gen_random_uuid(), $1, 'Newer filler ' || n, 'en',
+           'Newer filler ' || n, 'newer filler ' || n,
+           'rejected', 2, $2, $3, '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz,
+           '2026-01-02T00:00:00Z'::timestamptz
+         FROM generate_series(1, 201) AS n`,
+        [project.id, researcher.userId, owner.userId],
+      );
+      const otherProject = await catalog.createProject(owner, {
+        name: "Other suggestion history",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        otherProject.id,
+        researcher.userId,
+        "researcher",
+      );
+      // Membership in another project must not reveal a former member's identity.
+      if (action !== "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+      }
+      const before = await catalog.listProjectKeywords(owner, project.id);
+      const projectedProposer = {
+        userId: researcher.userId,
+        handle: action === "withdraw" ? "history_researcher" : "former_member",
+        displayName:
+          action === "withdraw"
+            ? "History Researcher"
+            : "Former project member",
+      };
+      expect(before.suggestions[0]?.proposedBy).toEqual(projectedProposer);
+      expect(
+        (await catalog.listProjectKeywords(owner, otherProject.id)).suggestions,
+      ).toEqual([]);
+      expect(before.suggestions).toHaveLength(200);
+      expect(before.suggestions[0]?.id).toBe(id);
+      const key = "1033-resolve-old";
+      const reason = "Decided after newer suggestions";
+      const base = {
+        expectedSuggestionVersion: 1,
+        reason,
+        idempotencyKey: key,
+      };
+      const run = (
+        service: SharedProjectCatalog,
+        targetProject = project.id,
+        request = base,
+        acting = action === "withdraw" ? researcher : owner,
+      ) =>
+        action === "withdraw"
+          ? service.withdrawProjectKeywordSuggestion(
+              acting,
+              targetProject,
+              id,
+              request,
+            )
+          : service.reviewProjectKeywordSuggestion(acting, targetProject, id, {
+              ...request,
+              action,
+              expectedKeywordSetVersion: before.keywordSetVersion,
+            });
+      await expect(run(catalog, otherProject.id)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          expectedSuggestionVersion: 2,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        run(
+          catalog,
+          project.id,
+          base,
+          action === "withdraw" ? owner : researcher,
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id)).suggestions[0],
+      ).toMatchObject({ id, state: "pending", version: 1 });
+      const result = await run(catalog);
+      const state =
+        action === "approve"
+          ? "approved"
+          : action === "reject"
+            ? "rejected"
+            : "withdrawn";
+      expect(result).toMatchObject({
+        projectId: project.id,
+        keywordSetVersion:
+          before.keywordSetVersion + (action === "approve" ? 1 : 0),
+        suggestion: {
+          id,
+          projectId: project.id,
+          state,
+          version: 2,
+          normalizedPhrase: "old coast",
+          rationale: "Retained context",
+          proposedBy: projectedProposer,
+          ...(action === "withdraw"
+            ? {
+                withdrawnBy: { userId: researcher.userId },
+                withdrawReason: reason,
+              }
+            : { reviewedBy: { userId: owner.userId }, reviewReason: reason }),
+        },
+      });
+      if (action === "approve") {
+        expect(result).toMatchObject({
+          keyword: { label: "Old coast" },
+          alias: { language: "en", normalizedPhrase: "old coast" },
+        });
+      } else {
+        expect(result).not.toHaveProperty("keyword");
+        expect(result).not.toHaveProperty("alias");
+      }
+      const after = await catalog.listProjectKeywords(owner, project.id);
+      expect(after.suggestions).toHaveLength(200);
+      expect(after.suggestions.some((entry) => entry.id === id)).toBe(false);
+      expect(after.keywordSetVersion).toBe(result.keywordSetVersion);
+      expect(after.keywords).toHaveLength(action === "approve" ? 1 : 0);
+      expect(
+        (
+          await database.query(
+            "SELECT state, version FROM project_keyword_suggestions WHERE project_id = $1 AND id = $2",
+            [project.id, id],
+          )
+        ).rows,
+      ).toEqual([{ state, version: 2 }]);
+      // Fresh service instance proves receipt comes from storage, not process cache.
+      expect(await run(new SharedProjectCatalog(database, store))).toEqual(
+        result,
+      );
+      await expect(
+        run(catalog, project.id, { ...base, reason: "Different decision" }),
+      ).rejects.toMatchObject({ code: "idempotency_conflict" });
+      await expect(
+        run(catalog, project.id, {
+          ...base,
+          idempotencyKey: "1033-stale-new-key",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      if (action === "withdraw") {
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, researcher.userId],
+        );
+        await expect(run(catalog)).rejects.toMatchObject({
+          code: "project_access_denied",
+        });
+      }
+      const receipts = await database.query(
+        "SELECT response_json FROM project_keyword_commands WHERE project_id = $1 AND actor_id = $2 AND idempotency_key = $3",
+        [
+          project.id,
+          action === "withdraw" ? researcher.userId : owner.userId,
+          key,
+        ],
+      );
+      expect(receipts.rows).toEqual([{ response_json: result }]);
+      expect(
+        (await catalog.listProjectKeywords(owner, project.id))
+          .keywordSetVersion,
+      ).toBe(result.keywordSetVersion);
+    },
+  );
+
   it("withdraws own suggestions and maintains disabled keyword vocabulary with optimistic receipts", async () => {
     const { catalog, database } = await authorityCatalog();
     const owner = authorityActor("maintenance-owner");
@@ -4070,7 +4474,8 @@ describe("project local processing policy", () => {
     const proposed = await catalog.suggestProjectKeyword(owner, project.id, {
       proposedLabel: "Public health",
       proposedDescription: "Original description",
-      language: "en",
+      // One phrase only: the keyword itself, in any language.
+      language: "mul",
       phrase: "public health",
       idempotencyKey: "suggest-maintained",
     });
@@ -4252,6 +4657,257 @@ describe("project local processing policy", () => {
     ).toEqual(
       expect.arrayContaining(["withdraw", "keyword_update", "alias_update"]),
     );
+  });
+
+  it("saves keyword details atomically with scoped snapshots and replay", async () => {
+    const { database, catalog, store } = await authorityCatalog();
+    const owner = authorityActor("details-owner");
+    const admin = authorityActor("details-admin");
+    const researcher = authorityActor("details-researcher");
+    await catalog.registerUser(owner, "Details Owner", "details_owner");
+    await catalog.registerUser(admin, "Details Admin", "details_admin");
+    await catalog.registerUser(
+      researcher,
+      "Details Researcher",
+      "details_researcher",
+    );
+    const project = await catalog.createProject(owner, { name: "Details" });
+    const other = await catalog.createProject(owner, { name: "Other details" });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      admin.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      researcher.userId,
+      "researcher",
+    );
+    const created = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Climate",
+      description: "Old",
+      aliases: [{ language: "es", phrase: "clima" }],
+      idempotencyKey: "create",
+    });
+    const owned = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Ocean",
+      idempotencyKey: "other",
+    });
+    const foreign = await catalog.createProjectKeyword(owner, other.id, {
+      label: "Foreign",
+      idempotencyKey: "foreign",
+    });
+    await catalog.updateProjectKeyword(owner, project.id, owned.keyword.id, {
+      enabled: false,
+      expectedKeywordVersion: 1,
+      expectedKeywordSetVersion: 3,
+      idempotencyKey: "disable",
+    });
+    const snapshot = (keyword: typeof created.keyword) =>
+      keyword.aliases.map(({ id, version, language, phrase, enabled }) => ({
+        id,
+        expectedAliasVersion: version,
+        language,
+        phrase,
+        enabled,
+      }));
+    const command: UpdateProjectKeywordDetailsRequest = {
+      label: "Atmosphere",
+      description: null,
+      expectedKeywordVersion: 1,
+      aliases: [
+        ...snapshot(created.keyword).map((alias) =>
+          alias.language === "es" ? { ...alias, enabled: false } : alias,
+        ),
+        { language: "fr", phrase: "air", enabled: true },
+      ],
+      idempotencyKey: "save",
+    };
+    const save = (input: typeof command, actor = owner) =>
+      catalog.updateProjectKeywordDetails(
+        actor,
+        project.id,
+        created.keyword.id,
+        input,
+      );
+    const before = await catalog.listProjectKeywords(owner, project.id);
+    const receiptCount = async () =>
+      Number(
+        (
+          await database.query<{ count: string }>(
+            "SELECT count(*) AS count FROM project_keyword_commands WHERE project_id=$1",
+            [project.id],
+          )
+        ).rows[0]!.count,
+      );
+    const receipts = await receiptCount();
+    await expect(save(command, researcher)).rejects.toMatchObject({
+      code: "project_access_denied",
+    });
+    await expect(
+      catalog.updateProjectKeywordDetails(
+        owner,
+        other.id,
+        created.keyword.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      save({ ...command, expectedKeywordVersion: 2 }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({ ...command, aliases: command.aliases.slice(1) }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({
+        ...command,
+        aliases: [snapshot(foreign.keyword)[0]!, ...command.aliases.slice(1)],
+      }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await expect(
+      save({
+        ...command,
+        aliases: command.aliases.map((alias) =>
+          "id" in alias ? { ...alias, expectedAliasVersion: 9 } : alias,
+        ),
+      }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    const conflicting = {
+      ...command,
+      aliases: [
+        ...command.aliases,
+        { language: "de", phrase: " OCEAN ", enabled: true },
+      ],
+    };
+    const inner = asCloudDatabase(database);
+    const writes: string[] = [];
+    const observed = new SharedProjectCatalog(
+      {
+        ...inner,
+        query<Row extends Record<string, unknown>>(
+          sql: string,
+          values?: readonly unknown[],
+        ) {
+          if (/(UPDATE|INSERT INTO) project_keyword(?:s|_aliases)/i.test(sql))
+            writes.push(sql);
+          return inner.query<Row>(sql, values);
+        },
+      },
+      store,
+    );
+    await expect(
+      observed.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        created.keyword.id,
+        conflicting,
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: owned.keyword.id },
+    });
+    expect(writes).toEqual([]);
+    // Inject failure at receipt insertion, after all row changes and scan enqueue.
+    const failing = new SharedProjectCatalog(
+      {
+        ...inner,
+        query<Row extends Record<string, unknown>>(
+          sql: string,
+          values?: readonly unknown[],
+        ) {
+          if (/INSERT INTO project_keyword_commands/i.test(sql))
+            return Promise.reject(new Error("injected receipt failure"));
+          return inner.query<Row>(sql, values);
+        },
+      },
+      store,
+    );
+    await expect(
+      failing.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        created.keyword.id,
+        command,
+      ),
+    ).rejects.toThrow("injected receipt failure");
+    expect(await catalog.listProjectKeywords(owner, project.id)).toEqual(
+      before,
+    );
+    expect(await receiptCount()).toBe(receipts);
+    const changed = await save(command, admin);
+    expect(changed.keywordSetVersion).toBe(before.keywordSetVersion + 1);
+    expect(changed.keyword).toMatchObject({
+      id: created.keyword.id,
+      label: "Atmosphere",
+      version: 2,
+    });
+    expect(changed.keyword.description).toBeUndefined();
+    expect(changed.keyword.aliases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: created.keyword.aliases.find((alias) => alias.language === "mul")!
+            .id,
+          language: "mul",
+          phrase: "Atmosphere",
+          enabled: true,
+          version: 2,
+        }),
+        expect.objectContaining({
+          language: "es",
+          phrase: "clima",
+          enabled: false,
+          version: 2,
+        }),
+        expect.objectContaining({
+          language: "fr",
+          phrase: "air",
+          enabled: true,
+          version: 1,
+        }),
+      ]),
+    );
+    expect(changed.keyword.aliases).toHaveLength(3);
+    await expect(save(command, admin)).resolves.toEqual(changed);
+    await expect(
+      save({ ...command, description: "Different" }, admin),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    await expect(save(command)).rejects.toMatchObject({ code: "stale_change" });
+    expect(await receiptCount()).toBe(receipts + 1);
+    const current = {
+      ...command,
+      expectedKeywordVersion: 2,
+      aliases: snapshot(changed.keyword),
+      idempotencyKey: "noop",
+    };
+    await expect(save(current)).rejects.toMatchObject({ code: "conflict" });
+    const alternate = changed.keyword.aliases.find(
+      (alias) => alias.language === "fr",
+    )!;
+    await catalog.updateProjectKeywordAlias(
+      owner,
+      project.id,
+      created.keyword.id,
+      alternate.id,
+      {
+        enabled: false,
+        expectedAliasVersion: alternate.version,
+        expectedKeywordSetVersion: changed.keywordSetVersion,
+        idempotencyKey: "concurrent",
+      },
+    );
+    await expect(
+      save({ ...current, description: "Stale alias" }),
+    ).rejects.toMatchObject({ code: "stale_change" });
+    await database.query("UPDATE projects SET state='archived' WHERE id=$1", [
+      project.id,
+    ]);
+    await expect(
+      save({ ...current, description: "Archived" }),
+    ).rejects.toMatchObject({ code: "project_archived" });
   });
 
   it("uses per-item keyword versions and preserves ownership across maintenance and review", async () => {
@@ -4867,7 +5523,111 @@ describe("project local processing policy", () => {
           [project.id],
         )
       ).rows[0],
-    ).toEqual({ keywords: 1, aliases: 1, receipts: 1 });
+      // The suggested phrase, and the keyword itself in any language.
+    ).toEqual({ keywords: 1, aliases: 2, receipts: 1 });
+  });
+
+  it.each([
+    ["a new phrase", "mul", []],
+    ["a saved phrase, edited", "mul", [{ language: "en", phrase: "water" }]],
+    [
+      "a name that was already a phrase",
+      "mul",
+      [{ language: "mul", phrase: "Sea" }],
+    ],
+  ] as const)(
+    "keeps the old name when one save renames a keyword and lists it as %s",
+    async (how, language, aliases) => {
+      const { catalog } = await authorityCatalog();
+      const owner = authorityActor("rename-owner");
+      await catalog.registerUser(owner, "Rename Owner", "rename_owner");
+      const project = await catalog.createProject(owner, { name: "Rename" });
+      const { keyword } = await catalog.createProjectKeyword(
+        owner,
+        project.id,
+        {
+          label: "Ocean",
+          aliases: aliases.map((alias) => ({ ...alias })),
+          idempotencyKey: "create-ocean",
+        },
+      );
+      const edits = how === "a saved phrase, edited";
+      const saved = await catalog.updateProjectKeywordDetails(
+        owner,
+        project.id,
+        keyword.id,
+        {
+          label: "Sea",
+          description: null,
+          expectedKeywordVersion: 1,
+          aliases: [
+            ...keyword.aliases.map((alias) => ({
+              id: alias.id,
+              expectedAliasVersion: alias.version,
+              ...(edits && alias.phrase === "water"
+                ? { language, phrase: "Ocean" }
+                : { language: alias.language, phrase: alias.phrase }),
+              enabled: true,
+            })),
+            ...(edits ? [] : [{ language, phrase: "Ocean", enabled: true }]),
+          ],
+          idempotencyKey: "rename-ocean",
+        },
+      );
+      expect(saved.keyword.label).toBe("Sea");
+      expect(
+        saved.keyword.aliases
+          .map((alias) => [alias.language, alias.phrase, alias.enabled])
+          .sort(),
+      ).toEqual([
+        ["mul", "Ocean", true],
+        ["mul", "Sea", true],
+      ]);
+    },
+  );
+
+  it("refuses a suggested keyword whose name another keyword already matches", async () => {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor("suggested-name-owner");
+    await catalog.registerUser(owner, "Name Owner", "suggested_name_owner");
+    const project = await catalog.createProject(owner, { name: "Names" });
+    const { keyword } = await catalog.createProjectKeyword(owner, project.id, {
+      label: "Rip current",
+      aliases: [{ language: "en", phrase: "riptide" }],
+      idempotencyKey: "create-rip-current",
+    });
+    const suggested = await catalog.suggestProjectKeyword(owner, project.id, {
+      proposedLabel: "Riptide",
+      language: "en",
+      phrase: "undertow",
+      idempotencyKey: "suggest-riptide",
+    });
+    if (suggested.resolution === "already_approved") throw new Error("pending");
+    await expect(
+      catalog.reviewProjectKeywordSuggestion(
+        owner,
+        project.id,
+        suggested.suggestion.id,
+        {
+          action: "approve",
+          expectedSuggestionVersion: 1,
+          expectedKeywordSetVersion: 2,
+          idempotencyKey: "approve-riptide",
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "phrase_owned",
+      current: { keywordId: keyword.id, phrase: "riptide" },
+    });
+    expect(
+      (
+        await database.query(
+          `SELECT (SELECT count(*)::integer FROM project_keywords WHERE project_id = $1) AS keywords,
+                  state FROM project_keyword_suggestions WHERE id = $2`,
+          [project.id, suggested.suggestion.id],
+        )
+      ).rows[0],
+    ).toEqual({ keywords: 1, state: "pending" });
   });
 
   it("rejects approval of alias 101 without partial review evidence", async () => {
@@ -4936,7 +5696,7 @@ describe("project local processing policy", () => {
           enabled, version, created_by, updated_by, created_at, updated_at)
        SELECT gen_random_uuid(), $1, $2, 'en', 'Energy alias ' || ordinal,
               'energy alias ' || ordinal, true, 1, $3, $3, $4, $4
-       FROM generate_series(1, 99) AS ordinal`,
+       FROM generate_series(1, 98) AS ordinal`,
       [project.id, approved.keyword!.id, owner.userId, createdAt],
     );
     const overflow = await catalog.suggestProjectKeyword(
@@ -5465,7 +6225,10 @@ describe("project local processing policy", () => {
   });
 
   it("projects keyword counts from only the latest completed scan per source", async () => {
-    const { database, catalog } = await authorityCatalog();
+    const database = await createSourceKeywordGuardDatabase();
+    databases.add(database);
+    const store = new MemoryTranscriptObjectStore();
+    const catalog = new SharedProjectCatalog(database, store);
     const owner = authorityActor("latest-scan-owner");
     await catalog.registerUser(owner, "Latest Scan Owner", "latest_scan_owner");
     const project = await catalog.createProject(owner, {
@@ -5559,6 +6322,41 @@ describe("project local processing policy", () => {
         );
       }
     }
+    // #1046: current-only projection differs deliberately from legacy fallback.
+    const projection = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 100,
+      offset: 0,
+    });
+    expect(projection.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 3, sourceCount: 2 },
+    ]);
+    expect(
+      projection.rows.map(({ source, hits }) => [
+        source.id,
+        hits.state,
+        hits.total,
+      ]),
+    ).toEqual([
+      [sources[0], "complete", 2],
+      [sources[1], "complete", 1],
+      [sources[2], "complete", 0],
+      [sources[3], "pending", null],
+    ]);
+    expect(projection.matchedSourceCount).toBe(4);
+    const outsider = authorityActor("1046-outsider");
+    await catalog.registerUser(outsider, "Outside Project");
+    await expect(
+      catalog.listSourceKeywordHits(outsider, project.id, projection.query),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    expect(projection.rows[0]?.hits.identity).toEqual({
+      kind: "video",
+      transcriptVersionId: transcripts[0],
+      scanId: "00000000-0000-4000-8000-000000000002",
+    });
     const result = await catalog.listProjectKeywords(owner, project.id);
     expect(result.keywords).toMatchObject([
       { id: keywordId, matchCount: 3, sourceCount: 2 },
@@ -5605,9 +6403,37 @@ describe("project local processing policy", () => {
       [project.id, sources[1]],
     );
     expect(await selectedForSecondSource()).toBe(priorSelection);
+    const noActive = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      noActive.rows.find(({ source }) => source.id === sources[1])?.hits,
+    ).toEqual({ state: "no_text", total: null, counts: [], identity: null });
+    expect(noActive.totals[0]?.occurrenceCount).toBe(2);
     await database.query(
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [transcripts[1], project.id, sources[1]],
+    );
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=2,artifact_schema_version=2
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
+    );
+    const wrongSchema = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      wrongSchema.rows.find(({ source }) => source.id === sources[0])?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
+    expect(wrongSchema.totals[0]?.occurrenceCount).toBe(1);
+    await database.query(
+      `UPDATE project_keyword_scans SET scanner_schema_version=1,artifact_schema_version=1
+       WHERE project_id=$1 AND video_id=$2 AND keyword_set_version=2`,
+      [project.id, sources[0]],
     );
     const filter = { keywordId, limit: 50, offset: 0 };
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
@@ -5676,6 +6502,34 @@ describe("project local processing policy", () => {
       "UPDATE project_videos SET active_transcript_version_id=$1 WHERE project_id=$2 AND video_id=$3",
       [replacementTranscript, project.id, sources[2]],
     );
+    // Even an old completed scan with zero occurrences is not a current
+    // zero: the new active transcript is pending until its own scan completes.
+    const replacementProjection = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(
+      replacementProjection.rows.find(({ source }) => source.id === sources[2])
+        ?.hits,
+    ).toEqual({ state: "pending", total: null, counts: [], identity: null });
+    const currentOnly = await catalog.listSourceKeywordHits(owner, project.id, {
+      selectedKeywordIds: [keywordId],
+      sort: "hits",
+      direction: "desc",
+      hidden: "exclude",
+      limit: 1,
+      offset: 0,
+    });
+    expect(currentOnly.visibleSourceCount).toBe(3);
+    expect(currentOnly.matchedSourceCount).toBe(1);
+    expect(currentOnly.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 1, sourceCount: 1 },
+    ]);
+    expect(currentOnly.rows.map(({ source }) => source.id)).toEqual([
+      sources[1],
+    ]);
+    expect(currentOnly.revision).not.toBe(projection.revision);
     const replaced = await catalog.listProjectKeywords(owner, project.id);
     expect(replaced.keywords).toMatchObject([
       { id: keywordId, matchCount: 12, sourceCount: 3 },
@@ -5690,7 +6544,7 @@ describe("project local processing policy", () => {
     const other = await catalog.createProject(owner, {
       name: "Other scan tenant",
     });
-    await catalog.addVideo(
+    const otherVideo = await catalog.addVideo(
       owner,
       other.id,
       {
@@ -5705,6 +6559,23 @@ describe("project local processing policy", () => {
     expect(await catalog.library.listSources(owner, other.id, filter)).toEqual(
       [],
     );
+    // An authorized read of the other tenant must succeed and report exactly
+    // its own source; sharing the provider video never duplicates or imports
+    // rows or active scan identity from the first tenant.
+    await expect(
+      catalog.listSourceKeywordHits(owner, other.id, projection.query),
+    ).resolves.toMatchObject({
+      projectId: other.id,
+      visibleSourceCount: 1,
+      matchedSourceCount: 1,
+      totals: [],
+      rows: [
+        {
+          source: { id: otherVideo.id, projectId: other.id },
+          hits: { state: "no_text", total: null, counts: [], identity: null },
+        },
+      ],
+    });
     // The selection itself is project-scoped, not only the queries around it.
     expect(
       (
@@ -5731,6 +6602,24 @@ describe("project local processing policy", () => {
         VALUES ($1,$2,$3,$4,3,1,1,'failed',1,'fixture','Fixture failure',$5,now())`,
       [randomUUID(), project.id, sources[1], transcripts[1], owner.userId],
     );
+    const exactPending = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      projection.query,
+    );
+    expect(exactPending.rows).toHaveLength(3);
+    expect(
+      exactPending.rows.every(
+        ({ hits }) => hits.state === "pending" && hits.total === null,
+      ),
+    ).toBe(true);
+    expect(exactPending.totals[0]?.occurrenceCount).toBe(0);
+    const queuedHidden = await catalog.listSourceKeywordHits(
+      owner,
+      project.id,
+      { ...projection.query, hidden: "only" },
+    );
+    expect(queuedHidden.rows[0]?.hits.state).toBe("pending");
     const pending = await catalog.listProjectKeywords(owner, project.id);
     // With no completed scan for the new identity, fallback is by completion
     // time, then scan ID for source 0, whose two scans completed together.
@@ -5767,6 +6656,324 @@ describe("project local processing policy", () => {
         },
       ),
     ).resolves.toEqual(approved);
+
+    // Add a second active keyword and a disabled one. These are synthetic
+    // persisted scan receipts, including a deliberately disabled count to
+    // prove that the projection itself enforces the enabled vocabulary.
+    const second = randomUUID();
+    const disabled = randomUUID();
+    await database.query(
+      `INSERT INTO project_keywords (id,project_id,label,normalized_label,enabled,created_by,updated_by)
+       VALUES ($1,$2,'Council','council',true,$3,$3),
+              ($4,$2,'Disabled','disabled',false,$3,$3)`,
+      [second, project.id, owner.userId, disabled],
+    );
+    await database.query(
+      "UPDATE projects SET keyword_set_version=4 WHERE id=$1",
+      [project.id],
+    );
+    const scanCounts = [
+      [{ keywordId, occurrenceCount: 70 }],
+      [{ keywordId: second, occurrenceCount: 3 }],
+      [
+        { keywordId, occurrenceCount: 5 },
+        { keywordId: second, occurrenceCount: 2 },
+        { keywordId: disabled, occurrenceCount: 100 },
+      ],
+    ];
+    for (const [i, counts] of scanCounts.entries()) {
+      await database.query(
+        `INSERT INTO project_keyword_scans
+         (id,project_id,video_id,transcript_version_id,keyword_set_version,
+          scanner_schema_version,state,attempt,approved_keyword_count,artifact_object_key,
+          artifact_object_version_id,artifact_sha256,artifact_size_bytes,artifact_schema_version,
+          occurrence_count,matched_keyword_count,duration_ms,terminal_actor_id,completed_at,keyword_counts)
+         VALUES ($1,$2,$3,$4,4,1,'completed',1,3,'fixtures/new-counts.json','fixture-version',
+           $5,1,1,$6,$7,60000,$8,now(),$9)`,
+        [
+          randomUUID(),
+          project.id,
+          sources[i],
+          transcripts[i],
+          "e".repeat(64),
+          counts.reduce((sum, c) => sum + c.occurrenceCount, 0),
+          counts.length,
+          owner.userId,
+          JSON.stringify(counts),
+        ],
+      );
+    }
+    await database.query(
+      `UPDATE library_sources SET recent_sort_at='2026-01-01T00:00:00Z' WHERE project_id=$1`,
+      [project.id],
+    );
+    await database.query(
+      `INSERT INTO library_sources(project_id,id,kind,bibliography,recent_sort_at)
+       SELECT $1,gen_random_uuid(),'offline',
+              jsonb_build_object('title',jsonb_build_object('value','Filler ' || n)),
+              '2026-02-01T00:00:00Z'::timestamptz
+       FROM generate_series(1,105) n`,
+      [project.id],
+    );
+    const readHits = (overrides: Partial<SourceKeywordHitsQuery> = {}) =>
+      catalog.listSourceKeywordHits(owner, project.id, {
+        selectedKeywordIds: [],
+        sort: "date",
+        direction: "desc",
+        hidden: "exclude",
+        limit: 100,
+        offset: 0,
+        ...overrides,
+      });
+    const unfiltered = await readHits();
+    expect(unfiltered.visibleSourceCount).toBe(108);
+    expect(unfiltered.matchedSourceCount).toBe(108);
+    expect(
+      unfiltered.rows.every(
+        ({ source, hits }) =>
+          source.kind === "offline" &&
+          hits.state === "no_text" &&
+          hits.total === null,
+      ),
+    ).toBe(true);
+    expect(unfiltered.totals).toEqual([
+      { keywordId, label: "Climate", occurrenceCount: 5, sourceCount: 1 },
+      {
+        keywordId: second,
+        label: "Council",
+        occurrenceCount: 5,
+        sourceCount: 2,
+      },
+    ]);
+    const selectedKeywordIds = [keywordId, second];
+    const sorted = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(sorted.matchedSourceCount).toBe(2);
+    expect(sorted.totals).toEqual(unfiltered.totals);
+    expect(
+      sorted.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[2], 7]]);
+    const next = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+      offset: 1,
+    });
+    expect(
+      next.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[1], 3]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "hits", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "asc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[1], sources[2]]);
+    expect(
+      (
+        await readHits({ selectedKeywordIds, sort: "title", direction: "desc" })
+      ).rows.map(({ source }) => source.id),
+    ).toEqual([sources[2], sources[1]]);
+    expect(
+      (await readHits({ selectedKeywordIds: [second], sort: "hits" })).rows.map(
+        ({ source, hits }) => [source.id, hits.total],
+      ),
+    ).toEqual([
+      [sources[1], 3],
+      [sources[2], 2],
+    ]);
+    expect(
+      (await readHits({ selectedKeywordIds: [disabled] })).matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, kind: "offline" }))
+        .matchedSourceCount,
+    ).toBe(0);
+    expect(
+      (await readHits({ selectedKeywordIds, q: "fixture 2" }))
+        .matchedSourceCount,
+    ).toBe(1);
+    const hidden = await readHits({ hidden: "only", selectedKeywordIds });
+    expect(
+      hidden.rows.map(({ source, hits }) => [source.id, hits.total]),
+    ).toEqual([[sources[0], 70]]);
+    expect(hidden.totals).toEqual(unfiltered.totals);
+    const tenant = await catalog.listSourceKeywordHits(owner, other.id, {
+      ...unfiltered.query,
+      selectedKeywordIds,
+    });
+    expect(tenant.totals).toEqual([]);
+    expect(tenant.matchedSourceCount).toBe(0);
+    const tenantUnfiltered = await catalog.listSourceKeywordHits(
+      owner,
+      other.id,
+      {
+        ...unfiltered.query,
+        selectedKeywordIds: [],
+      },
+    );
+    expect(tenantUnfiltered.rows.map(({ hits }) => hits.state)).toEqual([
+      "no_text",
+    ]);
+    expect(
+      (await readHits({ selectedKeywordIds, sort: "hits", limit: 1 })).revision,
+    ).toBe(sorted.revision);
+    // Store actual private scanner evidence for this current source. The
+    // earliest Climate hit must not win when Council alone is selected.
+    const {
+      rows: [climateAlias],
+    } = await database.query<{ id: string }>(
+      "SELECT id FROM project_keyword_aliases WHERE project_id=$1 AND keyword_id=$2",
+      [project.id, keywordId],
+    );
+    const councilAlias = randomUUID();
+    await database.query(
+      "INSERT INTO project_keyword_aliases(id,project_id,keyword_id,language,phrase,normalized_phrase,created_by,updated_by) VALUES($1,$2,$3,'en','council','council',$4,$4)",
+      [councilAlias, project.id, second, owner.userId],
+    );
+    const trackId = randomUUID(),
+      segmentId = randomUUID();
+    const occurrences = [
+      {
+        keywordId,
+        aliasId: String(climateAlias!.id),
+        count: 5,
+        start: 100,
+        context: "Climate",
+      },
+      {
+        keywordId: second,
+        aliasId: councilAlias,
+        count: 2,
+        start: 2000,
+        context: "Council",
+      },
+    ].flatMap((entry) =>
+      Array.from({ length: entry.count }, (_, i) => {
+        const startMs = entry.start + i * 100;
+        const evidence = {
+          keywordId: entry.keywordId,
+          aliasId: entry.aliasId,
+          trackId,
+          language: "en",
+          segmentIds: [segmentId],
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          context: entry.context,
+        };
+        return {
+          id: randomUUID(),
+          keywordId: entry.keywordId,
+          startMs,
+          endMs: startMs + 90,
+          timingPrecision: "word",
+          evidence: [evidence],
+        };
+      }),
+    );
+    const artifact = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        scannerSchemaVersion: 1,
+        projectId: project.id,
+        projectVideoId: sources[2],
+        transcriptVersionId: transcripts[2],
+        keywordSetVersion: 4,
+        occurrences,
+      }),
+    );
+    const stored = await store.put({
+      key: "fixtures/1046-first-hit.json",
+      bytes: artifact,
+      sha256: createHash("sha256").update(artifact).digest("hex"),
+      contentType: "application/json",
+    });
+    await database.query(
+      "UPDATE project_keyword_scans SET artifact_object_key=$1,artifact_object_version_id=$2,artifact_sha256=$3,artifact_size_bytes=$4 WHERE project_id=$5 AND video_id=$6 AND keyword_set_version=4",
+      [
+        stored.key,
+        stored.versionId,
+        stored.sha256,
+        artifact.length,
+        project.id,
+        sources[2],
+      ],
+    );
+    const selected = await readHits({
+      selectedKeywordIds: [second],
+      q: "fixture 2",
+    });
+    const selectedRow = selected.rows[0]!;
+    if (selectedRow.hits.state !== "complete")
+      throw new Error("Expected current video hits");
+    const resolverInput = {
+      sourceId: selectedRow.source.id,
+      identity: selectedRow.hits.identity,
+      query: selected.query,
+      keywordSetVersion: selected.keywordSetVersion,
+    };
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      trackId,
+      segmentIds: [segmentId],
+      seekMs: 2000,
+      aliasPhrase: "council",
+      transcriptVersionId: transcripts[2],
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        query: { ...selected.query, selectedKeywordIds: [keywordId, second] },
+      }),
+    ).resolves.toMatchObject({
+      kind: "keyword",
+      seekMs: 100,
+      aliasPhrase: "climate",
+    });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, other.id, resolverInput),
+    ).resolves.toBeNull();
+    await expect(
+      catalog.resolveSourceKeywordHit(outsider, project.id, resolverInput),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, {
+        ...resolverInput,
+        identity: {
+          kind: "video",
+          transcriptVersionId: transcripts[2]!,
+          scanId: randomUUID(),
+        },
+      }),
+    ).resolves.toBeNull();
+    // A keyword edit advances the set version: the identical source rows can
+    // no longer offer those exact hits, and the response revision must change.
+    await database.query(
+      "UPDATE projects SET keyword_set_version=5 WHERE id=$1",
+      [project.id],
+    );
+    const edited = await readHits({
+      selectedKeywordIds,
+      sort: "hits",
+      limit: 1,
+    });
+    expect(edited.matchedSourceCount).toBe(0);
+    expect(edited.totals.every((total) => total.occurrenceCount === 0)).toBe(
+      true,
+    );
+    expect(edited.revision).not.toBe(sorted.revision);
+    await expect(
+      catalog.resolveSourceKeywordHit(owner, project.id, resolverInput),
+    ).resolves.toBeNull();
   });
 
   it.each(["researcher", "editor"] as const)(
@@ -6946,7 +8153,285 @@ describe("project governance lifecycle", () => {
   });
 });
 
+describe("project clips CSV", () => {
+  it("#972 exports all 501 authorized clips in recent-list order without lifting the screen cap", async () => {
+    const { catalog, database } = await authorityCatalog();
+    const owner = authorityActor("csv-owner");
+    const outsider = authorityActor("csv-outsider");
+    await catalog.registerUser(owner, "CSV Owner");
+    await catalog.registerUser(outsider, "CSV Outsider");
+    const project = await catalog.createProject(owner, { name: "CSV project" });
+    const other = await catalog.createProject(outsider, {
+      name: "Other project",
+    });
+    const original = await catalog.createClipCandidate(
+      owner,
+      project.id,
+      clipCandidateFixtureInput("csv-original", { body: "A comment" }),
+    );
+    const unrelated = await catalog.createClipCandidate(
+      outsider,
+      other.id,
+      clipCandidateFixtureInput("csv-unrelated"),
+    );
+    await database.query(
+      `UPDATE clip_candidates SET created_at = '2026-08-21T12:00:00.000001Z'
+       WHERE id = $1`,
+      [original.id],
+    );
+    await database.query(
+      `INSERT INTO clip_candidates
+       SELECT (jsonb_populate_record(NULL::clip_candidates,
+         to_jsonb(c) || jsonb_build_object(
+           'id', ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+           'idempotency_key', 'csv-generated-' || i,
+           'created_at', '2026-08-21T12:00:00.000001Z'::timestamptz +
+             (CASE WHEN i <= 3 THEN 0 ELSE 1 END) * interval '1 microsecond'
+         ))).*
+       FROM clip_candidates c CROSS JOIN generate_series(1, 500) i
+       WHERE c.id = $1`,
+      [original.id],
+    );
+    const generated = Array.from(
+      { length: 500 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const expected = generated
+      .slice(3)
+      .concat([...generated.slice(0, 3), original.id].sort());
+
+    const csv = await catalog.exportClipCandidatesCsv(owner, project.id);
+    const [header, ...rows] = csv.trimEnd().split("\r\n");
+    expect(header).toContain('"project_id","project_name","clip_id"');
+    expect(rows).toHaveLength(501);
+    expect(rows.map((row) => row.split(",")[2])).toEqual(
+      expected.map((id) => `"${id}"`),
+    );
+    expect(csv).not.toContain(unrelated.id);
+    expect(rows.find((row) => row.includes(original.id))).toContain(
+      '"Context","1",',
+    );
+    expect(csv.endsWith("\r\n")).toBe(true);
+
+    const recent = await catalog.listClipCandidates(owner, project.id);
+    expect(recent.map((clip) => clip.id)).toEqual(expected.slice(0, 500));
+    await expect(
+      catalog.exportClipCandidatesCsv(outsider, project.id),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    const empty = await catalog.createProject(owner, { name: "Empty project" });
+    expect(await catalog.exportClipCandidatesCsv(owner, empty.id)).toBe(
+      header + "\r\n",
+    );
+  });
+});
+
 describe("clip comment authority and atomic first comment", () => {
+  it.each([
+    { body: "Music swells @12:34", mentionsAlice: false },
+    { body: "Not sure, ask @alice...", mentionsAlice: true },
+  ])(
+    "preserves ordinary @ text in comments and first comments: $body",
+    async ({ body, mentionsAlice }) => {
+      const { catalog } = await authorityCatalog();
+      const owner = authorityActor("ordinary-mention-owner");
+      const alice = authorityActor("ordinary-mention-alice");
+      await catalog.registerUser(owner, "Owner", "ordinary_owner");
+      await catalog.registerUser(alice, "Alice", "alice");
+      const project = await catalog.createProject(owner, {
+        name: "Ordinary mention punctuation",
+      });
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        alice.userId,
+        "researcher",
+      );
+      const mentions = mentionsAlice
+        ? [{ id: alice.userId, handle: "alice", displayName: "Alice" }]
+        : [];
+      const clip = await catalog.createClipCandidate(owner, project.id, {
+        ...clipCandidateFixtureInput("ordinary-mention-clip"),
+        firstComment: { body },
+      });
+      expect(clip.firstComment).toMatchObject({ body, mentions });
+      const comment = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        {
+          idempotencyKey: "ordinary-mention-comment",
+          body,
+        },
+      );
+      expect(comment).toMatchObject({ body, mentions });
+      await expect(
+        catalog.readClipComment(owner, project.id, clip.id, comment.id),
+      ).resolves.toEqual(comment);
+      await expect(
+        catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          clip.firstComment!.id,
+        ),
+      ).resolves.toEqual(clip.firstComment);
+    },
+  );
+
+  it.each(["jordan.okafor", "ab"])(
+    "projects email-free Discord names (%s) while keeping invitation, roster and comment history IDs",
+    async (username) => {
+      const { catalog, database } = await authorityCatalog();
+      const owner = authorityActor("discord-projection-owner");
+      const outsider = authorityActor("discord-projection-outsider");
+      const discord = {
+        userId: randomUUID(),
+        externalSubject: "discord:123456789",
+      };
+      await catalog.registerUser(owner, "Owner");
+      await catalog.registerUser(outsider, "Outsider");
+      const initialHandle =
+        "user_" + discord.userId.replaceAll("-", "").slice(0, 20);
+      await database.query(
+        "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle,profile_pending) VALUES($1,$2,'Invited',$3,$3,true)",
+        [discord.userId, discord.externalSubject, initialHandle],
+      );
+      const before = "2026-12-26T12:00:00.000Z";
+      await database.query(
+        "INSERT INTO discord_account_identities(discord_id,user_id,username,observed_at) VALUES('123456789',$1,$2,$3)",
+        [discord.userId, username, before],
+      );
+      const observe = (username: string, observedAt: string) =>
+        catalog.resolveDiscordIdentity(
+          { subject: "discord:123456789", username, observedAt },
+          0,
+        );
+      await observe(username, before);
+      const project = await catalog.createProject(owner, {
+        name: "Discord projections",
+      });
+      const invitation = await catalog.createProjectInvitation(
+        owner,
+        project.id,
+        {
+          handle: username,
+          role: "researcher",
+          expiresInDays: 7,
+          idempotencyKey: "discord-invite",
+        },
+      );
+      expect(invitation.invitee).toEqual({
+        id: discord.userId,
+        handle: username,
+      });
+      expect(await catalog.listProjectInvitations(owner, project.id)).toEqual([
+        invitation,
+      ]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true),
+      ).toEqual([invitation]);
+      expect(
+        await catalog.listProjectInvitations(owner, project.id, true, true),
+      ).toEqual([
+        {
+          ...invitation,
+          invitee: { ...invitation.invitee, displayName: username },
+        },
+      ]);
+      await expect(
+        catalog.listProjectInvitations(outsider, project.id, true, true),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(
+        (await catalog.listMyProjectInvitations(discord, true))[0],
+      ).toMatchObject({ inviter: { id: owner.userId, displayName: "Owner" } });
+      await catalog.decideProjectInvitation(discord, invitation.id, {
+        decision: "accept",
+        expectedVersion: 1,
+        idempotencyKey: "discord-accept",
+      });
+      const clip = await catalog.createClipCandidate(
+        owner,
+        project.id,
+        clipCandidateFixtureInput("discord-projection"),
+      );
+      const oldComment = await catalog.createClipComment(
+        discord,
+        project.id,
+        clip.id,
+        { idempotencyKey: "discord-before", body: "Before rename" },
+      );
+      const oldMention = await catalog.createClipComment(
+        owner,
+        project.id,
+        clip.id,
+        { idempotencyKey: "mention-before", body: `Ask @${username}.` },
+      );
+      const oldIdentity = {
+        id: discord.userId,
+        handle: username,
+        displayName: username,
+      };
+      expect(oldComment.author).toEqual(oldIdentity);
+      expect(oldMention.mentions).toEqual([oldIdentity]);
+      await observe("new.name", "2026-12-26T12:01:00.000Z");
+      const newIdentity = { ...oldIdentity, displayName: "new.name" };
+      expect(
+        (
+          await catalog.listProjectInvitations(owner, project.id, true, true)
+        )[0],
+      ).toMatchObject({ id: invitation.id, invitee: newIdentity });
+      const roster = await catalog.listProjectMembers(owner, project.id);
+      expect(roster.find((row) => row.userId === discord.userId)).toMatchObject(
+        {
+          user: newIdentity,
+          displayName: "new.name",
+          verifiedEmail: null,
+        },
+      );
+      const ownRow = (
+        await catalog.listProjectMembers(discord, project.id)
+      ).find((row) => row.userId === discord.userId);
+      expect(ownRow).toMatchObject({ user: newIdentity });
+      expect(ownRow).not.toHaveProperty("verifiedEmail");
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldComment.id,
+        ),
+      ).toEqual(oldComment);
+      expect(
+        await catalog.readClipComment(
+          owner,
+          project.id,
+          clip.id,
+          oldMention.id,
+        ),
+      ).toEqual(oldMention);
+      expect(
+        (
+          await catalog.createClipComment(discord, project.id, clip.id, {
+            idempotencyKey: "discord-after",
+            body: "After rename",
+          })
+        ).author,
+      ).toEqual(newIdentity);
+      expect(
+        (
+          await catalog.createClipComment(owner, project.id, clip.id, {
+            idempotencyKey: "mention-after",
+            body: `Ask @${username}.`,
+          })
+        ).mentions,
+      ).toEqual([newIdentity]);
+      expect(
+        (await database.query("SELECT * FROM verified_member_emails")).rows,
+      ).toEqual([]);
+    },
+  );
+
   it("preserves historical author and mention snapshots across a profile rename and handle reuse", async () => {
     const { catalog } = await authorityCatalog();
     const owner = authorityActor("rename-owner");
@@ -7821,6 +9306,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player range fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const noSpeechAttestation = {
       schemaVersion: 1 as const,
       actor: {
@@ -8210,6 +9696,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player attached fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const transcript = clipCandidateFixtureInput("player-attached-speech");
     const transcriptAttachment = {
       ...transcript.selection,
@@ -8304,6 +9791,7 @@ describe("player-range clip authority and export eligibility", () => {
     const project = await catalog.createProject(owner, {
       name: "Player unattached fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const video = {
       youtubeVideoId: "PlayerRangeUnattached1",
       canonicalUrl: "https://www.youtube.com/watch?v=PlayerRangeUnattached1",
@@ -9668,6 +11156,99 @@ describe("project-video language decisions", () => {
         finalizeCommand,
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+    // A demotion before reservation must not even change the import version.
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const importSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [grant.importId],
+      );
+    const beforeReservation = (await importSnapshot()).rows;
+    const reservationAuthorizationRace = racingCatalog(database, store, {
+      beforeWriteTransaction: async () => {
+        await database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+      },
+    });
+    await expect(
+      reservationAuthorizationRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        grant.importId,
+        finalizeCommand,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await importSnapshot()).rows).toEqual(beforeReservation);
+    // Revoke an initially authorized editor after candidate upload begins.
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const putCandidate = store.put.bind(store);
+    const candidateUpload = vi
+      .spyOn(store, "put")
+      .mockImplementationOnce(async (input) => {
+        const result = await putCandidate(input);
+        await database.query(
+          "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+        return result;
+      });
+    await expect(
+      catalog.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        grant.importId,
+        finalizeCommand,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(candidateUpload).toHaveBeenCalled();
+    candidateUpload.mockRestore();
+    expect(
+      await store.list(
+        `projects/${project.id}/videos/${item.catalogVideoId}/manual-imports/${grant.importId}/candidate`,
+      ),
+    ).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT state FROM manual_timed_transcript_imports WHERE id = $1",
+          [grant.importId],
+        )
+      ).rows,
+    ).toEqual([{ state: "staged" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM manual_timed_transcript_candidates WHERE import_id = $1",
+          [grant.importId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await database.query(
+          "SELECT state FROM transcription_batch_items WHERE id = $1",
+          [item.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "needs_language_confirmation" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM transcript_versions WHERE project_id = $1",
+          [project.id],
+        )
+      ).rows,
+    ).toEqual([{ id: previousTranscriptId }]);
     const [finalized, concurrent] = await Promise.all([
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -9819,6 +11400,25 @@ describe("project-video language decisions", () => {
     });
     expect(review.english.sourceTrackId).toBe(review.original.trackId);
     expect(review).not.toHaveProperty("objectKey");
+    // An archived project stays readable (#286), for the same people only.
+    const move = async (command: "archive" | "restore") =>
+      catalog.changeProjectState(actor, project.id, command, {
+        expectedVersion: (await catalog.getProject(actor, project.id)).version,
+        idempotencyKey: randomUUID(),
+      });
+    await move("archive");
+    const reviewAs = (who: typeof actor) =>
+      catalog.reviewManualTimedTranscriptCandidate(
+        who,
+        project.id,
+        item.catalogVideoId!,
+        winner.candidate!.candidateId,
+        { offset: 0, limit: 3 },
+      );
+    expect(await reviewAs(actor)).toEqual(review);
+    for (const who of [viewer, outsider])
+      await expect(reviewAs(who)).rejects.toMatchObject({ statusCode: 403 });
+    await move("restore");
 
     const corruptedStore: TranscriptObjectStore = {
       put: (input) => store.put(input),
@@ -9868,6 +11468,47 @@ describe("project-video language decisions", () => {
         { ...activationBase, idempotencyKey: "corrupt-activation" },
       ),
     ).rejects.toMatchObject({ statusCode: 422 });
+    await database.query(
+      "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+      [project.id, viewer.userId],
+    );
+    const readCandidate = store.getBounded.bind(store);
+    const activationRead = vi
+      .spyOn(store, "getBounded")
+      .mockImplementationOnce(async (key, versionId, maxBytes) => {
+        const result = await readCandidate(key, versionId, maxBytes);
+        await database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [project.id, viewer.userId],
+        );
+        return result;
+      });
+    await expect(
+      catalog.activateManualTimedTranscriptCandidate(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        { ...activationBase, idempotencyKey: "revoked-activation" },
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(activationRead).toHaveBeenCalled();
+    activationRead.mockRestore();
+    expect(
+      (
+        await database.query(
+          "SELECT active_transcript_version_id FROM project_videos WHERE project_id = $1 AND video_id = $2",
+          [project.id, item.catalogVideoId],
+        )
+      ).rows,
+    ).toEqual(before.rows);
+    expect(
+      (
+        await database.query(
+          "SELECT id FROM manual_timed_transcript_activations WHERE candidate_id = $1",
+          [review.candidateId],
+        )
+      ).rows,
+    ).toEqual([]);
     const concurrentActivationCatalog = new SharedProjectCatalog(
       database,
       store,
@@ -10133,17 +11774,18 @@ describe("project-video language decisions", () => {
          WHERE pv.project_id = $1 AND pv.video_id = $2`,
         [project.id, item.catalogVideoId!],
       );
+      const pendingCommand = {
+        ...command,
+        idempotencyKey,
+        languageDecisionId: decisionSnapshot.rows[0]!.id,
+        expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
+        expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
+      };
       const pendingGrant = await catalog.createManualTimedTranscriptImport(
         actor,
         project.id,
         item.catalogVideoId!,
-        {
-          ...command,
-          idempotencyKey,
-          languageDecisionId: decisionSnapshot.rows[0]!.id,
-          expectedDecisionVersion: decisionSnapshot.rows[0]!.decision_version,
-          expectedBatchItemVersion: itemSnapshot.rows[0]!.version,
-        },
+        pendingCommand,
       );
       const pendingOriginal = pendingGrant.targets.find(
         (target) => target.role === "original",
@@ -10165,6 +11807,7 @@ describe("project-video language decisions", () => {
       });
       return {
         grant: pendingGrant,
+        command: pendingCommand,
         originalTarget: pendingOriginal,
         englishTarget: pendingEnglish,
         storedOriginal: pendingStoredOriginal,
@@ -10408,6 +12051,39 @@ describe("project-video language decisions", () => {
         resumed.grant.importId,
       ],
     );
+    // A stale reservation must not be taken over by a removed editor.
+    await database.query(
+      "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'editor')",
+      [project.id, viewer.userId],
+    );
+    const resumeSnapshot = () =>
+      database.query(
+        "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        [resumed.grant.importId],
+      );
+    const beforeTakeover = (await resumeSnapshot()).rows;
+    const takeoverRace = racingCatalog(database, store, {
+      afterQuery: {
+        sqlFragment:
+          "SELECT * FROM manual_timed_transcript_imports WHERE id = $1",
+        run: async () => {
+          await database.query(
+            "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+            [project.id, viewer.userId],
+          );
+        },
+      },
+    });
+    await expect(
+      takeoverRace.finalizeManualTimedTranscriptImport(
+        viewer,
+        project.id,
+        item.catalogVideoId!,
+        resumed.grant.importId,
+        resumed.finalize,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await resumeSnapshot()).rows).toEqual(beforeTakeover);
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10433,6 +12109,17 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
       ],
     );
+    const replayCreate = () =>
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        expiring.command,
+      );
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     await expect(
       catalog.finalizeManualTimedTranscriptImport(
         actor,
@@ -10441,7 +12128,10 @@ describe("project-video language decisions", () => {
         expiring.grant.importId,
         expiring.finalize,
       ),
-    ).rejects.toMatchObject({ statusCode: 409 });
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
     expect(
       (
         await database.query<{ state: string }>(
@@ -10462,6 +12152,35 @@ describe("project-video language decisions", () => {
         expiring.storedEnglish.versionId,
       ),
     ).toBeUndefined();
+
+    // Both a clock-expired staged grant and a persisted expired grant must
+    // provide the same terminal signal. A new key creates a different grant.
+    await expect(replayCreate()).rejects.toMatchObject({
+      statusCode: 409,
+      code: "timed_transcript_import_expired",
+    });
+    const retryCommand = {
+      ...expiring.command,
+      idempotencyKey: "timed-import-expiring-fresh",
+    };
+    const freshGrant = await catalog.createManualTimedTranscriptImport(
+      actor,
+      project.id,
+      item.catalogVideoId!,
+      retryCommand,
+    );
+    expect(freshGrant.importId).not.toBe(expiring.grant.importId);
+    expect(freshGrant.targets.map((target) => target.objectKey)).not.toEqual(
+      expiring.grant.targets.map((target) => target.objectKey),
+    );
+    await expect(
+      catalog.createManualTimedTranscriptImport(
+        actor,
+        project.id,
+        item.catalogVideoId!,
+        retryCommand,
+      ),
+    ).resolves.toMatchObject({ importId: freshGrant.importId });
 
     const expiringFinalization = await preparePendingImport(
       "timed-import-expiring-finalization",
@@ -12037,6 +13756,7 @@ describe("claimed cloud translation source", () => {
     const project = await catalog.createProject(actor, {
       name: "Translation project",
     });
+    await confirmRightsBasis(catalog, actor, project.id);
     const projectVideo = await catalog.addVideo(actor, project.id, {
       youtubeVideoId: "Romanian001",
       canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
@@ -12054,6 +13774,7 @@ describe("claimed cloud translation source", () => {
         basis: "user_confirmation",
       },
     );
+    await allowFixturePaidTranslation(database, catalog, actor, project.id);
     const consent = {
       provider: "amazon-translate" as const,
       disclosureVersion: 1 as const,
@@ -12067,6 +13788,7 @@ describe("claimed cloud translation source", () => {
     const created = await catalog.createTranscriptionBatch(actor, {
       projectId: project.id,
       name: "Consented batch",
+      acceptedEstimateMicros: 1_000_000,
       options: {
         targetLanguage: "en",
         transcriptionProfile: "default",
@@ -12086,6 +13808,7 @@ describe("claimed cloud translation source", () => {
           canonicalUrl: "https://www.youtube.com/watch?v=Romanian001",
           title: "Romanian fixture",
           sourceLanguage: "ro",
+          durationMs: 1_000,
         },
       ],
     });
@@ -12472,6 +14195,7 @@ describe("versioned export preset catalogs", () => {
     const project = await catalog.createProject(owner, {
       name: "Queued export settings project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const preset = await catalog.createProjectExportPreset(owner, project.id, {
       idempotencyKey: "queued-export-preset-v1",
@@ -12879,6 +14603,97 @@ describe("registered local export workers", () => {
 });
 
 describe("logged export delivery", () => {
+  it("dispatches Desktop Library exports only to their requesting worker and shares web exports", async () => {
+    const database = await createCatalogTestDatabase();
+    const catalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-08-20T12:00:00.000Z"),
+    );
+    const owner = fixtureActor("target-worker-owner");
+    const collaborator = fixtureActor("target-worker-collaborator");
+    await catalog.registerUser(owner, "Requesting owner");
+    await catalog.registerUser(collaborator, "Export collaborator");
+    const advertisement = currentExportWorkerAdvertisement({
+      ffmpegVersion: "8.1.2",
+      encoders: ["libx264", "mov_text"],
+      muxers: ["mp4"],
+      filters: ["scale", "fps"],
+    });
+    const register = async (actor: typeof owner) => {
+      const workerId = randomUUID();
+      await catalog.registerExportWorker(actor, {
+        workerId,
+        epoch: 1,
+        ...advertisement,
+      });
+      return { workerId, workerEpoch: 1 };
+    };
+    const desktop = await register(owner);
+    const otherDesktop = await register(owner);
+    const collaboratorDesktop = await register(collaborator);
+    const { projectId, clipId, request } = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "bound",
+      "h264",
+      "confirmed_english",
+      { targetWorkerId: desktop.workerId },
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, otherDesktop),
+    ).resolves.toEqual({});
+    await expect(
+      createLoggedExportFromClip(
+        catalog,
+        owner,
+        projectId,
+        clipId,
+        "foreign-worker",
+        "h264",
+        "confirmed_english",
+        "clip_library",
+        collaboratorDesktop.workerId,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.claimLoggedExportDelivery(owner, desktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: request.id } },
+    });
+
+    const web = await createLoggedExportFixture(
+      catalog,
+      owner,
+      "shared-web",
+      "h264",
+      "confirmed_english",
+      {},
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      web.projectId,
+      collaborator.userId,
+      "researcher",
+    );
+    await expect(
+      catalog.claimLoggedExportDelivery(collaborator, collaboratorDesktop),
+    ).resolves.toMatchObject({
+      delivery: { request: { id: web.request.id } },
+    });
+  });
+
   it("does not reserve or replay legacy queued work without exact source rights", async () => {
     const database = await createCatalogTestDatabase();
     const catalog = new SharedProjectCatalog(
@@ -14882,6 +16697,105 @@ describe("logged export delivery", () => {
     ).toBe(fixture.accepted.request.id);
   });
 
+  it.each(["the project is deleted", "the person is removed"] as const)(
+    "tells only the worker holding an accepted export that its access ended when %s (#1020)",
+    async (how) => {
+      const fixture = await createAcceptedLoggedExportResultFixture();
+      const { catalog, owner, accepted } = fixture;
+      const { projectId } = accepted.request;
+      const held = {
+        workerId: accepted.workerId,
+        workerEpoch: accepted.workerEpoch,
+        deliveryId: accepted.deliveryId,
+        generation: accepted.generation,
+        reservationToken: accepted.reservationToken,
+      };
+      const started = await catalog.startLoggedExportExecution(owner, held);
+      if (started.status !== "started") throw new Error("Expected a start.");
+      const { executionId, attempt, leaseToken } = started.execution;
+
+      if (how === "the project is deleted")
+        await catalog.changeProjectState(owner, projectId!, "delete", {
+          expectedVersion: (await catalog.getProject(owner, projectId!))
+            .version,
+          idempotencyKey: randomUUID(),
+        });
+      else
+        await fixture.database.query(
+          "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [projectId, owner.userId],
+        );
+
+      const identity = {
+        schemaVersion: 1 as const,
+        requestId: accepted.request.id,
+        jobId: accepted.request.jobId,
+        projectId: projectId!,
+        clipId: accepted.request.clipId!,
+      };
+      const cleanup = {
+        lifecycle: "deleted" as const,
+        deletedAt: "2026-08-20T12:00:00.000Z",
+      };
+      const calls = (as: typeof owner, token = held.reservationToken) => {
+        const command = { ...held, reservationToken: token };
+        return [
+          catalog.startLoggedExportExecution(as, command),
+          catalog.heartbeatLoggedExportExecution(as, {
+            ...command,
+            executionId,
+            attempt,
+            leaseToken,
+          }),
+          catalog.reconcileLoggedExportSuccess(as, {
+            ...command,
+            result: fixture.result,
+          }),
+          catalog.reconcileLoggedExportFailure(as, {
+            ...command,
+            result: {
+              ...identity,
+              attempt: 1,
+              error: { code: "renderer_failed", message: "Renderer failed." },
+              sourceCleanup: cleanup,
+            },
+          }),
+          catalog.reconcileLoggedExportCanceled(as, {
+            ...command,
+            executionId,
+            leaseToken,
+            result: {
+              ...identity,
+              reason: "execution_lease_lost",
+              attempt: 1,
+              executionId,
+              executionAttempt: 1,
+              sourceCleanup: cleanup,
+            },
+          }),
+        ];
+      };
+      const codes = async (attempts: Array<Promise<unknown>>) =>
+        (await Promise.allSettled(attempts)).map((outcome) =>
+          outcome.status === "rejected"
+            ? (outcome.reason as { code?: string }).code
+            : "accepted",
+        );
+      const stranger = fixtureActor("export-access-stranger");
+      await catalog.registerUser(stranger, "Stranger");
+
+      expect(await codes(calls(owner))).toEqual(
+        Array(5).fill(LoggedExportAccessEndedCode),
+      );
+      // A wrong token or another person learns nothing about the project.
+      for (const other of [
+        await codes(calls(owner, randomUUID())),
+        await codes(calls(stranger)),
+      ])
+        expect(other).not.toContain(LoggedExportAccessEndedCode);
+    },
+  );
+
   it("rejects a revoked pinned worker without changing the accepted export", async () => {
     const fixture = await createAcceptedLoggedExportResultFixture();
     await fixture.catalog.revokeExportWorker(fixture.owner, {
@@ -15722,6 +17636,7 @@ describe("Clip Library export creation", () => {
     const project = await catalog.createProject(owner, {
       name: "Hosted Library",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const preset = await catalog.createProjectExportPreset(owner, project.id, {
       idempotencyKey: "hosted-library-preset",
@@ -15802,6 +17717,7 @@ describe("Clip Library export creation", () => {
     const project = await catalog.createProject(owner, {
       name: "Clip Library export project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const [clip] = await createBatchClips(catalog, owner, project.id, 1);
     const create = () =>
       createLoggedExportFromClip(
@@ -15854,6 +17770,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "Batch project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const clips = await createBatchClips(catalog, owner, project.id, 3);
     const command = await createBatchCommand(catalog, owner, project.id, clips);
     const [batch, concurrentReplay] = await Promise.all([
@@ -15980,6 +17897,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "Batch retry project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const clips = await createBatchClips(catalog, owner, project.id, 2);
     const command = await createBatchCommand(catalog, owner, project.id, clips);
     await expect(
@@ -16108,6 +18026,7 @@ describe("logged export batches", () => {
     const project = await catalog.createProject(owner, {
       name: "No-speech batch project",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const noSpeechAttestation = {
       schemaVersion: 1 as const,
       actor: {
@@ -16434,10 +18353,12 @@ async function createLoggedExportFixture(
   idempotencyKey: string,
   family: "h264" | "hevc" = "h264",
   sourceLanguageClass: "confirmed_english" | "foreign" = "confirmed_english",
+  library?: { targetWorkerId?: string },
 ) {
   const project = await catalog.createProject(actor, {
     name: `Delivery ${idempotencyKey}`,
   });
+  await confirmRightsBasis(catalog, actor, project.id);
   const trackId = randomUUID();
   const clip = await catalog.createClipCandidate(actor, project.id, {
     idempotencyKey: `clip:${idempotencyKey}`,
@@ -16490,6 +18411,8 @@ async function createLoggedExportFixture(
     idempotencyKey,
     family,
     sourceLanguageClass,
+    library ? "clip_library" : undefined,
+    library?.targetWorkerId,
   );
   return { projectId: project.id, clipId: clip.id, request };
 }
@@ -16506,6 +18429,7 @@ async function createLoggedExportFromClip(
     | "selection_action"
     | "clip_library"
     | "authoring_build" = "selection_action",
+  targetWorkerId?: string,
 ) {
   const overrides =
     family === "hevc"
@@ -16531,6 +18455,7 @@ async function createLoggedExportFromClip(
   return catalog.createClipExport(actor, projectId, clipId, {
     idempotencyKey,
     requestOrigin,
+    targetWorkerId,
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
@@ -17482,6 +19407,7 @@ describe("revision-aware export", () => {
     const project = await catalog.createProject(owner, {
       name: "Published source fixture",
     });
+    await confirmRightsBasis(catalog, owner, project.id);
     const youtubeVideoId = "RangeRevise01";
     const video = await catalog.addVideo(
       owner,
@@ -20015,6 +21941,7 @@ describe("clip range revisions", () => {
     const calls = [
       () => reader.getClipCandidate(f.owner, f.project.id, f.clip.id),
       () => reader.listClipCandidates(f.owner, f.project.id),
+      () => reader.exportClipCandidatesCsv(f.owner, f.project.id),
       () =>
         reader.listAuthoringClipCatalog(f.owner, f.project.id, { limit: 50 }),
       () =>
@@ -20592,6 +22519,69 @@ describe("clip range revision transcript evidence", () => {
     });
   });
 
+  it("refuses an online translation until the rights basis is confirmed, never a local one", async () => {
+    const f = await evidenceFixture("rights-translation", "es");
+    await f.publish();
+    await f.database.query(
+      `INSERT INTO language_service_providers
+         (id, service, adapter_contract_version, display_name,
+          configuration_revision, capability_revision, supported_languages,
+          input_modes, disclosure, pricing, state, version, created_at, updated_at)
+       VALUES ('online-fixture', 'translation', 1, 'Online fixture', 'v1', 'v1',
+               '[]', '[]', '{}', '{}', 'enabled', 1, now(), now())`,
+    );
+    const french = f.track(
+      "fr",
+      "translation",
+      [
+        ["ne", "pas", "publier"],
+        ["ceci", "va", "bien"],
+      ],
+      f.spanish!.track.id,
+    );
+    const work = (provider: string) => ({
+      identity: {
+        projectId: f.project.id,
+        catalogVideoId: f.clip.catalogVideoId,
+        baseTranscriptVersionId: f.transcriptVersionId,
+        originalTrackId: f.spanish!.track.id,
+        originalContentSha256: f.spanish!.track.contentSha256,
+        targetLanguage: "fr",
+        provider,
+        normalizationSchemaVersion: 1 as const,
+      },
+      idempotencyKey: `rights-translation:${provider}`,
+    });
+    const online = work("online-fixture");
+    for (const refused of [
+      () => f.catalog.requestDerivedTranslation(f.owner, f.project.id, online),
+      () =>
+        f.catalog.publishDerivedTranslation(f.owner, f.project.id, {
+          ...online,
+          transcript: french,
+        }),
+    ]) {
+      const before = await everyRow(f.database);
+      await expect(refused()).rejects.toMatchObject({
+        statusCode: 409,
+        code: "rights_basis_required",
+      });
+      expect(await everyRow(f.database)).toEqual(before);
+    }
+    await expect(
+      f.catalog.requestDerivedTranslation(
+        f.owner,
+        f.project.id,
+        work("local-fixture"),
+      ),
+    ).resolves.toMatchObject({ state: "queued" });
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    await expect(
+      f.catalog.requestDerivedTranslation(f.owner, f.project.id, online),
+    ).resolves.toMatchObject({ state: "queued" });
+  });
+
   it("requires the active derived translation for a French-preferring editor", async () => {
     const f = await evidenceFixture("evidence-french", "es");
     const editor = authorityActor("evidence-french-editor");
@@ -20694,4 +22684,978 @@ describe("clip range revision transcript evidence", () => {
     expect(saved.languageEvidence).toEqual(input.languageEvidence);
     expect(saved.selection).toMatchObject({ trackId: french.track.id });
   });
+});
+
+describe("project rights basis", () => {
+  const cloudPolicy = {
+    schemaVersion: 1 as const,
+    execution: "cloud" as const,
+    providerId: "online-fixture",
+    fallback: "local" as const,
+  };
+  const consent = {
+    provider: "amazon-translate",
+    disclosureVersion: 1,
+    transcriptTextTransferAccepted: true as const,
+  };
+
+  async function rightsFixture(name: string) {
+    const { database, catalog } = await authorityCatalog();
+    const owner = authorityActor(`${name}-owner`);
+    const administrator = authorityActor(`${name}-administrator`);
+    const researcher = authorityActor(`${name}-researcher`);
+    const outsider = authorityActor(`${name}-outsider`);
+    for (const [index, actor] of [
+      owner,
+      administrator,
+      researcher,
+      outsider,
+    ].entries())
+      await catalog.registerUser(actor, `Person ${index}`, `person_${index}`);
+    const project = await catalog.createProject(owner, { name });
+    for (const [actor, role] of [
+      [administrator, "administrator"],
+      [researcher, "researcher"],
+    ] as const)
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        actor.userId,
+        role,
+      );
+    const refuse = async (action: () => Promise<unknown>) => {
+      const before = await everyRow(database);
+      await expect(action()).rejects.toMatchObject({
+        statusCode: 409,
+        code: "rights_basis_required",
+        message:
+          "A Producer must confirm this project's rights basis before paid online work or media export.",
+      });
+      expect(await everyRow(database)).toEqual(before);
+    };
+    /** Work saved before the migration belongs to an unconfirmed project. */
+    const forgetConfirmation = () =>
+      database.query(
+        "UPDATE projects SET rights_basis_version = 0 WHERE id = $1",
+        [project.id],
+      );
+    await allowFixturePaidTranslation(database, catalog, owner, project.id);
+    await catalog.updateProjectPaidService(owner, project.id, "translation", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 1,
+    });
+    await database.query(
+      `INSERT INTO language_service_providers
+         (id, service, display_name, adapter_contract_version, configuration_revision,
+          capability_revision, disclosure, pricing, supported_languages, input_modes, state)
+       VALUES ('online-fixture', 'transcription', 'Online fixture', 1,
+               'v1', 'v1', $1, $2, '[]', '["direct_upload"]', 'enabled')`,
+      [
+        JSON.stringify({
+          version: 1,
+          title: "Fixture",
+          summary: "Synthetic audio only.",
+          dataCategories: ["audio_media"],
+          publishedAt: "2026-08-26T12:00:00.000Z",
+        }),
+        JSON.stringify({
+          currency: "USD",
+          unit: "audio_seconds",
+          amountMicros: 1,
+          quantity: 1,
+          effectiveAt: "2026-08-26T12:00:00.000Z",
+        }),
+      ],
+    );
+    await catalog.updateProjectPaidService(owner, project.id, "transcription", {
+      policy: "everyone_except_viewers",
+      expectedVersion: 0,
+    });
+    const batch = (
+      youtubeVideoId: string,
+      options: {
+        transcriptionExecutionPolicy?: typeof cloudPolicy;
+        translationConsent?: typeof consent;
+        executionLocation?: "local" | "hosted";
+      } = {},
+      sourceLanguage: string | null = "en",
+    ) =>
+      catalog.createTranscriptionBatch(researcher, {
+        projectId: project.id,
+        name: youtubeVideoId,
+        acceptedEstimateMicros: 1_000_000,
+        options: {
+          targetLanguage: "en",
+          transcriptionProfile: "default",
+          sourcePolicy: "force-generate",
+          executionLocation: "local",
+          priority: "normal",
+          ...options,
+          ...(options.transcriptionExecutionPolicy && {
+            transcriptionConsent: {
+              service: "transcription",
+              providerId: cloudPolicy.providerId,
+              disclosureVersion: 1,
+              consentAccepted: true,
+            },
+          }),
+        },
+        items: [
+          {
+            inputIndex: 0,
+            input: `https://youtu.be/${youtubeVideoId}`,
+            status: "ready",
+            processingNeed: "transcription",
+            youtubeVideoId,
+            canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+            title: youtubeVideoId,
+            durationMs: 60_000,
+            ...(sourceLanguage ? { sourceLanguage } : {}),
+          },
+        ],
+      });
+    return {
+      administrator,
+      batch,
+      catalog,
+      database,
+      forgetConfirmation,
+      outsider,
+      owner,
+      project,
+      refuse,
+      researcher,
+    };
+  }
+
+  it("refuses every new export until a Producer confirms, and stamps the basis after", async () => {
+    const f = await rightsFixture("rights-export");
+    // Reading, logging and commenting work without a basis.
+    const clips = await createBatchClips(
+      f.catalog,
+      f.researcher,
+      f.project.id,
+      4,
+    );
+    await f.catalog.createClipComment(
+      f.researcher,
+      f.project.id,
+      clips[0]!.id,
+      {
+        idempotencyKey: "comment-while-unconfirmed",
+        body: "Still works.",
+      },
+    );
+    expect(
+      await f.catalog.listClipCandidates(f.researcher, f.project.id),
+    ).toHaveLength(4);
+
+    const single = (
+      index: number,
+      origin?: "clip_library" | "authoring_build",
+    ) =>
+      createLoggedExportFromClip(
+        f.catalog,
+        f.researcher,
+        f.project.id,
+        clips[index]!.id,
+        `rights-export-${index}`,
+        "h264",
+        "confirmed_english",
+        origin,
+      );
+    const command = await createBatchCommand(
+      f.catalog,
+      f.researcher,
+      f.project.id,
+      clips.slice(2),
+    );
+    const exportBatch = () =>
+      f.catalog.createLoggedExportBatch(f.researcher, f.project.id, command);
+    await f.refuse(() => single(0));
+    await f.refuse(() => single(0, "clip_library"));
+    await f.refuse(() => single(1, "authoring_build"));
+    await f.refuse(exportBatch);
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    const rightsBasis = { version: 1, basis: "fair_use" };
+    expect(await single(0)).toMatchObject({ rightsBasis });
+    expect(await single(1, "authoring_build")).toMatchObject({
+      requestOrigin: "authoring_build",
+      rightsBasis,
+    });
+    const created = await exportBatch();
+    for (const { currentRequest } of created.items)
+      expect(
+        await f.catalog.getLoggedExportRequest(
+          f.researcher,
+          f.project.id,
+          currentRequest.id,
+        ),
+      ).toMatchObject({ rightsBasis });
+    expect(
+      await f.catalog.getProjectRightsBasis(f.researcher, f.project.id),
+    ).toMatchObject({ version: 1, exportsCovered: 4 });
+  });
+
+  it("keeps an earlier export and its retry on the basis it was requested under", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { catalog, database, owner } = fixture;
+    const parent = fixture.accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    const change = {
+      basis: "licensed_or_public_domain" as const,
+      expectedVersion: 1,
+      idempotencyKey: "change-basis",
+    };
+    await expect(
+      catalog.updateProjectRightsBasis(owner, projectId, {
+        ...change,
+        expectedExportsCovered: 0,
+      }),
+    ).rejects.toMatchObject({ code: "rights_basis_export_count_changed" });
+    const command = { ...change, expectedExportsCovered: 1 };
+    const receipt = await catalog.updateProjectRightsBasis(
+      owner,
+      projectId,
+      command,
+    );
+    expect(receipt).toMatchObject({
+      version: 2,
+      exportsCovered: 0,
+      previousExportsCovered: 1,
+    });
+    const [clip] = await createBatchClips(catalog, owner, projectId, 1);
+    const later = await createLoggedExportFromClip(
+      catalog,
+      owner,
+      projectId,
+      clip!.id,
+      "after-change",
+      "h264",
+    );
+    const { request: retried } = await catalog.retryLoggedExport(
+      owner,
+      projectId,
+      parent.id,
+      { idempotencyKey: "retry-after-change" },
+    );
+    const original = { version: 1, basis: "fair_use" };
+    expect(retried.rightsBasis).toEqual(original);
+    expect(
+      (await catalog.getLoggedExportRequest(owner, projectId, parent.id))
+        .rightsBasis,
+    ).toEqual(original);
+    expect(later.rightsBasis).toEqual({
+      version: 2,
+      basis: "licensed_or_public_domain",
+    });
+    // The retry belongs to version 1, so only the later export is covered.
+    expect(await catalog.getProjectRightsBasis(owner, projectId)).toMatchObject(
+      { version: 2, exportsCovered: 1 },
+    );
+    expect(
+      await catalog.updateProjectRightsBasis(owner, projectId, command),
+    ).toEqual(receipt);
+
+    const before = await everyRow(database);
+    for (const statement of [
+      "UPDATE export_requests SET rights_basis_version = 2",
+      "UPDATE project_rights_bases SET basis = 'permission_on_file'",
+      "DELETE FROM project_rights_bases",
+    ])
+      await expect(database.query(statement)).rejects.toThrow(
+        /immutable|append-only/u,
+      );
+    expect(await everyRow(database)).toEqual(before);
+  });
+
+  it("retries an export made before the migration without inventing a basis", async () => {
+    const fixture = await createAcceptedLoggedExportResultFixture();
+    const { catalog, database, owner } = fixture;
+    const parent = fixture.accepted.request;
+    const projectId = parent.projectId!;
+    await catalog.reconcileLoggedExportFailure(
+      owner,
+      reconcileFailureCommand(fixture),
+    );
+    await database.exec(`
+      ALTER TABLE export_requests DISABLE TRIGGER export_requests_identity_snapshots_immutable;
+      UPDATE export_requests SET rights_basis_version = NULL;
+      ALTER TABLE export_requests ENABLE TRIGGER export_requests_identity_snapshots_immutable;
+      UPDATE projects SET rights_basis_version = 0;`);
+    const { request } = await catalog.retryLoggedExport(
+      owner,
+      projectId,
+      parent.id,
+      { idempotencyKey: "retry-older-export" },
+    );
+    expect(request.retryOfRequestId).toBe(parent.id);
+    expect(request).not.toHaveProperty("rightsBasis");
+  });
+
+  it("refuses every paid send and restart, and never free local work", async () => {
+    const f = await rightsFixture("rights-paid");
+    await expect(f.batch("LocalFree01")).resolves.toMatchObject({
+      items: [{ state: "queued" }],
+    });
+    await f.refuse(() =>
+      f.batch("PaidSpeech1", { transcriptionExecutionPolicy: cloudPolicy }),
+    );
+    await f.refuse(() =>
+      f.batch("PaidTransl1", { translationConsent: consent }, "ro"),
+    );
+
+    await confirmRightsBasis(f.catalog, f.owner, f.project.id);
+    const paid = await f.batch("PaidSpeech1", {
+      transcriptionExecutionPolicy: cloudPolicy,
+    });
+    const translated = await f.batch(
+      "PaidTransl1",
+      { translationConsent: consent },
+      "ro",
+    );
+    const asking = await f.batch(
+      "PaidAsking1",
+      { transcriptionExecutionPolicy: cloudPolicy },
+      null,
+    );
+    const hosted = await f.batch("HostedWork1", {
+      executionLocation: "hosted",
+    });
+    await f.forgetConfirmation();
+
+    // Paused paid work does not resume; pausing itself is always allowed.
+    const paused = await f.catalog.controlTranscriptionBatch(
+      f.researcher,
+      f.project.id,
+      translated.batch.id,
+      { action: "pause_pending", expectedVersion: translated.batch.version },
+    );
+    await f.refuse(() =>
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        translated.batch.id,
+        { action: "resume", expectedVersion: paused.batch.version },
+      ),
+    );
+
+    const fail = async (batch: typeof paid) => {
+      await f.database.query("UPDATE jobs SET state = 'failed' WHERE id = $1", [
+        batch.items[0]!.jobId,
+      ]);
+      await f.database.query(
+        `UPDATE transcription_batch_items
+         SET state = 'failed', error_code = 'fixture', error_message = 'Failed.',
+             error_retryable = true WHERE batch_id = $1`,
+        [batch.batch.id],
+      );
+    };
+    await fail(paid);
+    const retryItem = () =>
+      f.catalog.retryTranscriptionBatchItem(
+        f.researcher,
+        f.project.id,
+        paid.batch.id,
+        paid.items[0]!.id,
+        {
+          expectedVersion: paid.items[0]!.version,
+          idempotencyKey: "retry-paid-item",
+        },
+      );
+    await f.refuse(retryItem);
+    await f.refuse(() =>
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        paid.batch.id,
+        { action: "retry_failed", expectedVersion: paid.batch.version },
+      ),
+    );
+
+    expect(asking.items[0]!.state).toBe("needs_language_confirmation");
+    await f.refuse(() =>
+      f.catalog.confirmProjectVideoLanguageDecision(
+        f.researcher,
+        f.project.id,
+        asking.items[0]!.catalogVideoId!,
+        {
+          resolvedLanguage: "en",
+          basis: "user_confirmation",
+          expectedDecisionVersion: 0,
+          idempotencyKey: "confirm-and-send",
+          batchItemId: asking.items[0]!.id,
+          expectedBatchItemVersion: asking.items[0]!.version,
+        },
+      ),
+    );
+
+    // Hosted work spends only after a Producer approves it.
+    await f.refuse(() =>
+      f.catalog.updateHostedTranscriptionApproval(
+        f.owner,
+        f.project.id,
+        hosted.batch.id,
+        {
+          action: "approve",
+          expectedVersion: 1,
+          idempotencyKey: "approve-hosted",
+        },
+      ),
+    );
+
+    // A local batch restarts, and stopping paid work is never refused.
+    const local = await f.batch("LocalFree02");
+    await fail(local);
+    await expect(
+      f.catalog.controlTranscriptionBatch(
+        f.researcher,
+        f.project.id,
+        local.batch.id,
+        { action: "retry_failed", expectedVersion: local.batch.version },
+      ),
+    ).resolves.toMatchObject({ items: [{ state: "queued" }] });
+    await f.catalog.controlTranscriptionBatch(
+      f.researcher,
+      f.project.id,
+      translated.batch.id,
+      { action: "cancel_all", expectedVersion: paused.batch.version },
+    );
+  });
+
+  it("lets one of two Producers win, replays exactly, and refuses everyone else", async () => {
+    const f = await rightsFixture("rights-command");
+    const read = () =>
+      f.catalog.getProjectRightsBasis(f.researcher, f.project.id);
+    expect(await read()).toEqual({
+      projectId: f.project.id,
+      version: 0,
+      state: "not_confirmed",
+      exportsCovered: 0,
+    });
+    const unchanged = async (
+      action: () => Promise<unknown>,
+      expected: object,
+    ) => {
+      const before = await everyRow(f.database);
+      await expect(action()).rejects.toMatchObject(expected);
+      expect(await everyRow(f.database)).toEqual(before);
+    };
+    const set = (
+      actor: AuthenticatedActor,
+      basis: "fair_use" | "licensed_or_public_domain" | "permission_on_file",
+      expectedVersion: number,
+      idempotencyKey: string,
+    ) =>
+      f.catalog.updateProjectRightsBasis(actor, f.project.id, {
+        basis,
+        expectedVersion,
+        idempotencyKey,
+      });
+    for (const actor of [f.researcher, f.outsider])
+      await unchanged(() => set(actor, "fair_use", 0, "not-a-producer"), {
+        statusCode: 403,
+        code: "project_access_denied",
+      });
+    await unchanged(
+      () => f.catalog.getProjectRightsBasis(f.outsider, f.project.id),
+      { statusCode: 403 },
+    );
+    await f.database.query(
+      "UPDATE project_members SET role = 'viewer' WHERE user_id = $1",
+      [f.researcher.userId],
+    );
+    await unchanged(() => set(f.researcher, "fair_use", 0, "viewer"), {
+      statusCode: 403,
+    });
+
+    expect(await set(f.owner, "fair_use", 0, "first")).toMatchObject({
+      version: 1,
+      state: "confirmed",
+      basis: "fair_use",
+      confirmedBy: { userId: f.owner.userId, handle: "person_0" },
+    });
+    const second = await set(
+      f.administrator,
+      "permission_on_file",
+      1,
+      "second",
+    );
+    expect(second).toMatchObject({
+      version: 2,
+      basis: "permission_on_file",
+      confirmedBy: { userId: f.administrator.userId },
+    });
+    await unchanged(
+      () => set(f.owner, "licensed_or_public_domain", 1, "stale"),
+      { statusCode: 409, code: "conflict" },
+    );
+    // The first answer is replayed even though the basis changed since.
+    const beforeReplay = await everyRow(f.database);
+    expect(await set(f.owner, "fair_use", 0, "first")).toMatchObject({
+      version: 1,
+      basis: "fair_use",
+    });
+    expect(await everyRow(f.database)).toEqual(beforeReplay);
+    await unchanged(() => set(f.owner, "permission_on_file", 0, "first"), {
+      statusCode: 409,
+      code: "idempotency_conflict",
+    });
+    // Choosing the current basis again adds no version.
+    expect(await set(f.owner, "permission_on_file", 2, "same")).toEqual(second);
+    expect(second).toEqual({ ...(await read()), previousExportsCovered: 0 });
+    expect(
+      (
+        await f.database.query(
+          "SELECT version, basis FROM project_rights_bases ORDER BY version",
+        )
+      ).rows,
+    ).toEqual([
+      { version: 1, basis: "fair_use" },
+      { version: 2, basis: "permission_on_file" },
+    ]);
+  });
+});
+
+describe("#980 project release", () => {
+  it("keeps marks separate from project versions and suppresses stale video metadata and receipts", async () => {
+    let now = new Date("2026-12-01T12:00:00Z");
+    const { catalog, database } = await authorityCatalog(() => now);
+    const owner = authorityActor("release-owner");
+    const producer = authorityActor("release-producer");
+    const reader = authorityActor("release-reader");
+    for (const [actor, name] of [
+      [owner, "Owner"],
+      [producer, "Producer"],
+      [reader, "Reader"],
+    ] as const)
+      await catalog.registerUser(actor, name);
+    const project = await catalog.createProject(owner, {
+      name: "Release fixture",
+    });
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      producer.userId,
+      "administrator",
+    );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      reader.userId,
+      "viewer",
+    );
+    const before = await catalog.getProjectSummary(owner, project.id);
+    const video = {
+      videoId: "M7lc1UVf-VE",
+      title: "Synthetic release title",
+      publishedAt: "2026-11-01T00:00:00.000Z",
+      metadataFetchedAt: now.toISOString(),
+    };
+    const mark = {
+      command: "mark",
+      expectedRevision: 0,
+      idempotencyKey: "mark",
+      videoId: video.videoId,
+    } as const;
+    expect(before).toMatchObject({
+      releaseRevision: 0,
+      ownerDisplayName: "Owner",
+    });
+    await expect(
+      catalog.changeProjectRelease(reader, project.id, mark, video),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, mark),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const receipt = await catalog.changeProjectRelease(
+      producer,
+      project.id,
+      mark,
+      video,
+    );
+    expect(
+      await catalog.changeProjectRelease(producer, project.id, mark),
+    ).toEqual(receipt);
+    const released = await catalog.getProjectSummary(reader, project.id);
+    expect(released).toMatchObject({
+      version: before.version,
+      updatedAt: before.updatedAt,
+      releaseRevision: 1,
+      release: {
+        markId: receipt.markId,
+        markedBy: producer.userId,
+        markedAt: now.toISOString(),
+        video,
+      },
+    });
+    const rename = await catalog.renameProject(owner, project.id, {
+      name: "Renamed",
+      expectedVersion: before.version,
+      idempotencyKey: "rename-after-release",
+    });
+    expect(rename).not.toHaveProperty("release");
+    const records = await database.query(
+      "SELECT result_json FROM project_governance_commands WHERE project_id=$1",
+      [project.id],
+    );
+    expect(JSON.stringify(records.rows)).not.toContain(video.title);
+    expect(JSON.stringify(records.rows)).not.toContain(video.videoId);
+    expect(JSON.stringify(records.rows)).not.toContain(video.publishedAt);
+    now = new Date("2026-12-31T11:59:59.999Z");
+    expect((await catalog.listProjects(reader))[0]?.release?.video).toEqual(
+      video,
+    );
+    now = new Date("2026-12-31T12:00:00Z");
+    expect((await catalog.listProjects(reader))[0]?.release).not.toHaveProperty(
+      "video",
+    );
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release?.markedAt,
+    ).toBe(released.release?.markedAt);
+    const undo = {
+      command: "undo",
+      expectedRevision: 1,
+      idempotencyKey: "undo",
+    } as const;
+    await catalog.changeProjectRelease(producer, project.id, undo);
+    expect(await catalog.getProjectSummary(reader, project.id)).toMatchObject({
+      releaseRevision: 2,
+    });
+    const putBack = {
+      command: "put-back",
+      expectedRevision: 2,
+      idempotencyKey: "put-back",
+      undoKey: "undo",
+    } as const;
+    await expect(
+      catalog.changeProjectRelease(owner, project.id, putBack),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await catalog.changeProjectRelease(producer, project.id, putBack);
+    expect(
+      (await catalog.getProjectSummary(reader, project.id)).release,
+    ).toMatchObject({
+      markedAt: released.release?.markedAt,
+      markId: receipt.markId,
+      revision: 3,
+    });
+    await expect(
+      catalog.changeProjectRelease(producer, project.id, {
+        ...undo,
+        idempotencyKey: "stale",
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+});
+
+it("configured Administrator moderates and exports without changing membership or worker authority", async () => {
+  const { database, catalog, store } = await authorityCatalog();
+  const owner = authorityActor("elevated-export-owner");
+  const admin = authorityActor("elevated-export-admin");
+  const viewer = authorityActor("elevated-export-viewer");
+  for (const [actor, name] of [
+    [owner, "Owner"],
+    [admin, "Administrator"],
+    [viewer, "Viewer"],
+  ] as const)
+    await catalog.registerUser(actor, name);
+  const hosted = new SharedProjectCatalog(
+    database,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { ownerSubject: admin.externalSubject },
+  );
+  for (const member of [false, true]) {
+    const project = await catalog.createProject(owner, {
+      name: member ? "Viewer visit" : "Nonmember visit",
+    });
+    if (member)
+      await inviteAndAcceptFixtureMember(
+        catalog,
+        owner,
+        project.id,
+        admin.userId,
+        "viewer",
+      );
+    await inviteAndAcceptFixtureMember(
+      catalog,
+      owner,
+      project.id,
+      viewer.userId,
+      "viewer",
+    );
+    await confirmRightsBasis(hosted, admin, project.id);
+    const clips = await createBatchClips(hosted, admin, project.id, 2);
+    const clip = clips[0]!;
+    const comment = await catalog.createClipComment(
+      owner,
+      project.id,
+      clip.id,
+      { idempotencyKey: "owner-comment", body: "Synthetic comment" },
+    );
+    const command = { idempotencyKey: "moderate", expectedVersion: 1 };
+    await expect(
+      hosted.deleteOwnClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.moderateClipComment(
+        viewer,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      catalog.moderateClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.moderateClipComment(
+        admin,
+        project.id,
+        clip.id,
+        comment.id,
+        command,
+      ),
+    ).resolves.toMatchObject({
+      deletionKind: "moderation",
+      deletedBy: { id: admin.userId },
+    });
+    await hosted.createClipComment(admin, project.id, clip.id, {
+      idempotencyKey: "administrator-comment",
+      body: "Synthetic administrative comment",
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT user_id FROM clip_follows WHERE project_id=$1 AND clip_id=$2 AND user_id=$3",
+          [project.id, clip.id, admin.userId],
+        )
+      ).rows,
+    ).toEqual(member ? [{ user_id: admin.userId }] : []);
+    const source = await hosted.library.createSource(
+      admin,
+      project.id,
+      CreateSourceRequestSchema.parse({
+        kind: "web_page",
+        bibliography: {
+          url: {
+            value: "https://example.org/administrator-fixture",
+            state: "confirmed",
+          },
+        },
+      }),
+    );
+    const sourceComment = await hosted.library.addSourceDiscussionComment(
+      owner,
+      project.id,
+      source.id,
+      { id: randomUUID(), body: "Synthetic discussion" },
+    );
+    expect(
+      await hosted.library.sourceDiscussionCounts(admin, project.id, [
+        source.id,
+      ]),
+    ).toEqual({
+      [source.id]: { total: 1, unread: member ? 1 : 0 },
+    });
+    expect(
+      await hosted.library.sourceDiscussion(admin, project.id, source.id, 0),
+    ).toMatchObject({
+      canReply: true,
+      comments: [{ id: sourceComment.id, unread: member }],
+    });
+    if (member) {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).resolves.toEqual({
+        [source.id]: { total: 1, unread: 0 },
+      });
+    } else {
+      await expect(
+        hosted.library.readSourceDiscussionComments(
+          admin,
+          project.id,
+          source.id,
+          [sourceComment.id],
+        ),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+    }
+    const batchCommand = await createBatchCommand(
+      hosted,
+      admin,
+      project.id,
+      clips,
+    );
+    await expect(
+      hosted.createLoggedExportBatch(viewer, project.id, batchCommand),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    const batch = await hosted.createLoggedExportBatch(
+      admin,
+      project.id,
+      batchCommand,
+    );
+    expect(batch.summary).toMatchObject({ total: 2, queued: 2 });
+    await expect(
+      hosted.retryLoggedExport(
+        admin,
+        project.id,
+        batch.items[0]!.currentRequest.id,
+        { idempotencyKey: "not-failed" },
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      (
+        await database.query(
+          "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [project.id, admin.userId],
+        )
+      ).rows,
+    ).toEqual(member ? [{ role: "viewer" }] : []);
+    const transcription = await catalog.createTranscriptionBatch(owner, {
+      projectId: project.id,
+      name: "Hosted approval fixture",
+      options: {
+        targetLanguage: "en",
+        transcriptionProfile: "default",
+        sourcePolicy: "prefer-existing",
+        executionLocation: "hosted",
+        priority: "normal",
+      },
+      items: [
+        {
+          inputIndex: 0,
+          input: "https://youtu.be/M7lc1UVf-VE",
+          status: "ready",
+          processingNeed: "transcription",
+          youtubeVideoId: "M7lc1UVf-VE",
+          canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+          title: "Synthetic",
+          sourceLanguage: "en",
+        },
+      ],
+    });
+    const approve = {
+      action: "approve" as const,
+      expectedVersion: 1,
+      idempotencyKey: "approve",
+    };
+    await expect(
+      hosted.updateHostedTranscriptionApproval(
+        viewer,
+        project.id,
+        transcription.batch.id,
+        approve,
+      ),
+    ).rejects.toMatchObject({ code: "project_access_denied" });
+    await expect(
+      hosted.updateHostedTranscriptionApproval(
+        admin,
+        project.id,
+        transcription.batch.id,
+        approve,
+      ),
+    ).resolves.toMatchObject({
+      approval: {
+        state: "approved",
+        decidedBy: { userId: admin.userId, displayName: "Administrator" },
+      },
+    });
+    expect(
+      (
+        await hosted.getTranscriptionBatch(
+          admin,
+          project.id,
+          transcription.batch.id,
+        )
+      ).batch.hostedApproval,
+    ).toMatchObject({
+      state: "approved",
+      decidedBy: { userId: admin.userId, displayName: "Administrator" },
+    });
+  }
+});
+
+it("configured Administrator retries an exact terminal failed delivery without becoming a worker member", async () => {
+  const f = await createAcceptedLoggedExportResultFixture();
+  const admin = authorityActor("elevated-retry-admin");
+  await f.catalog.registerUser(admin, "Administrator");
+  const hosted = new SharedProjectCatalog(
+    f.database,
+    new MemoryTranscriptObjectStore(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { ownerSubject: admin.externalSubject },
+  );
+  const projectId = f.accepted.request.projectId!;
+  await f.catalog.reconcileLoggedExportFailure(
+    f.owner,
+    reconcileFailureCommand(f),
+  );
+  const command = { idempotencyKey: "elevated-retry" };
+  await expect(
+    f.catalog.retryLoggedExport(
+      admin,
+      projectId,
+      f.accepted.request.id,
+      command,
+    ),
+  ).rejects.toMatchObject({ code: "project_access_denied" });
+  const retried = await hosted.retryLoggedExport(
+    admin,
+    projectId,
+    f.accepted.request.id,
+    command,
+  );
+  expect(retried.request).toMatchObject({
+    retryOfRequestId: f.accepted.request.id,
+    retryOrdinal: 1,
+    sourceRights: f.accepted.request.sourceRights,
+  });
+  expect(
+    await hosted.retryLoggedExport(
+      admin,
+      projectId,
+      f.accepted.request.id,
+      command,
+    ),
+  ).toEqual(retried);
+  expect(
+    (
+      await f.database.query(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [projectId, admin.userId],
+      )
+    ).rows,
+  ).toEqual([]);
 });

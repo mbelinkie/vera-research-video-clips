@@ -1,3 +1,5 @@
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import { offReason, waitReason } from "./off-reason.ts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
@@ -10,6 +12,8 @@ import {
 import { BatchReadOrder } from "./batch-read-order.ts";
 import { z } from "zod";
 import {
+  useContext,
+  useLayoutEffect,
   useCallback,
   useEffect,
   useMemo,
@@ -29,8 +33,10 @@ import {
   ReviewInboxResponseSchema,
   TranscriptionBatchListResponseSchema,
   languagesEquivalent,
+  type BatchSourcePolicy,
   type BatchPreflightResponse,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type CreateTranscriptionBatchResponse,
   type LanguageGate,
   type Project,
@@ -57,6 +63,14 @@ import { immediateProgress } from "./immediate-transcript.ts";
 import { CollaborationAccessPanel } from "./project-governance.tsx";
 import { ProjectMembersPanel } from "./project-members-panel.tsx";
 import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import {
+  ResearchRequestError,
+  researchRequest,
+} from "./research-library-data.ts";
+import {
   normalizeSpokenLanguageChoice,
   spokenLanguageChoiceLabel,
   suggestedSpokenLanguages,
@@ -73,6 +87,8 @@ type BatchWorkspaceProps = {
   membersInHeader?: boolean;
   authorization: string;
   browserSession?: boolean;
+  /** Account permission (#944). The server decides; this hides the form. */
+  canStartProjects?: boolean;
   autoConnect?: boolean;
   initialInputs?: string;
   onDraftChange?: (text: string) => void;
@@ -87,6 +103,7 @@ type BatchWorkspaceProps = {
   projects: readonly Project[];
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy?: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -113,6 +130,7 @@ export function BatchWorkspace({
   membersInHeader = false,
   authorization,
   browserSession = false,
+  canStartProjects = true,
   autoConnect = true,
   initialInputs = "",
   onDraftChange,
@@ -127,6 +145,7 @@ export function BatchWorkspace({
   projects,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
@@ -134,9 +153,36 @@ export function BatchWorkspace({
   useEffect(() => {
     if (allowLegacyBatchUI) onDraftChange?.(inputsText);
   }, [allowLegacyBatchUI, inputsText, onDraftChange]);
+  const registry = useContext(ProjectDraftContext);
+  const [submitted, setSubmitted] = useState({
+    batchName: "Research batch",
+    inputsText: "",
+  });
+  useLayoutEffect(() => {
+    if (
+      !allowLegacyBatchUI ||
+      !registry ||
+      (batchName === submitted.batchName && inputsText === submitted.inputsText)
+    )
+      return;
+    return registry.bind(
+      "batch:inputs",
+      { batchName, inputsText },
+      "Bulk source inputs",
+    );
+  }, [allowLegacyBatchUI, registry, batchName, inputsText, submitted]);
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const createBatchInFlight = useRef(false);
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
+  const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
+  const settingsRequest = useMemo(
+    () =>
+      researchRequest({
+        authorization,
+        csrfToken,
+        onUnavailable: onAuthUnavailable,
+      }),
+    [authorization, csrfToken, onAuthUnavailable],
+  );
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
@@ -182,6 +228,7 @@ export function BatchWorkspace({
 
   useEffect(() => {
     // Never keep another project's preflight or batch/review rows visible.
+    setSourcePolicy(undefined);
     setPreflight(undefined);
     setMessage((current) =>
       current === preflightCompleteMessage
@@ -304,8 +351,10 @@ export function BatchWorkspace({
       const payload = await response.json().catch(() => undefined);
       if (!response.ok) {
         const parsed = ApiErrorSchema.safeParse(payload);
-        throw new Error(
+        throw new ResearchRequestError(
+          response.status,
           parsed.success ? parsed.data.error.message : "Cloud request failed.",
+          parsed.success ? parsed.data.error.code : undefined,
         );
       }
       return payload;
@@ -318,7 +367,7 @@ export function BatchWorkspace({
   }, [autoConnect, browserSession, authorization]);
 
   async function createProject() {
-    if (!authorization || !newProject.trim()) return;
+    if (!canStartProjects || !authorization || !newProject.trim()) return;
     setBusy(true);
     try {
       const created = {
@@ -474,6 +523,7 @@ export function BatchWorkspace({
       : executionLocation,
     priority,
     ...(transcriptionExecutionPolicy ? { transcriptionExecutionPolicy } : {}),
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 
@@ -547,7 +597,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined
@@ -603,6 +654,7 @@ export function BatchWorkspace({
             name: batchName,
             inputs,
             ...requestOptions,
+            reviewedSourcePolicy: preflight.options.sourcePolicy,
             ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
             ...paidStart.start,
           }),
@@ -614,6 +666,7 @@ export function BatchWorkspace({
         currentSnapshot.current.scope !== snapshot.scope
       )
         return;
+      setSubmitted({ batchName, inputsText });
       setSelectedBatch(created);
       setSelectedBatchId(created.batch.id);
       setPreflight(undefined);
@@ -625,6 +678,7 @@ export function BatchWorkspace({
       );
       await refreshProject(projectId, created.batch.id);
     } catch (error) {
+      if (batchSourcePolicyChanged(error)) setPreflight(undefined);
       setMessage(errorMessage(error));
     } finally {
       createBatchInFlight.current = false;
@@ -827,7 +881,7 @@ export function BatchWorkspace({
         </div>
       )}
 
-      {allowLegacyBatchUI && browserSession && (
+      {allowLegacyBatchUI && browserSession && canStartProjects && (
         <div className="session-panel">
           <label htmlFor="create-browser-project">Create a project</label>
           <div className="loader-row">
@@ -958,22 +1012,16 @@ export function BatchWorkspace({
                     ) : null}
                   </div>
                   <div className="option-grid">
-                    <label>
-                      Source policy
-                      <select
-                        value={sourcePolicy}
-                        onChange={(event) => {
-                          setSourcePolicy(event.target.value);
-                          setPreflight(undefined);
-                        }}
-                      >
-                        <option value="prefer-existing">Prefer existing</option>
-                        <option value="captions-then-generate">
-                          Captions, then generate
-                        </option>
-                        <option value="force-generate">Force generation</option>
-                      </select>
-                    </label>
+                    <BatchSourcePolicyField
+                      projectId={projectId}
+                      request={settingsRequest}
+                      value={sourcePolicy}
+                      reviewedSourcePolicy={preflight?.options.sourcePolicy}
+                      onChange={(value) => {
+                        setSourcePolicy(value);
+                        setPreflight(undefined);
+                      }}
+                    />
                     {batchProviderSelector ? (
                       batchProviderSelector
                     ) : (
@@ -1016,6 +1064,18 @@ export function BatchWorkspace({
                         staleExternal ||
                         inputs.length === 0
                       }
+                      aria-description={offReason(
+                        [
+                          !canWriteBatch,
+                          "Connect to a project you can edit first.",
+                        ],
+                        [busy, waitReason],
+                        [
+                          pendingExternal || staleExternal,
+                          "Wait for the chosen videos to load for this project.",
+                        ],
+                        [inputs.length === 0, "Enter at least one link first."],
+                      )}
                       onClick={runPreflight}
                     >
                       Preflight {inputs.length || ""}
@@ -1029,6 +1089,19 @@ export function BatchWorkspace({
                         !paidStart?.canStart ||
                         !batchName.trim()
                       }
+                      aria-description={offReason(
+                        [
+                          !canWriteBatch,
+                          "Connect to a project you can edit first.",
+                        ],
+                        [busy, waitReason],
+                        [!paidStart, "Run Preflight first."],
+                        [
+                          !paidStart?.canStart,
+                          "The paid estimate is unavailable or over budget.",
+                        ],
+                        [!batchName.trim(), "Name the batch first."],
+                      )}
                       onClick={createBatch}
                     >
                       Create batch
@@ -1037,6 +1110,7 @@ export function BatchWorkspace({
                   {paidStart?.estimate ? (
                     <PaidEstimateLine estimate={paidStart.estimate} />
                   ) : null}
+                  {paidStart?.notice && <p role="status">{paidStart.notice}</p>}
                   {preflight ? <PreflightTable preflight={preflight} /> : null}
                 </article>
 
@@ -1527,6 +1601,8 @@ function capabilitySummary(
 function safeBatchError(
   item: CreateTranscriptionBatchResponse["items"][number],
 ) {
+  // The server writes this message itself; no worker text can be in it.
+  if (item.error?.code === "paid_translation_missed") return item.error.message;
   const progress = immediateProgress(item);
   return progress.kind === "failed"
     ? progress.message

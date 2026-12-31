@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LibraryImportProvenanceSchema } from "./library-import.ts";
 import { LocalFileDetailsSchema } from "./local-file-identity.ts";
 
 const IdSchema = z.uuid();
@@ -143,8 +144,17 @@ export const AudioRoleSchema = z.enum([
   "music",
   "speech",
 ]);
+export const WebPageArticleImageSchema = z.strictObject({
+  url: WebUrlSchema,
+  caption: TextSchema.max(500),
+  after: z.number().int().min(0).max(100_000),
+});
 export const WebPageExtractionSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("ready"), text: ExcerptSchema }),
+  z.strictObject({
+    status: z.literal("ready"),
+    text: ExcerptSchema,
+    images: z.array(WebPageArticleImageSchema).max(8).optional(),
+  }),
   z.strictObject({
     status: z.literal("failed"),
     reason: z.enum([
@@ -158,6 +168,9 @@ export const WebPageExtractionSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type WebPageExtraction = z.infer<typeof WebPageExtractionSchema>;
+export const RetryWebPageRequestSchema = z.strictObject({
+  expectedVersion: VersionSchema,
+});
 
 export const webPageExtractionMessages = {
   blocked:
@@ -228,6 +241,8 @@ const SourceDetailsByKind = {
   offline: z.strictObject({
     subtype: OfflineSubtypeSchema.optional(),
     notes: NotesSchema.optional(),
+    /** Explicit entry method for a newly typed source; absent is unknown. */
+    entry: z.literal("typed").optional(),
   }),
   image: z.strictObject({
     ...LicenceFields,
@@ -333,6 +348,8 @@ export const LibrarySourceSchema = z
     addedBy: IdSchema.nullable().optional(),
     /** Hidden from the Sources list for the whole team. Optional, as addedAt. */
     hidden: z.boolean().optional(),
+    /** Topics on the source itself, independent of logged items. */
+    topics: TopicsSchema.optional(),
     /** Returned only on opted-in list reads; [] means no logged items. */
     loggedCounts: SourceLoggedCountsSchema.optional(),
   })
@@ -457,6 +474,30 @@ export const MaxSpeechWavBytes =
   44 + (MaxAudioDurationMs / 1000) * 16_000 * 2 + 1024 * 1024;
 export const AudioPreviewLimitMs = 15_000;
 export const AudioPeakCount = 256;
+/** One byte per peak: at most 0.11 s of a 30-minute sound per point. */
+export const AudioWaveformDetailCount = 16_384;
+/**
+ * Fine waveform peaks, stored and served beside the manifest. The manifest is a
+ * strict shape that installed apps already parse, so it keeps its 256 peaks.
+ */
+export const AudioWaveformDetailSchema = z
+  .base64()
+  .length(Math.ceil(AudioWaveformDetailCount / 3) * 4);
+export const AudioWaveformSchema = z.object({
+  detail: AudioWaveformDetailSchema.nullable(),
+});
+/** Expects AudioWaveformDetailCount peaks from 0 to 1. */
+export function encodeAudioWaveformDetail(peaks: readonly number[]) {
+  let bytes = "";
+  for (const peak of peaks)
+    bytes += String.fromCharCode(
+      Math.round(Math.min(1, Math.max(0, peak || 0)) * 255),
+    );
+  return AudioWaveformDetailSchema.parse(btoa(bytes));
+}
+export function decodeAudioWaveformDetail(detail: string) {
+  return Array.from(atob(detail), (byte) => byte.charCodeAt(0) / 255);
+}
 
 const AudioChecksumSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const AudioAnalysisSchema = z.strictObject({
@@ -474,6 +515,8 @@ export const AudioFileImportSchema = AudioAnalysisSchema.extend({
   originalSha256: AudioChecksumSchema,
   localFile: LocalFileDetailsSchema.optional(),
   previewBase64: z.base64().max(321_000),
+  // Absent from apps installed before the Sound screen drew fine detail.
+  waveformDetail: AudioWaveformDetailSchema.optional(),
 });
 export const AudioUrlImportSchema = z.strictObject({
   ...AudioImportFields,
@@ -556,17 +599,43 @@ export const StillAssetManifestSchema = z.strictObject({
     display: StillAssetSchema,
     thumbnail: StillAssetSchema,
   }),
-  provenance: z.strictObject({
-    kind: z.enum(["url", "file", "page_picture", "still_crop"]),
-    sourceUrl: StillProvenanceUrlSchema.optional(),
-    resolvedUrl: StillProvenanceUrlSchema.optional(),
-    pageUrl: StillProvenanceUrlSchema.optional(),
-    altText: TextSchema.max(2000).optional(),
-    parentItemId: IdSchema.optional(),
-    capturePicture: StillCapturePictureSchema.optional(),
-    crop: StillCropSchema.optional(),
-    inputSha256: Sha256Schema,
-  }),
+  provenance: z
+    .strictObject({
+      kind: z.enum([
+        "url",
+        "file",
+        "page_picture",
+        "still_crop",
+        "pdf_page_crop",
+      ]),
+      sourceUrl: StillProvenanceUrlSchema.optional(),
+      resolvedUrl: StillProvenanceUrlSchema.optional(),
+      pageUrl: StillProvenanceUrlSchema.optional(),
+      altText: TextSchema.max(2000).optional(),
+      parentItemId: IdSchema.optional(),
+      capturePicture: StillCapturePictureSchema.optional(),
+      pdfPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          documentSha256: Sha256Schema,
+        })
+        .optional(),
+      crop: StillCropSchema.optional(),
+      inputSha256: Sha256Schema,
+    })
+    .refine(
+      (p) =>
+        p.kind === "pdf_page_crop"
+          ? !!p.pdfPage &&
+            !!p.crop &&
+            !p.capturePicture &&
+            !p.parentItemId &&
+            !p.sourceUrl &&
+            !p.resolvedUrl &&
+            !p.pageUrl
+          : !p.pdfPage,
+      "PDF crop provenance must name its retained page.",
+    ),
 });
 export type StillUpload = z.infer<typeof StillUploadSchema>;
 export type StillContent = z.infer<typeof StillContentSchema>;
@@ -650,6 +719,7 @@ export const DeleteQuoteRequestSchema = z.strictObject({
 });
 
 const ItemReadFields = {
+  importProvenance: LibraryImportProvenanceSchema.optional(),
   ...ItemFields,
   notes: NotesSchema,
   topics: TopicsSchema,
@@ -671,6 +741,12 @@ export const LibraryItemSchema = z.discriminatedUnion("kind", [
     ...ItemReadFields,
     content: QuoteContentSchema.extend({
       latestDisplayText: DisplayTextSchema.optional(),
+      pdfTypedPage: z
+        .strictObject({
+          page: z.number().int().min(1).max(1000),
+          label: TextSchema.max(256).nullable(),
+        })
+        .optional(),
     }),
   }),
   StillItemSchema.extend(ItemReadFields),
@@ -746,6 +822,18 @@ export const YouTubeSourceLookupQuerySchema = z.strictObject({
 });
 
 export const SourceListQuerySchema = z.strictObject({
+  /** The distinct sources of a Library page and its open detail. */
+  ids: z
+    .string()
+    .max(37 * (libraryPageSize + 1))
+    .transform((value) => value.split(","))
+    .pipe(
+      z
+        .array(IdSchema)
+        .min(1)
+        .max(libraryPageSize + 1),
+    )
+    .optional(),
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
@@ -756,6 +844,170 @@ export const SourceListQuerySchema = z.strictObject({
   hidden: z.enum(["exclude", "only"]).optional(),
   includeLoggedCounts: z.literal("true").optional(),
 });
+
+/** Opt-in, current-only keyword projection. The legacy singular keywordId
+ * query intentionally keeps its historical-scan behavior. POST keeps the
+ * bounded set of selected IDs out of the native bridge's URL limit. */
+const SourceKeywordCountSchema = z.number().int().nonnegative();
+const DistinctKeywordIdsSchema = z
+  .array(IdSchema)
+  .max(200)
+  .refine(
+    (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+    "Selected keyword IDs must be distinct.",
+  )
+  .transform((ids) => ids.map((id) => id.toLowerCase()));
+
+export const SourceKeywordHitsQuerySchema = z.strictObject({
+  ...ListQueryFields,
+  kind: SourceKindSchema.optional(),
+  subtype: OfflineSubtypeSchema.optional(),
+  hidden: z.enum(["exclude", "only"]).default("exclude"),
+  selectedKeywordIds: DistinctKeywordIdsSchema.default([]),
+  sort: z.enum(["date", "title", "hits"]).default("date"),
+  direction: z.enum(["asc", "desc"]).default("desc"),
+});
+export type SourceKeywordHitsQuery = z.infer<
+  typeof SourceKeywordHitsQuerySchema
+>;
+
+const SourceKeywordCountEntrySchema = z.strictObject({
+  keywordId: IdSchema,
+  occurrenceCount: SourceKeywordCountSchema.positive(),
+});
+const SourceKeywordTotalSchema = z.strictObject({
+  keywordId: IdSchema,
+  label: TextSchema.min(1).max(120),
+  occurrenceCount: SourceKeywordCountSchema,
+  sourceCount: SourceKeywordCountSchema,
+});
+export const SourceKeywordContentIdentitySchema = z.union([
+  z.strictObject({
+    kind: z.literal("video"),
+    transcriptVersionId: IdSchema,
+    scanId: IdSchema,
+  }),
+  z.strictObject({
+    kind: z.enum(["web_page", "saved_page", "pdf", "audio", "local_video"]),
+    contentKey: z.string().regex(/^[a-f0-9]{64}$/),
+    matcherVersion: z.number().int().positive(),
+  }),
+]);
+const CompleteSourceKeywordHitsSchema = z
+  .strictObject({
+    state: z.literal("complete"),
+    total: SourceKeywordCountSchema,
+    counts: z.array(SourceKeywordCountEntrySchema).max(200),
+    identity: SourceKeywordContentIdentitySchema,
+  })
+  .refine(
+    ({ counts, total }) =>
+      new Set(counts.map(({ keywordId }) => keywordId.toLowerCase())).size ===
+        counts.length &&
+      counts.reduce((sum, count) => sum + count.occurrenceCount, 0) === total,
+    "Completed hit totals must agree with their distinct sparse counts.",
+  );
+const IncompleteSourceKeywordHitsSchema = z.strictObject({
+  state: z.enum(["pending", "no_text", "no_speech", "error"]),
+  total: z.null(),
+  counts: z.tuple([]),
+  identity: z.null(),
+});
+export const SourceKeywordHitsSchema = z.union([
+  CompleteSourceKeywordHitsSchema,
+  IncompleteSourceKeywordHitsSchema,
+]);
+export type SourceKeywordHits = z.infer<typeof SourceKeywordHitsSchema>;
+
+const SourceKeywordRowRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+export const SourceKeywordHitsReadRequestSchema =
+  SourceKeywordHitsQuerySchema.extend({
+    known: z.array(SourceKeywordRowRevisionSchema).max(100).optional(),
+  });
+const SourceKeywordHitRowSchema = z.strictObject({
+  source: LibrarySourceSchema,
+  hits: SourceKeywordHitsSchema,
+});
+const SourceKeywordHitsPageFields = {
+  projectId: IdSchema,
+  keywordSetVersion: VersionSchema,
+  query: SourceKeywordHitsQuerySchema,
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  visibleSourceCount: SourceKeywordCountSchema,
+  visiblePendingSourceCount: SourceKeywordCountSchema,
+  visibleErrorSourceCount: SourceKeywordCountSchema,
+  matchedSourceCount: SourceKeywordCountSchema,
+  totals: z.array(SourceKeywordTotalSchema).max(200),
+};
+export const SourceKeywordHitsDeltaSchema = z.strictObject({
+  ...SourceKeywordHitsPageFields,
+  rows: z
+    .array(
+      z.strictObject({
+        id: IdSchema,
+        revision: SourceKeywordRowRevisionSchema,
+        row: SourceKeywordHitRowSchema.optional(),
+      }),
+    )
+    .max(100),
+});
+const SourceKeywordHitsPageShape = z.strictObject({
+  ...SourceKeywordHitsPageFields,
+  rows: z.array(SourceKeywordHitRowSchema).max(100),
+});
+/** Whether already parsed parts of a page belong together. */
+export function sourceKeywordPageAgrees(
+  page: z.infer<typeof SourceKeywordHitsPageShape>,
+): boolean {
+  const enabled = new Set(
+    page.totals.map(({ keywordId }) => keywordId.toLowerCase()),
+  );
+  const selected = new Set(
+    page.query.selectedKeywordIds.map((id) => id.toLowerCase()),
+  );
+  return (
+    enabled.size === page.totals.length &&
+    page.visiblePendingSourceCount + page.visibleErrorSourceCount <=
+      page.visibleSourceCount &&
+    page.totals.every(
+      (total) =>
+        total.sourceCount <= page.visibleSourceCount &&
+        total.sourceCount <= total.occurrenceCount &&
+        (total.sourceCount === 0) === (total.occurrenceCount === 0),
+    ) &&
+    (page.query.hidden === "only" ||
+      page.matchedSourceCount <= page.visibleSourceCount) &&
+    page.rows.length ===
+      Math.max(
+        0,
+        Math.min(page.query.limit, page.matchedSourceCount - page.query.offset),
+      ) &&
+    new Set(page.rows.map(({ source }) => source.id.toLowerCase())).size ===
+      page.rows.length &&
+    page.rows.every(
+      ({ source, hits }) =>
+        source.projectId === page.projectId &&
+        source.hidden === (page.query.hidden === "only") &&
+        (hits.state !== "complete" ||
+          (hits.identity.kind === "video"
+            ? source.kind === "youtube" || source.kind === "provider_video"
+            : hits.identity.kind === "saved_page"
+              ? source.kind === "web_page"
+              : hits.identity.kind === source.kind)) &&
+        hits.counts.every(
+          ({ keywordId }) =>
+            enabled.has(keywordId.toLowerCase()) &&
+            (!selected.size || selected.has(keywordId.toLowerCase())),
+        ) &&
+        (!selected.size || (hits.state === "complete" && hits.total > 0)),
+    )
+  );
+}
+export const SourceKeywordHitsPageSchema = SourceKeywordHitsPageShape.refine(
+  sourceKeywordPageAgrees,
+  "Keyword hit page does not agree with its project, selection or totals.",
+);
+export type SourceKeywordHitsPage = z.infer<typeof SourceKeywordHitsPageSchema>;
 
 export const ClipExportStatusSchema = z.enum([
   "not_requested",
@@ -897,7 +1149,24 @@ const webCapture = {
   top: CapturePicture.optional(),
   passage: CapturePicture.optional(),
 };
-const PageCapture = z.strictObject({ kind: z.literal("page"), ...webCapture });
+const PageCapture = z.strictObject({
+  kind: z.literal("page"),
+  ...webCapture,
+  topics: TopicsSchema.optional(),
+  notes: NotesSchema.optional(),
+});
+
+// A post-save edit is bound to an existing capture, not a new capture.
+export const CaptureAnnotationSchema = z.strictObject({
+  topics: TopicsSchema.optional(),
+  note: z
+    .strictObject({
+      expected: NotesSchema,
+      value: NotesSchema,
+    })
+    .optional(),
+});
+export type CaptureAnnotation = z.infer<typeof CaptureAnnotationSchema>;
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),
@@ -921,6 +1190,7 @@ const AudioCapture = z.strictObject({
   ...captureAction,
   pageUrl: CaptureUrl,
   title: TitleSchema.optional(),
+  topics: TopicsSchema.optional(),
 });
 export const ExtensionCaptureRequestSchema = z.discriminatedUnion("kind", [
   PageCapture,
@@ -937,12 +1207,14 @@ export type SourceDisposition = z.infer<typeof SourceDispositionSchema>;
 export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("general"),
+    topics: TopicsSchema.optional(),
     reason: TextSchema.trim().max(200).optional(),
     expectedReasonVersion: z.int().nonnegative().optional(),
   }),
   z
     .strictObject({
       kind: z.literal("author-reason"),
+      topics: TopicsSchema.optional(),
       reason: TextSchema.trim().max(200).optional(),
       expectedReasonVersion: z.int().nonnegative().optional(),
     })
@@ -953,6 +1225,7 @@ export const YouTubeCaptureDetailsSchema = z.discriminatedUnion("kind", [
     ),
   z.strictObject({
     kind: z.literal("moment"),
+    topics: TopicsSchema.optional(),
     timecodeMs: z.int().nonnegative(),
     note: TextSchema.trim().max(2000).default(""),
   }),
@@ -1005,6 +1278,7 @@ export const YouTubeSourceDetailsSchema = z.strictObject({
       id: IdSchema,
       timecodeMs: z.int().nonnegative(),
       note: TextSchema.min(1).max(2000).nullable(),
+      topics: TopicsSchema.optional(),
       authorId: IdSchema,
       authorName: z.string(),
       createdAt: TimestampSchema,
@@ -1024,6 +1298,7 @@ export const ExtensionDraftSchema = z.discriminatedUnion("kind", [
     title: TitleSchema,
     altText: TextSchema.max(2000).optional(),
     credit: BibliographyFields.credit.shape.value.optional(),
+    topics: TopicsSchema.optional(),
     data: encodedBytes(20 * 1024 * 1024),
     mimeType: StillImageMimeSchema,
   }),

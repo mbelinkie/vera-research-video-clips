@@ -13,6 +13,8 @@ type AudioReference = {
   manifest: AudioAssetManifest;
   versionId: string;
   byteCount: number;
+  waveformDetail?: string | undefined;
+  publication?: { projectId: string; ownerId: string };
 };
 
 class AudioUnavailable extends Error {
@@ -46,10 +48,12 @@ export async function readAudioReference(
     AudioReference & {
       playbackSha256: string;
       mimeType: string;
+      published_project_id: string | null;
+      published_owner_id: string | null;
     }
   >(
     `SELECT manifest, object_version_id AS "versionId", byte_size AS "byteCount",
-       playback_sha256 AS "playbackSha256", mime_type AS "mimeType"
+       playback_sha256 AS "playbackSha256", mime_type AS "mimeType", published_project_id, published_owner_id
      FROM library_audio_assets WHERE project_id=$1 AND source_id=$2`,
     [projectId, sourceId],
   );
@@ -65,6 +69,14 @@ export async function readAudioReference(
     manifest: manifest.data,
     versionId: row.versionId,
     byteCount: row.byteCount,
+    ...(row.published_project_id && row.published_owner_id
+      ? {
+          publication: {
+            projectId: row.published_project_id,
+            ownerId: row.published_owner_id,
+          },
+        }
+      : {}),
   };
 }
 
@@ -80,7 +92,11 @@ export async function readAudioPlayback(
     versionId,
     byteCount,
   } = ref;
-  const key = libraryAudioObjectKey(projectId, sourceId, playbackSha256);
+  const key = libraryAudioObjectKey(
+    ref.publication?.projectId ?? projectId,
+    ref.publication?.ownerId ?? sourceId,
+    playbackSha256,
+  );
   const object = await store.get(key, versionId).catch(() => undefined);
   if (
     !object ||
@@ -101,6 +117,7 @@ export async function keepAudioAsset(
   sourceId: string,
   manifest: AudioAssetManifest,
   bytes: Uint8Array,
+  waveformDetail?: string,
 ) {
   const { playbackSha256: sha256, mimeType: contentType } = manifest;
   const key = libraryAudioObjectKey(projectId, sourceId, sha256);
@@ -113,6 +130,7 @@ export async function keepAudioAsset(
     manifest,
     versionId: stored.versionId,
     byteCount: bytes.byteLength,
+    waveformDetail,
   };
   await readAudioPlayback(store, projectId, sourceId, ref);
   return ref;
@@ -138,4 +156,10 @@ export async function insertAudioReference(
       JSON.stringify(ref.manifest),
     ],
   );
+  if (ref.waveformDetail)
+    await tx.query(
+      `UPDATE library_audio_assets SET waveform_detail=$3
+       WHERE project_id=$1 AND source_id=$2`,
+      [projectId, sourceId, ref.waveformDetail],
+    );
 }

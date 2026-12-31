@@ -49,20 +49,81 @@ const cases = [
   },
   {
     path: queue,
-    before: "if (generation === requestGeneration.current) setMessage(relink);",
-    after: "setMessage(relink);",
-    name: "export preflight relink ignores a delayed old-project response",
+    before:
+      "generation !== requestGeneration.current ||\n        token !== preflightRequest.current",
+    after: "token !== preflightRequest.current",
+    name: "export preflight relink ignores old project without another preflight",
     browser: true,
     expected: /toHaveAttribute[\s\S]*status/,
   },
   {
     path: queue,
     before:
-      "setBusy(true);\n    setPreflight(undefined);\n    setConfirmUnknownSources(false);",
+      "setBusy(true);\n    setExportReview(undefined);\n    setConfirmUnknownSources(false);",
     after: "setBusy(true);\n    setConfirmUnknownSources(false);",
     name: "export preflight relink clears a previously reviewed export",
     browser: true,
     expected: /toHaveCount[\s\S]*Submit durable/,
+  },
+  {
+    path: queue,
+    before:
+      'setMessage((current) => (typeof current === "string" ? current : ""));',
+    after: "",
+    name: "export preflight selection clears only the relink alert",
+    browser: true,
+    expected: /toHaveCount[\s\S]*alert/,
+  },
+  {
+    path: queue,
+    before:
+      'setMessage((current) => (typeof current === "string" ? current : ""));',
+    after: 'setMessage("");',
+    name: "export preflight selection clears only the relink alert",
+    browser: true,
+    expected: /toHaveText[\s\S]*Ordinary storage conflict/,
+  },
+  {
+    path: queue,
+    before: "preflightRequest.current += 1;",
+    after: "",
+    name: "export preflight selection ignores delayed relink",
+    browser: true,
+    expected: /toHaveCount[\s\S]*alert/,
+  },
+  {
+    path: queue,
+    before:
+      "generation !== requestGeneration.current ||\n        token !== preflightRequest.current",
+    after: "generation !== requestGeneration.current",
+    name: "export preflight selection ignores delayed review",
+    browser: true,
+    expected: /toHaveCount[\s\S]*Submit durable/,
+  },
+  {
+    path: queue,
+    before:
+      "generation === requestGeneration.current &&\n        token === preflightRequest.current",
+    after: "generation === requestGeneration.current",
+    name: "export preflight selection ignores delayed ordinary error",
+    browser: true,
+    expected: /toHaveText[\s\S]*cached result/,
+  },
+  {
+    path: queue,
+    before: 'current === preflightProgress ? "" : current',
+    after: "current",
+    name: "export preflight selection ignores delayed relink",
+    browser: true,
+    expected: /toHaveText[\s\S]*cached result/,
+  },
+  {
+    path: queue,
+    before: 'current === preflightProgress ? "" : current',
+    after: '""',
+    name: "export preflight selection preserves newer selection failure on settlement",
+    browser: true,
+    expected: /toHaveText[\s\S]*Unable to persist clip selection/,
   },
 ];
 
@@ -148,4 +209,4 @@ try {
   rmSync(temp, { recursive: true, force: true });
 }
 if (status()) throw new Error("Mutation restoration left a dirty checkout");
-console.log("All five UI guard mutations rejected and restored");
+console.log(`All ${cases.length} UI guard mutations rejected and restored`);

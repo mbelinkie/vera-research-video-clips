@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { BrowserSessionSchema } from "./account-state.ts";
 import {
+  memberProjectId,
+  ownerAuthoringAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
   sourceInAddress,
 } from "./project-address.ts";
+
+import { accountReviewInAddress } from "./account-registration-address.ts";
 
 const project = "11111111-1111-4111-8111-111111111111";
 const source = "22222222-2222-4222-8222-222222222222";
@@ -33,6 +38,23 @@ describe("Research addresses", () => {
       expect(projectInAddress(at(path)), path).toBeUndefined();
   });
 
+  it("preserves only a canonical review target through sign-in", () => {
+    const address = at("/", "?account-review=" + project + "&returnTo=//evil");
+    expect(accountReviewInAddress(address)).toBe(project);
+    expect(signInReturnTo(address)).toBe("/?account-review=" + project);
+    expect(
+      accountReviewInAddress(
+        at("/", "?account-review=" + project + "&account-review=" + source),
+      ),
+    ).toBeUndefined();
+    expect(signInReturnTo(at("/", "?account-review=//evil"))).toBe("/");
+    expect(
+      accountReviewInAddress(
+        at("/p/" + project + "/research", "?account-review=" + source),
+      ),
+    ).toBeUndefined();
+  });
+
   it("still reads the old address", () => {
     expect(
       sourceInAddress(at("/", `?projectId=${project}&sourceId=${source}`)),
@@ -53,4 +75,116 @@ describe("Research addresses", () => {
     );
     expect(signInReturnTo(at("/", "?signin=failed"))).toBe("/");
   });
+});
+
+it("offers the canonical Authoring address only for a configured owner session and admitted project", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "owner", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringAvailable: true,
+    authoringGated: false,
+  });
+  expect(ownerAuthoringAddress(true, session, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  for (const authoringGated of [true, undefined]) {
+    const gated = BrowserSessionSchema.parse({ ...session, authoringGated });
+    expect(ownerAuthoringAddress(true, gated, project)).toBeUndefined();
+  }
+  expect(ownerAuthoringAddress(false, session, project)).toBeUndefined();
+  expect(ownerAuthoringAddress(true, session, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(true, session, "//outside.invalid/"),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: false,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      BrowserSessionSchema.parse({
+        ...session,
+        authoringAvailable: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      true,
+      { authenticated: false, registered: false },
+      project,
+    ),
+  ).toBeUndefined();
+});
+
+it("1191 enables the header only for a verified named outside session with an admitted project", () => {
+  const session = {
+    authenticated: true,
+    registered: true,
+    user: { id: "editor", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    namedAuthoringAccess: true,
+  };
+  const named = BrowserSessionSchema.parse(session);
+  expect(ownerAuthoringAddress(false, named, project)).toBe(
+    `/p/${project}/authoring`,
+  );
+  expect(ownerAuthoringAddress(false, named, undefined)).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(false, named, "//outside.invalid/"),
+  ).toBeUndefined();
+  for (const authoringGated of [true, undefined])
+    expect(
+      ownerAuthoringAddress(
+        false,
+        BrowserSessionSchema.parse({ ...session, authoringGated }),
+        project,
+      ),
+    ).toBeUndefined();
+  expect(
+    ownerAuthoringAddress(
+      false,
+      BrowserSessionSchema.parse({
+        ...session,
+        namedAuthoringAccess: undefined,
+      }),
+      project,
+    ),
+  ).toBeUndefined();
+});
+
+it("1191 offers a listed Administrator no Authoring link in a project they haven't joined", () => {
+  const session = BrowserSessionSchema.parse({
+    authenticated: true,
+    registered: true,
+    user: { id: "administrator", displayName: "Fixture" },
+    csrfToken: "a".repeat(43),
+    authoringGated: false,
+    authoringAvailable: true,
+    namedAuthoringAccess: true,
+  });
+  for (const ownerEntry of [false, true]) {
+    const offered = (administratorAccess?: { membershipRole: unknown }) =>
+      ownerAuthoringAddress(
+        ownerEntry,
+        session,
+        memberProjectId({ id: project, administratorAccess }),
+      );
+    expect(offered({ membershipRole: null })).toBeUndefined();
+    expect(offered({ membershipRole: "editor" })).toBe(
+      `/p/${project}/authoring`,
+    );
+    expect(offered()).toBe(`/p/${project}/authoring`);
+  }
 });

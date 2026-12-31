@@ -1571,16 +1571,20 @@ export class LocalExportQueue {
    * terminal result acknowledged. Processing is excluded so restart recovery
    * first settles scratch/lease evidence instead of racing a live attempt.
    */
-  getNextRunnableAcceptedLoggedDelivery(): LoggedExportDelivery | undefined {
+  getNextRunnableAcceptedLoggedDelivery(
+    skipped: ReadonlySet<string> = new Set(),
+  ): LoggedExportDelivery | undefined {
     const row = this.database
       .prepare(
         `${localExportRequestSelect}
          WHERE er.cloud_delivery_state = 'accepted'
            AND er.cloud_terminal_reconciled_at IS NULL
+           AND er.cloud_report_refused_at IS NULL
+           AND er.id NOT IN (SELECT value FROM json_each(?))
            AND j.state IN ('queued', 'needs_user_action', 'complete', 'canceled')
          ORDER BY er.created_at ASC, er.id ASC LIMIT 1`,
       )
-      .get() as Record<string, unknown> | undefined;
+      .get(JSON.stringify([...skipped])) as Record<string, unknown> | undefined;
     if (!row || !row.cloud_accepted_at) return undefined;
     return LoggedExportDeliverySchema.parse({
       deliveryId: row.cloud_delivery_id,
@@ -1595,6 +1599,50 @@ export class LocalExportQueue {
       ...sourceGroupFromLocalRow(row),
       request: this.mapRequest(row),
     });
+  }
+
+  /**
+   * Sets aside an accepted export whose report the project server refused for
+   * good. Finished files and their records stay; work that never ran is
+   * canceled, since nothing can start it any more.
+   */
+  settleLoggedExportRefused(requestId: string): void {
+    const request = this.get(requestId);
+    if (!request || request.mode !== "logged")
+      throw new LocalExportRequestNotFoundError();
+    const now = this.now().toISOString();
+    this.database.exec("BEGIN IMMEDIATE;");
+    try {
+      const settled = this.database
+        .prepare(
+          `UPDATE export_requests
+           SET cloud_report_refused_reason = 'project_access_ended',
+               cloud_report_refused_at = ?, updated_at = ?
+           WHERE id = ? AND cloud_delivery_state = 'accepted'
+             AND cloud_terminal_reconciled_at IS NULL
+             AND cloud_report_refused_at IS NULL
+             AND EXISTS (
+               SELECT 1 FROM jobs j WHERE j.id = export_requests.job_id
+                 AND j.state IN ('queued', 'needs_user_action', 'complete', 'canceled')
+             )`,
+        )
+        .run(now, now, requestId);
+      if (settled.changes !== 1)
+        throw new LocalExportLifecycleError(
+          "Only a settled local export can have its report set aside.",
+          "logged_export_refusal_state_conflict",
+        );
+      this.database
+        .prepare(
+          `UPDATE jobs SET state = 'canceled', updated_at = ?
+           WHERE id = ? AND state = 'queued'`,
+        )
+        .run(now, request.jobId);
+      this.database.exec("COMMIT;");
+    } catch (error) {
+      this.database.exec("ROLLBACK;");
+      throw error;
+    }
   }
 
   markLoggedExportReconciled(
@@ -4497,28 +4545,8 @@ export class LocalArtifactLocatorRepository {
     pathFingerprint: string;
     filesystemIdentity: string;
   }): ArtifactRootSummary {
-    const existing = this.database
-      .prepare(
-        `SELECT * FROM artifact_roots
-         WHERE platform = ? AND path_fingerprint = ?`,
-      )
-      .get(input.platform, input.pathFingerprint) as
-      Record<string, unknown> | undefined;
-    if (existing) {
-      const root = mapLocalArtifactRoot(existing);
-      if (
-        root.absolutePath !== input.absolutePath ||
-        !localFilesystemIdentitiesMatch(
-          root.filesystemIdentity,
-          input.filesystemIdentity,
-        )
-      ) {
-        throw new LocalArtifactCatalogError(
-          "Configured artifact root identity conflicts with an existing root.",
-        );
-      }
-      return toArtifactRootSummary(root);
-    }
+    const existing = this.findCompatibleRoot(input);
+    if (existing) return existing;
     const id = randomUUID();
     const now = this.now().toISOString();
     this.database
@@ -4540,6 +4568,35 @@ export class LocalArtifactLocatorRepository {
         now,
       );
     return toArtifactRootSummary(this.getRoot(id)!);
+  }
+
+  findCompatibleRoot(input: {
+    platform: ArtifactStoragePlatform;
+    absolutePath: string;
+    pathFingerprint: string;
+    filesystemIdentity: string;
+  }): ArtifactRootSummary | undefined {
+    const existing = this.database
+      .prepare(
+        `SELECT * FROM artifact_roots
+         WHERE platform = ? AND path_fingerprint = ?`,
+      )
+      .get(input.platform, input.pathFingerprint) as
+      Record<string, unknown> | undefined;
+    if (!existing) return undefined;
+    const root = mapLocalArtifactRoot(existing);
+    if (
+      root.absolutePath !== input.absolutePath ||
+      !localFilesystemIdentitiesMatch(
+        root.filesystemIdentity,
+        input.filesystemIdentity,
+      )
+    ) {
+      throw new LocalArtifactCatalogError(
+        "Configured artifact root identity conflicts with an existing root.",
+      );
+    }
+    return toArtifactRootSummary(root);
   }
 
   getRoot(rootId: string): LocalArtifactRootRecord | undefined {

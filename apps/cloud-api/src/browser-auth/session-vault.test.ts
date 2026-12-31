@@ -17,18 +17,23 @@ import {
   RefreshRefusedError,
   type IdentityProvider,
   type VerifiedTokens,
+  type DiscordVerifiedTokens,
 } from "./provider.ts";
 import { createBrowserAuth, type BrowserAuthOptions } from "./routes.ts";
 import { createFileSessionVault } from "./session-vault.ts";
 import { MemorySessionStore } from "./sessions.ts";
 import { usageLimits } from "../usage-limits.ts";
 
-const disk = vi.hoisted(() => ({ steps: [] as string[] }));
+const disk = vi.hoisted(() => ({ steps: [] as string[], readOnly: false }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof FileSystem>();
   return {
     ...real,
     async open(...args: Parameters<typeof real.open>) {
+      if (disk.readOnly && args[1] === "wx")
+        throw Object.assign(new Error("read-only directory"), {
+          code: "EACCES",
+        });
       const file = await real.open(...args);
       const sync = file.sync.bind(file);
       file.sync = async () => {
@@ -37,6 +42,13 @@ vi.mock("node:fs/promises", async (original) => {
         await sync();
       };
       return file;
+    },
+    async rm(...args: Parameters<typeof real.rm>) {
+      if (disk.readOnly)
+        throw Object.assign(new Error("read-only directory"), {
+          code: "EACCES",
+        });
+      await real.rm(...args);
     },
     async rename(...args: Parameters<typeof real.rename>) {
       disk.steps.push("rename");
@@ -48,6 +60,7 @@ vi.mock("node:fs/promises", async (original) => {
 const day = 86_400_000;
 const roots: string[] = [];
 afterEach(async () => {
+  disk.readOnly = false;
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
@@ -314,11 +327,22 @@ async function httpFixture() {
     if (idp.down) throw new TypeError("fetch failed");
     return value;
   };
+  const revoked = new Set<string>();
+  const persistence = { unavailable: false };
   const catalog = {
+    async revokeBrowserSession(key: string) {
+      if (persistence.unavailable) throw new Error("catalog unavailable");
+      revoked.add(key);
+    },
+    async isBrowserSessionRevoked(key: string) {
+      if (persistence.unavailable) throw new Error("catalog unavailable");
+      return revoked.has(key);
+    },
     pilotAdmissionClock: async () => 0,
     subjectAdmission: async () => ({ disabled: false, generation: 0 }),
     associateVerifiedMemberEmail: async () => undefined,
     findUserByVerifiedSubject: async () => ({ id: "u1", displayName: "Al" }),
+    canStartProjects: async () => false,
   } as unknown as BrowserAuthOptions["catalog"];
   const boot = () => {
     const app = Fastify();
@@ -372,7 +396,17 @@ async function httpFixture() {
         ...(csrf === undefined ? {} : { "x-vera-csrf": csrf }),
       },
     });
-  return { boot, clock, idp, cookies, signIn, read, signOut };
+  return {
+    boot,
+    clock,
+    idp,
+    cookies,
+    signIn,
+    read,
+    signOut,
+    path,
+    persistence,
+  };
 }
 const signedOut = { authenticated: false, registered: false };
 
@@ -429,4 +463,108 @@ it("signs out for good while the identity provider is unreachable", async () => 
   expect((await signOut(second, cookie, csrfToken)).statusCode).toBe(401);
   await first.close();
   await second.close();
+});
+
+it("refuses a signed-out cookie after restart even when the old vault cannot be changed", async () => {
+  const { boot, signIn, read, signOut, path } = await httpFixture();
+  const first = boot();
+  const cookie = await signIn(first);
+  const other = await signIn(first);
+  const { csrfToken } = (await read(first, cookie)).json();
+  const old = await readFile(path);
+  disk.readOnly = true;
+  expect((await signOut(first, cookie, csrfToken)).statusCode).toBe(200);
+  expect(await readFile(path)).toEqual(old);
+  await first.close();
+  const restarted = boot();
+  expect((await read(restarted, cookie)).json()).toEqual(signedOut);
+  expect((await read(restarted, other)).json()).toMatchObject({
+    authenticated: true,
+  });
+  await restarted.close();
+});
+
+it("does not report success or clear cookies when durable revocation is unavailable", async () => {
+  const { boot, signIn, read, signOut, cookies, persistence } =
+    await httpFixture();
+  const app = boot();
+  const cookie = await signIn(app);
+  const { csrfToken } = (await read(app, cookie)).json();
+  disk.readOnly = true;
+  persistence.unavailable = true;
+  const refused = await signOut(app, cookie, csrfToken);
+  expect(refused.statusCode).toBe(503);
+  expect(cookies(refused)).not.toContainEqual(
+    expect.stringMatching(/^__Host-vera_session=/u),
+  );
+  expect((await read(app, cookie)).statusCode).toBe(503);
+  persistence.unavailable = false;
+  expect((await signOut(app, cookie, csrfToken)).statusCode).toBe(200);
+  await app.close();
+  const restarted = boot();
+  expect((await read(restarted, cookie)).json()).toEqual(signedOut);
+  await restarted.close();
+});
+
+it("restores mixed provider sessions without merging email and discards Discord authority when switched off", async () => {
+  const { path, provider, clock } = await fixture();
+  const actor = {
+    userId: "f530c136-7fdc-4f8d-9ff4-f73464171b31",
+    externalSubject: "cognito:alice",
+  };
+  const discordToken: DiscordVerifiedTokens = {
+    provider: "discord",
+    subject: "discord:9007199254740993",
+    username: "alice.discord",
+    accessToken: "discord-private-access",
+    refreshToken: "discord-private-refresh",
+    expiresAtMs: 90 * day,
+  };
+  const discordProvider: IdentityProvider<DiscordVerifiedTokens> = {
+    authorizeUrl: () => "",
+    logoutUrl: () => "/",
+    exchange: async () => discordToken,
+    refresh: async () => discordToken,
+    revoke: vi.fn(async () => {}),
+  };
+  const boot = (enabled: boolean) =>
+    new MemorySessionStore(
+      provider,
+      () => clock.now,
+      30 * day,
+      30 * day,
+      1000,
+      createFileSessionVault({ path, keyMaterial: "mixed-fixture" }),
+      undefined,
+      enabled ? discordProvider : undefined,
+    );
+  const initial = boot(true);
+  const cognito = initial.create(
+    {
+      subject: actor.externalSubject,
+      accessToken: "cognito-private",
+      refreshToken: "cognito-refresh",
+      expiresAtMs: 90 * day,
+      verifiedEmail: "alice@example.test",
+    },
+    1,
+    4,
+  );
+  const discord = initial.create(discordToken, 2, 4, actor);
+  await initial.flush();
+  const restarted = boot(true);
+  expect(await restarted.get(discord.id)).toMatchObject({
+    subject: actor.externalSubject,
+    canonicalUserId: actor.userId,
+    tokens: { subject: discordToken.subject, provider: "discord" },
+    memberEmail: { email: null },
+  });
+  expect((await restarted.get(cognito.id))?.memberEmail.email).toBe(
+    "alice@example.test",
+  );
+  const disabled = boot(false);
+  expect(await disabled.get(discord.id)).toBeUndefined();
+  expect(await disabled.get(cognito.id)).toBeDefined();
+  await disabled.flush();
+  expect(await boot(true).get(discord.id)).toBeUndefined();
 });

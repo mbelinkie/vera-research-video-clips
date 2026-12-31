@@ -165,6 +165,15 @@ it("isolates the capture gateway from the managed browser credential", () => {
   expect(request(options).nextCalled).toBe(true);
   expect(request({ ...options, path: lookup }).nextCalled).toBe(true);
   expect(request({ ...options, path: lookup, method: "GET" }).status).toBe(403);
+  const pdf = "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/pdf";
+  expect(request({ ...options, path: pdf }).nextCalled).toBe(true);
+  expect(request({ ...options, path: pdf, method: "GET" }).status).toBe(403);
+  // The whole page that follows a quick save (#905).
+  const savedPage = `/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/captures/5075b418-978c-4117-a2b3-798bbc9b1213/saved-page`;
+  expect(request({ ...options, path: savedPage }).nextCalled).toBe(true);
+  expect(request({ ...options, path: savedPage, method: "GET" }).status).toBe(
+    403,
+  );
   for (const headers of [
     { origin: "https://other.example" },
     { host: "other.example" },
@@ -189,4 +198,35 @@ it("isolates the capture gateway from the managed browser credential", () => {
   expect(request({ ...options, path: "/cloud-api/api/projects" }).status).toBe(
     403,
   );
+});
+
+it.each([
+  "/extension/v1/connection-info",
+  "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/capture-source",
+  "/extension/v1/projects/5075b418-978c-4117-a2b3-798bbc9b1213/capture-topics",
+])("admits only the independent extension POST for %s", (path) => {
+  const headers = {
+    origin: "chrome-extension://" + "a".repeat(32),
+    "sec-fetch-site": "cross-site",
+  };
+  const options = { path, method: "POST", headers };
+  expect(request(options).nextCalled).toBe(true);
+  for (const override of [
+    { origin: "https://other.example" },
+    { host: "other.example" },
+    { cookie: "session=private" },
+    { authorization: "forbidden" },
+  ])
+    expect(
+      request({ ...options, headers: { ...headers, ...override } }).status,
+    ).toBe(403);
+  expect(request({ ...options, method: "GET" }).status).toBe(403);
+  expect(request({ ...options, path: path + "/extra" }).status).toBe(403);
+  expect(
+    request({ ...options, path: path.replace(/[^/]+$/u, "unregistered") })
+      .status,
+  ).toBe(403);
+  expect(
+    request({ ...options, path: path.replace(/[^/]+$/u, "../api") }).status,
+  ).toBe(403);
 });

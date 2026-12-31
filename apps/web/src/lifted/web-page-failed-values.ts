@@ -29,22 +29,51 @@ export type FailedValuesData = {
   canWrite: boolean;
   userId?: string | undefined;
   memberName?(id: string): string;
+  onRetry?(): void;
+  retryBusy?: boolean;
+  retryNote?: string;
   onTypeQuote(): void;
   onEditQuote(quote: WebPageQuote): void;
   onViewInLibrary?(quote: WebPageQuote): void;
 };
 
-/** There is no same-source article extraction retry endpoint in the mounted workflow.
- * The import route reuses a source without replacing its extraction. */
+/** Only a saved, absolute web address is eligible for browser navigation. */
+export function safeFailedArticleUrl(
+  value: string | undefined,
+): string | undefined {
+  if (!value?.trim()) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reasons for currently unavailable actions. */
 export function failedArticleControlReason(
   control: "retry" | "original" | "library" | "edit",
   canWrite: boolean,
   hasLibrary: boolean,
+  originalUrl?: string,
+  desktop = false,
+  canRetry = false,
+  retryBusy = false,
 ): string | undefined {
-  if (control === "retry")
-    return "No same-source extraction retry is available. Type a quote instead.";
-  if (control === "original")
-    return "Opening the original is not wired in this view.";
+  if (control === "retry") {
+    if (!canWrite)
+      return "Read-only — you cannot change sources in this project.";
+    if (retryBusy) return "Reading this page…";
+    if (!canRetry) return "No readable address was saved for this source.";
+    return undefined;
+  }
+  if (control === "original") {
+    if (!originalUrl) return "No web address was saved for this source.";
+    if (desktop) return "Open the original from the web app.";
+    return undefined;
+  }
   if (control === "library" && !hasLibrary)
     return "Library navigation is unavailable for this quote.";
   if (control === "edit" && !canWrite)
@@ -84,6 +113,8 @@ export function webPageFailedValues(
           ? " Nothing was logged from it."
           : ""),
       failed,
+      showActions: failed || data.canWrite,
+      showRetryNote: failed && data.canWrite,
       canType: data.canWrite,
       typeLabel: "Type a quote instead",
       hasMoments: false,
@@ -118,10 +149,9 @@ export function webPageFailedValues(
         };
       }),
     },
-    // No extraction retry or duplicate prototype editor is implemented.
-    oRetry: undefined,
+    oRetry: data.canWrite && !data.retryBusy ? data.onRetry : undefined,
     oTyped: data.canWrite ? data.onTypeQuote : undefined,
-    oRetryNote: "",
+    oRetryNote: data.retryNote ?? "",
     qeWho: "",
     qeRole: "",
     qeSetWho: undefined,

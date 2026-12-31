@@ -105,7 +105,11 @@ describe("local object URL capability", () => {
       secret,
     );
     const put = new URL(
-      await browserIssuer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+      await browserIssuer.issuePutUrl({
+        objectKey: key,
+        projectId: null,
+        expiresInSeconds: 30,
+      }),
     );
     expect(put.origin).toBe("https://research.example");
     expect(put.pathname).toMatch(/^\/cloud-api\/__objects\//u);
@@ -129,7 +133,11 @@ describe("local object URL capability", () => {
       () => now,
     );
     const put = new URL(
-      await signer.issuePutUrl({ objectKey: key, expiresInSeconds: 30 }),
+      await signer.issuePutUrl({
+        objectKey: key,
+        projectId: null,
+        expiresInSeconds: 30,
+      }),
     );
     const token = put.pathname.split("/").at(-1)!;
     expect(signer.verify(token, "PUT").key).toBe(key);
@@ -139,6 +147,7 @@ describe("local object URL capability", () => {
     const get = new URL(
       await signer.issueGetUrl({
         objectKey: key,
+        projectId: null,
         objectVersionId: "pinned-v1",
         expiresInSeconds: 30,
       }),
@@ -160,7 +169,11 @@ describe("local object URL capability", () => {
       InvalidLocalObjectCapability,
     );
     await expect(
-      signer.issuePutUrl({ objectKey: key, expiresInSeconds: 901 }),
+      signer.issuePutUrl({
+        objectKey: key,
+        projectId: null,
+        expiresInSeconds: 901,
+      }),
     ).rejects.toThrow("TTL");
   });
 });

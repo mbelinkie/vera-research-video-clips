@@ -111,7 +111,7 @@ describe("cloud migrations", () => {
 
     const applied = await runCloudMigrations(database);
 
-    expect(applied).toHaveLength(107);
+    expect(applied).toHaveLength(132);
     expect(calls.filter((call) => call === "pool:connect")).toHaveLength(
       applied.length + 1,
     );
@@ -266,6 +266,31 @@ describe("cloud migrations", () => {
           "0105_library_saved_page_quotes",
           "0106_pdf_page_representations",
           "0107_project_rename_event",
+          "0108_project_state",
+          "0109_project_provider_authority",
+          "0110_browser_session_revocations",
+          "0112_project_release",
+          "0113_library_import",
+          "0114_batch_submission_receipts",
+          "0115_paid_translation_calls",
+          "0116_library_audio_transcript_jobs",
+          "0117_project_shell_state",
+          "0118_discord_account_identities",
+          "0118_project_rights_basis",
+          "0119_role_change_member_version",
+          "0119_translation_estimate_acceptance",
+          "0121_project_creation_permission",
+          "0122_pdf_preparation",
+          "0123_pdf_typed_quote",
+          "0124_export_target_worker",
+          "0125_capture_topics",
+          "0126_source_keyword_text_hits",
+          "0127_account_registration_requests",
+          "0128_youtube_comments",
+          "0129_provider_reservation_pricing",
+          "0130_registration_mail_attempts",
+          "0131_registration_approval_revision",
+          "0136_extension_page_notes",
         ]);
         expect(
           (
@@ -303,7 +328,7 @@ describe("cloud migrations", () => {
           runCloudMigrations(first),
           runCloudMigrations(second),
         ]);
-        expect(results.flat()).toHaveLength(107);
+        expect(results.flat()).toHaveLength(132);
         expect(new Set(results.flat()).size).toBe(results.flat().length);
         expect(await runCloudMigrations(first)).toEqual([]);
       } finally {
@@ -313,6 +338,199 @@ describe("cloud migrations", () => {
       }
     },
   );
+
+  it("adds release storage without changing pre-existing projects and rejects partial metadata", async () => {
+    const database = new PGlite();
+    databases.add(database);
+    const directory = mkdtempSync(join(tmpdir(), "vera-release-migration-"));
+    temporaryDirectories.add(directory);
+    const migration = "0112_project_release.sql";
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < migration)
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(directory, filename),
+        );
+    }
+    await runCloudMigrations(database, directory);
+    const [user, project, mark] = Array.from({ length: 3 }, () => randomUUID());
+    await database.query(
+      "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES ($1,'fixture:release','Fixture','fixture_release','fixture_release')",
+      [user],
+    );
+    await database.query(
+      "INSERT INTO projects(id,name,created_by) VALUES($1,'Fixture',$2)",
+      [project, user],
+    );
+    const before = await database.query("SELECT * FROM projects WHERE id=$1", [
+      project,
+    ]);
+    copyFileSync(
+      join(cloudMigrationDirectory, migration),
+      join(directory, migration),
+    );
+    expect(await runCloudMigrations(database, directory)).toEqual([
+      "0112_project_release",
+    ]);
+    expect(
+      (await database.query("SELECT * FROM project_releases")).rows,
+    ).toEqual([]);
+    expect(
+      (await database.query("SELECT * FROM projects WHERE id=$1", [project]))
+        .rows,
+    ).toEqual(before.rows);
+    await expect(
+      database.query(
+        "INSERT INTO project_releases(project_id,revision,released,mark_id,marked_by,marked_at,video_id) VALUES ($1,1,true,$2,$3,now(),'M7lc1UVf-VE')",
+        [project, mark, user],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await database.query(
+      "INSERT INTO project_releases(project_id,revision,released,mark_id,marked_by,marked_at) VALUES ($1,1,true,$2,$3,now())",
+      [project, mark, user],
+    );
+    expect(await runCloudMigrations(database, directory)).toEqual([]);
+  });
+
+  it("preserves legacy provider grants and receipts when adding project authority", async () => {
+    const database = new PGlite();
+    databases.add(database);
+    const directory = mkdtempSync(join(tmpdir(), "vera-project-authority-"));
+    temporaryDirectories.add(directory);
+    const migration = "0109_project_provider_authority.sql";
+    for (const filename of readdirSync(cloudMigrationDirectory)) {
+      if (filename < migration)
+        copyFileSync(
+          join(cloudMigrationDirectory, filename),
+          join(directory, filename),
+        );
+    }
+    await runCloudMigrations(database, directory);
+    const [user, project, access, grant, receipt] = Array.from(
+      { length: 5 },
+      () => randomUUID(),
+    );
+    await database.query(
+      "INSERT INTO users(id,external_subject,display_name,handle,normalized_handle) VALUES ($1,'fixture:authority','Fixture','fixture_authority','fixture_authority')",
+      [user],
+    );
+    await database.query(
+      "INSERT INTO projects(id,name,created_by) VALUES($1,'Fixture',$2)",
+      [project, user],
+    );
+    await database.query(`INSERT INTO language_service_providers(id,service,display_name,adapter_contract_version,configuration_revision,capability_revision,disclosure,pricing,state)
+      VALUES ('fixture-translate','translation','Fixture',1,'config','capability','{}','{}','enabled')`);
+    await database.query(
+      `INSERT INTO cloud_provider_access_requests(id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
+      VALUES ($1,'fixture-translate','translation',$2,1,now(),'approved',$2,now())`,
+      [access, user],
+    );
+    await database.query(
+      `INSERT INTO cloud_provider_launch_grants(id,provider_id,service,access_request_id,account_id,grant_reference_sha256,issued_at,expires_at)
+      VALUES ($1,'fixture-translate','translation',$2,$3,$4,now(),now()+interval '15 minutes')`,
+      [grant, access, user, "a".repeat(64)],
+    );
+    await database.query(
+      `INSERT INTO cloud_provider_account_preferences(account_id,service,provider_id,access_request_id,updated_at)
+      VALUES ($1,'translation','fixture-translate',$2,now())`,
+      [user, access],
+    );
+    await database.query(
+      `INSERT INTO language_service_command_receipts(id,actor_id,command_type,idempotency_key,request_sha256,response_json)
+      VALUES ($1,$2,'issue_provider_grant','legacy-fixture',$3,$4)`,
+      [
+        receipt,
+        user,
+        "b".repeat(64),
+        JSON.stringify({ id: grant, accessRequestId: access }),
+      ],
+    );
+    const [speechAccess, legacyBatch, scopedGrant, scopedBatch] = Array.from(
+      { length: 4 },
+      () => randomUUID(),
+    );
+    const policy = JSON.stringify({
+      schemaVersion: 1,
+      execution: "cloud",
+      providerId: "fixture-speech",
+      fallback: "none",
+    });
+    await database.query(`INSERT INTO language_service_providers(id,service,display_name,adapter_contract_version,configuration_revision,capability_revision,disclosure,pricing,state)
+      VALUES ('fixture-speech','transcription','Fixture',1,'config','capability','{}','{}','enabled')`);
+    await database.query(
+      `INSERT INTO cloud_provider_access_requests(id,provider_id,service,account_id,disclosure_version,consent_accepted_at,state,decision_by,decision_at)
+       VALUES ($1,'fixture-speech','transcription',$2,1,now(),'approved',$2,now())`,
+      [speechAccess, user],
+    );
+    const insertBatch = (
+      id: string,
+      accessId: string | null,
+      grantId: string | null,
+    ) =>
+      database.query(
+        `INSERT INTO transcription_batches(id,project_id,name,target_language,execution_location,created_by,transcription_execution_policy,transcription_access_request_id,transcription_grant_id)
+         VALUES ($1,$2,'Fixture','en','local',$3,$4,$5,$6)`,
+        [id, project, user, policy, accessId, grantId],
+      );
+    await insertBatch(legacyBatch!, speechAccess!, null);
+    const snapshot = async () =>
+      (
+        await database.query(
+          `SELECT
+      (SELECT to_jsonb(g) - 'project_id' - 'project_disclosure_version' - 'project_consent_accepted_at' FROM cloud_provider_launch_grants g WHERE id=$1) AS grant,
+      (SELECT to_jsonb(p) FROM cloud_provider_account_preferences p WHERE account_id=$2) AS preference,
+      (SELECT to_jsonb(r) FROM language_service_command_receipts r WHERE id=$3) AS receipt,
+      (SELECT to_jsonb(a) FROM cloud_provider_access_requests a WHERE id=$4) AS access`,
+          [grant, user, receipt, access],
+        )
+      ).rows;
+    const before = await snapshot();
+    copyFileSync(
+      join(cloudMigrationDirectory, migration),
+      join(directory, migration),
+    );
+    expect(await runCloudMigrations(database, directory)).toEqual([
+      "0109_project_provider_authority",
+    ]);
+    expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await database.query(
+          "SELECT transcription_access_request_id, transcription_grant_id FROM transcription_batches WHERE id=$1",
+          [legacyBatch],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        transcription_access_request_id: speechAccess,
+        transcription_grant_id: null,
+      },
+    ]);
+    await database.query(
+      `INSERT INTO cloud_provider_launch_grants(id,provider_id,service,account_id,project_id,project_disclosure_version,project_consent_accepted_at,grant_reference_sha256,issued_at,expires_at)
+       VALUES ($1,'fixture-speech','transcription',$2,$3,1,now(),$4,now(),now()+interval '15 minutes')`,
+      [scopedGrant, user, project, "c".repeat(64)],
+    );
+    await insertBatch(scopedBatch!, null, scopedGrant!);
+    await expect(insertBatch(randomUUID(), null, null)).rejects.toMatchObject({
+      constraint: "transcription_batches_provider_policy_authority",
+    });
+    expect(
+      (
+        await database.query(
+          "SELECT project_id,project_disclosure_version,project_consent_accepted_at FROM cloud_provider_launch_grants WHERE id=$1",
+          [grant],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        project_id: null,
+        project_disclosure_version: null,
+        project_consent_accepted_at: null,
+      },
+    ]);
+    expect(await runCloudMigrations(database, directory)).toEqual([]);
+  });
 
   it("migrates an empty PostgreSQL-compatible database idempotently", async () => {
     const database = new PGlite();
@@ -432,6 +650,31 @@ describe("cloud migrations", () => {
       "0105_library_saved_page_quotes",
       "0106_pdf_page_representations",
       "0107_project_rename_event",
+      "0108_project_state",
+      "0109_project_provider_authority",
+      "0110_browser_session_revocations",
+      "0112_project_release",
+      "0113_library_import",
+      "0114_batch_submission_receipts",
+      "0115_paid_translation_calls",
+      "0116_library_audio_transcript_jobs",
+      "0117_project_shell_state",
+      "0118_discord_account_identities",
+      "0118_project_rights_basis",
+      "0119_role_change_member_version",
+      "0119_translation_estimate_acceptance",
+      "0121_project_creation_permission",
+      "0122_pdf_preparation",
+      "0123_pdf_typed_quote",
+      "0124_export_target_worker",
+      "0125_capture_topics",
+      "0126_source_keyword_text_hits",
+      "0127_account_registration_requests",
+      "0128_youtube_comments",
+      "0129_provider_reservation_pricing",
+      "0130_registration_mail_attempts",
+      "0131_registration_approval_revision",
+      "0136_extension_page_notes",
     ]);
     expect(await runCloudMigrations(database)).toEqual([]);
     const topIndex = await database.query<{ indexdef: string }>(
@@ -2056,21 +2299,22 @@ describe("cloud migrations", () => {
     expect(
       (await database.query("SELECT * FROM project_keyword_latest_scans")).rows,
     ).toEqual([]);
-    // The historical 0079 upgrade is proven above. Today's catalog also
-    // requires the independent People profile column for actor resolution and
-    // the scan selection function for keyword counts.
-    for (const laterMigration of [
-      "0092_people_profile_pending.sql",
-      "0098_current_keyword_scan_projection.sql",
-    ])
-      copyFileSync(
-        join(cloudMigrationDirectory, laterMigration),
-        join(migrations, laterMigration),
-      );
-    expect(await runCloudMigrations(database, migrations)).toEqual([
-      "0092_people_profile_pending",
-      "0098_current_keyword_scan_projection",
-    ]);
+    // The historical 0079 upgrade is proven above. Today's catalog reads the
+    // current schema (whether a project is closed, for one), so finish the
+    // upgrade with every later migration, as a real server does.
+    for (const later of readdirSync(cloudMigrationDirectory))
+      if (later > filename)
+        copyFileSync(
+          join(cloudMigrationDirectory, later),
+          join(migrations, later),
+        );
+    expect(await runCloudMigrations(database, migrations)).toEqual(
+      expect.arrayContaining([
+        "0092_people_profile_pending",
+        "0098_current_keyword_scan_projection",
+        "0108_project_state",
+      ]),
+    );
     const { SharedProjectCatalog } = await import("../../catalog/src/index.ts");
     const { MemoryTranscriptObjectStore } =
       await import("../../storage/src/index.ts");

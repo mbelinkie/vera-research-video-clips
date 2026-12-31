@@ -1,8 +1,11 @@
+import { offReason, waitReason } from "./off-reason.ts";
 import { memberRequestError } from "./project-settings-command.ts";
 import { PaidEstimateLine, reviewPaidStart } from "./paid-estimate.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
   batchSnapshot,
+  batchSubmissionFor,
+  type BatchSubmission,
   sameBatchSnapshot,
   currentBatchInputs,
   type BatchScope,
@@ -47,8 +50,6 @@ import {
   SuggestProjectKeywordResponseSchema,
   ReviewProjectKeywordSuggestionResponseSchema,
   WithdrawProjectKeywordSuggestionResponseSchema,
-  UpdateProjectKeywordResponseSchema,
-  UpdateProjectKeywordAliasResponseSchema,
   UpdateProjectLocalProcessingResponseSchema,
   ProjectSummarySchema,
   TranscriptionBatchListResponseSchema,
@@ -56,6 +57,7 @@ import {
   languagesEquivalent,
   isTranscriptionItemCancelable,
   type BatchPreflightResponse,
+  type BatchSourcePolicy,
   type CreateTranscriptionBatchResponse,
   type ClipSelection,
   type ClipCommentNoticePage,
@@ -63,14 +65,9 @@ import {
   type DesktopNotificationNavigationTarget,
   type LanguageGate,
   type ManualTimedTranscriptFormat,
-  type ManualTimedTranscriptImportStatus,
-  type ManualTimedTranscriptActivationStatus,
-  type ManualTimedTranscriptCandidateReviewPage,
   type ManualTimedTranscriptUploadReceipt,
   type ProjectSummary,
   type ProjectKeywordCatalog,
-  type ProjectKeyword,
-  type ProjectKeywordAlias,
   type ProjectKeywordMatchArtifact,
   type ProjectKeywordSuggestion,
   type ProjectLocalProcessingStatus,
@@ -82,6 +79,7 @@ import {
   type TranscriptionBatchListResponse,
   type TranscriptionExecutionPolicy,
   type CloudTranslationConsent,
+  type ProjectProviderConsent,
   type UpdateHostedTranscriptionApprovalRequest,
 } from "@research-video/contracts";
 
@@ -93,6 +91,12 @@ import {
   type CsvImportDocument,
 } from "./csv-import.ts";
 import { ClipQueue } from "./desktop-clip-queue.tsx";
+import {
+  expiredTimedImportDraft,
+  failedTimedImportDraft,
+  retryTimedImportDraft,
+  type TimedImportDraft,
+} from "./timed-transcript-retry.ts";
 import { uploadTimedTranscriptInBrowser } from "./timed-transcript-upload.ts";
 import { apiFetch, desktopBridge, isDesktopRuntime } from "./api-client.ts";
 import {
@@ -106,6 +110,11 @@ import {
 } from "./spoken-language-choice.ts";
 import { selectTranscriptionBatchId } from "./transcription-action-batch.ts";
 import { BatchItemCancelButton } from "./batch-item-cancel-button.tsx";
+import {
+  batchSourcePolicyChanged,
+  BatchSourcePolicyField,
+} from "./batch-source-policy.tsx";
+import { ResearchRequestError } from "./research-library-data.ts";
 import {
   cancelBatchItem as cancelBatchItemRequest,
   payloadIdempotencyKey,
@@ -164,6 +173,7 @@ type BatchWorkspaceProps = {
   externalInputsRequest?: BatchInputsRequest;
   batchProviderSelector?: ReactNode;
   transcriptionExecutionPolicy: TranscriptionExecutionPolicy;
+  transcriptionConsent?: ProjectProviderConsent;
   translationConsent?: CloudTranslationConsent;
 };
 
@@ -209,11 +219,12 @@ export function BatchWorkspace({
   externalInputsRequest,
   batchProviderSelector,
   transcriptionExecutionPolicy,
+  transcriptionConsent,
   translationConsent,
 }: BatchWorkspaceProps) {
   const [batchName, setBatchName] = useState("Research batch");
   const [inputsText, setInputsText] = useState("");
-  const [sourcePolicy, setSourcePolicy] = useState("prefer-existing");
+  const [sourcePolicy, setSourcePolicy] = useState<BatchSourcePolicy>();
   const [executionLocation, setExecutionLocation] = useState("local");
   const [priority, setPriority] = useState("normal");
   const [preflightResult, setPreflight] = useState<{
@@ -269,8 +280,15 @@ export function BatchWorkspace({
   const projectRefreshGeneration = useRef(0);
   const lastAppliedRefreshGeneration = useRef(0);
   const batchRequestGeneration = useRef(0);
+  const lastAppliedBatchGeneration = useRef(0);
   const createBatchInFlight = useRef(false);
-  const timedImportGeneration = useRef(0);
+  const batchSubmission = useRef<BatchSubmission | undefined>(undefined);
+  // The requested batch can change before its detail is shown.
+  const requestedBatchId = useRef("");
+  const batchSelectionGeneration = useRef(0);
+  const timedImportOperations = useRef(
+    new Map<string, { generation: number; pending: boolean }>(),
+  );
   const bulkInputsRef = useRef<HTMLTextAreaElement>(null);
   const batchNameRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -287,10 +305,39 @@ export function BatchWorkspace({
     );
   }
 
+  function scopeTimedImports(batchId: string) {
+    if (requestedBatchId.current === batchId) return;
+    requestedBatchId.current = batchId;
+    batchSelectionGeneration.current += 1;
+    timedImportOperations.current.clear();
+    setTimedImportDrafts({});
+  }
+
+  function selectBatchId(batchId: string) {
+    scopeTimedImports(batchId);
+    setSelectedBatchId(batchId);
+  }
+
+  function currentTimedImportGeneration(key: string) {
+    return timedImportOperations.current.get(key)?.generation ?? 0;
+  }
+
+  function beginTimedImport(key: string) {
+    const generation = currentTimedImportGeneration(key) + 1;
+    timedImportOperations.current.set(key, { generation, pending: true });
+    return generation;
+  }
+
+  // Called only after the project, batch and row operation checks pass.
+  function finishTimedImport(key: string, generation: number) {
+    timedImportOperations.current.set(key, { generation, pending: false });
+  }
+
   function clearProjectState() {
+    setSourcePolicy(undefined);
     setBatchList(undefined);
     setSelectedBatch(undefined);
-    setSelectedBatchId("");
+    selectBatchId("");
     setShowBatchHistory(false);
     setShowCanceledItems(false);
     setWorklist(undefined);
@@ -314,12 +361,11 @@ export function BatchWorkspace({
     setPreflight(undefined);
     setLanguageDecisionDrafts({});
     setTimedImportDrafts({});
-    timedImportGeneration.current += 1;
+    timedImportOperations.current.clear();
   }
 
   useEffect(() => {
     requestGeneration.current += 1;
-    batchRequestGeneration.current += 1;
     clearProjectState();
   }, [projectId, authorization]);
 
@@ -419,6 +465,12 @@ export function BatchWorkspace({
     [inputsText],
   );
 
+  const settingsRequest = useCallback(
+    (path: string, init?: RequestInit) =>
+      apiFetch("cloud", path, init, authorization),
+    [authorization],
+  );
+
   const request = useCallback(
     async (
       path: string,
@@ -429,11 +481,12 @@ export function BatchWorkspace({
       if (!response.ok) {
         const error = memberRequestError(response.status, payload);
         throw Object.assign(
-          new CloudRequestError(
+          new ResearchRequestError(
+            error.status,
             error.code ? error.message : "Cloud request failed.",
             error.code ?? "request_failed",
           ),
-          { status: error.status, current: error.current },
+          { current: error.current },
         );
       }
       return payload;
@@ -481,12 +534,12 @@ export function BatchWorkspace({
 
   async function refreshProject(
     targetProjectId = projectId,
-    preferredBatchId = selectedBatchId,
+    preferredBatchId = requestedBatchId.current,
   ) {
     if (!targetProjectId || !authorization) return;
     const generation = requestGeneration.current;
     const refreshGeneration = ++projectRefreshGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     try {
       const [
         listed,
@@ -556,7 +609,7 @@ export function BatchWorkspace({
       );
       // A manual batch choice made while this refresh was in flight wins over
       // the older preferred ID captured by the polling callback.
-      if (selectionGeneration !== batchRequestGeneration.current) return;
+      if (selectionGeneration !== batchSelectionGeneration.current) return;
       const selectedId = selectTranscriptionBatchId(
         showBatchHistory
           ? parsedList.batches
@@ -571,10 +624,8 @@ export function BatchWorkspace({
       if (selectedId) await loadBatch(targetProjectId, selectedId, generation);
       else {
         if (!isCurrentRequest(generation, targetProjectId)) return;
-        // Discard a pending hidden-batch detail after its action is resolved.
-        batchRequestGeneration.current += 1;
         setSelectedBatch(undefined);
-        setSelectedBatchId("");
+        selectBatchId("");
       }
     } catch (error) {
       if (
@@ -591,32 +642,47 @@ export function BatchWorkspace({
     generation = requestGeneration.current,
   ) {
     const batchGeneration = ++batchRequestGeneration.current;
-    const payload = await request(
-      `/api/projects/${targetProjectId}/transcription-batches/${batchId}`,
-    );
-    if (
-      !isCurrentRequest(generation, targetProjectId) ||
-      batchGeneration !== batchRequestGeneration.current
-    )
-      return;
-    const parsed = CreateTranscriptionBatchResponseSchema.parse(payload);
-    if (
-      parsed.batch.projectId !== targetProjectId ||
-      parsed.batch.id !== batchId
-    )
-      throw new Error("Batch does not match the selected project or request.");
-    if (selectedBatchId !== batchId) {
-      timedImportGeneration.current += 1;
-      setTimedImportDrafts({});
+    scopeTimedImports(batchId);
+    const selectionGeneration = batchSelectionGeneration.current;
+    const isCurrentSelection = () =>
+      isCurrentRequest(generation, targetProjectId) &&
+      selectionGeneration === batchSelectionGeneration.current;
+    try {
+      const payload = await request(
+        `/api/projects/${targetProjectId}/transcription-batches/${batchId}`,
+      );
+      if (
+        !isCurrentSelection() ||
+        batchGeneration < lastAppliedBatchGeneration.current
+      )
+        return;
+      const parsed = CreateTranscriptionBatchResponseSchema.parse(payload);
+      if (
+        parsed.batch.projectId !== targetProjectId ||
+        parsed.batch.id !== batchId
+      )
+        throw new Error(
+          "Batch does not match the selected project or request.",
+        );
+      // A newer poll may still be pending on a slow connection.
+      lastAppliedBatchGeneration.current = batchGeneration;
+      setSelectedBatch(parsed);
+      selectBatchId(batchId);
+      void refreshTimedImportStatuses(
+        targetProjectId,
+        parsed,
+        generation,
+        batchGeneration,
+      );
+    } catch (error) {
+      if (
+        !isCurrentSelection() ||
+        batchGeneration !== batchRequestGeneration.current
+      )
+        return;
+      scopeTimedImports(selectedBatchId);
+      throw error;
     }
-    setSelectedBatch(parsed);
-    setSelectedBatchId(batchId);
-    void refreshTimedImportStatuses(
-      targetProjectId,
-      parsed,
-      generation,
-      batchGeneration,
-    );
   }
 
   useEffect(() => {
@@ -649,6 +715,7 @@ export function BatchWorkspace({
     executionLocation,
     priority,
     transcriptionExecutionPolicy,
+    ...(transcriptionConsent ? { transcriptionConsent } : {}),
     ...(translationConsent ? { translationConsent } : {}),
   };
 
@@ -718,7 +785,8 @@ export function BatchWorkspace({
       if (file.size > MAX_CSV_BYTES) {
         throw new CsvImportError("CSV files must be 2 MB or smaller.");
       }
-      const document = parseCsvImport(await file.text());
+      setMessage("Reading the CSV file…");
+      const document = await parseCsvImport(await file.text());
       setCsvDocument(document);
       setCsvColumnIndex(
         document.suggestedColumnIndex === undefined
@@ -765,27 +833,41 @@ export function BatchWorkspace({
     createBatchInFlight.current = true;
     setBusy(true);
     try {
+      const intent = {
+        name: batchName.trim(),
+        inputs,
+        ...requestOptions,
+      };
+      const submission = batchSubmissionFor(
+        batchSubmission.current,
+        JSON.stringify([projectId, currentUserId]),
+        intent,
+      );
+      batchSubmission.current = submission;
       const payload = await request(
         `/api/projects/${projectId}/transcription-batches`,
         {
           method: "POST",
           body: JSON.stringify({
-            name: batchName,
-            inputs,
-            ...requestOptions,
-            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
+            ...intent,
             ...paidStart.start,
+            submissionId: submission.id,
+            reviewedSourcePolicy: preflight.options.sourcePolicy,
+            ...(preflight.reviewId ? { reviewId: preflight.reviewId } : {}),
           }),
         },
       );
       const created = CreateTranscriptionBatchResponseSchema.parse(payload);
+      // Answered, so the same form is a new batch next time, even if the
+      // person has moved to another project since.
+      batchSubmission.current = undefined;
       if (
         created.batch.projectId !== projectId ||
         currentSnapshot.current.scope !== snapshot.scope
       )
         return;
       setSelectedBatch(created);
-      setSelectedBatchId(created.batch.id);
+      selectBatchId(created.batch.id);
       setBatchName("");
       setInputsText("");
       setCsvDocument(undefined);
@@ -801,6 +883,7 @@ export function BatchWorkspace({
       await refreshProject(projectId, created.batch.id);
       window.requestAnimationFrame(() => batchNameRef.current?.focus());
     } catch (error) {
+      if (batchSourcePolicyChanged(error)) setPreflight(undefined);
       setMessage(errorMessage(error));
     } finally {
       createBatchInFlight.current = false;
@@ -812,10 +895,12 @@ export function BatchWorkspace({
     action: TranscriptionBatchControlRequest["action"],
   ) {
     if (!projectId || !selectedBatch) return;
+    const generation = requestGeneration.current;
+    const batchId = selectedBatch.batch.id;
     setBusy(true);
     try {
       const payload = await request(
-        `/api/projects/${projectId}/transcription-batches/${selectedBatch.batch.id}/control`,
+        `/api/projects/${projectId}/transcription-batches/${batchId}/control`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -830,12 +915,18 @@ export function BatchWorkspace({
         controlled.items.every((item) => item.state === "canceled")
       ) {
         await requestBatchArchive(controlled);
-        setSelectedBatch(undefined);
-        setSelectedBatchId("");
+        if (!isCurrentRequest(generation, projectId)) return;
+        if (requestedBatchId.current === batchId) {
+          setSelectedBatch(undefined);
+          selectBatchId("");
+        }
         setMessage("Batch canceled and removed from the list.");
-        await refreshProject(projectId, "");
       } else {
-        setSelectedBatch(controlled);
+        if (!isCurrentRequest(generation, projectId)) return;
+        if (requestedBatchId.current === batchId) {
+          lastAppliedBatchGeneration.current = ++batchRequestGeneration.current;
+          setSelectedBatch(controlled);
+        }
         setMessage(
           action === "cancel_all"
             ? controlled.items.some(
@@ -846,9 +937,10 @@ export function BatchWorkspace({
               : "Cancellation requested. Remove the batch after active work reaches a safe checkpoint."
             : "Batch control applied.",
         );
-        await refreshProject(projectId);
       }
+      await refreshProject(projectId);
     } catch (error) {
+      if (!isCurrentRequest(generation, projectId)) return;
       setMessage(errorMessage(error));
       await refreshProject(projectId);
     } finally {
@@ -885,7 +977,7 @@ export function BatchWorkspace({
     try {
       await requestBatchArchive(selectedBatch);
       setSelectedBatch(undefined);
-      setSelectedBatchId("");
+      selectBatchId("");
       setMessage(
         "Batch removed from the list. Its audit history is preserved.",
       );
@@ -1051,20 +1143,16 @@ export function BatchWorkspace({
     }
   }
 
-  async function reviewKeywordSuggestion(
-    suggestion: ProjectKeywordSuggestion,
-    action: "approve" | "reject",
-  ) {
+  async function rejectKeywordSuggestion(suggestion: ProjectKeywordSuggestion) {
     if (!projectId || !keywordCatalog) return;
     const targetProjectId = projectId;
     const generation = requestGeneration.current;
-    const reason =
-      action === "reject"
-        ? window.prompt("Optional reason for rejecting this suggestion:")
-        : null;
-    if (action === "reject" && reason === null) return;
+    const reason = window.prompt(
+      "Optional reason for rejecting this suggestion:",
+    );
+    if (reason === null) return;
     const review = {
-      action,
+      action: "reject",
       expectedSuggestionVersion: suggestion.version,
       expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
       ...(reason?.trim() ? { reason: reason.trim() } : {}),
@@ -1090,9 +1178,7 @@ export function BatchWorkspace({
       );
       if (!isCurrentRequest(generation, targetProjectId)) return;
       setMessage(
-        action === "approve"
-          ? "Keyword suggestion approved; the project keyword-set version advanced."
-          : "Keyword suggestion rejected; the approved keyword set is unchanged.",
+        "Keyword suggestion rejected; the approved keyword set is unchanged.",
       );
       await refreshProject(targetProjectId, selectedBatchId);
     } catch (error) {
@@ -1141,96 +1227,6 @@ export function BatchWorkspace({
       if (!isCurrentRequest(generation, targetProjectId)) return;
       setMessage(
         "Pending keyword suggestion withdrawn; approved vocabulary is unchanged.",
-      );
-      await refreshProject(targetProjectId, selectedBatchId);
-    } catch (error) {
-      if (isCurrentRequest(generation, targetProjectId)) {
-        setMessage(errorMessage(error));
-        await refreshProject(targetProjectId, selectedBatchId);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateKeyword(
-    keyword: ProjectKeyword,
-    patch: { label?: string; description?: string | null; enabled?: boolean },
-  ) {
-    if (!projectId || !keywordCatalog) return;
-    const targetProjectId = projectId;
-    const generation = requestGeneration.current;
-    const command = {
-      ...patch,
-      expectedKeywordVersion: keyword.version,
-      expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
-    };
-    setBusy(true);
-    try {
-      const idempotencyKey = await payloadIdempotencyKey(
-        "workbench-keyword-update",
-        { projectId: targetProjectId, keywordId: keyword.id, ...command },
-      );
-      UpdateProjectKeywordResponseSchema.parse(
-        await request(
-          `/api/projects/${targetProjectId}/keywords/${keyword.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({ ...command, idempotencyKey }),
-          },
-        ),
-      );
-      if (!isCurrentRequest(generation, targetProjectId)) return;
-      setMessage(
-        "Project vocabulary changed; current scan evidence is stale and replacement scans were queued.",
-      );
-      await refreshProject(targetProjectId, selectedBatchId);
-    } catch (error) {
-      if (isCurrentRequest(generation, targetProjectId)) {
-        setMessage(errorMessage(error));
-        await refreshProject(targetProjectId, selectedBatchId);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function updateKeywordAlias(
-    keyword: ProjectKeyword,
-    alias: ProjectKeywordAlias,
-    patch: { language?: string; phrase?: string; enabled?: boolean },
-  ) {
-    if (!projectId || !keywordCatalog) return;
-    const targetProjectId = projectId;
-    const generation = requestGeneration.current;
-    const command = {
-      ...patch,
-      expectedAliasVersion: alias.version,
-      expectedKeywordSetVersion: keywordCatalog.keywordSetVersion,
-    };
-    setBusy(true);
-    try {
-      const idempotencyKey = await payloadIdempotencyKey(
-        "workbench-keyword-alias-update",
-        {
-          projectId: targetProjectId,
-          keywordId: keyword.id,
-          aliasId: alias.id,
-          ...command,
-        },
-      );
-      UpdateProjectKeywordAliasResponseSchema.parse(
-        await request(
-          `/api/projects/${targetProjectId}/keywords/${keyword.id}/aliases/${alias.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({ ...command, idempotencyKey }),
-          },
-        ),
-      );
-      if (!isCurrentRequest(generation, targetProjectId)) return;
-      setMessage(
-        "Project vocabulary changed; current scan evidence is stale and replacement scans were queued.",
       );
       await refreshProject(targetProjectId, selectedBatchId);
     } catch (error) {
@@ -1711,7 +1707,7 @@ export function BatchWorkspace({
     if (!resolvedLanguage) return;
     const idempotencyKey = draft?.idempotencyKey ?? crypto.randomUUID();
     const generation = requestGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
     setLanguageDecisionDrafts((current) => ({
       ...current,
       [key]: { resolvedLanguage, busy: true, idempotencyKey },
@@ -1754,7 +1750,7 @@ export function BatchWorkspace({
     } finally {
       if (
         isCurrentRequest(generation, projectId) &&
-        selectionGeneration === batchRequestGeneration.current
+        selectionGeneration === batchSelectionGeneration.current
       )
         await refreshProject(projectId, selectedBatchId);
     }
@@ -1776,10 +1772,10 @@ export function BatchWorkspace({
     targetProjectId: string,
     batch: CreateTranscriptionBatchResponse,
     generation: number,
-    selectionGeneration: number,
+    batchGeneration: number,
   ) {
     const candidates = batch.items.filter((item) => item.catalogVideoId);
-    const operationGeneration = timedImportGeneration.current;
+    const timedSelectionGeneration = batchSelectionGeneration.current;
     await Promise.all(
       candidates.map(async (item) => {
         const key = timedImportKey(
@@ -1787,16 +1783,25 @@ export function BatchWorkspace({
           item.catalogVideoId!,
           item.id,
         );
+        // The explicit import/review/activation owns its row until settlement.
+        // A sibling's refresh must not replace its busy phase or error state.
+        if (timedImportOperations.current.get(key)?.pending) return;
+        const operationGeneration = currentTimedImportGeneration(key);
+        const isCurrentRead = () =>
+          batchGeneration === lastAppliedBatchGeneration.current &&
+          isCurrentTimedImport(
+            generation,
+            timedSelectionGeneration,
+            operationGeneration,
+            targetProjectId,
+            key,
+          );
         try {
           const payload = await request(
             `/api/projects/${targetProjectId}/videos/${item.catalogVideoId}/timed-transcript-imports?batchItemId=${encodeURIComponent(item.id)}`,
           );
           const status = ManualTimedTranscriptImportStatusSchema.parse(payload);
-          if (
-            !isCurrentRequest(generation, targetProjectId) ||
-            selectionGeneration !== batchRequestGeneration.current
-          )
-            return;
+          if (!isCurrentRead()) return;
           setTimedImportDrafts((current) => ({
             ...current,
             [key]: { ...(current[key] ?? { phase: "idle" as const }), status },
@@ -1807,15 +1812,7 @@ export function BatchWorkspace({
                 `/api/projects/${targetProjectId}/videos/${item.catalogVideoId}/timed-transcript-candidates/${status.candidate.candidateId}/review?offset=0&limit=25`,
               ),
             );
-            if (
-              !isCurrentTimedImport(
-                generation,
-                selectionGeneration,
-                operationGeneration,
-                targetProjectId,
-              )
-            )
-              return;
+            if (!isCurrentRead()) return;
             setTimedImportDrafts((current) => ({
               ...current,
               [key]: {
@@ -1830,12 +1827,12 @@ export function BatchWorkspace({
             }));
           }
         } catch (error) {
-          if (error instanceof CloudRequestError && error.code === "not_found")
-            return;
           if (
-            isCurrentRequest(generation, targetProjectId) &&
-            selectionGeneration === batchRequestGeneration.current
-          ) {
+            error instanceof ResearchRequestError &&
+            error.code === "not_found"
+          )
+            return;
+          if (isCurrentRead()) {
             setTimedImportDrafts((current) => ({
               ...current,
               [key]: {
@@ -1855,7 +1852,12 @@ export function BatchWorkspace({
     role: "original" | "english",
     file: File | undefined,
   ) {
-    if (!projectId || !item.catalogVideoId) return;
+    if (
+      !projectId ||
+      !item.catalogVideoId ||
+      item.batchId !== requestedBatchId.current
+    )
+      return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
     setTimedImportDrafts((current) => {
       const draft = current[key] ?? { phase: "idle" as const };
@@ -1884,13 +1886,21 @@ export function BatchWorkspace({
     item: TranscriptionBatchItem,
     gate: LanguageGate,
   ) {
-    if (!projectId || !item.catalogVideoId || !gate.decision) return;
+    if (
+      !projectId ||
+      !item.catalogVideoId ||
+      !gate.decision ||
+      item.batchId !== requestedBatchId.current
+    )
+      return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
-    const draft = timedImportDrafts[key];
-    if (!draft?.original || !draft.english) return;
+    const savedDraft = timedImportDrafts[key];
+    if (!savedDraft) return;
+    const draft = retryTimedImportDraft(savedDraft);
+    if (!draft.original || !draft.english) return;
     const generation = requestGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
-    const operationGeneration = ++timedImportGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
+    const operationGeneration = beginTimedImport(key);
     if (draft.importId && draft.originalReceipt && draft.englishReceipt) {
       await finalizeTimedImport({
         item,
@@ -1949,12 +1959,17 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
       setTimedImportDrafts((current) => ({
         ...current,
-        [key]: { ...current[key]!, phase: "uploading" },
+        [key]: {
+          ...current[key]!,
+          phase: "uploading",
+          importId: created.importId,
+        },
       }));
       const [originalReceipt, englishReceipt] = await Promise.all([
         uploadTimedFile(
@@ -1976,6 +1991,7 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
@@ -2008,16 +2024,14 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
+      finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
-        [key]: {
-          ...current[key]!,
-          phase: "failed",
-          error: errorMessage(error),
-        },
+        [key]: failedTimedImportDraft(current[key]!, error),
       }));
     }
   }
@@ -2073,13 +2087,24 @@ export function BatchWorkspace({
           input.selectionGeneration,
           input.operationGeneration,
           projectId,
+          input.key,
         )
       )
         return;
       if (status.state === "finalized") {
+        finishTimedImport(input.key, input.operationGeneration);
         setTimedImportDrafts((current) => ({
           ...current,
           [input.key]: { phase: "finalized", status },
+        }));
+        await refreshProject(projectId, selectedBatchId);
+        return;
+      }
+      if (status.state === "expired" && status.importId === input.importId) {
+        finishTimedImport(input.key, input.operationGeneration);
+        setTimedImportDrafts((current) => ({
+          ...current,
+          [input.key]: expiredTimedImportDraft(current[input.key]!, status),
         }));
         await refreshProject(projectId, selectedBatchId);
         return;
@@ -2098,6 +2123,7 @@ export function BatchWorkspace({
         },
       }));
       if (takeoverAttempts >= 1) {
+        finishTimedImport(input.key, input.operationGeneration);
         setTimedImportDrafts((current) => ({
           ...current,
           [input.key]: {
@@ -2120,20 +2146,23 @@ export function BatchWorkspace({
           input.selectionGeneration,
           input.operationGeneration,
           projectId,
+          input.key,
         )
       )
         return;
+      finishTimedImport(input.key, input.operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
-        [input.key]: {
-          ...current[input.key]!,
-          phase: "failed",
-          importId: input.importId,
-          originalReceipt: input.original,
-          englishReceipt: input.english,
-          finalizeIdempotencyKey: input.finalizeIdempotencyKey,
-          error: errorMessage(error),
-        },
+        [input.key]: failedTimedImportDraft(
+          {
+            ...current[input.key]!,
+            importId: input.importId,
+            originalReceipt: input.original,
+            englishReceipt: input.english,
+            finalizeIdempotencyKey: input.finalizeIdempotencyKey,
+          },
+          error,
+        ),
       }));
     }
   }
@@ -2159,6 +2188,7 @@ export function BatchWorkspace({
           input.selectionGeneration,
           input.operationGeneration,
           projectId,
+          input.key,
         )
       )
         return;
@@ -2174,13 +2204,24 @@ export function BatchWorkspace({
             input.selectionGeneration,
             input.operationGeneration,
             projectId,
+            input.key,
           )
         )
           return;
         if (status.state === "finalized") {
+          finishTimedImport(input.key, input.operationGeneration);
           setTimedImportDrafts((current) => ({
             ...current,
             [input.key]: { phase: "finalized", status },
+          }));
+          await refreshProject(projectId, selectedBatchId);
+          return;
+        }
+        if (status.state === "expired" && status.importId === input.importId) {
+          finishTimedImport(input.key, input.operationGeneration);
+          setTimedImportDrafts((current) => ({
+            ...current,
+            [input.key]: expiredTimedImportDraft(current[input.key]!, status),
           }));
           await refreshProject(projectId, selectedBatchId);
           return;
@@ -2193,8 +2234,10 @@ export function BatchWorkspace({
             input.selectionGeneration,
             input.operationGeneration,
             projectId,
+            input.key,
           )
         ) {
+          finishTimedImport(input.key, input.operationGeneration);
           setTimedImportDrafts((current) => ({
             ...current,
             [input.key]: {
@@ -2213,11 +2256,12 @@ export function BatchWorkspace({
     selectionGeneration: number,
     operationGeneration: number,
     targetProjectId: string,
+    key: string,
   ) {
     return (
       isCurrentRequest(generation, targetProjectId) &&
-      selectionGeneration === batchRequestGeneration.current &&
-      operationGeneration === timedImportGeneration.current
+      selectionGeneration === batchSelectionGeneration.current &&
+      operationGeneration === currentTimedImportGeneration(key)
     );
   }
 
@@ -2225,14 +2269,19 @@ export function BatchWorkspace({
     item: TranscriptionBatchItem,
     offset: number,
   ) {
-    if (!projectId || !item.catalogVideoId) return;
+    if (
+      !projectId ||
+      !item.catalogVideoId ||
+      item.batchId !== requestedBatchId.current
+    )
+      return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
     const draft = timedImportDrafts[key];
     const candidateId = draft?.status?.candidate?.candidateId;
     if (!candidateId) return;
     const generation = requestGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
-    const operationGeneration = timedImportGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
+    const operationGeneration = beginTimedImport(key);
     setTimedImportDrafts((current) => ({
       ...current,
       [key]: { ...current[key]!, phase: "reviewing" },
@@ -2249,9 +2298,11 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
+      finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
         [key]: {
@@ -2267,9 +2318,11 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
+      finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
         [key]: {
@@ -2282,7 +2335,12 @@ export function BatchWorkspace({
   }
 
   async function activateTimedCandidate(item: TranscriptionBatchItem) {
-    if (!projectId || !item.catalogVideoId) return;
+    if (
+      !projectId ||
+      !item.catalogVideoId ||
+      item.batchId !== requestedBatchId.current
+    )
+      return;
     const key = timedImportKey(projectId, item.catalogVideoId, item.id);
     const draft = timedImportDrafts[key];
     const review = draft?.review;
@@ -2290,8 +2348,8 @@ export function BatchWorkspace({
     const idempotencyKey =
       draft.activationIdempotencyKey ?? crypto.randomUUID();
     const generation = requestGeneration.current;
-    const selectionGeneration = batchRequestGeneration.current;
-    const operationGeneration = timedImportGeneration.current;
+    const selectionGeneration = batchSelectionGeneration.current;
+    const operationGeneration = beginTimedImport(key);
     setTimedImportDrafts((current) => ({
       ...current,
       [key]: {
@@ -2326,9 +2384,11 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
+      finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
         [key]: {
@@ -2355,9 +2415,11 @@ export function BatchWorkspace({
           selectionGeneration,
           operationGeneration,
           projectId,
+          key,
         )
       )
         return;
+      finishTimedImport(key, operationGeneration);
       setTimedImportDrafts((current) => ({
         ...current,
         [key]: {
@@ -2593,7 +2655,7 @@ export function BatchWorkspace({
               onChange={(state) => void updateLocalProcessing(state)}
             />
 
-            <ProjectKeywordControls
+            <ProjectKeywordSuggestions
               catalog={keywordCatalog}
               canManage={
                 projects.find((project) => project.id === projectId)
@@ -2616,17 +2678,11 @@ export function BatchWorkspace({
               onPhraseChange={setKeywordPhrase}
               onRationaleChange={setKeywordRationale}
               onSuggest={() => void suggestKeyword()}
-              onReview={(suggestion, action) =>
-                void reviewKeywordSuggestion(suggestion, action)
+              onReject={(suggestion) =>
+                void rejectKeywordSuggestion(suggestion)
               }
               onWithdraw={(suggestion) =>
                 void withdrawKeywordSuggestion(suggestion)
-              }
-              onUpdateKeyword={(keyword, patch) =>
-                void updateKeyword(keyword, patch)
-              }
-              onUpdateAlias={(keyword, alias, patch) =>
-                void updateKeywordAlias(keyword, alias, patch)
               }
             />
           </div>
@@ -2694,22 +2750,16 @@ export function BatchWorkspace({
                   ) : null}
                 </div>
                 <div className="option-grid">
-                  <label>
-                    Source policy
-                    <select
-                      value={sourcePolicy}
-                      onChange={(event) => {
-                        setSourcePolicy(event.target.value);
-                        setPreflight(undefined);
-                      }}
-                    >
-                      <option value="prefer-existing">Prefer existing</option>
-                      <option value="captions-then-generate">
-                        Captions, then generate
-                      </option>
-                      <option value="force-generate">Force generation</option>
-                    </select>
-                  </label>
+                  <BatchSourcePolicyField
+                    projectId={projectId}
+                    request={settingsRequest}
+                    value={sourcePolicy}
+                    reviewedSourcePolicy={preflight?.options.sourcePolicy}
+                    onChange={(value) => {
+                      setSourcePolicy(value);
+                      setPreflight(undefined);
+                    }}
+                  />
                   <label>
                     Worker
                     <select
@@ -2749,6 +2799,18 @@ export function BatchWorkspace({
                       staleExternal ||
                       inputs.length === 0
                     }
+                    aria-description={offReason(
+                      [
+                        !canWriteBatch,
+                        "Connect to a project you can edit first.",
+                      ],
+                      [busy, waitReason],
+                      [
+                        pendingExternal || staleExternal,
+                        "Wait for the chosen videos to load for this project.",
+                      ],
+                      [inputs.length === 0, "Enter at least one link first."],
+                    )}
                     onClick={runPreflight}
                   >
                     Preflight {inputs.length || ""}
@@ -2762,6 +2824,19 @@ export function BatchWorkspace({
                       !paidStart?.canStart ||
                       !batchName.trim()
                     }
+                    aria-description={offReason(
+                      [
+                        !canWriteBatch,
+                        "Connect to a project you can edit first.",
+                      ],
+                      [busy, waitReason],
+                      [!paidStart, "Run Preflight first."],
+                      [
+                        !paidStart?.canStart,
+                        "The paid estimate is unavailable or over budget.",
+                      ],
+                      [!batchName.trim(), "Name the batch first."],
+                    )}
                     onClick={createBatch}
                   >
                     Create batch
@@ -2770,6 +2845,7 @@ export function BatchWorkspace({
                 {paidStart?.estimate ? (
                   <PaidEstimateLine estimate={paidStart.estimate} />
                 ) : null}
+                {paidStart?.notice && <p role="status">{paidStart.notice}</p>}
                 {preflight ? <PreflightTable preflight={preflight} /> : null}
               </article>
 
@@ -2882,7 +2958,7 @@ export function BatchWorkspace({
   );
 }
 
-function ProjectKeywordControls({
+export function ProjectKeywordSuggestions({
   catalog,
   canManage,
   currentUserId,
@@ -2900,10 +2976,8 @@ function ProjectKeywordControls({
   onPhraseChange,
   onRationaleChange,
   onSuggest,
-  onReview,
+  onReject,
   onWithdraw,
-  onUpdateKeyword,
-  onUpdateAlias,
 }: {
   catalog: ProjectKeywordCatalog | undefined;
   canManage: boolean;
@@ -2922,27 +2996,9 @@ function ProjectKeywordControls({
   onPhraseChange(value: string): void;
   onRationaleChange(value: string): void;
   onSuggest(): void;
-  onReview(
-    suggestion: ProjectKeywordSuggestion,
-    action: "approve" | "reject",
-  ): void;
+  onReject(suggestion: ProjectKeywordSuggestion): void;
   onWithdraw(suggestion: ProjectKeywordSuggestion): void;
-  onUpdateKeyword(
-    keyword: ProjectKeyword,
-    patch: { label?: string; description?: string | null; enabled?: boolean },
-  ): void;
-  onUpdateAlias(
-    keyword: ProjectKeyword,
-    alias: ProjectKeywordAlias,
-    patch: { language?: string; phrase?: string; enabled?: boolean },
-  ): void;
 }) {
-  const [keywordDrafts, setKeywordDrafts] = useState<
-    Record<string, { label: string; description: string }>
-  >({});
-  const [aliasDrafts, setAliasDrafts] = useState<
-    Record<string, { language: string; phrase: string }>
-  >({});
   const pending =
     catalog?.suggestions.filter(
       (suggestion) => suggestion.state === "pending",
@@ -2959,9 +3015,9 @@ function ProjectKeywordControls({
     Boolean(phrase.trim()) &&
     (targetId !== "new" || Boolean(label.trim()));
   return (
-    <article className="queue-card" aria-label="Project keywords">
+    <article className="queue-card" aria-label="Project keyword suggestions">
       <h3>
-        Project keywords{" "}
+        Project keyword suggestions{" "}
         <span className="count-badge">
           v{catalog?.keywordSetVersion ?? "…"}
         </span>
@@ -2973,190 +3029,10 @@ function ProjectKeywordControls({
         replacement scans; prior evidence remains readable.
       </p>
 
-      <h4>Approved vocabulary</h4>
-      {catalog?.keywords.length ? (
-        <div className="review-list">
-          {catalog.keywords.map((keyword) => (
-            <div className="review-item" key={keyword.id}>
-              <div>
-                <strong>{keyword.label}</strong>
-                {keyword.description ? (
-                  <span>{keyword.description}</span>
-                ) : null}
-                <span>
-                  {keyword.enabled ? "Enabled" : "Disabled"} · version{" "}
-                  {keyword.version}
-                </span>
-              </div>
-              {canManage ? (
-                <div className="form-grid" aria-label={`Edit ${keyword.label}`}>
-                  <label>
-                    Display label
-                    <input
-                      aria-label={`Display label for ${keyword.label}`}
-                      maxLength={120}
-                      disabled={busy}
-                      value={keywordDrafts[keyword.id]?.label ?? keyword.label}
-                      onChange={(event) =>
-                        setKeywordDrafts((current) => ({
-                          ...current,
-                          [keyword.id]: {
-                            label: event.target.value,
-                            description:
-                              current[keyword.id]?.description ??
-                              keyword.description ??
-                              "",
-                          },
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Description
-                    <input
-                      aria-label={`Description for ${keyword.label}`}
-                      maxLength={1_000}
-                      disabled={busy}
-                      value={
-                        keywordDrafts[keyword.id]?.description ??
-                        keyword.description ??
-                        ""
-                      }
-                      onChange={(event) =>
-                        setKeywordDrafts((current) => ({
-                          ...current,
-                          [keyword.id]: {
-                            label: current[keyword.id]?.label ?? keyword.label,
-                            description: event.target.value,
-                          },
-                        }))
-                      }
-                    />
-                  </label>
-                  <div className="action-row">
-                    <button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !(
-                          keywordDrafts[keyword.id]?.label ?? keyword.label
-                        ).trim()
-                      }
-                      onClick={() =>
-                        onUpdateKeyword(keyword, {
-                          label:
-                            keywordDrafts[keyword.id]?.label ?? keyword.label,
-                          description:
-                            (
-                              keywordDrafts[keyword.id]?.description ??
-                              keyword.description ??
-                              ""
-                            ).trim() || null,
-                        })
-                      }
-                    >
-                      Save keyword
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        onUpdateKeyword(keyword, { enabled: !keyword.enabled })
-                      }
-                    >
-                      {keyword.enabled ? "Disable keyword" : "Enable keyword"}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              <div aria-label={`Aliases for ${keyword.label}`}>
-                {keyword.aliases.map((alias) => (
-                  <div className="review-item" key={alias.id}>
-                    <span className="count-badge">
-                      {formatLanguageLabel(alias.language)}: {alias.phrase} ·{" "}
-                      {alias.enabled ? "enabled" : "disabled"}
-                    </span>
-                    {canManage ? (
-                      <div className="action-row">
-                        <input
-                          aria-label={`Language for alias ${alias.phrase}`}
-                          maxLength={35}
-                          disabled={busy}
-                          value={
-                            aliasDrafts[alias.id]?.language ?? alias.language
-                          }
-                          onChange={(event) =>
-                            setAliasDrafts((current) => ({
-                              ...current,
-                              [alias.id]: {
-                                language: event.target.value,
-                                phrase:
-                                  current[alias.id]?.phrase ?? alias.phrase,
-                              },
-                            }))
-                          }
-                        />
-                        <input
-                          aria-label={`Phrase for alias ${alias.phrase}`}
-                          maxLength={160}
-                          disabled={busy}
-                          value={aliasDrafts[alias.id]?.phrase ?? alias.phrase}
-                          onChange={(event) =>
-                            setAliasDrafts((current) => ({
-                              ...current,
-                              [alias.id]: {
-                                language:
-                                  current[alias.id]?.language ?? alias.language,
-                                phrase: event.target.value,
-                              },
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          disabled={
-                            busy ||
-                            !(
-                              aliasDrafts[alias.id]?.language ?? alias.language
-                            ).trim() ||
-                            !(
-                              aliasDrafts[alias.id]?.phrase ?? alias.phrase
-                            ).trim()
-                          }
-                          onClick={() =>
-                            onUpdateAlias(keyword, alias, {
-                              language:
-                                aliasDrafts[alias.id]?.language ??
-                                alias.language,
-                              phrase:
-                                aliasDrafts[alias.id]?.phrase ?? alias.phrase,
-                            })
-                          }
-                        >
-                          Save alias
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            onUpdateAlias(keyword, alias, {
-                              enabled: !alias.enabled,
-                            })
-                          }
-                        >
-                          {alias.enabled ? "Disable alias" : "Enable alias"}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="muted">No approved project keywords yet.</p>
-      )}
+      <p className="muted">
+        Producers approve suggestions and manage keywords in Project settings →
+        Research &amp; script → Keywords.
+      </p>
 
       <h4>Suggest a literal keyword or alias</h4>
       <div className="form-grid">
@@ -3279,24 +3155,14 @@ function ProjectKeywordControls({
                     </button>
                   ) : null}
                   {canManage ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Approve ${suggestion.phrase}`}
-                        onClick={() => onReview(suggestion, "approve")}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Reject ${suggestion.phrase}`}
-                        onClick={() => onReview(suggestion, "reject")}
-                      >
-                        Reject
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Reject ${suggestion.phrase}`}
+                      onClick={() => onReject(suggestion)}
+                    >
+                      Reject
+                    </button>
                   ) : null}
                 </div>
               </div>
@@ -4568,32 +4434,6 @@ type LanguageDecisionDraft = Readonly<{
   error?: string;
 }>;
 
-type TimedImportDraft = Readonly<{
-  phase:
-    | "idle"
-    | "creating"
-    | "uploading"
-    | "finalizing"
-    | "finalized"
-    | "reviewing"
-    | "activating"
-    | "activated"
-    | "failed";
-  original?: File;
-  english?: File;
-  importId?: string;
-  originalReceipt?: ManualTimedTranscriptUploadReceipt;
-  englishReceipt?: ManualTimedTranscriptUploadReceipt;
-  createIdempotencyKey?: string;
-  finalizeIdempotencyKey?: string;
-  finalizeTakeoverAttempts?: number;
-  status?: ManualTimedTranscriptImportStatus;
-  review?: ManualTimedTranscriptCandidateReviewPage;
-  activationIdempotencyKey?: string;
-  activation?: ManualTimedTranscriptActivationStatus;
-  error?: string;
-}>;
-
 function TimedTranscriptCandidateReview({
   item,
   draft,
@@ -5215,13 +5055,4 @@ function titleCase(value: string) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Unexpected request failure.";
-}
-
-class CloudRequestError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-  }
 }

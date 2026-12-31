@@ -43,6 +43,8 @@ import {
   LibrarySourceSchema,
   MaxAudioBytes,
   AudioPeakCount,
+  AudioWaveformDetailCount,
+  decodeAudioWaveformDetail,
   AudioPreviewLimitMs,
   MaxSpeechWavBytes,
   type LibrarySource,
@@ -1801,30 +1803,72 @@ describe("files registered by reference", () => {
     );
   });
 
-  it("re-registering a moved file through the picker replaces the stale locator", async () => {
-    const first = join(root, "Moved before re-adding.mp4");
-    await writeFile(
-      first,
-      Buffer.concat([
+  it.each([
+    ["mp4", "mov"],
+    ["mov", "mp4"],
+  ])(
+    "re-registers a moved %s as %s through its legacy receipt",
+    async (from, to) => {
+      const first = join(root, `Before re-adding ${from}.${from}`);
+      const bytes = Buffer.concat([
         await readFile(video),
-        Buffer.from("re-registration padding"),
-      ]),
-    );
-    const source = await register(first);
-    const availability = async () =>
-      (
-        await agent.inject({
-          url: `${project}/local-files/${source.id}/availability`,
-          headers: desktopHeaders(),
-        })
-      ).json();
-    expect(await availability()).toEqual({ status: "available" });
-    const moved = join(scratch, "Moved before re-adding.mp4");
-    await rename(first, moved);
-    expect(await availability()).toEqual({ status: "relink_required" });
-    expect(await register(moved)).toEqual(source);
-    expect(await availability()).toEqual({ status: "available" });
-  }, 30_000);
+        Buffer.from(`re-registration padding ${from}`),
+      ]);
+      await writeFile(first, bytes);
+      const source = await register(first);
+      const identity = {
+        sha256: digest(bytes),
+        byteSize: bytes.length,
+        format: from,
+      };
+      // A receipt written before extension-independent matching was introduced.
+      await database.query(
+        "UPDATE library_sources SET create_fingerprint=$1 WHERE id=$2",
+        [
+          digest(
+            Buffer.from(JSON.stringify({ kind: "local_video", identity })),
+          ),
+          source.id,
+        ],
+      );
+      const availability = async () =>
+        (
+          await agent.inject({
+            url: `${project}/local-files/${source.id}/availability`,
+            headers: desktopHeaders(),
+          })
+        ).json();
+      expect(await availability()).toEqual({ status: "available" });
+      const moved = join(scratch, `Renamed after moving ${from}.${to}`);
+      await rename(first, moved);
+      expect(await availability()).toEqual({ status: "relink_required" });
+      for (const different of [
+        Buffer.concat([bytes.subarray(0, -1), Buffer.from("!")]),
+        Buffer.concat([bytes, Buffer.from("!")]),
+      ]) {
+        await writeFile(first, different);
+        expect((await choose(first, source.id)).statusCode).toBe(409);
+      }
+      expect(await availability()).toEqual({ status: "relink_required" });
+      expect(
+        (
+          await cloudWrite("/local-files", {
+            kind: "image",
+            title: "Wrong kind",
+            identity: { ...identity, format: "png" },
+            width: 480,
+            height: 240,
+            thumbnail: (await sharp(image).resize(240).toBuffer()).toString(
+              "base64",
+            ),
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(await register(moved)).toEqual(source);
+      expect(await availability()).toEqual({ status: "available" });
+    },
+    30_000,
+  );
 
   it("reports relink-required after the original is rewritten in place between range requests", async () => {
     const path = join(root, "Rewritten in place.mp4");
@@ -2532,6 +2576,11 @@ describe("files registered by reference", () => {
     expect(
       manifest.json().peaks.every((peak: number) => peak > 0 && peak <= 1),
     ).toBe(true);
+    const waveform = await request(`/audio/${source.id}/waveform`, viewer);
+    expect(waveform.statusCode, waveform.body).toBe(200);
+    const detail = decodeAudioWaveformDetail(waveform.json().detail);
+    expect(detail).toHaveLength(AudioWaveformDetailCount);
+    expect(detail.every((peak) => peak > 0 && peak <= 1)).toBe(true);
     const playback = await request(`/audio/${source.id}/playback`, viewer);
     expect(playback.statusCode).toBe(200);
     expect(playback.rawPayload.length).toBe(44 + AudioPreviewLimitMs * 16);
@@ -2553,17 +2602,6 @@ describe("files registered by reference", () => {
         url: `${project}/local-files/${source.id}/transcript`,
         headers: desktopHeaders(),
       });
-    expect((await invokeSpeech()).statusCode).toBe(409);
-    const role = await cloud.inject({
-      method: "PATCH",
-      url: project + "/sources/" + source.id,
-      headers: auth(owner),
-      payload: {
-        expectedVersion: source.version,
-        details: { ...source.details, role: "speech" },
-      },
-    });
-    expect(role.statusCode, role.body).toBe(200);
     const beforeSpeech = writes.length;
     const bufferCalls = transcribe.mock.calls.length;
     referenceSpeech.mockClear();
@@ -2593,7 +2631,9 @@ describe("files registered by reference", () => {
       throw new Error("Descriptor verification did not reject the rewrite");
     });
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     expect((await request(transcriptPath, viewer)).json()).toEqual({
       transcript: null,
     });
@@ -2614,14 +2654,18 @@ describe("files registered by reference", () => {
       return fakeTranscript;
     });
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     await restore();
     referenceSpeech.mockImplementationOnce(async () => ({
       ...fakeTranscript,
       audioSha256: digest(playback.rawPayload),
     }));
     expect((await invokeSpeech()).statusCode).toBe(409);
-    expect(writes).toHaveLength(beforeSpeech);
+    expect(JSON.parse(writes.at(-1)!.body!)).toMatchObject({
+      outcome: "deferred",
+    });
     const saved = await invokeSpeech();
     expect(saved.statusCode, saved.body).toBe(200);
     expect(saved.json()).toEqual(fakeTranscript);
@@ -2633,14 +2677,21 @@ describe("files registered by reference", () => {
       expect.any(AbortSignal),
     ]);
     expect(transcribe).toHaveBeenCalledTimes(bufferCalls);
-    expect(writes.slice(beforeSpeech)).toEqual([
-      { path: project + transcriptPath, body: expect.any(String) },
-    ]);
-    expect(JSON.parse(writes[beforeSpeech]!.body!)).toEqual({
-      mode: "file",
+    const jobWrites = writes.slice(beforeSpeech);
+    expect(jobWrites.map((write) => write.path)).toEqual(
+      Array.from({ length: 4 }, () => [
+        project + transcriptPath + "/claim",
+        project + transcriptPath + "/complete",
+      ]).flat(),
+    );
+    expect(JSON.parse(jobWrites.at(-1)!.body!)).toMatchObject({
+      origin: "file",
+      audioSha256: originalSha256,
+      durationMs: 300_000,
+      outcome: "ready",
       transcript: fakeTranscript,
     });
-    expect(Buffer.byteLength(writes[beforeSpeech]!.body!)).toBeLessThan(4096);
+    expect(Buffer.byteLength(jobWrites.at(-1)!.body!)).toBeLessThan(4096);
     expect((await request(transcriptPath, viewer)).json()).toEqual({
       transcript: fakeTranscript,
     });
@@ -2649,7 +2700,7 @@ describe("files registered by reference", () => {
     agent = launch(false);
     expect((await invokeSpeech()).json()).toEqual(fakeTranscript);
     expect(referenceSpeech).toHaveBeenCalledTimes(4);
-    expect(writes).toHaveLength(beforeSpeech + 1);
+    expect(writes).toHaveLength(beforeSpeech + 8);
     expect(
       (await request(`/audio/${source.id}/playback`, viewer)).rawPayload,
     ).toEqual(playback.rawPayload);

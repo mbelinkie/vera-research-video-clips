@@ -20,7 +20,52 @@ export async function renderPanel(element: ReactNode) {
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("getComputedStyle", () => ({ overflowY: "visible" }));
+  const elementPrototype = window.HTMLElement.prototype;
+  const rect = Object.getOwnPropertyDescriptor(
+    elementPrototype,
+    "getBoundingClientRect",
+  );
+  if (!elementPrototype.getBoundingClientRect)
+    Object.defineProperty(elementPrototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        x: 0,
+        y: 0,
+      }),
+    });
   const prototype = Object.getPrototypeOf(document.createElement("dialog"));
+  const textarea = Object.getPrototypeOf(document.createElement("textarea"));
+  const textareaValue = Object.getOwnPropertyDescriptor(textarea, "value")!;
+  const liveValues = new WeakMap<HTMLTextAreaElement, string>();
+  // React initializes a textarea through defaultValue. Linkedom only models
+  // the text content, so give it the browser's separate live value.
+  Object.defineProperties(textarea, {
+    defaultValue: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return this.textContent;
+      },
+      set(this: HTMLTextAreaElement, value: string) {
+        this.textContent = value;
+      },
+    },
+    value: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return liveValues.get(this) ?? this.defaultValue;
+      },
+      set(this: HTMLTextAreaElement, value: string) {
+        liveValues.set(this, value);
+      },
+    },
+  });
   Object.defineProperties(prototype, {
     showModal: {
       configurable: true,
@@ -47,6 +92,12 @@ export async function renderPanel(element: ReactNode) {
       host.remove();
       delete prototype.showModal;
       delete prototype.close;
+      delete textarea.defaultValue;
+      Object.defineProperty(textarea, "value", textareaValue);
+      if (rect)
+        Object.defineProperty(elementPrototype, "getBoundingClientRect", rect);
+      else
+        delete (elementPrototype as Partial<HTMLElement>).getBoundingClientRect;
       vi.unstubAllGlobals();
     }
   }

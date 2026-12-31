@@ -3,8 +3,14 @@ import { MaxPdfBytes } from "@research-video/contracts";
 import {
   firstPdfLine,
   pdfFixture,
+  restrictedPdfFixture,
+  scannedPdfFixture,
 } from "../../../tests/fixtures/pdf-document.ts";
-import { inspectPdfPage, pdfProcessor } from "./pdf-documents.ts";
+import {
+  inspectPdfPage,
+  preparePdfPage,
+  pdfProcessor,
+} from "./pdf-documents.ts";
 
 it("reads the real multi-page fixture without changing the original bytes", async () => {
   const bytes = pdfFixture();
@@ -12,6 +18,62 @@ it("reads the real multi-page fixture without changing the original bytes", asyn
   expect(await pdfProcessor.validate(bytes)).toBe(3);
   expect(bytes).toEqual(original);
 });
+it("imports a permission-restricted PDF with encrypted object streams", async () => {
+  const bytes = restrictedPdfFixture();
+  const original = Buffer.from(bytes);
+  expect(await pdfProcessor.validate(bytes)).toBe(3);
+  expect(bytes).toEqual(original);
+  const png = Buffer.from(await pdfProcessor.renderPage(bytes, 1));
+  expect(png.subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  expect(png.readUInt32BE(16)).toBe(2000);
+  expect(png.readUInt32BE(20)).toBe(2500);
+  // Even this otherwise qualifying geometry cannot be registered natively.
+  expect(await inspectPdfPage(bytes, 1)).toBeNull();
+  expect(bytes).toEqual(original);
+}, 30_000);
+
+it("still refuses PDFs requiring a user password", async () => {
+  await expect(
+    pdfProcessor.validate(restrictedPdfFixture("user-password")),
+  ).rejects.toMatchObject({
+    code: "invalid_pdf",
+    statusCode: 422,
+    message: "Password-protected PDFs cannot be imported.",
+  });
+});
+
+it.each([
+  { label: "direct", options: {}, page: 1 },
+  { label: "later page", options: { leadingBlank: true }, page: 2 },
+  {
+    label: "nested form",
+    options: { leadingBlank: true, nestedForm: true },
+    page: 2,
+  },
+  {
+    label: "inherited resources",
+    options: { inheritedResources: true },
+    page: 1,
+  },
+])(
+  "refuses a 600 dpi letter scan ($label) at import and names page $page",
+  async ({ options, page }) => {
+    const bytes = scannedPdfFixture(600, options);
+    expect(bytes.byteLength).toBeLessThan(MaxPdfBytes);
+    await expect(pdfProcessor.validate(bytes)).rejects.toMatchObject({
+      code: "invalid_pdf",
+      statusCode: 422,
+      message: expect.stringMatching(new RegExp(`page ${page}.*image`, "i")),
+    });
+  },
+);
+
+it("accepts a 300 dpi letter scan within the image limit", async () => {
+  expect(await pdfProcessor.validate(scannedPdfFixture(300))).toBe(1);
+});
+
 it("rejects malformed and oversized input", async () => {
   await expect(
     pdfProcessor.validate(Buffer.from("%PDF-1.7\ninvalid")),
@@ -91,4 +153,55 @@ it("qualifies only exact full zero-origin native pages with uniform registration
       1,
     ),
   ).toBeNull();
+}, 30_000);
+
+it("extracts bounded retained text by page, never OCRing image-only pages", async () => {
+  const { extractPdfText } = await import("./pdf-documents.ts");
+  const pages = await extractPdfText(pdfFixture(firstPdfLine, true));
+  expect(pages).toHaveLength(3);
+  expect(pages[0]).toContain(firstPdfLine);
+  expect(pages[1]).toContain("Rotated finding.");
+  expect(pages[2]).toBe("");
+  expect(await extractPdfText(scannedPdfFixture(300))).toEqual([""]);
+  await expect(
+    extractPdfText(Buffer.from("%PDF-1.7\ninvalid")),
+  ).rejects.toMatchObject({ code: "invalid_pdf" });
+  await expect(
+    extractPdfText(new Uint8Array(MaxPdfBytes + 1)),
+  ).rejects.toMatchObject({ code: "invalid_pdf" });
+});
+it("prepares actual text, printed labels, and image-only pages without retaining full rasters", async () => {
+  const bytes = pdfFixture(
+    firstPdfLine,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  const first = await preparePdfPage(bytes, 1);
+  expect(first).toMatchObject({ hasText: true, label: "iv" });
+  const thumbnail = Buffer.from(first.thumbnail!);
+  expect(thumbnail.subarray(0, 8)).toEqual(
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  expect(thumbnail.readUInt32BE(16)).toBe(160);
+  expect(thumbnail.readUInt32BE(20)).toBe(192);
+  expect(thumbnail.length).toBeLessThanOrEqual(256 * 1024);
+  expect(await preparePdfPage(bytes, 2)).toEqual({
+    hasText: true,
+    label: "v",
+    thumbnail: null,
+  });
+  expect(await preparePdfPage(bytes, 3)).toEqual({
+    hasText: false,
+    label: "vi",
+    thumbnail: null,
+  });
+  const scan = await preparePdfPage(scannedPdfFixture(300), 1);
+  expect(scan.hasText).toBe(false);
+  expect(scan.thumbnail).not.toBeNull();
+  await expect(preparePdfPage(bytes, 4)).rejects.toMatchObject({
+    code: "invalid_pdf",
+  });
 }, 30_000);

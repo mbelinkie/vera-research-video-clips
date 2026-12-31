@@ -54,7 +54,9 @@ const verified = (body: SavedPageRequest): VerifiedSavedPage => ({
 const actor = { userId: randomUUID(), externalSubject: "synthetic:904" };
 
 async function seed(catalog: SharedProjectCatalog) {
-  const project = await catalog.createProject(actor, { name: "Saved pages" });
+  const project = await catalog.createProject(actor, {
+    name: "Saved pages " + randomUUID(),
+  });
   const captureId = randomUUID();
   await catalog.library.createExtensionCapture(
     actor,
@@ -110,7 +112,16 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       const store = new LocalTranscriptObjectStore(join(root, "old-objects"));
       const catalog = new SharedProjectCatalog(db, store);
       await catalog.registerUser(actor, "Synthetic");
-      const project = await catalog.createProject(actor, { name: "Old" });
+      // Seed the historical project without today's post-0117 create guard.
+      const project = { id: randomUUID() };
+      await db.query(
+        "INSERT INTO projects(id,name,created_by,kind,visibility) VALUES($1,'Old',$2,'shared','invitation_only')",
+        [project.id, actor.userId],
+      );
+      await db.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'owner')",
+        [project.id, actor.userId],
+      );
       const [source, capture] = [randomUUID(), randomUUID()];
       await db.query(
         "INSERT INTO library_sources(project_id,id,kind) VALUES($1,$2,'web_page')",
@@ -122,7 +133,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       );
       const rows = async () =>
         (
-          await db.query(
+          await db.query<{ captures: object[]; sources: object[] }>(
             "SELECT (SELECT jsonb_agg(to_jsonb(c)) FROM extension_captures c) AS captures,(SELECT jsonb_agg(to_jsonb(s)) FROM library_sources s) AS sources",
           )
         ).rows;
@@ -132,8 +143,42 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0105_library_saved_page_quotes",
         "0106_pdf_page_representations",
         "0107_project_rename_event",
+        "0108_project_state",
+        "0109_project_provider_authority",
+        "0110_browser_session_revocations",
+        "0112_project_release",
+        "0113_library_import",
+        "0114_batch_submission_receipts",
+        "0115_paid_translation_calls",
+        "0116_library_audio_transcript_jobs",
+        "0117_project_shell_state",
+        "0118_discord_account_identities",
+        "0118_project_rights_basis",
+        "0119_role_change_member_version",
+        "0119_translation_estimate_acceptance",
+        "0121_project_creation_permission",
+        "0122_pdf_preparation",
+        "0123_pdf_typed_quote",
+        "0124_export_target_worker",
+        "0125_capture_topics",
+        "0126_source_keyword_text_hits",
+        "0127_account_registration_requests",
+        "0128_youtube_comments",
+        "0129_provider_reservation_pricing",
+        "0130_registration_mail_attempts",
+        "0131_registration_approval_revision",
+        "0136_extension_page_notes",
       ]);
-      expect(await rows()).toEqual(before);
+      // 0136 gives every capture an empty note. Nothing else may differ.
+      expect(await rows()).toEqual(
+        before.map((row) => ({
+          ...row,
+          captures: row.captures.map((saved) => ({
+            ...saved,
+            page_note: null,
+          })),
+        })),
+      );
       const receipt = await catalog.library.getExtensionCapture(
         actor,
         project.id,

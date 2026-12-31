@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { vi } from "vitest";
@@ -17,6 +17,7 @@ export function deferred<T>() {
 export async function renderRecordHook<P, T>(
   useValue: (props: P) => T,
   initial: P,
+  wrap: (probe: ReactElement) => ReactElement = (probe) => probe,
 ) {
   const { window, document } = parseHTML("<html><body></body></html>");
   // Research reads only start while the page is visible; linkedom has no state.
@@ -37,7 +38,7 @@ export async function renderRecordHook<P, T>(
 
   async function rerender(props: P) {
     await act(async () => {
-      root.render(createElement(Probe, { props }));
+      root.render(wrap(createElement(Probe, { props })));
     });
   }
 

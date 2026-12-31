@@ -22,6 +22,20 @@ const PilotInvitedTranscriptionSchema = z
 
 const MillisecondsSchema = z.coerce.number().int().min(1).max(60_000);
 
+const AuthoringPeopleSchema = z
+  .array(z.uuid())
+  .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]);
+
+/** Server-only startup configuration. Never include the supplied IDs in errors. */
+export function parseAuthoringPeople(value: string | undefined): string[] {
+  const result = AuthoringPeopleSchema.safeParse(
+    value?.trim() ? value.split(",").map((id) => id.trim()) : [],
+  );
+  if (!result.success)
+    throw new Error("AUTHORING_PEOPLE must contain only VERA account UUIDs");
+  return result.data;
+}
+
 export const AppConfigSchema = z
   .object({
     nodeEnv: z.enum(["development", "test", "production"]),
@@ -44,7 +58,13 @@ export const AppConfigSchema = z
     cognitoDomain: z.url().optional(),
     cognitoClientId: z.string().trim().min(1).optional(),
     cognitoClientSecret: z.string().min(1).optional(),
+    // #1047: server-only, opt-in; no deployment or route changes here.
+    discordSignInEnabled: z.boolean().default(false),
+    discordClientId: z.string().optional(),
+    discordClientSecret: z.string().optional(),
+    discordCallbackUrl: z.string().optional(),
     trustedProxyPeers: z.array(LoopbackHostSchema),
+    pilotPublicAuthMode: z.literal("vera").optional(),
     cloudflareAccessTeamDomain: z.string().optional(),
     cloudflareAccessAud: z.string().optional(),
     operatorPort: PortSchema,
@@ -69,12 +89,18 @@ export const AppConfigSchema = z
     cloudApiPort: PortSchema,
     /** #287: Authoring's loopback port. Absent, no Authoring address is served. */
     authoringPort: PortSchema.optional(),
+    /** #2055: Research's separate, opt-in listener for Authoring. */
+    authoringResearchPort: PortSchema.min(1_024).optional(),
+    /** Read only to keep the private listener off the Mac-only entry's port. */
+    pilotOwnerPort: PortSchema.optional(),
     authoringFrontDoorSecretFile: z
       .string()
       .refine((path) => isAbsolute(path) && !path.includes("\0"))
       .optional(),
     /** Q6: Authoring addresses through the tunnel stay refused until milestone 5. */
     authoringThroughTunnel: z.boolean(),
+    /** #1191: named catalog accounts admitted from outside the Mac. */
+    authoringPeople: AuthoringPeopleSchema.default([]),
     publicApiOrigin: z.url().optional(),
     cloudDatabaseMode: z.enum(["pglite", "postgres"]),
     databaseUrl: z.string().trim().min(1).optional(),
@@ -239,6 +265,38 @@ export const AppConfigSchema = z
           "Idle timeout cannot exceed absolute timeout",
         );
     }
+    if (config.discordSignInEnabled) {
+      if (
+        config.cloudAuthMode !== "browser" ||
+        config.runtimeRole !== "cloud-api"
+      )
+        reject(
+          "discordSignInEnabled",
+          "DISCORD_SIGN_IN_ENABLED requires browser cloud API mode",
+        );
+      if (
+        !config.discordClientId ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientId)
+      )
+        reject("discordClientId", "DISCORD_CLIENT_ID required (server only)");
+      if (
+        !config.discordClientSecret ||
+        !/^[A-Za-z0-9_-]+$/u.test(config.discordClientSecret)
+      )
+        reject(
+          "discordClientSecret",
+          "DISCORD_CLIENT_SECRET required (server only)",
+        );
+      if (
+        !config.browserPublicOrigin ||
+        config.discordCallbackUrl !==
+          `${config.browserPublicOrigin}/cloud-api/auth/discord/callback`
+      )
+        reject(
+          "discordCallbackUrl",
+          "Discord callback must match the exact browser HTTPS origin",
+        );
+    }
     if (
       (config.authoringPort === undefined) !==
       (config.authoringFrontDoorSecretFile === undefined)
@@ -256,6 +314,24 @@ export const AppConfigSchema = z
         )
       )
         reject("authoringPort", "AUTHORING_PORT must be Authoring's own port");
+    }
+    if (config.authoringResearchPort !== undefined) {
+      if (config.authoringPort === undefined)
+        reject(
+          "authoringResearchPort",
+          "AUTHORING_RESEARCH_PORT requires AUTHORING_PORT",
+        );
+      for (const [name, port] of [
+        ["CLOUD_API_PORT", config.cloudApiPort],
+        ["OPERATOR_PORT", config.operatorPort],
+        ["AUTHORING_PORT", config.authoringPort],
+        ["PILOT_OWNER_PORT", config.pilotOwnerPort],
+      ] as const)
+        if (port === config.authoringResearchPort)
+          reject(
+            "authoringResearchPort",
+            `AUTHORING_RESEARCH_PORT must be a separate port: it is the same as ${name}`,
+          );
     }
     if (config.operatorPort === config.cloudApiPort)
       reject("operatorPort", "OPERATOR_PORT must differ from CLOUD_API_PORT");
@@ -289,15 +365,46 @@ export const AppConfigSchema = z
           "Cloudflare Access verification requires browser BFF mode",
         );
     }
-    if (
-      config.nodeEnv === "production" &&
-      config.runtimeMode === "mac-pilot" &&
-      !accessConfigured
-    )
+    const productionPilot =
+      config.nodeEnv === "production" && config.runtimeMode === "mac-pilot";
+    if (productionPilot && config.pilotPublicAuthMode !== "vera")
       reject(
-        "cloudflareAccessAud",
-        "A friend-facing Mac pilot requires CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
+        "pilotPublicAuthMode",
+        "Mac pilot requires explicit PILOT_PUBLIC_AUTH_MODE=vera; migrate while the tunnel is paused",
       );
+    if (config.pilotPublicAuthMode === "vera") {
+      if (!productionPilot || config.cloudAuthMode !== "browser")
+        reject(
+          "pilotPublicAuthMode",
+          "PILOT_PUBLIC_AUTH_MODE=vera requires the production browser Mac pilot",
+        );
+      if (accessConfigured)
+        reject(
+          "pilotPublicAuthMode",
+          "Remove CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD before selecting VERA public auth; migrate while paused",
+        );
+      if (config.cloudApiPort === 43_111 || config.cloudApiPort < 1024)
+        reject(
+          "cloudApiPort",
+          "Set CLOUD_API_PORT to a dedicated unprivileged pilot port, not the development default 43111",
+        );
+      if (config.operatorPort < 1024)
+        reject("operatorPort", "OPERATOR_PORT must be unprivileged");
+      if (config.cloudApiHost !== "127.0.0.1")
+        reject(
+          "cloudApiHost",
+          "The public pilot tunnel requires CLOUD_API_HOST=127.0.0.1",
+        );
+      try {
+        if (new URL(config.browserPublicOrigin ?? "").port)
+          reject(
+            "browserPublicOrigin",
+            "The public pilot origin must use standard HTTPS port 443",
+          );
+      } catch {
+        /* Browser configuration validation reports malformed URLs. */
+      }
+    }
     if (
       productionCloudApi &&
       config.runtimeMode !== "mac-pilot" &&
@@ -656,9 +763,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cognitoDomain: env.COGNITO_DOMAIN,
     cognitoClientId: env.COGNITO_CLIENT_ID,
     cognitoClientSecret: env.COGNITO_CLIENT_SECRET,
+    discordSignInEnabled: env.DISCORD_SIGN_IN_ENABLED === "true",
+    discordClientId:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_ID
+        : undefined,
+    discordClientSecret:
+      env.DISCORD_SIGN_IN_ENABLED === "true"
+        ? env.DISCORD_CLIENT_SECRET
+        : undefined,
+    // No independent environment override for the callback or provider host.
+    discordCallbackUrl:
+      env.DISCORD_SIGN_IN_ENABLED === "true" && env.BROWSER_PUBLIC_ORIGIN
+        ? `${env.BROWSER_PUBLIC_ORIGIN}/cloud-api/auth/discord/callback`
+        : undefined,
     trustedProxyPeers: (env.TRUSTED_PROXY_PEERS ?? "127.0.0.1,::1")
       .split(",")
       .map((value) => value.trim()),
+    pilotPublicAuthMode: env.PILOT_PUBLIC_AUTH_MODE,
     cloudflareAccessTeamDomain: env.CF_ACCESS_TEAM_DOMAIN,
     cloudflareAccessAud: env.CF_ACCESS_AUD,
     operatorPort: env.OPERATOR_PORT ?? 43_114,
@@ -676,9 +798,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.BROWSER_SESSION_ABSOLUTE_MS ?? BROWSER_SESSION_MAX_MS,
     cloudApiPort: env.CLOUD_API_PORT ?? 43_111,
     authoringPort: env.AUTHORING_PORT,
+    authoringResearchPort: env.AUTHORING_RESEARCH_PORT,
+    pilotOwnerPort:
+      env.AUTHORING_RESEARCH_PORT === undefined
+        ? undefined
+        : env.PILOT_OWNER_PORT,
     authoringFrontDoorSecretFile: env.AUTHORING_FRONT_DOOR_SECRET_FILE,
     // Anything but the exact word leaves it off.
     authoringThroughTunnel: env.AUTHORING_THROUGH_TUNNEL === "true",
+    authoringPeople: parseAuthoringPeople(env.AUTHORING_PEOPLE),
     publicApiOrigin: env.PUBLIC_API_ORIGIN,
     cloudDatabaseMode: env.CLOUD_DATABASE_MODE ?? "pglite",
     databaseUrl: env.DATABASE_URL,

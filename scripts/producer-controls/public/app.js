@@ -28,6 +28,7 @@ let peopleView = null;
 let peopleProject = "";
 let peopleEmail = "";
 let peopleRole = "researcher";
+let peopleCanStartProjects = false;
 let peopleLoading = false;
 let peopleError = "";
 let queueView = null;
@@ -120,7 +121,7 @@ function schedule() {
 const EXPOSURE = {
   "open-access": {
     title: "Open access for testing?",
-    text: "Invited testers can connect while this Mac is awake and online. You can pause access at any time from this panel.",
+    text: "Anyone can reach the public sign-in page while this Mac is awake and online. Only approved VERA accounts and project members can access protected data. You can pause access at any time from this panel.",
     yes: "Open access",
   },
   "stop-research": {
@@ -1364,14 +1365,50 @@ async function peopleRequest(input) {
   render();
   try {
     const { payload } = await api("/api/people", input);
-    if (payload.projects) peopleView = payload;
-    else peopleError = payload.message || "People operation unavailable.";
+    if (payload.projects) {
+      peopleView = payload;
+      if (input.action === "invite") peopleCanStartProjects = false;
+    } else peopleError = payload.message || "People operation unavailable.";
   } catch {
     peopleError = "People operation unavailable. Refresh before retrying.";
   } finally {
     peopleLoading = false;
     await refresh();
   }
+}
+
+/** Everything an account removal does, by name, before it is confirmed. */
+function removalEffect(row) {
+  const list = (projects) =>
+    (projects.length === 1 ? "1 project: " : projects.length + " projects: ") +
+    projects
+      .map((p) => "“" + p.name + "”" + (p.private ? " (private)" : ""))
+      .join(", ") +
+    ".";
+  const ends =
+    "This removes them from VERA: sign-in is disabled and they can no longer start projects. Projects and research stay.";
+  if (row?.pendingInvitation)
+    return "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.";
+  if (!row?.removal)
+    return (
+      ends +
+      " VERA couldn’t list any projects for this person. If they have some, nothing is removed: refresh first."
+    );
+  const { takeOver, takenOver = [], leave } = row.removal;
+  return [
+    ...(takenOver.length
+      ? ["You have already taken over " + list(takenOver)]
+      : []),
+    ...(takeOver.length
+      ? ["You become the owner of " + list(takeOver)]
+      : takenOver.length
+        ? []
+        : ["They own no projects."]),
+    leave.length
+      ? "They leave " + list(leave)
+      : "They are in no other projects.",
+    ends,
+  ].join(" ");
 }
 
 async function peopleChange(action, record) {
@@ -1387,12 +1424,14 @@ async function peopleChange(action, record) {
   const project = peopleView.projects.find((p) => p.id === peopleProject);
   if (!project || !email) return;
   const label = action[0].toUpperCase() + action.slice(1);
-  const effect =
-    action === "remove" ||
-    action === "undo" ||
-    (action === "retry" && record?.goal === "remove")
-      ? "This may disable the VERA account and remove its Access entry, not just project membership. Other project grants and protected accounts are refused."
-      : "This may add the exact Access email, create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
+  const removes =
+    action === "remove" || (action === "retry" && record?.goal === "remove");
+  const row = peopleView.roster?.rows.find((r) => r.email === email);
+  const effect = removes
+    ? removalEffect(row)
+    : action === "undo"
+      ? "This may disable the VERA account, not just project membership. Other project grants and protected accounts are refused."
+      : "This may create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
   const request = {
     action,
     deployment: peopleView.deployment,
@@ -1401,6 +1440,12 @@ async function peopleChange(action, record) {
     role,
     confirmed: true,
     ...(record ? { operationId: record.target.operationId } : {}),
+    ...(removes && row?.removal
+      ? { removalRevision: row.removal.revision }
+      : {}),
+    ...(action === "invite" && peopleCanStartProjects
+      ? { canStartProjects: true }
+      : {}),
   };
   if (
     !(await ask({
@@ -1416,12 +1461,47 @@ async function peopleChange(action, record) {
         ". Deployment " +
         peopleView.deployment +
         ". " +
-        effect,
+        effect +
+        ((action === "invite" && peopleCanStartProjects) ||
+        (record?.target.canStartProjects && action === "retry")
+          ? " Includes account-wide permission to start projects."
+          : ""),
       yes: label,
     }))
   )
     return;
   await peopleRequest(request);
+}
+
+async function peoplePermission(row, desired) {
+  if (
+    !peopleView?.checkedAt ||
+    !row.permissionRevision ||
+    peopleView.projectId !== peopleProject
+  )
+    return;
+  const request = {
+    action: "permission",
+    deployment: peopleView.deployment,
+    projectId: peopleProject,
+    email: row.email,
+    subject: row.subject,
+    revision: row.permissionRevision,
+    canStartProjects: desired,
+    confirmed: true,
+  };
+  if (
+    await ask({
+      title: "Change project creation permission?",
+      text:
+        row.email +
+        (desired ? " may start projects." : " may no longer start projects.") +
+        " This applies to the account, not just this project.",
+      yes: "Change permission",
+    })
+  )
+    await peopleRequest(request);
+  else render();
 }
 
 function renderPeople() {
@@ -1445,7 +1525,7 @@ function renderPeople() {
     h(
       "p",
       { class: "detail" },
-      "This Mac only. Check the three layers explicitly. Remove is account-wide; protected and multi-project accounts are refused. No other guests are signed out.",
+      "This Mac only. Check the account and project membership explicitly. Remove is account-wide: you take over the projects the person owns. No other guests are signed out.",
     ),
     h(
       "p",
@@ -1531,6 +1611,20 @@ function renderPeople() {
         ),
       ),
       h(
+        "label",
+        { for: "people-start-projects" },
+        "Can start projects (account-wide)",
+      ),
+      h("input", {
+        id: "people-start-projects",
+        type: "checkbox",
+        checked: peopleCanStartProjects,
+        disabled: busy,
+        onchange: (e) => {
+          peopleCanStartProjects = e.target.checked;
+        },
+      }),
+      h(
         "div",
         { class: "people-actions" },
         h(
@@ -1587,8 +1681,8 @@ function renderPeople() {
         h(
           "tr",
           {},
-          ["Person", "Access", "Account", "Project", "Status"].map((t) =>
-            h("th", { scope: "col" }, t),
+          ["Person", "Account", "Project", "Can start projects", "Status"].map(
+            (t) => h("th", { scope: "col" }, t),
           ),
         ),
       ),
@@ -1600,9 +1694,22 @@ function renderPeople() {
             "tr",
             {},
             h("td", {}, r.email || "Unmatched catalog subject"),
-            h("td", {}, r.layers.access),
             h("td", {}, r.accountStatus),
             h("td", {}, r.membershipRole || r.layers.membership),
+            h(
+              "td",
+              {},
+              typeof r.canStartProjects === "boolean"
+                ? h("input", {
+                    type: "checkbox",
+                    "aria-label":
+                      "Can start projects: " + r.email + " (account-wide)",
+                    checked: r.canStartProjects,
+                    disabled: !available || !r.permissionRevision,
+                    onchange: (e) => void peoplePermission(r, e.target.checked),
+                  })
+                : "Unknown",
+            ),
             h(
               "td",
               {},
@@ -1631,7 +1738,7 @@ function renderPeople() {
   if (fresh && view.records?.length) {
     root.append(h("h3", {}, "Recorded operations"));
     for (const record of view.records) {
-      const statuses = ["access", "account", "membership"]
+      const statuses = ["account", "membership"]
         .map((layer) => {
           const step = record.steps[layer],
             undo = record.undo[layer];
@@ -1666,6 +1773,7 @@ function renderPeople() {
               record.target.email +
               " · " +
               record.target.role +
+              (record.target.canStartProjects ? " · Can start projects" : "") +
               " · " +
               record.status,
           ),

@@ -38,6 +38,12 @@ import {
   LocalModelOperationSchema,
   LocalModelRuntimeOperationSchema,
   IssueCloudProviderLaunchGrantRequestSchema,
+  CloudProviderLaunchGrantSchema,
+  CloudProviderPreferenceSchema,
+  CloudProviderSelectionPreferenceSchema,
+  UpdateCloudProviderSelectionPreferenceRequestSchema,
+  ProjectProviderConsentSchema,
+  ProjectProviderLaunchAuthoritySchema,
   SignedLocalModelCatalogReleaseSchema,
   TranslationExecutionPolicySchema,
   TranscriptionExecutionPolicySchema,
@@ -161,6 +167,8 @@ import {
   ProjectGovernanceEventSchema,
   ProjectSummarySchema,
   ProjectSchema,
+  RenameProjectRequestSchema,
+  UpdateProjectDescriptionRequestSchema,
   TranscriptSelectionSchema,
   TranscriptTokenSchema,
   RemoveProjectMemberRequestSchema,
@@ -182,6 +190,7 @@ import {
   ReviewProjectKeywordSuggestionRequestSchema,
   WithdrawProjectKeywordSuggestionRequestSchema,
   UpdateProjectKeywordRequestSchema,
+  UpdateProjectKeywordDetailsRequestSchema,
   UpdateProjectKeywordAliasRequestSchema,
   ProjectKeywordMatchArtifactSchema,
   ProjectKeywordScanSummarySchema,
@@ -614,6 +623,103 @@ describe("shared contracts", () => {
         revokedVersionIds: ["019fbb95-cd76-7920-93fa-e23ba755ee34"],
       }).revokedVersionIds,
     ).toEqual(["019fbb95-cd76-7920-93fa-e23ba755ee34"]);
+  });
+
+  it("keeps project provider consent, authority, and preference distinct from legacy account grants", () => {
+    const id = "019fbb95-cd76-7920-93fa-e23ba755ee31";
+    const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee32";
+    const accountId = "019fbb95-cd76-7920-93fa-e23ba755ee33";
+    const accessRequestId = "019fbb95-cd76-7920-93fa-e23ba755ee34";
+    const now = "2026-08-26T15:00:00.000Z";
+    const expiresAt = "2026-08-26T15:15:00.000Z";
+    const consent = {
+      providerId: "fixture-translate",
+      service: "translation",
+      disclosureVersion: 1,
+      consentAccepted: true,
+    };
+    expect(ProjectProviderConsentSchema.parse(consent)).toEqual(consent);
+    expect(
+      ProjectProviderConsentSchema.safeParse({
+        ...consent,
+        consentAccepted: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderConsentSchema.safeParse({ ...consent, accountId }).success,
+    ).toBe(false);
+    const authority = {
+      id,
+      projectId,
+      accountId,
+      providerId: consent.providerId,
+      service: consent.service,
+      disclosureVersion: 1,
+      consentAcceptedAt: now,
+      issuedAt: now,
+      expiresAt,
+      version: 1,
+    };
+    expect(ProjectProviderLaunchAuthoritySchema.parse(authority)).toEqual(
+      authority,
+    );
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        projectId: undefined,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        expiresAt: now,
+      }).success,
+    ).toBe(false);
+    expect(
+      ProjectProviderLaunchAuthoritySchema.safeParse({
+        ...authority,
+        accessRequestId,
+      }).success,
+    ).toBe(false);
+    const preference = {
+      providerId: consent.providerId,
+      service: consent.service,
+      version: 1,
+      updatedAt: now,
+    };
+    expect(
+      CloudProviderPreferenceSchema.parse({ ...preference, accessRequestId }),
+    ).toEqual({ ...preference, accessRequestId });
+    expect(CloudProviderSelectionPreferenceSchema.parse(preference)).toEqual(
+      preference,
+    );
+    expect(
+      CloudProviderSelectionPreferenceSchema.safeParse({
+        ...preference,
+        consentAccepted: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateCloudProviderSelectionPreferenceRequestSchema.safeParse({
+        providerId: consent.providerId,
+        expectedVersion: 0,
+        idempotencyKey: "select-fixture",
+        accessRequestId,
+      }).success,
+    ).toBe(false);
+    const legacyGrant = {
+      id,
+      providerId: consent.providerId,
+      service: consent.service,
+      accessRequestId,
+      issuedAt: now,
+      expiresAt,
+      version: 1,
+      grantReference: "fixture-legacy-reference",
+    };
+    expect(CloudProviderLaunchGrantSchema.parse(legacyGrant)).toEqual(
+      legacyGrant,
+    );
   });
 
   it("requires range revision evidence only for selected or attached transcripts", () => {
@@ -1198,6 +1304,55 @@ describe("shared contracts", () => {
     ]) {
       expect(YouTubeSearchBudgetSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("validates complete strict keyword details snapshots", () => {
+    const alias = {
+      id: "00000000-0000-4000-8000-000000000001",
+      expectedAliasVersion: 1,
+      language: "EN_us",
+      phrase: " water ",
+      enabled: true,
+    };
+    const command = {
+      label: " Ocean ",
+      description: null,
+      expectedKeywordVersion: 1,
+      aliases: [alias],
+      idempotencyKey: " details ",
+    };
+    expect(UpdateProjectKeywordDetailsRequestSchema.parse(command)).toEqual({
+      ...command,
+      label: "Ocean",
+      idempotencyKey: "details",
+      aliases: [{ ...alias, language: "en-US", phrase: "water" }],
+    });
+    for (const invalid of [
+      { ...command, enabled: false },
+      { ...command, label: "ﬃ".repeat(41) },
+      { ...command, aliases: [] },
+      { ...command, aliases: [alias, alias] },
+      { ...command, aliases: [{ ...alias, expectedAliasVersion: undefined }] },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "water", enabled: false }],
+      },
+      {
+        ...command,
+        aliases: [{ language: "en", phrase: "ﬃ".repeat(54), enabled: true }],
+      },
+      {
+        ...command,
+        aliases: Array(21).fill({
+          language: "en",
+          phrase: "water",
+          enabled: true,
+        }),
+      },
+    ])
+      expect(
+        UpdateProjectKeywordDetailsRequestSchema.safeParse(invalid).success,
+      ).toBe(false);
   });
 
   it("validates strict Producer keyword create and rescan contracts", () => {
@@ -3629,7 +3784,10 @@ describe("shared contracts", () => {
         handle: "@Case_Equivalent",
       }),
     ).toEqual({ displayName: "Researcher", handle: "case_equivalent" });
-    for (const handle of ["ab", "1researcher", "research-er", "a".repeat(33)]) {
+    for (const handle of ["ab", "1researcher", "jordan.okafor", "_a", ".a"]) {
+      expect(UserHandleSchema.parse(handle)).toBe(handle);
+    }
+    for (const handle of ["a", "a..b", "research-er", "a".repeat(33)]) {
       expect(UserHandleSchema.safeParse(handle).success).toBe(false);
     }
   });
@@ -3653,6 +3811,38 @@ describe("shared contracts", () => {
     ]) {
       expect(CreateProjectRequestSchema.safeParse(project).success).toBe(false);
     }
+  });
+
+  it("measures trimmed project names and descriptions in UTF-16 units", () => {
+    const name = "😀".repeat(80);
+    const description = "😀".repeat(1_000);
+    const version = { expectedVersion: 1, idempotencyKey: "project-update" };
+
+    expect(
+      CreateProjectRequestSchema.parse({
+        name: ` ${name} `,
+        description: ` ${description} `,
+      }),
+    ).toMatchObject({ name, description });
+    expect(
+      CreateProjectRequestSchema.safeParse({ name: name + "a" }).success,
+    ).toBe(false);
+    expect(
+      RenameProjectRequestSchema.safeParse({ ...version, name: name + "a" })
+        .success,
+    ).toBe(false);
+    expect(
+      CreateProjectRequestSchema.safeParse({
+        name,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
+    expect(
+      UpdateProjectDescriptionRequestSchema.safeParse({
+        ...version,
+        description: description + "a",
+      }).success,
+    ).toBe(false);
   });
 
   it("closes stored and assignable role contracts without opening legacy direct grants", () => {
@@ -3915,7 +4105,7 @@ describe("shared contracts", () => {
       { displayName: undefined },
       { displayName: " " },
       { displayName: "x".repeat(161) },
-      { handle: "ab" },
+      { handle: "a" },
       { handle: "a".repeat(34) },
       { handle: "bad-name" },
       { handle: null },
@@ -4204,6 +4394,13 @@ describe("shared contracts", () => {
       priority: "normal",
     });
     expect(request.sourcePolicy).toBeUndefined();
+    expect(
+      CreateTranscriptionBatchRequestSchema.parse({
+        name: "Reviewed default",
+        inputs,
+        reviewedSourcePolicy: "force-generate",
+      }),
+    ).toMatchObject({ reviewedSourcePolicy: "force-generate" });
     expect(
       BatchPreflightRequestSchema.parse({ inputs }).sourcePolicy,
     ).toBeUndefined();

@@ -8,6 +8,7 @@ import {
   TranscriptAlignmentAudioEvidenceSchema,
   TranscriptSelectionSchema,
   languagesEquivalent,
+  keywordPhraseAppliesTo,
   normalizeLanguageTag,
   type ClipLanguageEvidenceV2,
   type NormalizedTranscript,
@@ -92,10 +93,9 @@ export async function scanProjectKeywords(
 
   for (const track of tracks) {
     const trackLanguage = normalizeLanguageTag(track.track.language);
-    const trackAliases = aliases.filter((alias) => {
-      const language = normalizeLanguageTag(alias.language);
-      return language === "mul" || language === trackLanguage;
-    });
+    const trackAliases = aliases.filter((alias) =>
+      keywordPhraseAppliesTo(alias.language, trackLanguage),
+    );
     if (trackAliases.length === 0) continue;
     const searchable = buildKeywordSearchTrack(track);
     for (const alias of trackAliases) {
@@ -124,10 +124,7 @@ export async function scanProjectKeywords(
         const timedTokens = matched.map((term) => term.token).filter(Boolean);
         const hasTimedTokenBounds =
           timedTokens.length === matched.length &&
-          timedTokens.every(
-            (token) =>
-              token?.startMs !== undefined && token.endMs !== undefined,
-          );
+          timedTokens.every((token) => hasEvidenceBounds(track.track, token));
         const startMs = hasTimedTokenBounds
           ? timedTokens[0]!.startMs!
           : Math.min(...segments.map((segment) => segment.startMs));
@@ -266,7 +263,51 @@ function buildKeywordSearchTrack(track: NormalizedTranscript): {
   return { terms };
 }
 
-function keywordTerms(value: string): string[] {
+/** Recheck a first-hit receipt against the current verified track using the
+ * same term/token mapping and timing rule as the scanner. */
+export function matchesKeywordTrackEvidence(
+  track: NormalizedTranscript,
+  target: {
+    aliasPhrase: string;
+    segmentIds: readonly string[];
+    seekMs: number;
+    timingPrecision: "word" | "cue" | "estimated";
+  },
+): boolean {
+  const wanted = keywordTerms(target.aliasPhrase);
+  if (!wanted.length) return false;
+  const { terms } = buildKeywordSearchTrack(track);
+  for (let i = 0; i <= terms.length - wanted.length; i++) {
+    if (!wanted.every((term, j) => terms[i + j]?.term === term)) continue;
+    const matched = terms.slice(i, i + wanted.length);
+    const segments = [...new Set(matched.map((term) => term.segmentIndex))].map(
+      (index) => track.segments[index]!,
+    );
+    if (
+      segments.length !== target.segmentIds.length ||
+      segments.some((segment, j) => segment.id !== target.segmentIds[j])
+    )
+      continue;
+    const timed = matched.every(
+      (term) =>
+        term.token?.startMs !== undefined && term.token.endMs !== undefined,
+    );
+    const start = timed
+      ? matched[0]!.token!.startMs!
+      : Math.min(...segments.map((segment) => segment.startMs));
+    const precision =
+      track.track.timingPrecision === "estimated"
+        ? "estimated"
+        : timed
+          ? "word"
+          : "cue";
+    if (start === target.seekMs && precision === target.timingPrecision)
+      return true;
+  }
+  return false;
+}
+
+export function keywordTerms(value: string): string[] {
   return (
     value
       .normalize("NFKC")
@@ -539,6 +580,22 @@ export type AcousticAlignmentToken =
       endMs: null;
     };
 
+/** Whether a word's own bounds are evidence for a selection or a match. After
+ * alignment only measured words are: a missed word may keep its caption start
+ * (#1087), which is for seeking, and its passage keeps the cue's bounds. */
+function hasEvidenceBounds(
+  track: TranscriptTrack,
+  token: TranscriptToken | undefined,
+): token is TranscriptToken & { startMs: number; endMs: number } {
+  return (
+    token?.startMs !== undefined &&
+    token.endMs !== undefined &&
+    (track.alignment
+      ? token.alignmentStatus === "acoustic"
+      : token.alignmentStatus !== "unaligned")
+  );
+}
+
 export async function applyAcousticAlignment(
   transcript: NormalizedTranscript,
   alignment: {
@@ -612,7 +669,7 @@ export async function applyAcousticAlignment(
     const {
       startMs: _startMs,
       endMs: _endMs,
-      endTiming: _endTiming,
+      endTiming,
       timingConfidence: _timingConfidence,
       alignmentStatus: _alignmentStatus,
       ...identity
@@ -626,6 +683,15 @@ export async function applyAcousticAlignment(
         alignmentStatus: "acoustic" as const,
       };
     }
+    // A derived end is how captions mark a start they reported themselves.
+    // Without an alignment status it stays caption timing, never acoustic.
+    if (endTiming === "derived")
+      return {
+        ...identity,
+        startMs: token.startMs,
+        endMs: token.endMs,
+        endTiming,
+      };
     return { ...identity, alignmentStatus: "unaligned" as const };
   });
   const sourceContentSha256 =
@@ -641,7 +707,7 @@ export async function applyAcousticAlignment(
         ...audio,
         tokens: tokens.map((token) => ({
           tokenId: token.id,
-          status: token.alignmentStatus,
+          status: token.alignmentStatus ?? "caption",
           startMs: token.startMs ?? null,
           endMs: token.endMs ?? null,
         })),
@@ -1392,12 +1458,8 @@ export function deriveTranscriptSelection(input: {
   const lastToken =
     last.tokenIndex === undefined ? undefined : orderedTokens[last.tokenIndex];
   const tokenBounds =
-    firstToken?.alignmentStatus !== "unaligned" &&
-    lastToken?.alignmentStatus !== "unaligned" &&
-    firstToken?.startMs !== undefined &&
-    firstToken.endMs !== undefined &&
-    lastToken?.startMs !== undefined &&
-    lastToken.endMs !== undefined
+    hasEvidenceBounds(transcript.track, firstToken) &&
+    hasEvidenceBounds(transcript.track, lastToken)
       ? { startMs: firstToken.startMs, endMs: lastToken.endMs }
       : undefined;
   const hasDerivedEnd =
@@ -1512,8 +1574,7 @@ export function derivePlayerRangeTranscriptAttachment(input: {
     .filter(
       (token) =>
         segmentIds.has(token.segmentId) &&
-        token.startMs !== undefined &&
-        token.endMs !== undefined &&
+        hasEvidenceBounds(transcript.track, token) &&
         token.endMs > sourceStartMs &&
         token.startMs < sourceEndMs,
     )
@@ -1814,13 +1875,18 @@ export function validateClipRelativeSrtCues(
   }
 }
 
+/** The words playback can follow. Once some are measured, only those are: a
+ * kept caption start can overlap its measured neighbours. */
 export function timedTranscriptTokens(
   tokens: readonly TranscriptToken[],
 ): Array<TranscriptToken & { startMs: number; endMs: number }> {
+  const aligned = tokens.some((token) => token.alignmentStatus === "acoustic");
   return tokens
     .filter(
       (token): token is TranscriptToken & { startMs: number; endMs: number } =>
-        token.startMs !== undefined && token.endMs !== undefined,
+        token.startMs !== undefined &&
+        token.endMs !== undefined &&
+        (!aligned || token.alignmentStatus === "acoustic"),
     )
     .toSorted((left, right) => left.startMs - right.startMs);
 }
@@ -2664,4 +2730,133 @@ async function stableUuid(seed: string) {
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Bounded literal matcher for retained, non-video text. Coordinates are
+ * normalized term offsets (not UTF-16 positions). Timed cues use real bounds
+ * for alias overlap, retaining repeated occurrences of the same alias. */
+export type TextKeywordOccurrence = {
+  keywordId: string;
+  aliasId: string;
+  firstTerm: number;
+  endTerm: number;
+  startMs?: number;
+  endMs?: number;
+};
+export const MaxKeywordTextCharacters = 2_000_000;
+const MaxKeywordTextMatches = 100_000;
+export function scanKeywordText(
+  text: string | readonly { text: string; startMs: number; endMs: number }[],
+  language: string | undefined,
+  aliases: readonly ProjectKeywordScanAliasInput[],
+): TextKeywordOccurrence[] {
+  const sections = typeof text === "string" ? [{ text }] : text;
+  if (
+    sections.reduce((n, section) => n + section.text.length, 0) >
+    MaxKeywordTextCharacters
+  )
+    throw new Error("Keyword text exceeds the scanning limit.");
+  const terms = sections.flatMap((section, segment) =>
+    keywordTerms(section.text).map((term) => ({
+      term,
+      segment,
+      ...("startMs" in section
+        ? { startMs: section.startMs, endMs: section.endMs }
+        : {}),
+    })),
+  );
+  const byFirst = new Map<
+    string,
+    { alias: ProjectKeywordScanAliasInput; terms: string[] }[]
+  >();
+  for (const alias of aliases) {
+    if (!keywordPhraseAppliesTo(alias.language, language)) continue;
+    const phrase = keywordTerms(alias.phrase);
+    if (!phrase.length) continue;
+    const bucket = byFirst.get(phrase[0]!) ?? [];
+    bucket.push({ alias, terms: phrase });
+    byFirst.set(phrase[0]!, bucket);
+  }
+  const byKeyword = new Map<string, TextKeywordOccurrence[]>();
+  let evidenceCount = 0;
+  let operations = 0;
+  for (let i = 0; i < terms.length; i++) {
+    for (const { alias, terms: phrase } of byFirst.get(terms[i]!.term) ?? []) {
+      operations += phrase.length;
+      if (operations > 10_000_000)
+        throw new Error("Keyword matching exceeds the work limit.");
+      if (!phrase.every((term, j) => terms[i + j]?.term === term)) continue;
+      const end = i + phrase.length;
+      if (terms[end - 1]!.segment - terms[i]!.segment >= 20) continue;
+      if (++evidenceCount > MaxKeywordTextMatches)
+        throw new Error("Keyword hits exceed the scanning limit.");
+      const bucket = byKeyword.get(alias.keywordId) ?? [];
+      const first = terms[i]!;
+      bucket.push({
+        keywordId: alias.keywordId,
+        aliasId: alias.aliasId,
+        firstTerm: i,
+        endTerm: end,
+        ...(first.startMs !== undefined
+          ? {
+              startMs: first.startMs,
+              endMs: Math.max(...terms.slice(i, end).map((t) => t.endMs!)),
+            }
+          : {}),
+      });
+      byKeyword.set(alias.keywordId, bucket);
+    }
+  }
+  const output: TextKeywordOccurrence[] = [];
+  const start = (h: TextKeywordOccurrence) => h.startMs ?? h.firstTerm;
+  const end = (h: TextKeywordOccurrence) => h.endMs ?? h.endTerm;
+  const compare = (a: TextKeywordOccurrence, b: TextKeywordOccurrence) =>
+    start(a) - start(b) ||
+    end(a) - end(b) ||
+    a.aliasId.localeCompare(b.aliasId) ||
+    a.firstTerm - b.firstTerm;
+  for (const matches of byKeyword.values()) {
+    matches.sort(compare);
+    // Split into overlap windows, then reproduce the existing seed/component
+    // alias rule inside each window. Never collapse repeated same-alias hits.
+    for (let i = 0; i < matches.length;) {
+      let j = i + 1,
+        right = end(matches[i]!);
+      while (j < matches.length && start(matches[j]!) < right) {
+        right = Math.max(right, end(matches[j]!));
+        j++;
+      }
+      const remaining = matches.slice(i, j);
+      while (remaining.length) {
+        const seed = remaining.shift()!;
+        const component = [seed];
+        const used = new Set([seed.aliasId]);
+        let expanded = true;
+        while (expanded) {
+          expanded = false;
+          for (let k = remaining.length - 1; k >= 0; k--) {
+            if (++operations > 10_000_000)
+              throw new Error("Keyword overlap exceeds the work limit.");
+            const candidate = remaining[k]!;
+            if (
+              !used.has(candidate.aliasId) &&
+              component.some(
+                (h) => start(h) < end(candidate) && start(candidate) < end(h),
+              )
+            ) {
+              component.push(candidate);
+              used.add(candidate.aliasId);
+              remaining.splice(k, 1);
+              expanded = true;
+            }
+          }
+        }
+        output.push(seed);
+      }
+      i = j;
+    }
+  }
+  return output.sort(
+    (a, b) => compare(a, b) || a.keywordId.localeCompare(b.keywordId),
+  );
 }

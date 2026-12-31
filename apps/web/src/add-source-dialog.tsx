@@ -1,6 +1,22 @@
-import { useExpiryField } from "./project-expiry-drafts.tsx";
+import "./source-screen-styles.ts";
 import {
+  describeOff,
+  offReason,
+  viewerReason,
+  waitReason,
+} from "./off-reason.ts";
+import { wrapDialogTab } from "./dialog-focus.ts";
+import { helpText, useHelpScreen, useHelpWidth } from "./help/help-state.ts";
+import {
+  ProjectDraftContext,
+  SOURCE_BULK_DRAFT,
+  useExpiryField,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
+import {
+  useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useSyncExternalStore,
@@ -10,10 +26,8 @@ import {
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
-import { normalizeYouTubeUrl } from "@research-video/providers";
+import { isTypedWord, normalizeYouTubeUrl } from "@research-video/providers";
 import {
-  LibraryItemSchema,
-  LibrarySourceSchema,
   type CreateTranscriptionBatchResponse,
   type LibrarySource,
   type SourceSearchCandidate,
@@ -34,7 +48,7 @@ import {
   type BulkIntakePolicy,
 } from "./source-bulk-intake-panel.tsx";
 import {
-  isDefiniteBulkQuotaRefusal,
+  isDefiniteBulkRefusal,
   ordinaryYouTubeOptions,
   singleAdmissionAction,
   VideoNotFoundError,
@@ -43,11 +57,13 @@ import {
   type AdmittedYouTubeIdentity,
 } from "./source-bulk-intake.ts";
 export { verifyAdmittedYouTubeIdentity } from "./source-bulk-intake.ts";
+import { useWebsitePaidChoices } from "./website-paid-choices.tsx";
 import {
   addAudio,
   addImage,
   addPdf,
   addWebPage,
+  needsAnotherPdf,
   copyKind,
   emptyAddDetails,
   fileTitle,
@@ -78,21 +94,17 @@ import {
   type AddTypedKind,
 } from "./lifted/add-source-values.ts";
 import {
-  createOfflineSourceRequest,
-  createTypedQuoteRequest,
+  emptyOfflineDraft,
   emptyTypedQuoteDraft,
   type OfflineSourceDraft,
   type QuoteItem,
   type TypedQuoteDraft,
 } from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import { researchError } from "./research-refresh.ts";
 import {
   getResearchSource,
-  jsonWrite,
   projectPath,
-  readResearch,
-  verifySource,
-  verifyItem,
   type ResearchRequest,
 } from "./research-library-data.ts";
 
@@ -114,10 +126,6 @@ const CLEAR_WHY_FIRST =
 export type LinkAction = Exclude<AddAction, "file" | "quote"> | "search";
 const IMAGE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const AUDIO = /\.(?:mp3|m4a|wav|aac|ogg|oga|flac|opus)$/i;
-/** A typed word, not a random video ID: "immigration", "real-estate",
- * "10-year-old", "McCarthyism". IDs mix capitals mid-word or mix in digits. */
-const TYPED_WORD =
-  /^(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+)(?:-(?:(?:[a-z]+|[A-Z]+|(?:[A-Z][a-z]+)+)\d*|\d+))*$/;
 const LINK_SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 
 function linkCandidate(value: string): string {
@@ -127,7 +135,7 @@ function linkCandidate(value: string): string {
 /** r14's Link field takes any link: route it to the add for its kind. Plain words are not a link; they search YouTube instead. */
 export function linkAction(text: string): LinkAction {
   const value = text.trim();
-  if (!value || /\s/.test(value) || TYPED_WORD.test(value)) return "search";
+  if (!value || /\s/.test(value) || isTypedWord(value)) return "search";
   try {
     normalizeYouTubeUrl(value);
     return "youtube";
@@ -181,19 +189,6 @@ export function linkHandoffUrl(action: AddAction, text: string): string {
   }
 }
 
-export function emptyOfflineDraft(): OfflineSourceDraft {
-  return {
-    subtype: "print_article",
-    title: "",
-    authors: "",
-    publication: "",
-    publisher: "",
-    date: "",
-    url: "",
-    notes: "",
-  };
-}
-
 /** The alternate typed intake is an explicit fresh intent. Do not silently
  * discard a draft or the receipt of a source that was already created. */
 export function canOpenQuoteSourceChooser(
@@ -210,69 +205,6 @@ export function canOpenQuoteSourceChooser(
       Array.isArray(value) ? value.length > 0 : value.trim(),
     )
   );
-}
-
-// Validate both bodies before creating a source; retain its verified ID if
-// the quote write fails, and reuse the same idempotency keys on retry.
-export async function saveAddTyped({
-  request,
-  projectId,
-  canWrite,
-  source,
-  quote,
-  sourceKey,
-  quoteKey,
-  existingSourceId,
-  signal,
-  onSource,
-}: {
-  request: ResearchRequest;
-  projectId: string;
-  canWrite: boolean;
-  source: OfflineSourceDraft;
-  quote: TypedQuoteDraft;
-  sourceKey: string;
-  quoteKey: string;
-  existingSourceId?: string;
-  signal: AbortSignal;
-  onSource(id: string): void;
-}) {
-  if (!canWrite || signal.aborted) return;
-  const sourceBody = existingSourceId
-    ? undefined
-    : createOfflineSourceRequest(source, sourceKey);
-  const quoteBody = createTypedQuoteRequest(
-    existingSourceId ?? crypto.randomUUID(),
-    quote,
-    quoteKey,
-  );
-  const base = projectPath(projectId);
-  let id = existingSourceId;
-  if (!id) {
-    const saved = verifySource(
-      await readResearch(request, `${base}/sources`, LibrarySourceSchema, {
-        ...jsonWrite("POST", sourceBody),
-        signal,
-      }),
-      projectId,
-    );
-    if (saved.kind !== "offline")
-      throw new Error("Expected an offline source.");
-    if (signal.aborted) return;
-    id = saved.id;
-    onSource(id);
-  }
-  if (signal.aborted) return;
-  const item = verifyItem(
-    await readResearch(request, `${base}/items`, LibraryItemSchema, {
-      ...jsonWrite("POST", { ...quoteBody, sourceId: id }),
-      signal,
-    }),
-    projectId,
-    id,
-  );
-  if (item.kind !== "quote") throw new Error("Expected a saved quote.");
-  if (!signal.aborted) return item;
 }
 
 export function AddSourceActions({
@@ -294,6 +226,10 @@ export function AddSourceActions({
     <button
       type="button"
       disabled={!canWrite || busy}
+      aria-description={offReason(
+        [!canWrite, viewerReason],
+        [busy, waitReason],
+      )}
       onClick={() => dispatchAddAction(canWrite, busy, action, launch)}
     >
       {label}
@@ -446,7 +382,7 @@ export async function openSingleYouTube({
     }
 > {
   signal.throwIfAborted();
-  let retained = singleAdmission.current;
+  const retained = singleAdmission.current;
   const action = singleAdmissionAction(
     retained ? (retained.receipt ? "admitted" : "uncertain") : undefined,
   );
@@ -473,21 +409,23 @@ export async function openSingleYouTube({
         signal,
       );
   } else {
-    const target = await findYouTubeSource(
-      request,
-      projectId,
-      retained?.url ?? url,
-      signal,
-    );
-    signal.throwIfAborted();
-    source = target.source;
-    if (source)
-      identity = {
+    for (const canRetry of [true, false]) {
+      const target = await findYouTubeSource(
+        request,
         projectId,
-        sourceId: source.id,
-        ...normalizeYouTubeUrl(target.canonicalUrl),
-      };
-    if (!source) {
+        retained?.url ?? url,
+        signal,
+      );
+      signal.throwIfAborted();
+      source = target.source;
+      if (source) {
+        identity = {
+          projectId,
+          sourceId: source.id,
+          ...normalizeYouTubeUrl(target.canonicalUrl),
+        };
+        break;
+      }
       if (action === "reconcile")
         throw new Error(
           "The previous admission is unconfirmed. Check the worklist and retry opening; another batch will not be created.",
@@ -504,9 +442,14 @@ export async function openSingleYouTube({
         };
       }
       // Latch before dispatch: an error or lost response is not proof of
-      // non-admission. Only the typed atomic quota refusal clears it.
-      retained = { projectId, request, url: target.canonicalUrl, note };
-      singleAdmission.current = retained;
+      // non-admission. Only a typed atomic server refusal clears it.
+      const admission: RetainedSingleAdmission = {
+        projectId,
+        request,
+        url: target.canonicalUrl,
+        note,
+      };
+      singleAdmission.current = admission;
       try {
         const receipt = await submitOrdinaryYouTube(
           request,
@@ -516,31 +459,32 @@ export async function openSingleYouTube({
           signal,
         );
         signal.throwIfAborted();
-        retained.receipt = receipt;
+        admission.receipt = receipt;
       } catch (cause) {
-        // In both cases the server said that it admitted nothing.
-        if (
-          cause instanceof VideoNotFoundError ||
-          isDefiniteBulkQuotaRefusal(cause)
-        )
+        // These typed refusals prove no batch was admitted; a failed
+        // item in a successful receipt cannot establish that.
+        if (cause instanceof VideoNotFoundError || isDefiniteBulkRefusal(cause))
           singleAdmission.current = undefined;
+        // A teammate may have added this video while we were waiting on YouTube.
+        if (canRetry && cause instanceof VideoNotFoundError) continue;
         throw cause;
       }
       onBatchCreated();
       signal.throwIfAborted();
       identity = verifyAdmittedYouTubeIdentity(
         projectId,
-        retained.url,
-        retained.receipt,
+        admission.url,
+        admission.receipt,
       );
       if (note.trim())
         source = await resolveAddedVideo(
           request,
           projectId,
-          retained.url,
-          retained.receipt,
+          admission.url,
+          admission.receipt,
           signal,
         );
+      break;
     }
   }
   signal.throwIfAborted();
@@ -560,7 +504,8 @@ export function AddSourceDialog({
   canChooseFile,
   localImport = false,
   authorization = "",
-  bulkPolicy,
+  website = false,
+  bulkPolicy: givenPolicy,
   bulkDraft = "",
   onBulkDraftChange,
   onBatchCreated,
@@ -577,15 +522,17 @@ export function AddSourceDialog({
   /** Read web pages through this Mac's own service. */
   localImport?: boolean;
   authorization?: string;
+  /** On the website, Bulk add offers this project's own paid choices. */
+  website?: boolean;
   bulkPolicy?: BulkIntakePolicy;
   bulkDraft?: string;
   onBulkDraftChange?(text: string): void;
   onBatchCreated(): void;
   onClose(): void;
   onChooseTypedSource(): void;
-  /** A web page, image, audio or PDF is saved: open it. */
+  /** A web page, image, audio or PDF is saved. */
   onAdded(source: AddedSource): void;
-  /** `another`: Save and add another, which continues in the source's panel. */
+  /** Only `another` (Save and add another) opens the source's panel. */
   onSaved(
     id?: string,
     quote?: QuoteItem,
@@ -595,6 +542,7 @@ export function AddSourceDialog({
   ): void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const bulkEscape = useRef<() => boolean>(null);
   const [kind, setKind] = useExpiryField<AddKind>("add:kind", "link", canWrite);
   const [typedKind, setTypedKind] = useExpiryField<AddTypedKind>(
     "add:typed-kind",
@@ -629,11 +577,17 @@ export function AddSourceDialog({
     picks: readonly SourceSearchCandidate[];
   }>();
   const [bulk, setBulk] = useExpiryField<string | undefined>(
-    "add:bulk",
+    SOURCE_BULK_DRAFT,
     undefined,
     canWrite && !searchReview,
     "Bulk source inputs",
   );
+  const websitePolicy = useWebsitePaidChoices(
+    request,
+    projectId,
+    website && !givenPolicy && canWrite && bulk !== undefined,
+  );
+  const bulkPolicy = givenPolicy ?? websitePolicy;
   // Outlives the review step, so Back to search keeps the name and options.
   const [searchReviewDraft, setSearchReviewDraft] = useExpiryField(
     "add:search-review",
@@ -689,6 +643,31 @@ export function AddSourceDialog({
   const addIntent = useRef<{ entry: string; file?: File; key: string }>(
     undefined,
   );
+  // The hosted draft registry is scoped to the admitted person and project.
+  const registry = useContext(ProjectDraftContext);
+  type ImageIntent = { entry: string; checksum: string; key: string };
+  const imageIntent = useRef<{
+    registry: ProjectDraftRegistry;
+    value: ImageIntent | undefined;
+  }>(undefined);
+  const releaseImageIntent = useRef<() => void>(undefined);
+  const imageDraftKey = "add:image-upload";
+  useLayoutEffect(() => {
+    if (!registry) return;
+    if (imageIntent.current?.registry !== registry) {
+      imageIntent.current = {
+        registry,
+        value: registry.peek<ImageIntent>(imageDraftKey)?.value,
+      };
+      registry.consume(imageDraftKey);
+    }
+    if (imageIntent.current.value)
+      releaseImageIntent.current = registry.bind(
+        imageDraftKey,
+        imageIntent.current.value,
+      );
+    return () => releaseImageIntent.current?.();
+  }, [registry]);
   const [singleReasonDraft, setSingleReasonDraft] = useExpiryField<
     string | undefined
   >("add:single-reason", undefined, canWrite, "Source reason");
@@ -845,6 +824,7 @@ export function AddSourceDialog({
         if (
           sibling !== node &&
           sibling instanceof HTMLElement &&
+          !sibling.matches("[data-help-host]") &&
           !sibling.inert
         ) {
           sibling.inert = true;
@@ -970,6 +950,22 @@ export function AddSourceDialog({
       };
     return addIntent.current!.key;
   }
+  function chooseAnotherPdf() {
+    setKind("pdf");
+    setPdfMode("file");
+    setPdfFile(undefined);
+    setError("");
+    // The button goes with its message. Empty the field too, so the same
+    // file, saved again, still counts as a choice.
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>(
+        '[data-f="addpdf-pick"]',
+      );
+      if (!field) return;
+      field.value = "";
+      field.focus();
+    });
+  }
   async function runAdd(
     entry: unknown,
     file: File | undefined,
@@ -1025,6 +1021,37 @@ export function AddSourceDialog({
           (write) => addAudio(write, link, linkDetails),
         );
   }
+  async function addImageCopy(write: AddWrite, image: File) {
+    const intent = imageIntent.current;
+    if (!registry || intent?.registry !== registry)
+      return addImage(write, image, copyDetails);
+    // Bound the read before hashing the upload. The still endpoint
+    // accepts images up to 20 MiB.
+    if (image.size > 20 * 1024 * 1024)
+      throw new Error("This image exceeds the size limit.");
+    const hash = await crypto.subtle.digest(
+      "SHA-256",
+      await image.arrayBuffer(),
+    );
+    write.signal.throwIfAborted();
+    const checksum = Array.from(new Uint8Array(hash), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const entry = JSON.stringify(copyDetails);
+    const previous = intent.value;
+    const key =
+      previous?.entry === entry && previous.checksum === checksum
+        ? previous.key
+        : write.key;
+    // Register before sending. A failed fetch can snapshot the draft
+    // and retire the session before its rejection reaches this dialog.
+    intent.value = { entry, checksum, key };
+    releaseImageIntent.current?.();
+    releaseImageIntent.current = registry.bind(imageDraftKey, intent.value);
+    const added = await addImage({ ...write, key }, image, copyDetails);
+    if (!write.signal.aborted) discardImageIntent();
+    return added;
+  }
   function addCopy() {
     if (!copyFile) return;
     const copy = copyKind(copyFile);
@@ -1033,7 +1060,7 @@ export function AddSourceDialog({
           ["image-file", copyDetails],
           copyFile,
           "The image could not be added.",
-          (write) => addImage(write, copyFile, copyDetails),
+          (write) => addImageCopy(write, copyFile),
         )
       : runAdd(
           ["audio-file", copyDetails],
@@ -1041,6 +1068,12 @@ export function AddSourceDialog({
           "The audio could not be added.",
           (write) => addAudio(write, copyFile, copyDetails),
         );
+  }
+  function discardImageIntent() {
+    if (imageIntent.current) imageIntent.current.value = undefined;
+    releaseImageIntent.current?.();
+    releaseImageIntent.current = undefined;
+    addIntent.current = undefined;
   }
   function addPdfTab() {
     const pdf = pdfMode === "file" ? pdfFile : pdfUrl;
@@ -1087,6 +1120,7 @@ export function AddSourceDialog({
     if (file.snapshot().pending === "commit") return;
     file.reset();
     operation.current?.abort();
+    discardImageIntent();
     onClose();
   }
   function close() {
@@ -1144,8 +1178,8 @@ export function AddSourceDialog({
         onSource: setExistingSourceId,
       });
       if (!item || controller.signal.aborted) return;
-      // r14: both close Add and open the new source; Save and add another
-      // opens its Type a quote panel there.
+      // Both close Add. Only Save and add another opens the new source, in its
+      // Type a quote panel (#1176).
       onSaved(item.sourceId, item, another);
     } catch (cause) {
       if (!controller.signal.aborted)
@@ -1353,6 +1387,25 @@ export function AddSourceDialog({
       "Open VERA Desktop directly to add local files.",
     );
   });
+  // The lifted Add and Save buttons have no slot for why they are off.
+  const addOffReason = offReason(
+    [!values.addOff, ""],
+    [!canWrite, viewerReason],
+    [busy || (kind === "file" && fileBusy), waitReason],
+    [kind === "link" && !url.trim(), "Enter a link first."],
+    [kind === "link", "Give the file a title first."],
+    [kind === "typed", String(values.addTReq)],
+    [kind === "pdf" && pdfMode === "file", "Choose a PDF first."],
+    [kind === "pdf", "Enter the PDF’s link first."],
+    [kind === "file" && copy, "Give the file a title first."],
+    [true, "Choose a file first."],
+  );
+  useLayoutEffect(() => {
+    for (const button of root.current?.querySelectorAll(
+      '[data-f="addgo"], [data-f="addgo-more"]',
+    ) ?? [])
+      describeOff(button, addOffReason);
+  });
   // There is no registered browser-to-desktop launch workflow in this view.
   const pointTo = (event: SyntheticEvent) => {
     const why = (event.target as Element).closest?.(
@@ -1363,10 +1416,13 @@ export function AddSourceDialog({
     const at = why.getBoundingClientRect();
     return { left: at.left - frame.left, top: at.bottom - frame.top + 6 };
   };
-  function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function keyDown(
+    event: KeyboardEvent<HTMLDivElement> | globalThis.KeyboardEvent,
+  ) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (bulkEscape.current?.()) return;
       const filters = root.current?.querySelector<HTMLButtonElement>(
         '[data-f="yt-morefilters"][aria-expanded="true"]',
       );
@@ -1403,31 +1459,43 @@ export function AddSourceDialog({
       }
       return;
     }
-    if (event.key !== "Tab") return;
-    const controls = Array.from(
-      root.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]',
-      ) ?? [],
-    ).filter(
-      (el) =>
-        !el.closest("fieldset:disabled") &&
-        el.tabIndex >= 0 &&
-        el.getClientRects().length > 0,
-    );
-    const first = controls[0],
-      last = controls.at(-1);
-    if (
-      event.shiftKey &&
-      (document.activeElement === first ||
-        document.activeElement === root.current)
-    ) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    if (root.current) wrapDialogTab(root.current, event);
   }
+
+  useHelpScreen("add-source", 3, {
+    ref: root,
+    after: bulk === undefined ? '[role="dialog"] > h3' : "#research-bulk-title",
+    containPanel: true,
+  });
+  const besideHelp = useHelpWidth() > 0;
+  const dialogKeys = useEffectEvent(keyDown);
+  useLayoutEffect(() => {
+    const frame = root.current;
+    if (!helpText || !frame) return;
+    const dialog = frame.querySelector('[role="dialog"]');
+    if (besideHelp) dialog?.removeAttribute("aria-modal");
+
+    // The Help controls are portaled here, so their React events go to the
+    // header. Keep Tab in the window and let Escape close Add a source once
+    // Help has closed.
+    const keys = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("[data-help-host], [data-help-btn]"))
+        wrapDialogTab(frame, event);
+      if (
+        event.key === "Escape" &&
+        target.closest('[data-help-btn][aria-expanded="false"]')
+      )
+        dialogKeys(event);
+    };
+    frame.addEventListener("keydown", keys, true);
+    return () => {
+      if (besideHelp) dialog?.setAttribute("aria-modal", "true");
+      frame.removeEventListener("keydown", keys, true);
+    };
+  }, [besideHelp, bulk]);
+
   return (
     <div
       ref={root}
@@ -1453,6 +1521,7 @@ export function AddSourceDialog({
             ? { onDraftChange: onBulkDraftChange }
             : {})}
           onClose={searchReview ? finishClose : close}
+          escapeRef={bulkEscape}
           {...(searchReview
             ? {
                 searchOrigin: {
@@ -1577,6 +1646,14 @@ export function AddSourceDialog({
                   <button
                     type="button"
                     disabled={!canWrite || busy || !!singleAdmission.current}
+                    aria-description={offReason(
+                      [!canWrite, viewerReason],
+                      [busy, waitReason],
+                      [
+                        singleAdmission.current,
+                        "Finish adding this source first.",
+                      ],
+                    )}
                     onClick={() => {
                       if (
                         !operation.current &&
@@ -1635,6 +1712,72 @@ export function AddSourceDialog({
                     onEnter={enter}
                   />
                 )}
+                {error.startsWith("This is not a PDF.") &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      {(kind === "link" || pdfMode === "url") && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy || !canWrite}
+                            onClick={() => {
+                              const link =
+                                kind === "link" ? url.trim() : pdfUrl.trim();
+                              void runAdd(
+                                ["web", link],
+                                undefined,
+                                "The page could not be added.",
+                                (write) =>
+                                  addWebPage(
+                                    write,
+                                    link,
+                                    kind === "link" ? why.trim() : "",
+                                    localImport,
+                                  ),
+                              );
+                            }}
+                          >
+                            Add as web page
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setError("");
+                              root.current
+                                ?.querySelector<HTMLElement>(
+                                  kind === "pdf"
+                                    ? '[name="addpdf-link"], [data-f="addpdf-link"]'
+                                    : '[data-f="add-link"]',
+                                )
+                                ?.focus();
+                            }}
+                          >
+                            Edit the link
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={chooseAnotherPdf}
+                      >
+                        Choose a file
+                      </button>
+                    </div>
+                  )}
+                {needsAnotherPdf(error) &&
+                  (kind === "pdf" || kind === "link") && (
+                    <div className="research-add-actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={chooseAnotherPdf}
+                      >
+                        Choose another file
+                      </button>
+                    </div>
+                  )}
                 {kind === "file" && copyOpen && (
                   <>
                     <AddCopyFile busy={busy} onFile={chooseCopy} />

@@ -9,6 +9,7 @@ import {
 } from "@research-video/db-cloud";
 import { currentExportWorkerAdvertisement } from "@research-video/export-settings";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
+import { confirmRightsBasis } from "../../../tests/fixtures/rights-basis.ts";
 import { SharedProjectCatalog } from "./index.ts";
 
 const pgUrl = process.env.VERA49_TEST_PG_URL;
@@ -111,16 +112,23 @@ describe.skipIf(!enabled)(
             if (
               mode === "write" &&
               !observedWrite &&
-              sql.includes("SELECT role FROM project_members") &&
-              sql.includes("FOR SHARE")
+              sql.includes("SELECT m.role FROM project_members m") &&
+              params?.length === 3 &&
+              params[0] === project.id &&
+              params[1] === owner.userId &&
+              params[2] === owner.externalSubject
             ) {
               observedWrite = true;
+              // Match the authority lookup independently of its lock clause:
+              // removing the lock must fail the competing database operation,
+              // not merely prevent this observer from running.
               await expect(
                 second.query(
                   "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
                   [project.id, owner.userId],
                 ),
               ).rejects.toMatchObject({ code: "55P03" });
+              expect(sql.trim()).toMatch(/ FOR SHARE OF m$/);
             }
             return result;
           },
@@ -161,6 +169,7 @@ describe.skipIf(!enabled)(
           const raceProject = await left.createProject(owner, {
             name: `Retry/save ${winner} winner`,
           });
+          await confirmRightsBasis(left, owner, raceProject.id);
           const trackId = randomUUID();
           const evidence = {
             language: "en",

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   CsvImportError,
@@ -7,8 +7,8 @@ import {
 } from "./csv-import.ts";
 
 describe("CSV batch import", () => {
-  it("selects a recognized URL column without being confused by quoted fields", () => {
-    const document = parseCsvImport(
+  it("selects a recognized URL column without being confused by quoted fields", async () => {
+    const document = await parseCsvImport(
       'Title,YouTube URL,Notes\n"Interview, part one",https://youtu.be/ReadyVideo1,"line one\nline two"\nSecond,ReadyVideo2,duplicate stays visible\n',
     );
 
@@ -23,8 +23,8 @@ describe("CSV batch import", () => {
     ]);
   });
 
-  it("accepts a headerless one-column list and preserves duplicates for preflight", () => {
-    const document = parseCsvImport(
+  it("accepts a headerless one-column list and preserves duplicates for preflight", async () => {
+    const document = await parseCsvImport(
       "ReadyVideo1\nReadyVideo1\n\nReadyVideo2\n",
     );
 
@@ -40,14 +40,29 @@ describe("CSV batch import", () => {
     ]);
   });
 
-  it("fails closed on malformed CSV and oversized batches", () => {
-    expect(() => parseCsvImport('URL\n"unterminated')).toThrow(CsvImportError);
-    const document = parseCsvImport(
+  it("fails closed on malformed CSV and oversized batches", async () => {
+    await expect(parseCsvImport('URL\n"unterminated')).rejects.toThrow(
+      CsvImportError,
+    );
+    const document = await parseCsvImport(
       [
         "URL",
         ...Array.from({ length: 501 }, (_, index) => `Video${index}`),
       ].join("\n"),
     );
     expect(() => extractCsvInputs(document, 0)).toThrow("at most 500 rows");
+  });
+
+  it("955 says what to do when the CSV reader can’t load", async () => {
+    vi.doMock("papaparse", () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    try {
+      await expect(parseCsvImport("URL\nReadyVideo1")).rejects.toThrow(
+        "The CSV file wasn’t read. Reload the page, then choose it again.",
+      );
+    } finally {
+      vi.doUnmock("papaparse");
+    }
   });
 });

@@ -8,7 +8,9 @@ import type {
   SourceLoggedCounts,
   LibrarySource,
   ProjectMemberSummary,
+  VeraAdministrator,
   SourceKind,
+  PdfPreparationStatus,
 } from "@research-video/contracts";
 
 /** The design's thumbnail families (its `thumb(fam, …)`). */
@@ -23,6 +25,7 @@ export type SourceRowStatus = {
 export type SourceRowEvidence = {
   transcriptReady?: boolean;
   imageReady?: boolean;
+  pdfPreparation?: PdfPreparationStatus | undefined;
 };
 
 export type SourceRowData = {
@@ -31,7 +34,7 @@ export type SourceRowData = {
   kindLabel: string;
   family: SourceFamily;
   sub: string;
-  /** Ordinary Sources rows may add saved media metadata to the shared subtitle. */
+  /** Ordinary Sources rows may add saved metadata to the shared subtitle. */
   listSub?: string;
   /** Duration text beside the title, empty when there is none. */
   length: string;
@@ -104,6 +107,7 @@ export function sourceCreatorName(
   source: LibrarySource,
   userId: string | undefined,
   members: readonly ProjectMemberSummary[] | undefined,
+  administrator?: VeraAdministrator,
 ): string | undefined {
   if (!source.addedBy) return undefined;
   if (source.addedBy === userId) return "you";
@@ -114,7 +118,9 @@ export function sourceCreatorName(
     return undefined;
   return (
     members.find(({ user }) => user.id === source.addedBy)?.user.displayName ??
-    "Former member"
+    (administrator?.userId === source.addedBy
+      ? administrator.displayName
+      : "Former member")
   );
 }
 
@@ -193,9 +199,21 @@ function sub(
       parts.push("access blocked");
   }
   const name = creatorName?.trim();
-  // Offline bibliography (including the locked book) has no attribution in
-  // r14; do not invent typed or upload provenance from creator identity.
-  if (source.kind !== "offline" && source.addedBy && name)
+  // Only affirmative entry evidence permits the r14 typed Article/Book
+  // ending. Historical bibliography (including the locked book) stays bare.
+  if (
+    includeListMetadata &&
+    source.kind === "offline" &&
+    "entry" in source.details &&
+    source.details.entry === "typed" &&
+    "subtype" in source.details &&
+    (source.details.subtype === "print_article" ||
+      source.details.subtype === "book") &&
+    source.addedBy &&
+    name
+  )
+    parts.push(`typed by ${name}`);
+  else if (source.kind !== "offline" && source.addedBy && name)
     // r14 words uploaded files "Uploaded by", and links "added by".
     parts.push(
       source.kind === "image" || source.kind === "audio"
@@ -207,6 +225,10 @@ function sub(
 }
 
 function length(source: LibrarySource) {
+  if (source.kind === "pdf") {
+    const pages = "pageCount" in source.details ? source.details.pageCount : 0;
+    return pages ? `${pages} pp.` : "";
+  }
   const durationMs =
     "durationMs" in source.details ? source.details.durationMs : undefined;
   if (typeof durationMs !== "number") return "";
@@ -243,6 +265,23 @@ function sourceStatus(
   source: LibrarySource,
   evidence: SourceRowEvidence,
 ): SourceRowStatus {
+  if (source.kind === "pdf" && evidence.pdfPreparation) {
+    const p = evidence.pdfPreparation;
+    if (p.failed) return { text: "Couldn’t prepare", tone: "err" };
+    if (!p.open)
+      return {
+        text: `Preparing pages… ${p.ready} of ${p.pages.length}`,
+        tone: "pend",
+      };
+    if (p.skipped)
+      return {
+        text: `Ready · ${p.skipped} page${p.skipped === 1 ? "" : "s"} unavailable`,
+        tone: "warn",
+      };
+    if (p.pages.every((page) => page.state === "ready-no-text"))
+      return { text: "Scanned · no text", tone: "warn" };
+    return { text: "Ready", tone: "ok" };
+  }
   if (source.kind === "web_page") {
     const extraction =
       "extraction" in source.details ? source.details.extraction : undefined;

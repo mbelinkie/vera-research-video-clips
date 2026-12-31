@@ -1,3 +1,4 @@
+import { moveMenuFocus } from "../dialog-focus.ts";
 /**
  * The lifted Library detail panel's template values (RS-DF-19c, #262), made
  * from a real Library item and its source with the design's own code
@@ -14,6 +15,7 @@
 import type { KeyboardEvent } from "react";
 import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
+import { pdfQuotePage } from "../source-route.ts";
 import { shownLocation } from "../quote-location.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
@@ -119,26 +121,20 @@ export function libraryItemMenuValues(state: LibraryDetailState) {
     menuOpen: !!menu?.canHide && menu.open,
     menuAria: `Actions for this ${libraryKindName[item.kind].toLowerCase()}`,
     menuHideLabel: hidden ? "Unhide" : "Hide",
-    // The catalog records no script uses yet, so never "Keeps its script use".
+    // Research learns of a script use only when an item is deleted (#1058), so
+    // never "Keeps its script use".
     menuHideSub: hidden ? UNHIDE_SUB : HIDE_SUB,
     menuHide: () => menu?.onHide(!hidden),
     menuDelete: () => {
-      if (menu?.canHide && item.kind === "quote") menu.onDelete?.();
+      if (menu?.canHide && item.kind !== "page") menu.onDelete?.();
     },
     menuKey: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         menu?.onClose();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const items = [
-          ...event.currentTarget.querySelectorAll<HTMLElement>(
-            '[role="menuitem"]',
-          ),
-        ];
-        const at = items.indexOf(event.target as HTMLElement);
-        items[at === 0 ? 1 : 0]?.focus();
+      } else {
+        moveMenuFocus(event.currentTarget, event);
       }
     },
   };
@@ -177,9 +173,8 @@ export function liftedLibraryDetailValues(
   const quote = item.kind === "quote" ? item.content : undefined;
   const location = shownLocation(quote?.location);
   const speaker = quote?.speaker ?? timed?.speaker;
-  const who = speaker
-    ? speaker + (quote?.speakerTitle ? `, ${quote.speakerTitle}` : "")
-    : "";
+  // A role can be recorded without a name.
+  const who = [speaker, quote?.speakerTitle].filter(Boolean).join(", ");
   const textShown = libraryRowText(item);
   const row = source ? sourceRowData(source, state.sourceTitle, []) : undefined;
   // Without a publication or author, the design's "youtube.com" line.
@@ -337,8 +332,8 @@ export function liftedLibraryDetailValues(
       isQuote: !!quote,
       qpReading: true,
       qpText: who || "None recorded",
-      qpStyle: code.qpStyle({ who: speaker }),
-      qpEditLabel: speaker ? "Edit" : "Add quoted person",
+      qpStyle: code.qpStyle({ who }),
+      qpEditLabel: who ? "Edit" : "Add quoted person",
       qpEdit: () => {
         if (quote) state.onEditPerson?.();
       },
@@ -349,7 +344,9 @@ export function liftedLibraryDetailValues(
         (source?.kind === "youtube" ||
           (source?.kind === "local_video" && "localFile" in source.details))
           ? `Open source at ${at(item.content.startMs)}`
-          : "Open source",
+          : source?.kind === "pdf" && pdfQuotePage(item)
+            ? `Open source at p. ${pdfQuotePage(item)}`
+            : "Open source",
       openAria: page ? "Open source in Page picture" : undefined,
       openSrc: () => state.onOpenSource(),
       cantOpen: false,
@@ -398,6 +395,7 @@ export type LibraryDetailExportValuesState = {
   canStart: boolean;
   status: string;
   onToggle(): void;
+  onDestinationPicker?: (() => void) | undefined;
   onPresetPicker(): void;
   onPreset(key: string): void;
   onStart(): void;
@@ -408,6 +406,7 @@ export function libraryDetailExportValues(
   state: LibraryDetailExportValuesState,
 ) {
   const enabled = state.open && !state.unavailable && !state.busy;
+  const destinationEnabled = enabled && !!state.onDestinationPicker;
   const preset =
     state.presets.find((option) => option.key === state.presetKey)?.label ??
     "Unavailable";
@@ -425,11 +424,10 @@ export function libraryDetailExportValues(
         ? `${at(state.range[0])} – ${at(state.range[1])} · ${((state.range[1] - state.range[0]) / 1000).toFixed(1)} s`
         : "Unavailable",
       exDest: state.destination,
-      exDestDisabled: true,
-      exDestReason:
-        "The local export location is configured outside this sheet.",
-      exPickDest: () => {},
-      exDestAttr: "false",
+      exDestDisabled: !destinationEnabled,
+      exPickDest: () => {
+        if (destinationEnabled) state.onDestinationPicker?.();
+      },
       exDestPicking: false,
       exDests: [],
       exPreset: preset,

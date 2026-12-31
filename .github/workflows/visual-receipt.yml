@@ -1,0 +1,53 @@
+name: Visual receipt
+
+# Clears the visual review reminder when someone other than the author posts a
+# receipt (#798, design/fidelity/composition-review.md). It is not a check on the
+# pull request and never blocks one. Pushes are handled in test.yml. A changed
+# target branch is handled here, because it changes the diff without a push.
+on:
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+  pull-requests: write # the one comment of the reminder
+
+jobs:
+  receipt:
+    # Skipped, without a machine, for every comment that cannot be a receipt and
+    # for every pull request edit that keeps the target branch.
+    if: >-
+      ${{ (github.event.changes.base
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event.issue.pull_request
+      && github.event.issue.state == 'open'
+      && github.event.comment.user.login != github.event.issue.user.login
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+      && (contains(github.event.comment.body, '<!-- vera-visual-receipt -->')
+      || contains(github.event.changes.body.from, '<!-- vera-visual-receipt -->'))) }}
+    # Each run reads the current comments, so the newest waiting one is enough.
+    concurrency:
+      group: visual-receipt-${{ github.event.issue.number || github.event.pull_request.number }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      # The default branch, never the pull request: this token can write. A
+      # failure would mark main's newest commit red, so neither step fails.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: reminder
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            design/fidelity
+      - name: Update the visual review reminder
+        if: ${{ steps.reminder.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: node scripts/visual-receipt-warning.mjs

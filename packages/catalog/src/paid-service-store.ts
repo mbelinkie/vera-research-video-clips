@@ -20,7 +20,9 @@ import { CatalogConflictError } from "./catalog-errors.ts";
 import { LanguageServiceControlPlane } from "./language-services.ts";
 import {
   estimateBatchPaidWork,
+  isNewBatchWork,
   isProducer,
+  MonthlyLimitReachedError,
   projectBatchBudget,
   projectSpending,
   readSpending,
@@ -41,6 +43,7 @@ export class PaidServiceStore {
     projectId: string,
     role: ProjectRole,
     now?: Date,
+    personalRole: ProjectRole | null = role,
   ): Promise<ProjectPaidServices> {
     const rows = await this.database.query(
       "SELECT service, policy, version FROM project_paid_service_policies WHERE project_id = $1",
@@ -62,7 +65,7 @@ export class PaidServiceStore {
         version: row ? Number(row.version) : 0,
         provider,
         forYou: decidePaidUse(
-          role,
+          personalRole,
           policy,
           service === "narration" || provider !== null,
         ),
@@ -109,12 +112,17 @@ export class PaidServiceStore {
     const providers = await new LanguageServiceControlPlane(
       this.database,
     ).listEnabledProviders();
-    return projectBatchBudget(
-      snapshot,
-      role,
-      estimateBatchPaidWork(items, options, providers),
-      refuse,
-    );
+    const estimate = estimateBatchPaidWork(items, options, providers);
+    // Metadata can say translation is unnecessary even when the actual
+    // transcript needs it. Refuse a paid start when no estimate was available.
+    if (
+      refuse &&
+      options.translationConsent &&
+      estimate === null &&
+      items.some(isNewBatchWork)
+    )
+      throw new MonthlyLimitReachedError("paid_estimate_unavailable", null);
+    return projectBatchBudget(snapshot, role, estimate, refuse);
   }
 
   async update(
@@ -123,16 +131,15 @@ export class PaidServiceStore {
     serviceInput: PaidService,
     input: UpdatePaidServicePolicy,
     now: string,
+    authorizeManager?: () => Promise<ProjectRole>,
   ): Promise<PaidServiceEntry> {
     const service = PaidServiceSchema.parse(serviceInput);
     const { policy, expectedVersion } =
       UpdatePaidServicePolicySchema.parse(input);
     return this.database.transaction(async () => {
-      const role = await lockPaidServiceMembership(
-        this.database,
-        projectId,
-        accountId,
-      );
+      const role = authorizeManager
+        ? await authorizeManager()
+        : await lockPaidServiceMembership(this.database, projectId, accountId);
       requirePermission(role, "manage_project");
       const values = [projectId, service, policy, accountId, now];
       const result =
@@ -157,9 +164,16 @@ export class PaidServiceStore {
         throw new CatalogConflictError(
           "Paid service policy version is stale or exhausted; reload before trying again.",
         );
-      const updated = (await this.readProject(projectId, role)).services.find(
-        (entry) => entry.service === service,
-      );
+      const personalRole = authorizeManager
+        ? ((await lockPaidServiceMembership(
+            this.database,
+            projectId,
+            accountId,
+          )) ?? null)
+        : role;
+      const updated = (
+        await this.readProject(projectId, role, undefined, personalRole)
+      ).services.find((entry) => entry.service === service);
       if (!updated) throw new Error("Saved paid service policy is missing.");
       return updated;
     });

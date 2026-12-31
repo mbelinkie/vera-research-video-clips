@@ -23,7 +23,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { researchError, researchRefreshMs } from "./research-refresh.ts";
-import type { apiFetch } from "./api-client.ts";
+import { desktopBridge, type apiFetch } from "./api-client.ts";
 import {
   clipExportStatusLabel,
   clipLibraryPresetOptions,
@@ -36,6 +36,12 @@ import {
   ExportPreflightMessageLine,
   type ExportPreflightMessage,
 } from "./export-preflight-message.tsx";
+import {
+  LocalOriginalStatus,
+  localFilePath,
+  registeredFile,
+  type useLocalOriginal,
+} from "./local-file-player.tsx";
 import { LiftedLibraryDetailExport } from "./lifted/library-detail-export.generated.tsx";
 import { libraryDetailExportValues } from "./lifted/library-detail-values.ts";
 import "./library-detail-export.css";
@@ -54,6 +60,7 @@ export type LibraryDetailExportScope = {
   unavailable: string;
   presets: readonly ClipLibraryPresetOption[];
   transport?: typeof apiFetch;
+  chooseDestination?: (() => Promise<unknown>) | undefined;
   /** Refresh the authoritative candidate after success or ambiguous submission. */
   refresh(): Promise<void>;
 };
@@ -102,6 +109,7 @@ export function createLibraryDetailExportController(
   let generation = 0;
   let active = true;
   let submitting = false;
+  let choosingDestination = false;
   let refreshRequired = false;
   let abort: AbortController | undefined;
   const canInteract = () =>
@@ -211,14 +219,38 @@ export function createLibraryDetailExportController(
       ...clear,
       open: true,
       pickingPreset: false,
-      busy: false,
+      busy: choosingDestination,
       message: unavailable,
     });
     await prepare();
   }
   function close() {
     invalidate();
-    publish({ ...clear, open: false, pickingPreset: false, busy: submitting });
+    publish({
+      ...clear,
+      open: false,
+      pickingPreset: false,
+      busy: submitting || choosingDestination,
+    });
+  }
+  async function changeDestination() {
+    if (!canInteract() || !scope.chooseDestination) return;
+    choosingDestination = true;
+    publish({ ...clear, busy: true, pickingPreset: false });
+    let message = "";
+    try {
+      await scope.chooseDestination();
+    } catch (error) {
+      message =
+        error instanceof Error
+          ? error.message
+          : "Unable to change the export folder.";
+    } finally {
+      choosingDestination = false;
+    }
+    if (!active) return;
+    publish({ busy: false, message: state.open ? message : "" });
+    if (!message) await prepare();
   }
   async function start() {
     if (!state.canStart || !canInteract() || !candidate || !state.review)
@@ -297,6 +329,7 @@ export function createLibraryDetailExportController(
     open,
     close,
     start,
+    changeDestination: scope.chooseDestination ? changeDestination : undefined,
     togglePreset() {
       if (canInteract()) publish({ pickingPreset: !state.pickingPreset });
     },
@@ -343,9 +376,16 @@ function storageSize(bytes: number) {
 export function LibraryDetailExport({
   controller,
   status,
+  localOriginal,
 }: {
   controller: LibraryDetailExportController;
   status: string;
+  localOriginal?:
+    | {
+        original: ReturnType<typeof useLocalOriginal>;
+        canWrite: boolean;
+      }
+    | undefined;
 }) {
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -373,9 +413,13 @@ export function LibraryDetailExport({
     status,
     onToggle: () => {
       if (state.open) close();
-      else void controller.open();
+      else {
+        localOriginal?.original.refresh();
+        void controller.open();
+      }
     },
     onPresetPicker: controller.togglePreset,
+    onDestinationPicker: controller.changeDestination,
     onPreset: (key) => {
       void controller.pickPreset(key);
       focus('[data-f="ex-preset"]');
@@ -402,12 +446,17 @@ export function LibraryDetailExport({
     >
       <LiftedLibraryDetailExport
         {...values}
+        d={{
+          ...values.d,
+          exSummary:
+            !state.open && localOriginal?.original.status === "relink_required"
+              ? "Relink required on this Mac"
+              : values.d.exSummary,
+        }}
         webActions={null}
         review={
           <div className="library-export-review">
-            <span className="library-export-note">
-              Destination is configured outside this sheet.
-            </span>
+            {localOriginal && <LocalOriginalStatus {...localOriginal} />}
             {state.message && (
               <ExportPreflightMessageLine message={state.message} fallback="" />
             )}
@@ -536,13 +585,23 @@ export function DesktopLibraryDetailExport({
   source,
   canWrite,
   authorization,
+  original,
 }: {
   request: ResearchRequest;
   item: LibraryClip;
   source: LibrarySource | undefined;
   canWrite: boolean;
   authorization: string;
+  original?: ReturnType<typeof useLocalOriginal> | undefined;
 }) {
+  const bridge = desktopBridge();
+  const chooseDestination = useMemo(
+    () =>
+      typeof bridge?.chooseSetupTarget === "function"
+        ? () => bridge.chooseSetupTarget("output_root")
+        : undefined,
+    [bridge],
+  );
   // The record version, source identity/version, permission and request all
   // define a new lifetime. Never show a previous scope's candidate or review.
   const scope = useMemo(
@@ -651,14 +710,25 @@ export function DesktopLibraryDetailExport({
         candidate: candidate ?? null,
         unavailable,
         presets,
+        chooseDestination,
         refresh,
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }),
-    [scope, fingerprint, refresh],
+    [scope, fingerprint, refresh, chooseDestination],
   );
   return (
     <LibraryDetailExport
       controller={controller}
+      localOriginal={
+        authorization &&
+        source?.kind === "local_video" &&
+        source.projectId === item.projectId &&
+        source.id === item.sourceId &&
+        registeredFile(source) &&
+        original?.path === localFilePath(item.projectId, item.sourceId)
+          ? { original, canWrite }
+          : undefined
+      }
       status={
         candidate
           ? `Export status: ${clipExportStatusLabel(candidate.exportStatus)}`

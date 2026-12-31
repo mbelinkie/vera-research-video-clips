@@ -71,7 +71,7 @@ type CaptionEntry = {
   kind: "word" | "event";
 };
 
-type TokenAlignment =
+export type TokenAlignment =
   | { tokenId: string; status: "acoustic"; startMs: number; endMs: number }
   | { tokenId: string; status: "unaligned"; startMs: null; endMs: null };
 
@@ -82,6 +82,13 @@ type WorkerAlignmentContext = {
   signal: AbortSignal;
 };
 
+function commandTimeoutCause(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof DOMException && cause.name === "TimeoutError"
+    ? cause
+    : undefined;
+}
+
 export async function createLocalAlignmentProvider(options: {
   python: string;
   ffmpeg: string;
@@ -91,27 +98,26 @@ export async function createLocalAlignmentProvider(options: {
       "Local worker word alignment requires macOS or Linux.",
     );
   const runner = new SpawnMediaCommandRunner();
+  const missingCancellationSupport = (cause?: unknown) =>
+    new ProviderExecutionError(
+      "Install the Timeline word-timing package with worker cancellation support and set VERA_WORD_TIMING_PYTHON.",
+      { cause: commandTimeoutCause(cause) },
+    );
   const help = await runner
     .run(options.python, [...pythonCli, "align", "--help"], {
       timeoutMs: 15_000,
     })
-    .catch(() => undefined);
-  if (!help?.stdout.includes("--cancel-file")) {
-    throw new ProviderExecutionError(
-      "Install the Timeline word-timing package with worker cancellation support and set VERA_WORD_TIMING_PYTHON.",
-    );
+    .catch((error: unknown) => {
+      throw missingCancellationSupport(error);
+    });
+  if (!help.stdout.includes("--cancel-file")) {
+    throw missingCancellationSupport();
   }
   return {
-    supports({ track }: NormalizedTranscript) {
-      return track.source === "generated"
-        ? !!track.model && /^(?:en|de|fr|sv)(?:-|$)/iu.test(track.language)
-        : (track.source === "youtube-auto" ||
-            track.source === "youtube-manual") &&
-            /^en(?:-|$)/iu.test(track.language);
-    },
     async align(
       input: WorkerAlignmentContext & {
         transcript: NormalizedTranscript;
+        segmentIds: readonly string[];
         inputPath: string;
       },
     ) {
@@ -140,17 +146,203 @@ export async function createLocalAlignmentProvider(options: {
         { signal: input.signal },
       );
       input.signal.throwIfAborted();
-      const alignment = await alignTranscript(
+      const whole = await readAlignmentWave(wav).catch(() => {
+        throw invalidArtifacts();
+      });
+      const passages = passagesToAlign(
         input.transcript,
-        wav,
+        input.segmentIds,
+        whole.audio.durationSamples / SAMPLES_PER_MS,
+      );
+      const excerpt = join(input.scratchDirectory, "alignment-excerpt.wav");
+      await runner.run(
+        options.ffmpeg,
+        [
+          "-nostdin",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-n",
+          "-i",
+          wav,
+          "-filter_complex",
+          excerptFilter(passages),
+          "-map",
+          "[excerpt]",
+          "-c:a",
+          "pcm_s16le",
+          excerpt,
+        ],
+        { signal: input.signal },
+      );
+      input.signal.throwIfAborted();
+      const alignment = await alignTranscript(
+        excerptTranscript(input.transcript, passages),
+        excerpt,
         options.python,
         pythonCli,
         runner,
         input,
       );
-      return applyAcousticAlignment(input.transcript, alignment);
+      return applyAcousticAlignment(input.transcript, {
+        artifactId: alignment.artifactId,
+        // The times are on the whole recording, so that is what they name.
+        audio: whole.audio,
+        tokens: tokensOnRecording(input.transcript, passages, alignment.tokens),
+      });
     },
   };
+}
+
+const SAMPLES_PER_MS = 16;
+/** Heard on each side, so a line whose time is slightly off is still whole. */
+const PASSAGE_MARGIN_MS = 250;
+/** A neighbouring line this close is spoken in the same breath. */
+const NEIGHBOUR_MS = 2_000;
+
+/** A stretch of the recording to listen to, and where it starts when all the
+ * stretches are played one after another. */
+export type AlignmentPassage = {
+  startMs: number;
+  endMs: number;
+  offsetMs: number;
+  segmentIds: Set<string>;
+};
+
+/** Startup is most of the cost, so one run hears every wanted line at once. The
+ * line before and after come along: speech cut off at the edge of an excerpt is
+ * then theirs, and never pulls a wanted word out of place. */
+export function passagesToAlign(
+  transcript: NormalizedTranscript,
+  segmentIds: readonly string[],
+  durationMs: number,
+): AlignmentPassage[] {
+  const asked = new Set(segmentIds);
+  const end = Math.floor(durationMs);
+  const lines = transcript.segments
+    .filter(({ startMs }) => startMs < end)
+    .toSorted((a, b) => a.startMs - b.startMs);
+  const heard = lines.filter((line, index) => {
+    if (asked.has(line.id)) return true;
+    const before = lines[index - 1];
+    const after = lines[index + 1];
+    return (
+      (before !== undefined &&
+        asked.has(before.id) &&
+        line.startMs - before.endMs < NEIGHBOUR_MS) ||
+      (after !== undefined &&
+        asked.has(after.id) &&
+        after.startMs - line.endMs < NEIGHBOUR_MS)
+    );
+  });
+  if (!heard.some(({ id }) => asked.has(id)))
+    throw new ProviderExecutionError(
+      "The recording ends before the words to align.",
+    );
+  const passages: AlignmentPassage[] = [];
+  for (const segment of heard) {
+    const startMs = Math.max(0, segment.startMs - PASSAGE_MARGIN_MS);
+    const endMs = Math.min(end, segment.endMs + PASSAGE_MARGIN_MS);
+    const last = passages.at(-1);
+    if (last && startMs <= last.endMs) {
+      last.endMs = Math.max(last.endMs, endMs);
+      last.segmentIds.add(segment.id);
+    } else
+      passages.push({
+        startMs,
+        endMs,
+        offsetMs: last ? last.offsetMs + last.endMs - last.startMs : 0,
+        segmentIds: new Set([segment.id]),
+      });
+  }
+  return passages;
+}
+
+/** Cut by sample, so a time in the excerpt maps back exactly. */
+function excerptFilter(passages: readonly AlignmentPassage[]): string {
+  const cuts = passages.map(
+    ({ startMs, endMs }, index) =>
+      `[0:a:0]atrim=start_sample=${startMs * SAMPLES_PER_MS}:end_sample=${endMs * SAMPLES_PER_MS},asetpts=PTS-STARTPTS[p${index}]`,
+  );
+  const joined = passages.map((_, index) => `[p${index}]`).join("");
+  return `${cuts.join(";")};${joined}concat=n=${passages.length}:v=0:a=1[excerpt]`;
+}
+
+/** The wanted lines alone, at their times in the excerpt. */
+export function excerptTranscript(
+  transcript: NormalizedTranscript,
+  passages: readonly AlignmentPassage[],
+): NormalizedTranscript {
+  const passageOf = passageBySegment(passages);
+  const moved = (ms: number, { startMs, endMs, offsetMs }: AlignmentPassage) =>
+    Math.min(Math.max(ms, startMs), endMs) - startMs + offsetMs;
+  return {
+    ...transcript,
+    segments: transcript.segments.flatMap((segment) => {
+      const passage = passageOf.get(segment.id);
+      return passage
+        ? [
+            {
+              ...segment,
+              startMs: moved(segment.startMs, passage),
+              endMs: moved(segment.endMs, passage),
+            },
+          ]
+        : [];
+    }),
+    tokens: transcript.tokens.flatMap((token) => {
+      const passage = passageOf.get(token.segmentId);
+      return passage
+        ? [
+            {
+              ...token,
+              ...(token.startMs !== undefined
+                ? { startMs: moved(token.startMs, passage) }
+                : {}),
+              ...(token.endMs !== undefined
+                ? { endMs: moved(token.endMs, passage) }
+                : {}),
+            },
+          ]
+        : [];
+    }),
+  };
+}
+
+/** Back to times on the recording. A word heard in another line's stretch was
+ * misplaced, so it counts as not found. */
+export function tokensOnRecording(
+  transcript: NormalizedTranscript,
+  passages: readonly AlignmentPassage[],
+  tokens: readonly TokenAlignment[],
+): TokenAlignment[] {
+  const passageOf = passageBySegment(passages);
+  const segmentOf = new Map(
+    transcript.tokens.map(({ id, segmentId }) => [id, segmentId]),
+  );
+  return tokens.map((token) => {
+    if (token.status === "unaligned") return token;
+    const passage = passageOf.get(segmentOf.get(token.tokenId) ?? "");
+    if (!passage) throw invalidArtifacts();
+    const startMs = token.startMs - passage.offsetMs + passage.startMs;
+    const endMs = token.endMs - passage.offsetMs + passage.startMs;
+    return startMs >= passage.startMs && endMs <= passage.endMs
+      ? { ...token, startMs, endMs }
+      : {
+          tokenId: token.tokenId,
+          status: "unaligned",
+          startMs: null,
+          endMs: null,
+        };
+  });
+}
+
+function passageBySegment(passages: readonly AlignmentPassage[]) {
+  return new Map(
+    passages.flatMap((passage) =>
+      [...passage.segmentIds].map((id) => [id, passage] as const),
+    ),
+  );
 }
 
 /** Local handoff to Timeline's installed word-timing CLI. WAV is 16 kHz mono PCM. */
@@ -256,10 +448,11 @@ async function alignTranscript(
         [...recognitionArgs, "--audio", audio, "--out", recognitionPath],
         { ...(worker ? { signal: worker.signal } : {}), timeoutMs: 120_000 },
       )
-      .catch(() => {
+      .catch((error: unknown) => {
         worker?.signal.throwIfAborted();
         throw new ProviderExecutionError(
           "Could not prepare the transcript for vera-word-timing. Check the runtime and WAV input.",
+          { cause: commandTimeoutCause(error) },
         );
       });
     const recognition = await readArtifact(

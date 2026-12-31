@@ -261,6 +261,9 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     visible: 2,
     hidden: 0,
   });
+  expect(
+    ids(await sources({ ids: [old.id, recent.id, foreign.id].join(",") })),
+  ).toEqual(sorted(old.id, recent.id));
   expect(ids(await sources())).toEqual(sourceIds);
   expect(ids(await sources({ sort: "recent" }))).toEqual(recentIds);
   expect(ids(await sources({ sort: "recent", limit: 2, offset: 1 }))).toEqual(
@@ -470,6 +473,15 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   expect(ids(unchangedSources)).toEqual(ids(sourcePage));
   expect(unchangedSources.every((entry) => !entry.row)).toBe(true);
 
+  expect(
+    await lib.sourceChanges(
+      owner,
+      a.id,
+      { ...sourceQuery, ids: [recent.id] },
+      known(sourcePage),
+    ),
+  ).toEqual(unchangedSources.filter((entry) => entry.id === recent.id));
+
   const itemQuery = ItemListQuerySchema.parse({});
   const itemPage = await lib.itemChanges(owner, a.id, itemQuery, []);
   expect(itemPage.map((entry) => entry.row)).toEqual(await items());
@@ -579,7 +591,7 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     legacy: false,
     item: { hidden: false, hiddenAt: null },
   });
-  await lib.deleteQuote(owner, a.id, q2.id, q2.version);
+  await lib.deleteItem(owner, a.id, q2.id, q2.version);
   const sourceChanges = await lib.sourceChanges(
     owner,
     a.id,
@@ -668,7 +680,7 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   }
   // Delete a preceding tied quote, insert a newer quote, then move it out of
   // the visible list. Each fresh receipt must reflect the same list ordering.
-  await lib.deleteQuote(owner, a.id, seededId(1), 1);
+  await lib.deleteItem(owner, a.id, seededId(1), 1);
   await parity(target, 0, false);
   now = new Date("2026-01-06T00:00:00Z");
   const inserted = await quote(a.id, old.id);
@@ -701,7 +713,7 @@ it("queries real scoped library rows, including hidden, legacy, and page records
       CatalogNotFoundError,
     );
   }
-  await lib.deleteQuote(owner, a.id, target, 1);
+  await lib.deleteItem(owner, a.id, target, 1);
   await expect(lib.locateQuote(viewer, a.id, target)).rejects.toBeInstanceOf(
     CatalogNotFoundError,
   );

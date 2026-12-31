@@ -3,7 +3,9 @@ import { AuthenticationError } from "@research-video/auth";
 import type { SharedProjectCatalog } from "@research-video/catalog";
 import {
   LocalFileNativeSelectionPath,
+  PlannedDowntimeDismissalSchema,
   type AuthenticatedActor,
+  type PlannedDowntimeProjection,
   type User,
 } from "@research-video/contracts";
 import { z } from "zod";
@@ -16,18 +18,28 @@ import {
   type LoginAttemptStore,
 } from "./flow.ts";
 import {
-  LOGIN_COOKIE,
+  loginCookieName,
+  loginCookieNames,
   SESSION_COOKIE,
   MemorySessionStore,
   SIGNED_IN_MS,
   clearCookie,
   cookieHeader,
   readCookie,
+  surplusLoginCookies,
+  type ServerSession,
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
-import { describeWait, RollingLimit, usageLimits } from "../usage-limits.ts";
-import type { IdentityProvider } from "./provider.ts";
+import type { PublicClientKey } from "../public-client-limit.ts";
+import {
+  describeWait,
+  PublicWindowLimit,
+  RollingLimit,
+  usageLimits,
+} from "../usage-limits.ts";
+import type { IdentityProvider, DiscordVerifiedTokens } from "./provider.ts";
+import { DISCORD_ISSUER } from "./discord-provider.ts";
 import type { SessionVault } from "./session-vault.ts";
 
 /** One signed-in browser, as the Authoring adapter may use it (#287). */
@@ -42,36 +54,72 @@ export type FrontDoorSession = Readonly<{
   active(): void;
 }>;
 /** The one sign-in authority. Both listeners provide it; neither checks a second time elsewhere. */
+export type SignOutHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+) => Promise<{ logoutUrl: string }>;
+
 export interface FrontDoorSessions {
   readonly origin: string;
   /** The Mac-only listener, which a tunnel can never reach. */
   readonly macOnly: boolean;
   find(request: FastifyRequest): Promise<FrontDoorSession | undefined>;
-  /** From memory alone, for page files that hold nobody's data and for signing
-   * out. It must never grant access. */
-  known(
-    request: FastifyRequest,
-  ): Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> | undefined;
+  /** From memory alone, for page files that hold nobody's data, for signing out,
+   * and for whose request this is before anything is checked (#890). It must
+   * never grant access. */
+  known(request: FastifyRequest):
+    | (Pick<FrontDoorSession, "key" | "csrf" | "lastMomentMs"> & {
+        /** The account, as `AuthenticatedActor.externalSubject` names it. */
+        subject: string;
+      })
+    | undefined;
   onEnd(listener: (key: string) => void): void;
   /** Ends this browser's session and clears its cookies. */
-  signOut(
-    request: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<{ logoutUrl: string }>;
+  signOut: SignOutHandler;
 }
 
 export interface BrowserAuth {
+  readonly discordSignInEnabled: boolean;
   frontDoor: FrontDoorSessions;
-  routes(app: FastifyInstance, downtime?: PlannedDowntime): void;
+  routes(
+    app: FastifyInstance,
+    downtime?: PlannedDowntime,
+    /** Whether Authoring is closed to whoever asks (#306). */
+    authoringGated?: (
+      request: FastifyRequest,
+      verifiedUserId?: string,
+    ) => boolean,
+    sharedSignOut?: SignOutHandler,
+    /** Whether this server checks released videos for YouTube comments (#981). */
+    youtubeComments?: boolean,
+    /** An additional Authoring gate after transport trust, before API mutation checks. */
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+    /** Positive reachability only for the verified named outside account. */
+    namedAuthoringAccess?: (
+      request: FastifyRequest,
+      verifiedUserId: string,
+    ) => boolean,
+  ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
-  onRequest(request: FastifyRequest): Promise<void>;
+  onRequest(
+    request: FastifyRequest,
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+  ): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   register(request: FastifyRequest, displayName: string): Promise<User>;
+  /** Live admitted account, including before profile registration. */
+  verifiedSubject(request: FastifyRequest): Promise<string | undefined>;
+  /** Public login admission, before a shared durable request lease. */
+  admitPublicLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | void>;
 }
 export type BrowserAuthOptions = {
   publicOrigin: string;
   trustedProxyPeers: readonly string[];
   provider: IdentityProvider;
+  discordProvider?: IdentityProvider<DiscordVerifiedTokens>;
   catalog: SharedProjectCatalog;
   now?: () => number;
   attempts?: LoginAttemptStore;
@@ -80,7 +128,10 @@ export type BrowserAuthOptions = {
   sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
-  /** New sign-ins per verified Access identity. */
+  publicClientKey?: PublicClientKey | undefined;
+  /** Exact configured Cognito subject that can create the first Producer profile. */
+  producerSubject?: string;
+  /** New sign-ins per verified legacy Access identity. */
   signInLimit?: RollingLimit;
 };
 const AuthRejected = () => new AuthenticationError("Sign in to continue.");
@@ -89,6 +140,14 @@ const forbidden = () =>
     statusCode: 403,
     code: "forbidden",
   });
+const revocationUnavailable = () =>
+  Object.assign(
+    new Error("VERA could not check your sign-in. Try again in a moment."),
+    {
+      statusCode: 503,
+      code: "signin_unavailable",
+    },
+  );
 const invalidCallback = () =>
   Object.assign(
     new Error("Sign-in could not be completed. Please try again."),
@@ -149,6 +208,8 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       options.sessionAbsoluteMs,
       undefined,
       options.sessionVault,
+      undefined,
+      options.discordProvider,
     );
   const signIns =
     options.signInLimit ??
@@ -157,50 +218,178 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       usageLimits.signIn.windowMs,
       now,
     );
+  const publicSignIns = new PublicWindowLimit(
+    usageLimits.signIn.perIdentity,
+    usageLimits.signIn.total,
+    usageLimits.signIn.windowMs,
+    now,
+  );
+  const publicAdmitted = new WeakSet<FastifyRequest>();
+  // The Producer needs a first hosted sign-in before there is a catalog row.
+  // Everyone else on the public listener needs recorded catalog admission.
+  const requiresRecordedAdmission = (subject: string) =>
+    Boolean(options.publicClientKey && subject !== options.producerSubject);
+  const subjectAllowed = (
+    subject: string,
+    admission: { disabled: boolean; recorded: boolean },
+  ) =>
+    !admission.disabled &&
+    (admission.recorded || !requiresRecordedAdmission(subject));
+  function refuseLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    waitMs: number,
+  ) {
+    const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
+    reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
+    // The early public hook can refuse before the ordinary route hooks.
+    reply.header("cache-control", "no-store");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("x-content-type-options", "nosniff");
+    return request.headers.accept?.includes("text/html")
+      ? reply.type("text/plain; charset=utf-8").send(message)
+      : reply.send({
+          error: { code: "signin_limited", message, retryable: false },
+        });
+  }
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
     admittedId(cookieId(request), touch);
-  const admittedId = (id: string | undefined, touch: boolean) =>
-    sessions.get(id, touch, async (session) => {
-      const admission = await options.catalog.subjectAdmission(session.subject);
-      if (
-        session.revoked ||
-        admission.disabled ||
-        session.admissionGeneration !== admission.generation
-      ) {
-        sessions.invalidateSubject(
+  const admittedId = (id: string | undefined, touch: boolean) => {
+    if (!id) return Promise.resolve(undefined);
+    const keyDigest = digestSecret(id);
+    return sessions.get(
+      id,
+      touch,
+      async (session) => {
+        // A loaded vault entry is only a candidate for admission. Even a fresh
+        // cached access token cannot override an explicit durable logout.
+        try {
+          if (await options.catalog.isBrowserSessionRevoked(keyDigest))
+            return false;
+        } catch {
+          throw revocationUnavailable();
+        }
+        if (session.tokens.provider === "discord") {
+          if (
+            !options.discordProvider ||
+            !session.canonicalUserId ||
+            session.revoked
+          )
+            return false;
+          try {
+            return await options.catalog.isDiscordSessionAdmitted(
+              session.tokens.subject,
+              {
+                userId: session.canonicalUserId,
+                externalSubject: session.subject,
+              },
+              session.admissionGeneration,
+              keyDigest,
+            );
+          } catch {
+            throw revocationUnavailable();
+          }
+        }
+        const admission = await options.catalog.subjectAdmission(
           session.subject,
-          session.admissionGeneration + 1,
         );
-        return false;
-      }
-      return true;
-    });
+        if (
+          session.revoked ||
+          !subjectAllowed(session.subject, admission) ||
+          session.admissionGeneration !== admission.generation
+        ) {
+          sessions.invalidateSubject(
+            session.subject,
+            session.admissionGeneration + 1,
+          );
+          return false;
+        }
+        return true;
+      },
+      async (session, tokens, observedAtMs) => {
+        if (tokens.provider !== "discord") return;
+        // Refresh keeps its original generation; a regrant cannot revive it.
+        const resolved = await options.catalog.resolveDiscordIdentity(
+          {
+            subject: tokens.subject,
+            username: tokens.username,
+            observedAt: new Date(observedAtMs).toISOString(),
+          },
+          session.admissionGeneration,
+        );
+        if (
+          resolved.generation !== session.admissionGeneration ||
+          resolved.user.id !== session.canonicalUserId ||
+          resolved.user.externalSubject !== session.subject
+        )
+          throw AuthRejected();
+      },
+    );
+  };
   const resolveSession = async (request: FastifyRequest) => {
     const session = await admittedSession(request);
     if (!session) throw AuthRejected();
     return session;
   };
+  const sessionUser = async (session: ServerSession) => {
+    const user = await options.catalog.findUserByVerifiedSubject(
+      session.subject,
+    );
+    if (
+      session.tokens.provider === "discord" &&
+      (!user ||
+        user.id !== session.canonicalUserId ||
+        user.externalSubject !== session.subject)
+    )
+      return undefined;
+    return user;
+  };
   const noticeActor = async (
     request: FastifyRequest,
   ): Promise<AuthenticatedActor> => {
     const session = await resolveSession(request);
-    const user = await options.catalog.findUserByVerifiedSubject(
-      session.subject,
-    );
+    const user = await sessionUser(session);
     if (!user) throw AuthRejected();
     return { userId: user.id, externalSubject: session.subject };
   };
+  /** The notice, with whether this person has dismissed this very notice. */
+  const noticeFor = async (
+    downtime: PlannedDowntime,
+    actor: AuthenticatedActor,
+  ): Promise<PlannedDowntimeProjection> => {
+    const projection = await downtime.project(actor);
+    const revision = projection.notice?.revision;
+    return revision &&
+      (await options.catalog.hasOwnDowntimeDismissal(actor, revision))
+      ? { ...projection, dismissedRevision: revision }
+      : projection;
+  };
   const signOut = async (request: FastifyRequest, reply: FastifyReply) => {
-    await sessions.invalidate(cookieId(request));
+    const id = cookieId(request);
+    // Record the fence before invalidating memory or clearing the cookie.
+    // If the catalog fails, retain the session and CSRF for a safe retry.
+    const provider =
+      sessions.held(id)?.tokens.provider === "discord"
+        ? options.discordProvider
+        : options.provider;
+    if (id) {
+      try {
+        await options.catalog.revokeBrowserSession(digestSecret(id));
+      } catch {
+        throw revocationUnavailable();
+      }
+    }
+    await sessions.invalidate(id);
     reply.header("set-cookie", [
       clearCookie(SESSION_COOKIE),
-      clearCookie(LOGIN_COOKIE),
+      ...loginCookieNames(request.headers.cookie).map(clearCookie),
     ]);
-    return { logoutUrl: options.provider.logoutUrl() };
+    return { logoutUrl: provider?.logoutUrl() ?? options.publicOrigin + "/" };
   };
   return {
+    discordSignInEnabled: Boolean(options.discordProvider),
     frontDoor: {
       origin: options.publicOrigin,
       macOnly: false,
@@ -208,9 +397,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const id = cookieId(request);
         const session = await admittedId(id, false);
         if (!id || !session) return undefined;
-        const user = await options.catalog.findUserByVerifiedSubject(
-          session.subject,
-        );
+        const user = await sessionUser(session);
         if (!user) return undefined;
         return {
           key: digestSecret(id),
@@ -228,7 +415,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     invalidateSubject(subject, beforeGeneration) {
       sessions.invalidateSubject(subject, beforeGeneration);
     },
-    async onRequest(request) {
+    async onRequest(request, beforeApiMutation) {
       // Never downgrade to bearer credentials in friend-facing browser mode.
       if (request.headers.authorization !== undefined) throw AuthRejected();
       // A TLS proxy must preserve the exact public Host. Forwarded headers
@@ -243,15 +430,19 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       ];
       if (
         forwarded.some((header) => request.headers[header] !== undefined) &&
-        !options.trustedProxyPeers.includes(request.ip)
+        !options.trustedProxyPeers.includes(
+          request.raw.socket.remoteAddress ?? "",
+        )
       )
         throw forbidden();
       if (
         targets(request).some((target) => target.startsWith("/api/")) ||
+        request.routeOptions.url === "/auth/discord/link" ||
         request.routeOptions.url === "/auth/logout" ||
         request.routeOptions.url === "/__objects/:token"
       ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+          if (beforeApiMutation) await beforeApiMutation(request);
           if (
             typeof request.headers.origin !== "string" ||
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
@@ -269,25 +460,52 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         }
       }
     },
+    async admitPublicLogin(request, reply) {
+      if (
+        !options.publicClientKey ||
+        (request.routeOptions.url !== "/auth/login" &&
+          request.routeOptions.url !== "/auth/discord/login") ||
+        !["GET", "HEAD"].includes(request.method)
+      )
+        return;
+      // Preserve Host, proxy and bearer refusals before counting an attempt.
+      await this.onRequest(request);
+      const wait = publicSignIns.take(options.publicClientKey(request));
+      if (wait) return refuseLogin(request, reply, wait);
+      publicAdmitted.add(request);
+    },
+    async verifiedSubject(request) {
+      return (await admittedSession(request))?.subject;
+    },
     async authenticate(request) {
       const session = await resolveSession(request);
-      const user = await options.catalog.findUserByVerifiedSubject(
-        session.subject,
-      );
+      const user = await sessionUser(session);
       if (!user) throw AuthRejected();
       return { userId: user.id, externalSubject: user.externalSubject };
     },
     async register(request, displayName) {
       const session = await resolveSession(request);
+      if (session.tokens.provider === "discord") throw forbidden();
       return options.catalog.registerVerifiedSubject(
         session.subject,
         displayName,
         session.memberEmail,
         session.admissionGeneration,
+        { requireAdmission: requiresRecordedAdmission(session.subject) },
       );
     },
-    routes(app, downtime) {
-      app.addHook("onRequest", (request) => this.onRequest(request));
+    routes(
+      app,
+      downtime,
+      authoringGated,
+      sharedSignOut,
+      youtubeComments = false,
+      beforeApiMutation,
+      namedAuthoringAccess,
+    ) {
+      app.addHook("onRequest", (request) =>
+        this.onRequest(request, beforeApiMutation),
+      );
       app.addHook("onSend", async (request, reply, payload) => {
         if (
           request.url.startsWith("/api/") ||
@@ -300,20 +518,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         return payload;
       });
       app.get("/auth/login", async (request, reply) => {
-        // Pending sign-ins share one capacity, so each verified person gets a
-        // bounded part of it. Refuse before any database or sign-in work.
+        // Public sign-ins share one capacity, with a bounded network share.
+        // Refuse before any database or sign-in work.
         const identity = accessIdentity(request);
-        const waitMs = identity ? signIns.take(identity) : 0;
-        if (waitMs > 0) {
-          const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
-          reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
-          // This route is opened as a page, so a person reads the refusal.
-          return request.headers.accept?.includes("text/html")
-            ? reply.type("text/plain; charset=utf-8").send(message)
-            : reply.send({
-                error: { code: "signin_limited", message, retryable: false },
-              });
-        }
+        const waitMs = options.publicClientKey
+          ? publicAdmitted.has(request)
+            ? 0
+            : publicSignIns.take(options.publicClientKey(request))
+          : identity
+            ? signIns.take(identity)
+            : 0;
+        if (waitMs > 0) return refuseLogin(request, reply, waitMs);
         const query = z
           .object({ returnTo: z.string().optional() })
           .passthrough()
@@ -321,10 +536,10 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const admissionClock = await options.catalog.pilotAdmissionClock();
         const login = beginLogin(now(), query.returnTo);
         await attempts.put({ ...login.pending, admissionClock });
-        reply.header(
-          "set-cookie",
-          cookieHeader(LOGIN_COOKIE, login.browserBinding, 300),
-        );
+        reply.header("set-cookie", [
+          cookieHeader(loginCookieName(login.state), login.browserBinding, 300),
+          ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+        ]);
         return reply.code(303).redirect(
           options.provider.authorizeUrl({
             state: login.state,
@@ -334,8 +549,15 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
       });
       app.get("/auth/callback", async (request, reply) => {
-        // Clear transaction binding on *every* callback result, including failures.
-        reply.header("set-cookie", clearCookie(LOGIN_COOKIE));
+        // Only a well-formed state identifies a binding to clear. Even a
+        // malformed code or failed exchange must not clear another flow.
+        const stateSchema = z.string().regex(/^[\w-]{43}$/u);
+        const state = z.object({ state: stateSchema }).safeParse(request.query);
+        if (state.success)
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
         const refuse = () => {
           // This fixed presentation hint grants no authority. Preserve the JSON
           // contract for API clients; never reflect code, state or returnTo.
@@ -350,17 +572,23 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         const query = z
           .object({
             code: z.string().min(1).max(4096),
-            state: z.string().regex(/^[\w-]{43}$/u),
+            state: stateSchema,
           })
           .safeParse(request.query);
         if (!query.success) return refuse();
         const pending = await attempts.take(digestSecret(query.data.state)); // atomic one-time consume
         if (
           !pending ||
+          (pending.provider ?? "cognito") !== "cognito" ||
+          (pending.purpose ?? "login") !== "login" ||
+          pending.link ||
           !matchesCallback(
             pending,
             query.data.state,
-            readCookie(request.headers.cookie, LOGIN_COOKIE),
+            readCookie(
+              request.headers.cookie,
+              loginCookieName(query.data.state),
+            ),
             now(),
           )
         )
@@ -373,20 +601,25 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             pending.nonce,
           );
           if (
+            tokens.provider === "discord" ||
             !tokens.subject.startsWith("cognito:") ||
             tokens.expiresAtMs <= now()
           )
             throw new Error("Invalid provider subject");
-          await sessions.invalidate(cookieId(request)); // no session fixation on account switch
           const admission = await options.catalog.subjectAdmission(
             tokens.subject,
           );
           if (
-            admission.disabled ||
+            !subjectAllowed(tokens.subject, admission) ||
             pending.admissionClock === undefined ||
             admission.generation > pending.admissionClock
           )
             throw invalidCallback();
+          const oldId = cookieId(request);
+          if (oldId) {
+            await options.catalog.revokeBrowserSession(digestSecret(oldId));
+            await sessions.invalidate(oldId);
+          }
           const { id, session } = sessions.create(
             tokens,
             observedAtMs,
@@ -403,7 +636,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             );
             if (
               session.revoked ||
-              current.disabled ||
+              !subjectAllowed(session.subject, current) ||
               current.generation !== session.admissionGeneration
             )
               throw invalidCallback();
@@ -412,41 +645,374 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             throw error;
           }
           await sessions.flush();
-          reply.header("set-cookie", [
-            clearCookie(LOGIN_COOKIE),
+          reply.header(
+            "set-cookie",
             cookieHeader(
               SESSION_COOKIE,
               id,
               Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
             ),
-          ]);
+          );
           return reply.code(303).redirect(pending.returnTo);
         } catch {
           return refuse();
         }
       });
+      const discord = options.discordProvider;
+      if (discord) {
+        const startDiscord = async (
+          request: FastifyRequest,
+          reply: FastifyReply,
+          link: boolean,
+        ) => {
+          const identity = accessIdentity(request);
+          const waitMs = options.publicClientKey
+            ? publicAdmitted.has(request)
+              ? 0
+              : publicSignIns.take(options.publicClientKey(request))
+            : identity
+              ? signIns.take(identity)
+              : 0;
+          if (waitMs > 0)
+            return reply
+              .code(429)
+              .header("retry-after", Math.ceil(waitMs / 1000))
+              .send({
+                error: {
+                  code: "signin_limited",
+                  message: "Too many sign-in attempts.",
+                  retryable: false,
+                },
+              });
+          const query = z
+            .object({ returnTo: z.string().optional() })
+            .parse(request.query);
+          const login = beginLogin(now(), query.returnTo);
+          let binding;
+          if (link) {
+            const id = cookieId(request);
+            const session = await admittedId(id, false);
+            if (!id || !session || session.tokens.provider === "discord")
+              throw AuthRejected();
+            const user = await options.catalog.findUserByVerifiedSubject(
+              session.subject,
+            );
+            if (!user) throw AuthRejected();
+            binding = {
+              keyDigest: digestSecret(id),
+              actor: { userId: user.id, externalSubject: user.externalSubject },
+              generation: session.admissionGeneration,
+            };
+          }
+          const admissionClock = await options.catalog.pilotAdmissionClock();
+          await attempts.put({
+            ...login.pending,
+            provider: "discord",
+            purpose: link ? "link" : "login",
+            admissionClock,
+            ...(binding ? { link: binding } : {}),
+          });
+          reply.header("set-cookie", [
+            cookieHeader(
+              loginCookieName(login.state),
+              login.browserBinding,
+              300,
+            ),
+            ...surplusLoginCookies(request.headers.cookie).map(clearCookie),
+          ]);
+          const authorizeUrl = discord.authorizeUrl({
+            state: login.state,
+            nonce: login.pending.nonce,
+            challenge: login.challenge,
+          });
+          // The link starts with an authenticated CSRF-header POST from the
+          // page. Return a navigation target, not a cross-origin fetch redirect.
+          return link
+            ? reply.send({ authorizeUrl })
+            : reply.code(303).redirect(authorizeUrl);
+        };
+        app.get("/auth/discord/login", (request, reply) =>
+          startDiscord(request, reply, false),
+        );
+        app.post("/auth/discord/link", (request, reply) =>
+          startDiscord(request, reply, true),
+        );
+        app.get("/auth/discord/callback", async (request, reply) => {
+          const messages = {
+            discord_invalid:
+              "Discord sign-in could not be completed. Try again.",
+            discord_expired: "That Discord sign-in attempt expired. Try again.",
+            discord_cancelled: "Discord sign-in was cancelled.",
+            discord_unavailable:
+              "Discord sign-in is unavailable. Try again later.",
+            discord_link_refused:
+              "That Discord account could not be connected.",
+            discord_not_approved: "Discord account approval is required.",
+          } as const;
+          const result = (code: keyof typeof messages, status = 400) => {
+            if (
+              request.headers.accept
+                ?.split(",")
+                .some((v) => v.trim().split(";")[0] === "text/html")
+            )
+              return reply.code(303).redirect("/?signin=" + code);
+            return reply.code(status).send({
+              error: {
+                code,
+                message: messages[code],
+                retryable: status === 503,
+              },
+            });
+          };
+          const state = z
+            .object({ state: z.string().regex(/^[\w-]{43}$/u) })
+            .safeParse(request.query);
+          if (!state.success) return result("discord_invalid");
+          reply.header(
+            "set-cookie",
+            clearCookie(loginCookieName(state.data.state)),
+          );
+          const pending = await attempts.take(digestSecret(state.data.state));
+          if (
+            !pending ||
+            pending.provider !== "discord" ||
+            (pending.purpose !== "login" && pending.purpose !== "link") ||
+            (pending.purpose === "link") !== Boolean(pending.link)
+          )
+            return result("discord_invalid");
+          if (now() >= pending.expiresAtMs) return result("discord_expired");
+          const query = z
+            .object({
+              state: z.string().regex(/^[\w-]{43}$/u),
+              code: z.string().min(1).max(4096).optional(),
+              error: z.string().max(128).optional(),
+              iss: z.string().optional(),
+            })
+            .safeParse(request.query);
+          if (!query.success) return result("discord_invalid");
+          if (
+            !matchesCallback(
+              pending,
+              query.data.state,
+              readCookie(
+                request.headers.cookie,
+                loginCookieName(query.data.state),
+              ),
+              now(),
+            ) ||
+            (query.data.iss !== undefined && query.data.iss !== DISCORD_ISSUER)
+          )
+            return result("discord_invalid");
+          if (query.data.error === "access_denied" && !query.data.code)
+            return result("discord_cancelled");
+          if (
+            !query.data.code &&
+            (query.data.error === "server_error" ||
+              query.data.error === "temporarily_unavailable")
+          )
+            return result("discord_unavailable", 503);
+          if (query.data.error || !query.data.code)
+            return result("discord_invalid");
+          const link = pending.link;
+          const sameLink = async () => {
+            const id = cookieId(request);
+            if (!link || !id || digestSecret(id) !== link.keyDigest)
+              return false;
+            const session = await admittedId(id, false);
+            if (
+              !session ||
+              session.tokens.provider === "discord" ||
+              session.subject !== link.actor.externalSubject ||
+              session.admissionGeneration !== link.generation
+            )
+              return false;
+            const user = await options.catalog.findUserByVerifiedSubject(
+              session.subject,
+            );
+            return user?.id === link.actor.userId;
+          };
+          try {
+            if (link && !(await sameLink()))
+              return result("discord_link_refused", 403);
+          } catch {
+            return result("discord_unavailable", 503);
+          }
+          const observedAt = now();
+          let tokens: DiscordVerifiedTokens;
+          try {
+            tokens = await discord.exchange(
+              query.data.code,
+              pending.verifier,
+              pending.nonce,
+            );
+          } catch {
+            return result("discord_unavailable", 503);
+          }
+          let retainTokens = false;
+          try {
+            if (
+              tokens.provider !== "discord" ||
+              !tokens.subject.startsWith("discord:") ||
+              tokens.expiresAtMs <= now()
+            )
+              return result("discord_invalid");
+            const observation = {
+              subject: tokens.subject,
+              username: tokens.username,
+              observedAt: new Date(observedAt).toISOString(),
+            };
+            if (now() >= pending.expiresAtMs) return result("discord_expired");
+            if (link) {
+              if (!(await sameLink()))
+                return result("discord_link_refused", 403);
+              const initiating = sessions.held(cookieId(request));
+              const stillHeld = () =>
+                Boolean(
+                  initiating &&
+                  sessions.held(cookieId(request)) === initiating &&
+                  now() < pending.expiresAtMs,
+                );
+              if (!stillHeld()) return result("discord_link_refused", 403);
+              await options.catalog.linkDiscordIdentity(
+                link.actor,
+                link.generation,
+                link.keyDigest,
+                observation,
+                stillHeld,
+              );
+              return reply.code(303).redirect("/?signin=discord_linked");
+            }
+            if (pending.admissionClock === undefined)
+              return result("discord_invalid");
+            const { user, generation } =
+              await options.catalog.resolveDiscordIdentity(
+                observation,
+                pending.admissionClock,
+              );
+            if (now() >= pending.expiresAtMs) return result("discord_expired");
+            const actor = {
+              userId: user.id,
+              externalSubject: user.externalSubject,
+            };
+            const oldId = cookieId(request);
+            if (oldId) {
+              await options.catalog.revokeBrowserSession(digestSecret(oldId));
+              await sessions.invalidate(oldId);
+            }
+            if (now() >= pending.expiresAtMs || tokens.expiresAtMs <= now())
+              return result("discord_expired");
+            const { id, session } = sessions.create(
+              tokens,
+              observedAt,
+              generation,
+              actor,
+            );
+            try {
+              if (
+                session.revoked ||
+                !(await options.catalog.isDiscordSessionAdmitted(
+                  tokens.subject,
+                  actor,
+                  generation,
+                  digestSecret(id),
+                ))
+              )
+                throw AuthRejected();
+              await sessions.flush();
+            } catch (error) {
+              await sessions.invalidate(id);
+              throw error;
+            }
+            retainTokens = true;
+            reply.header(
+              "set-cookie",
+              cookieHeader(
+                SESSION_COOKIE,
+                id,
+                Math.ceil((options.sessionAbsoluteMs ?? SIGNED_IN_MS) / 1000),
+              ),
+            );
+            return reply.code(303).redirect(pending.returnTo);
+          } catch (error) {
+            if (
+              link &&
+              (error instanceof AuthenticationError ||
+                (error as { code?: unknown })?.code === "conflict")
+            )
+              return result("discord_link_refused", 403);
+            if (error instanceof AuthenticationError)
+              return result("discord_not_approved", 403);
+            return result("discord_unavailable", 503);
+          } finally {
+            if (!retainTokens)
+              await discord.revoke(tokens.refreshToken).catch(() => undefined);
+          }
+        });
+      }
       app.get("/api/session", async (request, reply) => {
         reply.header("cache-control", "no-store");
         // Background status checks must not turn an idle session into an immortal one.
+        const capability = options.discordProvider
+          ? { discordSignInEnabled: true as const }
+          : {};
+        const signedOut = {
+          authenticated: false,
+          registered: false,
+          ...capability,
+        };
         const session = await admittedSession(request, false);
-        if (!session) return { authenticated: false, registered: false };
-        const user = await options.catalog.findUserByVerifiedSubject(
-          session.subject,
-        );
-        return {
+        if (!session) return signedOut;
+        const user = await sessionUser(session);
+        if (session.tokens.provider === "discord" && !user) return signedOut;
+        let ownSignInMethods;
+        if (options.discordProvider && user) {
+          const id = cookieId(request)!;
+          ownSignInMethods = await options.catalog.readOwnSignInMethods(
+            { userId: user.id, externalSubject: session.subject },
+            session.admissionGeneration,
+            digestSecret(id),
+          );
+          if (!ownSignInMethods) return signedOut;
+        }
+        const projection = {
+          ...capability,
+          ...(ownSignInMethods ? { ownSignInMethods } : {}),
           authenticated: true,
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
           csrfToken: session.csrf,
+          ...(user
+            ? {
+                canStartProjects: await options.catalog.canStartProjects({
+                  userId: user.id,
+                  externalSubject: session.subject,
+                }),
+              }
+            : {}),
+          ...(user && authoringGated
+            ? { authoringGated: authoringGated(request, user.id) }
+            : {}),
+          ...(user && namedAuthoringAccess?.(request, user.id)
+            ? { namedAuthoringAccess: true }
+            : {}),
+          ...(user && youtubeComments ? { youtubeComments: true } : {}),
           ...(user && downtime
             ? {
-                plannedDowntime: await downtime.project({
+                plannedDowntime: await noticeFor(downtime, {
                   userId: user.id,
                   externalSubject: session.subject,
                 }),
               }
             : {}),
         };
+        // The read and other projections may have awaited storage. Do not
+        // publish own methods after logout, expiry or admission replacement.
+        if (
+          ownSignInMethods &&
+          (await admittedSession(request, false)) !== session
+        )
+          return signedOut;
+        return projection;
       });
       if (downtime) {
         app.put("/api/planned-downtime", async (request) =>
@@ -455,8 +1021,23 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         app.delete("/api/planned-downtime", async (request) =>
           downtime.remove(await noticeActor(request)),
         );
+        app.post("/api/planned-downtime/dismissal", async (request) => {
+          const actor = await noticeActor(request);
+          const { revision } = PlannedDowntimeDismissalSchema.parse(
+            request.body,
+          );
+          // A late click on a strip that was replaced dismisses nothing.
+          const { notice } = await downtime.project(actor);
+          if (notice?.revision === revision)
+            await options.catalog.dismissOwnDowntimeNotice(actor, revision);
+          return noticeFor(downtime, actor);
+        });
       }
-      app.post("/auth/logout", signOut);
+      app.post(
+        "/auth/logout",
+        { ...(sharedSignOut && { config: { sharedSignOut: true } }) },
+        sharedSignOut ?? signOut,
+      );
     },
   };
 }

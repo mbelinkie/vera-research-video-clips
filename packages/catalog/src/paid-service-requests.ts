@@ -32,6 +32,7 @@ import {
   PaidServiceNotAllowedError,
   readPaidUseDecision,
 } from "./paid-service-policy.ts";
+import { requireConfirmedRightsBasis } from "./rights-basis.ts";
 
 type Row = CloudQueryRow;
 type RequestService = EstimatePaidServiceRequest["service"];
@@ -210,6 +211,8 @@ export type PaidStartClaim = {
   requestId: string;
   expectedVersion: number;
   estimateMicros: number;
+  disclosureVersion?: number;
+  consentAccepted?: true;
   /** Looked up now, never taken from the person starting. */
   durationMs: number | undefined;
 };
@@ -405,13 +408,12 @@ export class PaidServiceRequestStore {
     accountId: string,
     requestId: string,
     input: DecidePaidServiceRequest,
+    authorizeManager?: () => Promise<ProjectRole>,
   ): Promise<PaidServiceRequest> {
     const outcome = await this.database.transaction(async () => {
-      const role = await lockPaidServiceMembership(
-        this.database,
-        projectId,
-        accountId,
-      );
+      const role = authorizeManager
+        ? await authorizeManager()
+        : await lockPaidServiceMembership(this.database, projectId, accountId);
       requirePermission(role, "manage_project");
       const now = this.now();
       const row = await this.lock(projectId, requestId);
@@ -427,6 +429,7 @@ export class PaidServiceRequestStore {
         });
         return this.read(projectId, requestId, now);
       }
+      await requireConfirmedRightsBasis(this.database, projectId);
       const requester = await this.requireRequester(row);
       await this.requireAskable(
         projectId,
@@ -554,6 +557,14 @@ export class PaidServiceRequestStore {
     if (row.state === "started" && row.batch_id)
       return { batchId: String(row.batch_id) };
     this.requireOpen(row, "approved", claim.expectedVersion, now);
+    if (
+      claim.consentAccepted !== true ||
+      claim.disclosureVersion !== Number(row.disclosure_version)
+    )
+      throw new PaidServiceRequestError(
+        "paid_estimate_changed",
+        "Review and accept the provider disclosure before starting.",
+      );
     const role = await this.requireRequester(row);
     await this.requireAskable(projectId, role, row.service as RequestService);
     await this.requireSource(projectId, String(row.source_id));
@@ -631,6 +642,17 @@ export class PaidServiceRequestStore {
                 providerId: String(row.provider_id),
                 fallback: row.fallback as "local" | "none",
               },
+              ...(claim.consentAccepted === true &&
+              claim.disclosureVersion !== undefined
+                ? {
+                    transcriptionConsent: {
+                      providerId: String(row.provider_id),
+                      service: "transcription" as const,
+                      disclosureVersion: claim.disclosureVersion,
+                      consentAccepted: true as const,
+                    },
+                  }
+                : {}),
             }
           : {
               translationConsent: {

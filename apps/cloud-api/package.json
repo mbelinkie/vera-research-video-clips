@@ -7,7 +7,7 @@
     "@aws-sdk/client-s3": "^3.1101.0",
     "@aws-sdk/client-sqs": "^3.1101.0",
     "@electric-sql/pglite": "^0.5.4",
-    "@fastify/static": "^8.3.0",
+    "@fastify/static": "^11.0.0",
     "@research-video/auth": "*",
     "@research-video/catalog": "*",
     "@research-video/config": "*",
@@ -18,7 +18,8 @@
     "@research-video/storage": "*",
     "aws-jwt-verify": "^5.2.1",
     "@research-video/transcript": "*",
-    "fastify": "^5.11.0",
-    "zod": "^4.4.3"
+    "fastify": "^5.12.10",
+    "nodemailer": "^11.4.1",
+    "zod": "^4.6.7"
   }
 }

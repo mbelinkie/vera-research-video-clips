@@ -43,6 +43,12 @@ export function reloadedPlace(): ReloadPlace | undefined {
   ) as PerformanceNavigationTiming[];
   if (navigation?.type !== "reload" && navigation?.type !== "back_forward")
     return undefined;
+  return placeInTab();
+}
+
+/** The project last open in this tab and who had it open, however the page was
+ * reached. The address may still name it after someone else signs in. */
+export function placeInTab(): ReloadPlace | undefined {
   try {
     return parseReloadPlace(sessionStorage.getItem(KEY));
   } catch {

@@ -1,3 +1,5 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
 /**
  * "Not a member" (RS-DF-10, #253), from TL1104 VERA shell r2: someone signed
  * in opened a link to a project they are not a member of. The page names
@@ -6,12 +8,19 @@
  * project opens the design's dark dialog (vera-new-project.generated.tsx),
  * which creates a real project and opens it.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { SessionProfileSchema } from "@research-video/contracts";
 
 import { cloudFetch, type UnavailableHandler } from "./browser-api.ts";
-import { NewProjectDialog } from "./research-project-actions.tsx";
+import {
+  NEW_PROJECT_DRAFT,
+  NewProjectDialog,
+} from "./research-project-actions.tsx";
+import {
+  ProjectDraftContext,
+  type ProjectDraftRegistry,
+} from "./project-expiry-drafts.tsx";
 import { LiftedVeraNoAccess } from "./lifted/vera-no-access.generated.tsx";
 import { ResearchFrameHeader } from "./research-frame-header.tsx";
 
@@ -25,7 +34,12 @@ export type ResearchNoAccessPageProps = Readonly<{
   };
   /** Names of the member's own projects, for the design's "taken" check. */
   ownProjectNames: readonly string[];
+  drafts?: ProjectDraftRegistry | undefined;
+  accountNotice?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy?: boolean;
+  canStartProjects?: boolean;
   onGoHome(): void;
   onSignOut(): void;
   /** Create the project; resolves when it is open, rejects when it failed. */
@@ -37,7 +51,9 @@ export type ResearchNoAccessPageProps = Readonly<{
 
 export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
   const root = useRef<HTMLDivElement>(null);
-  const [newOpen, setNewOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(() =>
+    Boolean(props.drafts?.peek(NEW_PROJECT_DRAFT)),
+  );
   // The card names the account: the design's "(email)" is the member's
   // handle here, as in the account menu (the session carries no email). If
   // the profile can't be read it names the account by its display name.
@@ -83,9 +99,12 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
   return (
     <div ref={root} className="research-frame-page">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={account}
+        discordSettings={props.discordSettings}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -97,11 +116,13 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
         onGoHome={props.onGoHome}
         onSignOut={props.onSignOut}
         home={{
+          canStartProjects: props.canStartProjects ?? true,
           onNew: () => {
-            setNewOpen(true);
+            if (props.canStartProjects !== false) setNewOpen(true);
           },
         }}
       />
+      {props.accountNotice}
       {handle === undefined ? (
         <main className="research-no-access-wait" aria-busy="true" />
       ) : (
@@ -111,12 +132,14 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
           goHome={() => props.onGoHome()}
         />
       )}
-      {newOpen && (
-        <NewProjectDialog
-          onCreate={props.onCreateProject}
-          ownProjectNames={props.ownProjectNames}
-          onClose={close}
-        />
+      {newOpen && props.canStartProjects !== false && (
+        <ProjectDraftContext.Provider value={props.drafts}>
+          <NewProjectDialog
+            onCreate={props.onCreateProject}
+            ownProjectNames={props.ownProjectNames}
+            onClose={close}
+          />
+        </ProjectDraftContext.Provider>
       )}
     </div>
   );
@@ -131,6 +154,9 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
 export function ResearchAccessCheckPage(props: {
   account: { name: string };
   failed: boolean;
+  accountNotice?: ReactNode;
+  discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
   signOutBusy: boolean;
   onRetry(): void;
   onGoHome(): void;
@@ -139,9 +165,12 @@ export function ResearchAccessCheckPage(props: {
   return (
     <div className="research-frame-page research-access-check">
       <ResearchFrameHeader
+        hideHelp
         projectName=""
         role="viewer"
         account={props.account}
+        discordSettings={props.discordSettings}
+        accountReading={props.accountReading}
         tab="sources"
         counts={{}}
         sync="synced"
@@ -152,6 +181,7 @@ export function ResearchAccessCheckPage(props: {
         onSignOut={props.onSignOut}
         home={{ onNew: () => {} }}
       />
+      {props.accountNotice}
       <main>
         <div data-access-check={props.failed ? "failed" : "checking"}>
           {props.failed ? (

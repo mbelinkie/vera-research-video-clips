@@ -17,7 +17,6 @@ export function immediateBatchRequest(videoUrl: string) {
     inputs: [canonicalUrl],
     targetLanguage: "en",
     transcriptionProfile: "default",
-    sourcePolicy: "prefer-existing",
     executionLocation: "local",
     priority: "high",
   });
@@ -43,6 +42,17 @@ const stageMessages: Partial<Record<BatchItem["state"], string>> = {
   translating: "Preparing the English transcript.",
   aligning: "Preparing transcript timing.",
   uploading: "Saving the verified transcript.",
+};
+
+/** Paid work that was refused before it ran, so nothing was charged. */
+const paidRefusalMessages: Readonly<Record<string, string>> = {
+  paid_service_not_allowed:
+    "This project does not allow this paid service for your role.",
+  monthly_limit_reached:
+    "This project's monthly limit for paid services is reached.",
+  paid_estimate_unavailable: "The paid service estimate is unavailable.",
+  paid_terms_changed:
+    "The paid service or its terms changed after this was started, so it did not run. Start it again to see the current terms.",
 };
 
 /** Never display item.error.message: workers can put paths or stderr in it. */
@@ -101,7 +111,8 @@ export function immediateProgress(item: BatchItem): ImmediateProgress {
                 ? "Required transcription tools or models are missing on the Producer Mac."
                 : item.error?.code === "previous_alignment_pending"
                   ? "An earlier word alignment attempt must stop before retrying on this worker."
-                  : "Transcript processing failed; check the local worker and retry.";
+                  : (paidRefusalMessages[item.error?.code ?? ""] ??
+                    "Transcript processing failed; check the local worker and retry.");
     return { kind: "failed", message };
   }
   return {

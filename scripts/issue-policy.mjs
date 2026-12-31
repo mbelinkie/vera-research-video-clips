@@ -87,7 +87,7 @@ function reconcileWarning(api, endpoint, problems) {
     api("DELETE", commentPath(id));
 }
 
-function gh(method, endpoint, payload, paginate = false) {
+export function gh(method, endpoint, payload, paginate = false) {
   const args = ["api", "--method", method, endpoint];
   if (paginate) args.push("--paginate", "--slurp");
   if (payload) args.push("--input", "-");

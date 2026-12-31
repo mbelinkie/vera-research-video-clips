@@ -181,6 +181,49 @@ timings and their provenance unchanged. The new CSS ceiling is 20,806.25
 bytes. No renderer, stylesheet, fidelity reference or comparison logic is
 changed. Future growth remains subject to the same budget rule.
 
+### CSS reference refresh (#1018)
+
+The 16,645 gzip-byte reference (20,806.25-byte ceiling) predates the
+approved Project settings, Members, archive, Help and saved-page styles
+merged since PR #883. Main has almost no CSS budget left. Hosted Linux CI
+measurements reported in #1018 on 2026-12-26:
+
+| Build                      | CSS gzip bytes | Run                                                                                                          |
+| -------------------------- | -------------: | ------------------------------------------------------------------------------------------------------------ |
+| main `f171e47d`            |         20,616 | [51914065934 (base bundle)](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/51914065934) |
+| #1012 PDF reader           |         21,815 | [51914065934](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/51914065934)               |
+| #1016 keywords in settings |         21,039 | [51917977692](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/51917977692)               |
+| #1017 Text / Page picture  |         21,149 | [51918272085](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/51918272085)               |
+
+The local PDF reader repair `14d15e9e` reportedly measured 22,529 total CSS gzip
+bytes, including 1,884 in a PDF-only file. The three feature PRs together
+are estimated at about 23,500, not a measured combined build. Adopt the
+measured main value of 20,616 as the CSS-only reference. Keep the +25%
+tolerance, giving a ceiling of 25,770 bytes. All emitted CSS, including
+deferred styles, still counts; 25,771 fails. JS and timing references,
+their environment/provenance, stylesheets and comparison logic are
+unchanged. Feature PRs pick up the reference by merging main after this
+refresh, not by adjusting their own budgets.
+
+### CSS reference refresh (#1131)
+
+The 20,616 gzip-byte reference (25,770-byte ceiling) predates the approved
+Sound screen (#1075), PDF reader and settings styles. Main itself is now over
+the ceiling, so every pull request that merges main fails. Hosted Linux CI
+measurements, 2026-12-27:
+
+| Measured with           | CSS gzip bytes | Run (base bundle)                                                                              |
+| ----------------------- | -------------: | ---------------------------------------------------------------------------------------------- |
+| no PDF reader, no #1075 |         21,812 | [52153963381](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52153963381) |
+| PDF reader, no #1075    |         24,685 | [52154483247](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52154483247) |
+| both (main `6c61bd35`)  |         27,543 | [52155157937](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52155157937) |
+| both (main `18f097ca`)  |         27,543 | [52160561654](https://github.com/mbelinkie/vera-research-video-clips/actions/runs/52160561654) |
+
+Adopt the measured main value of 27,543 as the CSS-only reference. Keep the
++25% tolerance, giving a ceiling of 34,428.75 bytes; 34,429 fails. All emitted
+CSS, including deferred styles, still counts. JS and timing references, their
+environment/provenance, stylesheets and comparison logic are unchanged.
+
 ## Live catalog refresh comparison (#491)
 
 Run `npm run test:perf:refresh` separately on the same isolated Linux runner as

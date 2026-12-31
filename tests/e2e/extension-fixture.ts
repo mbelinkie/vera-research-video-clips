@@ -156,6 +156,41 @@ export async function createSyntheticExtensionFixture(): Promise<SyntheticFixtur
     requests.push(url.pathname);
     if (
       request.method === "POST" &&
+      url.pathname === "/extension/v1/connection-info"
+    ) {
+      write(
+        response,
+        200,
+        JSON.stringify({
+          accountId: "11111111-1111-4111-8111-111111111111",
+          account: "Synthetic account",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        }),
+        "application/json",
+      );
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/extension/v1/projects/synthetic-project/capture-source"
+    ) {
+      write(
+        response,
+        200,
+        JSON.stringify({ sourceId: null, quoteCount: 0 }),
+        "application/json",
+      );
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/extension/v1/projects/synthetic-project/capture-topics"
+    ) {
+      write(response, 200, "[]", "application/json");
+      return;
+    }
+    if (
+      request.method === "POST" &&
       url.pathname === "/extension/v1/projects"
     ) {
       write(
@@ -175,11 +210,16 @@ export async function createSyntheticExtensionFixture(): Promise<SyntheticFixtur
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        captures.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        captures.push(body);
         write(
           response,
           200,
-          JSON.stringify({ captureId: "synthetic-capture" }),
+          JSON.stringify({
+            captureId: body.requestId,
+            sourceId: "33333333-3333-4333-8333-333333333333",
+            missingPictures: [],
+          }),
           "application/json",
         );
       });
