@@ -17,12 +17,16 @@ import {
   type ExportRequest,
   type LibrarySource,
 } from "@research-video/contracts";
-import { clipLibraryPresetOptions } from "./clip-library-export.ts";
+import {
+  clipLibraryPresetOptions,
+  type ClipLibraryPresetOption,
+} from "./clip-library-export.ts";
 import type { LibraryClip } from "./library-clip-metadata.ts";
 import {
   jsonWrite,
   projectPath,
   readResearch,
+  ResearchRequestError,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -160,6 +164,44 @@ export async function readWebExportPresets(
       { signal },
     ),
   );
+}
+
+/** Preset availability must not hide a fresh, authorized export status. */
+export async function readWebExportPanelData(
+  request: ResearchRequest,
+  item: LibraryClip,
+  source: LibrarySource,
+  canWrite: boolean,
+  signal: AbortSignal,
+): Promise<{
+  entry: ClipLibraryEntry | null;
+  presets: ClipLibraryPresetOption[];
+  presetsUnavailable: boolean;
+}> {
+  const [entry, presets] = await Promise.allSettled([
+    readWebExportEntry(request, item, source, signal),
+    canWrite
+      ? readWebExportPresets(request, item.projectId, signal)
+      : Promise.resolve([]),
+  ]);
+  signal.throwIfAborted();
+  if (entry.status === "rejected") throw entry.reason;
+  if (presets.status === "rejected") {
+    const reason: unknown = presets.reason;
+    // Match Research's fail-closed scope/access refusal semantics.
+    if (
+      reason instanceof ResearchScopeError ||
+      (reason instanceof ResearchRequestError &&
+        [401, 403, 404].includes(reason.status))
+    )
+      throw reason;
+    return { entry: entry.value, presets: [], presetsUnavailable: true };
+  }
+  return {
+    entry: entry.value,
+    presets: presets.value,
+    presetsUnavailable: false,
+  };
 }
 
 /** Select only an unambiguous current request; never cancel an arbitrary leaf. */

@@ -11,6 +11,7 @@ import { resolveExportSettings } from "@research-video/export-settings";
 import {
   exactWebExportClip,
   readWebExportEntry,
+  readWebExportPanelData,
   startWebExport,
   updateWebExport,
   webExportBody,
@@ -259,6 +260,122 @@ describe("Library web export", () => {
     await expect(readWebExportEntry(request, item, source)).rejects.toThrow(
       "did not match this project",
     );
+  });
+  it("keeps a fresh queued leaf through a preset outage and recovers the catalog", async () => {
+    const waiting = {
+      ...entry,
+      clip: { ...clip, exportStatus: "queued", version: 2 },
+      currentLeaves: [leaf],
+    };
+    let failPresets = true;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith("/export-presets"))
+        return failPresets
+          ? new Response("Unavailable", { status: 503 })
+          : json({ projectPresets: [], personalPresets: [] });
+      if (path.includes("/clip-library?")) return json(page([waiting]));
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const signal = new AbortController().signal;
+    const partial = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      true,
+      signal,
+    );
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/api/projects/${item.projectId}/clip-library?limit=1&clipId=${item.id}`,
+      `/api/projects/${item.projectId}/export-presets`,
+    ]);
+    expect(partial.entry?.clip.id).toBe(item.id);
+    expect(partial.entry && webExportLeaf(partial.entry)).toMatchObject(leaf);
+    expect(partial.presets).toEqual([]);
+    expect(partial.presetsUnavailable).toBe(true);
+    failPresets = false;
+    const recovered = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      true,
+      signal,
+    );
+    expect(recovered.entry && webExportLeaf(recovered.entry)).toMatchObject(
+      leaf,
+    );
+    expect(recovered.presetsUnavailable).toBe(false);
+    expect(recovered.presets.map((option) => option.key)).toContain(
+      "application_default",
+    );
+  });
+  it("does not treat successful presets as successful status", async () => {
+    const request = vi.fn(async (path: string) =>
+      path.endsWith("/export-presets")
+        ? json({ projectPresets: [], personalPresets: [] })
+        : new Response("Unavailable", { status: 503 }),
+    );
+    await expect(
+      readWebExportPanelData(
+        request,
+        item,
+        source,
+        true,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+  });
+  it.each([401, 403, 404])(
+    "discards queued status on preset access refusal %s",
+    async (status) => {
+      const request = vi.fn(async (path: string) =>
+        path.endsWith("/export-presets")
+          ? new Response("Refused", { status })
+          : json(
+              page([
+                {
+                  ...entry,
+                  clip: { ...clip, exportStatus: "queued" },
+                  currentLeaves: [leaf],
+                },
+              ]),
+            ),
+      );
+      await expect(
+        readWebExportPanelData(
+          request,
+          item,
+          source,
+          true,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ status });
+    },
+  );
+  it("loads read-only status without requesting presets", async () => {
+    const request = vi.fn(async (path: string) => {
+      if (!path.includes("/clip-library?"))
+        throw new Error(`Unexpected path: ${path}`);
+      return json(
+        page([
+          {
+            ...entry,
+            clip: { ...clip, exportStatus: "queued" },
+            currentLeaves: [leaf],
+          },
+        ]),
+      );
+    });
+    const result = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      false,
+      new AbortController().signal,
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result.entry && webExportLeaf(result.entry)).toMatchObject(leaf);
+    expect(result.presets).toEqual([]);
+    expect(result.presetsUnavailable).toBe(false);
   });
   it("previews named settings, creates one cloud request, and never requires a local Desktop", async () => {
     const request = vi.fn(async () => json(page([entry])));
