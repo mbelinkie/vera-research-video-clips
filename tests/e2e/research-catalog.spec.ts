@@ -16381,6 +16381,251 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         },
       };
     }
+    // #1290: enough words to exceed the staged transcript draw, a genuine
+    // silent gap, and room before/after the spoken transcript in the player.
+    const longPublication = (timed: boolean) => {
+      const publication = publish(timed);
+      const track = publication.english.track;
+      const words = (i: number) => [
+        `caption${i}`,
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+      ];
+      const start = (i: number) => 2_000 + i * 4_000 + (i >= 301 ? 6_000 : 0);
+      const segments = Array.from({ length: 400 }, (_, i) => ({
+        id: id(0xa000 + i),
+        trackId: track.id,
+        ordinal: i,
+        startMs: start(i),
+        endMs: start(i) + 3_000,
+        text: words(i).join(" "),
+      }));
+      const english = {
+        track,
+        segments,
+        tokens: segments.flatMap((segment, i) =>
+          words(i).map((text, k) => ({
+            id: id(0xb000 + i * 20 + k),
+            segmentId: segment.id,
+            ordinal: i * 20 + k,
+            text,
+            ...(timed
+              ? {
+                  startMs: start(i) + k * 250,
+                  endMs: start(i) + (k + 1) * 250,
+                  alignmentStatus: "acoustic",
+                }
+              : {}),
+          })),
+        ),
+      };
+      return { ...publication, english, original: english };
+    };
+    const momentTimes = [
+      1_202_350, 1_206_000, 1_208_500, 1_211_000, 1_000, 1_700_000,
+    ];
+    async function openMomentTranscript(
+      page: Page,
+      timed: boolean,
+      hold?: Promise<void>,
+      desktop = false,
+    ) {
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        desktop ? { durationMs: 1_800_000, playerDuration: 1800 } : undefined,
+        async () => {
+          if (!desktop)
+            await page.route("https://www.youtube.com/iframe_api", (route) =>
+              route.fulfill({
+                contentType: "application/javascript",
+                body: youtubeApiStub
+                  .replace(
+                    "getDuration(){return 600}",
+                    "getDuration(){return 1800}",
+                  )
+                  .replace(
+                    "window.__veraSeekCalls=[];",
+                    "window.__veraSeekCalls=[];window.__veraPlayCalls=0;",
+                  )
+                  .replace(
+                    "playVideo(){",
+                    "playVideo(){window.__veraPlayCalls++;",
+                  ),
+              }),
+            );
+          await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+            route.fulfill({
+              json: {
+                sourceId: videoId,
+                title: "A fixture video",
+                reason: null,
+                url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                moments: momentTimes.map((timecodeMs, i) => ({
+                  id: id(900 + i),
+                  timecodeMs,
+                  note: `Moment ${i}`,
+                  authorId: userId,
+                  authorName: "Fixture Researcher",
+                  createdAt: now,
+                })),
+              },
+            }),
+          );
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+            async (route) => {
+              await hold;
+              await route.fulfill({ json: longPublication(timed) });
+            },
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      const rail = page.getByRole("complementary", { name: "Player" });
+      return {
+        text,
+        rail,
+        scroller: text.locator("xpath=.."),
+        amber: text.locator(
+          '[data-c][style*="244, 225, 185"], [data-c][style*="#f4e1b9"]',
+        ),
+        cue: (i: number) =>
+          rail.getByRole("button", {
+            name: new RegExp(`^Cue the player to .*Moment ${i}(?:$|[,.])`),
+          }),
+      };
+    }
+
+    for (const timed of [false, true]) {
+      test(`saved moment transcript: late paused cue, gap and endpoints (${timed ? "word" : "caption"} timing)`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        const f = await openMomentTranscript(page, timed);
+        await expect(f.text).toContainText("caption0");
+        const scrollTop = () => f.scroller.evaluate((node) => node.scrollTop);
+        const resetScroll = () =>
+          f.scroller.evaluate((node) => {
+            node.scrollTop = 0;
+          });
+        const expected = (i: number) =>
+          `caption${i} one two three four five six seven eight nine`;
+        const flash = async (i: number, phrase: string) => {
+          const cue = f.cue(i);
+          await cue.click();
+          await expect(cue).toBeFocused();
+          await expect(
+            f.rail.getByRole("button", { name: "Play", exact: true }),
+          ).toBeVisible();
+          await expect
+            .poll(() => seeks(page).then((calls) => calls.at(-1)))
+            .toBe(momentTimes[i]! / 1000);
+          await expect
+            .poll(() => f.amber.allTextContents().then((runs) => runs.join("")))
+            .toBe(phrase);
+          expect(
+            await f.amber.evaluateAll((runs) => {
+              const view = runs[0]!
+                .closest('[role="document"]')!
+                .parentElement!.getBoundingClientRect();
+              return runs.every((run) => {
+                const rect = run.getBoundingClientRect();
+                return rect.top >= view.top && rect.bottom <= view.bottom;
+              });
+            }),
+          ).toBe(true);
+        };
+        await resetScroll();
+        await flash(0, timed ? "one" : expected(300));
+        expect(await scrollTop()).toBeGreaterThan(300);
+        expect(
+          await f.scroller.evaluate(
+            (node) => getComputedStyle(node).scrollBehavior,
+          ),
+        ).toBe("auto");
+        // The same moment restarts its flash, and the user may read elsewhere.
+        await expect(f.amber).toHaveCount(0);
+        await flash(0, timed ? "one" : expected(300));
+        await resetScroll();
+        await expect(f.amber).toHaveCount(0);
+        expect(await scrollTop()).toBe(0);
+        await flash(1, expected(300));
+        await flash(2, expected(300)); // equal gap distance: earlier line
+        await flash(3, expected(301));
+        await flash(4, expected(0));
+        await flash(5, expected(399));
+        expect(
+          await page.evaluate(() => Reflect.get(window, "__veraPlayCalls")),
+        ).toBe(0);
+        expect(await seeks(page)).toEqual(
+          [momentTimes[0], ...momentTimes].map((ms) => ms! / 1000),
+        );
+      });
+    }
+
+    test("saved moment transcript: selection and both marks survive a cue", async ({
+      page,
+    }) => {
+      const f = await openMomentTranscript(page, true, undefined, true);
+      await expect(f.text).toContainText("caption0");
+      await f.text.focus();
+      await f.text.press("Shift+ArrowRight");
+      await f.text.press("Shift+ArrowRight");
+      const tools = page.locator('[data-f="tools"]');
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      const blue = f.text.locator(
+        '[data-c][style*="#b9d3f5"], [data-c][style*="185, 211, 245"]',
+      );
+      await expect(input).toBeVisible();
+      await expect(output).toBeVisible();
+      const selection = await blue.allTextContents();
+      expect(selection.join("").trim()).not.toBe("");
+      const marks = [await input.inputValue(), await output.inputValue()];
+      await f.cue(0).click();
+      await expect(f.amber).toHaveText("one");
+      expect(await blue.allTextContents()).toEqual(selection);
+      await expect(input).toHaveValue(marks[0]!);
+      await expect(output).toHaveValue(marks[1]!);
+      await expect(
+        f.rail.getByRole("button", { name: "Play", exact: true }),
+      ).toBeVisible();
+    });
+
+    test("saved moment transcript: loading cue is never replayed on readiness", async ({
+      page,
+    }) => {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        const f = await openMomentTranscript(page, false, hold);
+        await expect(f.text).toHaveCount(0);
+        await f.cue(0).click();
+        await expect.poll(() => seeks(page)).toEqual([momentTimes[0]! / 1000]);
+        release();
+        await expect(f.text).toContainText("caption0");
+        await expect(f.text).toContainText("caption399");
+        await expect(f.amber).toHaveCount(0);
+        expect(await f.scroller.evaluate((node) => node.scrollTop)).toBe(0);
+        await f.cue(0).click();
+        await expect(f.amber.first()).toBeVisible();
+      } finally {
+        release();
+      }
+    });
+
     const at = (page: Page, seconds: number) =>
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
