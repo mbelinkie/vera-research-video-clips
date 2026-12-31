@@ -2247,6 +2247,15 @@ it("publishes scoped PDF stills from canonical page bytes and rejects tampered o
   expect((await submit()).json().id).toBe(item.id);
   expect((await submit(owner, { ...payload, page: 2 })).statusCode).toBe(409);
   expect(await pageRows(sourceId)).toHaveLength(1);
+  // A caption is optional; the same request again is the same still.
+  const { title: _title, ...untitled } = { ...payload, idempotencyKey: "bare" };
+  const bare = await submit(owner, untitled);
+  expect(bare.statusCode, bare.body).toBe(201);
+  expect(bare.json().content).toEqual({ credit: "Credit" });
+  expect((await submit(owner, untitled)).json().id).toBe(bare.json().id);
+  expect(
+    (await submit(owner, { ...untitled, title: "Later" })).statusCode,
+  ).toBe(409);
   const manifest = await cloud.inject({
     url: base + "/stills/" + item.id + "/assets",
     headers: auth(viewer),
