@@ -229,7 +229,7 @@ it("reads and builds only the exact version", async () => {
   await expect(read(logged.id, 1)).rejects.toMatchObject({ statusCode: 404 });
 });
 
-it("gives an imported copy its own project, ID and version", async () => {
+it("gives an imported copy its own project, ID, version and import mark", async () => {
   const item = await libraryClip();
   const target = (
     await catalog.createProject(actor, { name: "Copy", kind: "shared" })
@@ -253,6 +253,15 @@ it("gives an imported copy its own project, ID and version", async () => {
       projectId: target,
       version: 1,
       source: expect.objectContaining({ title: "Harbor reel", localFile }),
+      importProvenance: {
+        originProjectId: project,
+        originProjectName: "Clips",
+        originItemId: item.id,
+        originVersion: item.version,
+        importedBy: actor.userId,
+        importedAt: expect.any(String),
+        operationId: receipt.operationId,
+      },
     }),
   ]);
   expect(

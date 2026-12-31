@@ -6205,7 +6205,7 @@ export class SharedProjectCatalog {
         const result = await this.database.query<DbRow>(
           `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
-            ${importProvenanceOf("c")} AS import_provenance
+            ${importProvenanceOf(withLibrary ? "logged" : "c")} AS import_provenance
            FROM ${clipIndex} c
            ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
