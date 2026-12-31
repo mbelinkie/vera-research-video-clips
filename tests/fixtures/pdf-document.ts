@@ -137,7 +137,7 @@ export function restrictedPdfFixture(
 }
 
 /** Mixed PDF: raster-only words, native words, then a genuinely blank page. */
-export function ocrPdfFixture() {
+export function ocrPdfFixture(scanOnly = false) {
   const width = 640;
   const height = 400;
   const canvas = createCanvas(width, height);
@@ -156,7 +156,9 @@ export function ocrPdfFixture() {
     `<< ${extra}/Length ${content.length} >>\nstream\n${content}\nendstream`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3 >>",
+    scanOnly
+      ? "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+      : "<< /Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 400] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>",
     stream(
       scan,

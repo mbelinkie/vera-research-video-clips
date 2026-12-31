@@ -147,7 +147,7 @@ export async function publishKeptStill(
   catalog: CloudApiDependencies["catalog"],
   actor: AuthenticatedActor,
   projectId: string,
-  metadata: StillUpload,
+  metadata: Omit<StillUpload, "title"> & { title?: string | undefined },
   bytes: Buffer,
   provenance: Omit<StillAssetManifest["provenance"], "inputSha256">,
   sourceId?: string,
@@ -173,7 +173,9 @@ export async function publishKeptStill(
         create: CreateSourceRequestSchema.parse({
           kind: "image",
           bibliography: {
-            title: { value: metadata.title, state: "confirmed" },
+            ...(metadata.title && {
+              title: { value: metadata.title, state: "confirmed" },
+            }),
             ...(metadata.credit && {
               credit: { value: metadata.credit, state: "confirmed" },
             }),

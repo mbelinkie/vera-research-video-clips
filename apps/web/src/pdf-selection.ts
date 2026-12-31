@@ -262,3 +262,83 @@ export function pdfEarlierPageText(
   }
   return native.slice(0, end);
 }
+
+export type PdfSelectionEnd = { x: number; top: number; bottom: number };
+
+/** Where the words of a selection begin and end on screen. A native range can
+ * begin or end in the space around the words, which has no place of its own. */
+export function readPdfSelectionEnds(
+  reader: HTMLElement,
+): { start: PdfSelectionEnd; end: PdfSelectionEnd } | undefined {
+  const { kind } = readPdfReaderSelection(reader);
+  if (kind !== "valid" && kind !== "cross-page") return undefined;
+  const range = reader.ownerDocument.getSelection()!.getRangeAt(0);
+  const part = reader.ownerDocument.createRange();
+  type TextEnd = { node: Node; offset: number; rect: DOMRect };
+  let first: TextEnd | undefined;
+  let last: TextEnd | undefined;
+  for (const layer of reader.querySelectorAll(
+    ".pdf-page[data-pdf-ready=true] .pdf-text-layer",
+  )) {
+    const nodes = reader.ownerDocument.createTreeWalker(
+      layer,
+      4 /* NodeFilter.SHOW_TEXT */,
+    );
+    for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+      if (!range.intersectsNode(node)) continue;
+      part.setStart(
+        node,
+        node === range.startContainer ? range.startOffset : 0,
+      );
+      part.setEnd(
+        node,
+        node === range.endContainer
+          ? range.endOffset
+          : (node.textContent?.length ?? 0),
+      );
+      for (const rect of part.getClientRects()) {
+        if (!rect.width || !rect.height) continue;
+        first ??= { node, offset: part.startOffset, rect };
+        last = { node, offset: part.endOffset, rect };
+      }
+    }
+  }
+  // Native caret positions follow the text's direction, including RTL runs.
+  const caret = ({ node, offset, rect }: TextEnd, side: "left" | "right") => {
+    part.setStart(node, offset);
+    part.collapse(true);
+    const position = part.getBoundingClientRect();
+    // A quarter-turn can leave the caret with no vertical extent.
+    return position.height > position.width
+      ? { x: position.x, top: position.top, bottom: position.bottom }
+      : { x: rect[side], top: rect.top, bottom: rect.bottom };
+  };
+  return first && last
+    ? { start: caret(first, "left"), end: caret(last, "right") }
+    : undefined;
+}
+
+/** The place in a page's words nearest a point, or nothing outside them. */
+export function pdfTextAtPoint(
+  reader: HTMLElement,
+  x: number,
+  y: number,
+): { node: Node; offset: number } | undefined {
+  const document = reader.ownerDocument;
+  let place: { node: Node; offset: number } | undefined;
+  if (typeof document.caretPositionFromPoint === "function") {
+    const caret = document.caretPositionFromPoint(x, y);
+    if (caret) place = { node: caret.offsetNode, offset: caret.offset };
+  } else {
+    const caret = document.caretRangeFromPoint(x, y);
+    if (caret)
+      place = { node: caret.startContainer, offset: caret.startOffset };
+  }
+  return place?.node.nodeType === 3 /* Node.TEXT_NODE */ &&
+    reader.contains(place.node) &&
+    place.node.parentElement?.closest(
+      ".pdf-page[data-pdf-ready=true] .pdf-text-layer",
+    )
+    ? place
+    : undefined;
+}
