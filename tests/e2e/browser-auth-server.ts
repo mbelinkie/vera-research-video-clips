@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -63,16 +64,20 @@ const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html"))) {
   throw new Error("Browser auth fixture requires npm run build:web first.");
 }
+const fixtureKey = process.env.VERA_BROWSER_AUTH_FIXTURE_KEY;
+if (!fixtureKey) {
+  throw new Error(
+    "Start the browser auth fixture via playwright.auth.config.ts.",
+  );
+}
 const temp = mkdtempSync(join(tmpdir(), "vera-test-tls-"));
+writeFileSync(join(temp, "key.pem"), fixtureKey, { mode: 0o600 });
 execFileSync(
   "openssl",
   [
     "req",
     "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-keyout",
+    "-key",
     join(temp, "key.pem"),
     "-out",
     join(temp, "cert.pem"),
