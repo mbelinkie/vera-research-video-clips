@@ -17622,7 +17622,11 @@ describe("logged export delivery", () => {
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
     const library = () =>
-      catalog.listClipLibrary(owner, projectId, { limit: 1, clipId });
+      catalog.listClipLibrary(owner, projectId, {
+        limit: 1,
+        clipId,
+        completed: "any",
+      });
     expect((await library()).entries[0]).toMatchObject({
       clip: { exportStatus: "queued" },
       currentLeaves: [{ requestId: replacement!.id, state: "queued" }],
