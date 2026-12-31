@@ -1,4 +1,7 @@
+// scripts/package-chrome-extension.py replaces these two lines in the Chrome
+// Web Store copy, which connects only to VERA's own address.
 export const DEFAULT_VERA_ORIGIN = "http://127.0.0.1:43112";
+export const OTHER_SERVERS_ALLOWED = true;
 
 export function veraOrigin(value) {
   const url = new URL(value);
