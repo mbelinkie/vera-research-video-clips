@@ -1,7 +1,9 @@
+import type { LibraryAddress } from "./project-address.ts";
 import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
 import React, {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -84,7 +86,24 @@ function App() {
   const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
-  const [destination, setDestination] = useState<ProjectDestination>("videos");
+  const [libraryAddressIntent, setLibraryAddressIntent] = useState<{
+    address: LibraryAddress;
+    account: object;
+    role: ProjectSummary["currentUserRole"];
+  }>();
+  const clearLibraryAddress = useCallback(
+    () => setLibraryAddressIntent(undefined),
+    [],
+  );
+  const [destination, setDestinationState] =
+    useState<ProjectDestination>("videos");
+  const setDestination = useCallback(
+    (next: ProjectDestination) => {
+      clearLibraryAddress();
+      setDestinationState(next);
+    },
+    [clearLibraryAddress],
+  );
   const [researchCounts, setResearchCounts] = useState<{
     scope: object;
     counts: { sources: number; library: number };
@@ -598,6 +617,7 @@ function App() {
   }
 
   function selectProject(nextProjectId: string) {
+    clearLibraryAddress();
     clearNotification();
     if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
@@ -656,6 +676,22 @@ function App() {
     user?.id,
     Boolean(activeProject && activeProject.currentUserRole !== "viewer"),
   );
+  const activeLibraryAddress =
+    authorization &&
+    user &&
+    projectsLoaded &&
+    !projectsFailed &&
+    libraryAddressIntent?.account === notificationAccount &&
+    libraryAddressIntent.address.projectId === activeProject?.id &&
+    libraryAddressIntent.role === activeProject.currentUserRole &&
+    activeProject.state === undefined &&
+    activeProject.administratorAccess?.membershipRole !== null &&
+    destination === "clips"
+      ? libraryAddressIntent.address
+      : undefined;
+  useEffect(() => {
+    if (libraryAddressIntent && !activeLibraryAddress) clearLibraryAddress();
+  }, [libraryAddressIntent, activeLibraryAddress, clearLibraryAddress]);
   const sourceScope = useMemo(
     () => ({}),
     [projectId, authorization, user?.id, activeProject?.currentUserRole],
@@ -980,6 +1016,36 @@ function App() {
                     activeProject.currentUserRole === "administrator"
                   }
                   tab={destination === "clips" ? "library" : "sources"}
+                  libraryAddressIntent={activeLibraryAddress}
+                  onLibraryAddressHandled={clearLibraryAddress}
+                  onOpenLibraryAddress={(address) => {
+                    if (
+                      currentSourceScope.current !== sourceScope ||
+                      currentNotificationAccount.current !==
+                        notificationAccount ||
+                      !authorization ||
+                      !user ||
+                      !projectsLoaded ||
+                      projectsFailed
+                    )
+                      return;
+                    const origin = projects.find(
+                      (p) =>
+                        p.id === address.projectId &&
+                        p.state === undefined &&
+                        p.administratorAccess?.membershipRole !== null,
+                    );
+                    if (!origin) return;
+                    selectProject(origin.id);
+                    setResearchSource(undefined);
+                    setKeywordSources(undefined);
+                    setDestinationState("clips");
+                    setLibraryAddressIntent({
+                      address,
+                      account: notificationAccount,
+                      role: origin.currentUserRole,
+                    });
+                  }}
                   sourceId={activeResearchSource}
                   notificationTarget={
                     activeNotificationTarget?.kind === "mention" ||

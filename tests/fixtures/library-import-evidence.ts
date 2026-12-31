@@ -393,6 +393,35 @@ export async function verifyLibraryImportEvidence(
     chained.items.find((x) => x.originItemId === mapping(id))!.targetItemId;
   put.mockRestore();
   get.mockRestore();
+  // Exercise the new columns and live membership lookup in the same real
+  // import/backup fixture for each of the four kinds and the legacy clip.
+  for (const original of [still, quote, audio, localItem, clip]) {
+    const copy = await catalog.library.getItem(
+      actor,
+      target,
+      mapping(original.id),
+    );
+    expect(copy.importProvenance).toMatchObject({
+      originProjectId: origin,
+      originProjectName: "Origin",
+      originItemId: original.id,
+      originVersion: original.version,
+      importerDisplayName: "Importer",
+      originalLoggerDisplayName: "Importer",
+    });
+    expect(copy.importProvenance?.originalLoggedAt).toBeTruthy();
+    expect(
+      await catalog.library.resolveImportOrigin(actor, target, copy.id),
+    ).toMatchObject({
+      projectId: target,
+      itemId: copy.id,
+      originProjectId: origin,
+      originItemId: original.id,
+      access: "member",
+      currentProjectName: "Origin",
+    });
+  }
+
   const before = await readPilotObjectReferences(db);
   // A new visible version of the same bytes must not replace the exact pin.
   const audioKey = libraryAudioObjectKey(
@@ -495,6 +524,32 @@ export async function verifyLibraryImportEvidence(
     expect(rows[0]!.scanned).toBe(rows[0]!.active);
   }
   const reader = reopen ? await reopen(after) : catalog;
+  for (const original of [still, quote, audio, localItem, clip]) {
+    const copy = await reader.library.getItem(
+      actor,
+      target,
+      mapping(original.id),
+    );
+    expect(copy.importProvenance).toMatchObject({
+      originProjectId: origin,
+      originProjectName: "Origin",
+      originItemId: original.id,
+      importerDisplayName: "Importer",
+      originalLoggerDisplayName: "Importer",
+    });
+    expect(copy.importProvenance?.originalLoggedAt).toBeTruthy();
+    expect(
+      await reader.library.resolveImportOrigin(actor, target, copy.id),
+    ).toEqual({
+      projectId: target,
+      itemId: copy.id,
+      originProjectId: origin,
+      originItemId: original.id,
+      originVersion: original.version,
+      access: "unavailable",
+    });
+  }
+
   for (const [project, map] of [
     [target, mapping],
     [third, chainedMapping],

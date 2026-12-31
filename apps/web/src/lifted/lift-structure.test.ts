@@ -101,7 +101,9 @@ describe("lifted regions match the design's page structure", async () => {
       let reference = html;
       // Fill substitutions keep the same design nodes with live text in place
       // of the prototype's hard-coded copy.
-      if (id === "page-workspace") {
+      // The approved import mark adds one operational slot after the source.
+      // Include that precise configured fill while still comparing every node.
+      if (id === "page-workspace" || id === "still-detail") {
         const fills = (
           region as typeof region & { fills: Record<string, string> }
         ).fills;
