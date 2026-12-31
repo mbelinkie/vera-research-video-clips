@@ -36,6 +36,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-image.js": ["GET"],
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
+  "/next/quote-passage.js": ["GET"],
   "/next/youtube-comments-client.js": ["GET"],
   "/next/youtube-comments-model.js": ["GET"],
   "/next/youtube-comments-settings.js": ["GET"],
@@ -44,6 +45,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/youtube-logo.svg": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
+  "/next/z44-research-capture.js": ["GET"],
   "/plain-research-card.js": ["GET"],
   "/v1/projects/:id/document/page-authoring/article-presentation": [],
 };
