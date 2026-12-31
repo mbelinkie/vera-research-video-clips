@@ -200,6 +200,7 @@ export function useVideoTranscript(
     enabled,
     refresh,
     completionPolling,
+    "opening",
   );
   // Keywords only add chips and bold words; without them the text still shows.
   const keywords = useProjectKeywords(request, projectId, enabled, refresh);

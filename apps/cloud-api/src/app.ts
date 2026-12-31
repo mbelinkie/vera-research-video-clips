@@ -86,7 +86,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
-  encodeCompactClipEvidence,
+  encodeVerifiedCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -383,6 +383,7 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  authoringPassagePictures?: true;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -4954,10 +4955,10 @@ export function createCloudApi(
         projectId,
         youtubeVideoId,
       );
-      // Only a page that asks for the smaller form gets it (#777). Older pages
-      // and installed desktop apps never do.
+      // The catalog has already verified and parsed each track. Pack that
+      // result for callers asking for the compact form (#777).
       return (request.query as { form?: unknown }).form === "compact"
-        ? encodeCompactClipEvidence(tracks)
+        ? encodeVerifiedCompactClipEvidence(tracks)
         : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );

@@ -127,9 +127,9 @@ jobs:
         run: |
           set -euo pipefail
           export VERA_AUTHORING_CHECKOUT="$RUNNER_TEMP/vera-authoring"
-          # Known contract-1 Authoring sources for the cross-repository rehearsal.
+          # Pin contract-1 Authoring with report retry and intake readiness support.
           git init "$VERA_AUTHORING_CHECKOUT"
-          git -C "$VERA_AUTHORING_CHECKOUT" fetch --depth=1 https://github.com/mbelinkie/vera-script-to-timeline.git 755bc473489bb612de0ebee3947c6433b3cb0f72
+          git -C "$VERA_AUTHORING_CHECKOUT" fetch --depth=1 https://github.com/mbelinkie/vera-script-to-timeline.git 7bfec48779d3b27a13e689e638fda4bbbea4c1b0
           git -C "$VERA_AUTHORING_CHECKOUT" checkout --detach FETCH_HEAD
           npm ci --ignore-scripts --no-audit --no-fund --prefix "$VERA_AUTHORING_CHECKOUT"
           npm ci --ignore-scripts --no-audit --no-fund

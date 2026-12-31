@@ -822,6 +822,18 @@ export const YouTubeSourceLookupQuerySchema = z.strictObject({
 });
 
 export const SourceListQuerySchema = z.strictObject({
+  /** The distinct sources of a Library page and its open detail. */
+  ids: z
+    .string()
+    .max(37 * (libraryPageSize + 1))
+    .transform((value) => value.split(","))
+    .pipe(
+      z
+        .array(IdSchema)
+        .min(1)
+        .max(libraryPageSize + 1),
+    )
+    .optional(),
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),

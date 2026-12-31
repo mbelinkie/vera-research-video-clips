@@ -72,6 +72,42 @@ export type ExtensionCaptureAssetReceipt = {
   provenance: z.infer<typeof SuppliedPictureProvenance>;
 };
 
+/** Only advertise a passage when its geometry fits the pinned image. */
+export function hasPassageRectangles({
+  width,
+  height,
+  normalizedRectangles,
+  pixelRectangles,
+}: Pick<
+  ExtensionCaptureAssetReceipt,
+  "width" | "height" | "normalizedRectangles" | "pixelRectangles"
+>) {
+  const fits = (rectangle: NormalizedCaptureRectangle, w: number, h: number) =>
+    rectangle &&
+    Number.isFinite(rectangle.x) &&
+    Number.isFinite(rectangle.y) &&
+    Number.isFinite(rectangle.width) &&
+    Number.isFinite(rectangle.height) &&
+    rectangle.x >= 0 &&
+    rectangle.y >= 0 &&
+    rectangle.width > 0 &&
+    rectangle.height > 0 &&
+    rectangle.x + rectangle.width <= w &&
+    rectangle.y + rectangle.height <= h;
+  return (
+    normalizedRectangles.length > 0 &&
+    normalizedRectangles.length === pixelRectangles.length &&
+    normalizedRectangles.every((rectangle) => fits(rectangle, 1, 1)) &&
+    pixelRectangles.every(
+      (rectangle) =>
+        fits(rectangle, width, height) &&
+        [rectangle.x, rectangle.y, rectangle.width, rectangle.height].every(
+          Number.isInteger,
+        ),
+    )
+  );
+}
+
 export type ExtensionCaptureReceipt = {
   captureId: string;
   kind: ExtensionCaptureRequest["kind"];

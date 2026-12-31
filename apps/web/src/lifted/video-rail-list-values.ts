@@ -80,10 +80,15 @@ export type RailActions = {
   listRef: RefObject<HTMLDivElement | null>;
 };
 
+// Reuse the formatter across every card and player update.
+const localDate = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+
 /** "17 Nov", as the design dates its records (local time). */
 export function shortDate(iso: string) {
-  const date = new Date(iso);
-  return `${date.getDate()} ${date.toLocaleString("en-GB", { month: "short" })}`;
+  return localDate.format(new Date(iso));
 }
 
 /** "1:43": a moment's time, as the design writes it. */
