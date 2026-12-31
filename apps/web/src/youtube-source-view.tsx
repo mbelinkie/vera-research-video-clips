@@ -144,6 +144,7 @@ type YouTubeSourceViewProps = Readonly<{
     playing: boolean;
     /** Changes each time someone asks to go somewhere in the video. */
     sought: number;
+    momentCueRef: RefObject<((ms: number) => void) | undefined>;
     keywordTarget?:
       | {
           intentId: string;
@@ -236,6 +237,17 @@ export function applyPendingSourceSeek(
   if (!seek(intent.ms)) return false;
   if (intent.play) play();
   return true;
+}
+
+/** A moment cue is transient: never retain a reveal for an unready column. */
+export function cueSourceMoment(
+  ms: number,
+  reason: "moment" | "start",
+  seekPaused: (ms: number) => void,
+  reveal: ((ms: number) => void) | undefined,
+) {
+  seekPaused(ms);
+  if (reason === "moment") reveal?.(ms);
 }
 
 export type CaptureDraft = {
@@ -496,6 +508,7 @@ function ScopedYouTubeSourceView({
   const message = read.error;
   const playerRef = useRef<YouTubePlayerHandle>(null);
   const seekRef = useRef<((ms: number) => boolean) | undefined>(undefined);
+  const momentCueRef = useRef<((ms: number) => void) | undefined>(undefined);
   const [playhead, setPlayhead] = useState({
     ph: 0,
     playing: false,
@@ -1115,8 +1128,18 @@ function ScopedYouTubeSourceView({
     const intent = { ms, play };
     pendingSeekRef.current = applySeek(intent) ? undefined : intent;
   }
-  function seekMoment(timecodeMs: number) {
-    seekSource(timecodeMs, false);
+  function seekMoment(
+    timecodeMs: number,
+    reason: "moment" | "start" = "moment",
+  ) {
+    // The rail pauses before onCue. The standalone list has no rail.
+    if (!onDetails) playerRef.current?.pause();
+    cueSourceMoment(
+      timecodeMs,
+      reason,
+      (ms) => seekSource(ms, false),
+      momentCueRef.current,
+    );
   }
   const seekPendingMoment = useCallback(() => {
     setPlayerReady(true);
@@ -1316,6 +1339,7 @@ function ScopedYouTubeSourceView({
               ...playhead,
               sought: playhead.sought + targetsPlayed,
               keywordTarget,
+              momentCueRef,
               capture: captureActions,
               seek: (ms) => {
                 // Plays from the word. If the player is not ready yet, the

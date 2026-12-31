@@ -13,3 +13,7 @@ When saving a video or moment in Chrome, choose topics for that video or
 moment. Switching between the two choices keeps your selection. A saved
 moment shows its own topics in the video rail. **Start clip here** fills
 those topics into the clip; you can edit them before logging.
+
+Click a saved moment to cue the paused video. If the transcript is ready,
+its words (or the nearest spoken line) briefly highlight and scroll into view.
+Your selection and In and Out marks stay as they were.

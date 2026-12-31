@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { act } from "react";
 import {
   NormalizedTranscriptSchema,
   type TranscriptSelection,
@@ -54,6 +55,8 @@ let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 /** Two picks in one caption share its In and Out, so the marks alone cannot
@@ -174,4 +177,143 @@ it("marks only Any language phrases where the language is not known, such as a w
   expect(keywordPhrasesFor(phrases, "ES")).toEqual(["Bread", "pan"]);
   // The same exact-tag rule as the match counts.
   expect(keywordPhrasesFor(phrases, "es-MX")).toEqual(["Bread"]);
+});
+
+it("reveals only a ready column, preserves the selected range and restarts its flash", async () => {
+  const text = transcriptText(captions);
+  const load = { state: "ready" as const, transcript: captions, text };
+  const selection = selectionFromCaptureWords(captions, text, 0, 1)!;
+  const cue = { current: undefined as ((ms: number) => void) | undefined };
+  const select = vi.fn();
+  const clear = vi.fn();
+  const seek = vi.fn();
+  const marks = { inMs: 0, outMs: 4000 };
+  const capture = { marks, selection, durationMs: 4000, select, clear };
+  const view = (
+    current: import("./lifted/video-transcript-values.ts").TranscriptLoad,
+    ph = 0,
+  ) => (
+    <VideoTranscript
+      load={current}
+      momentCueRef={cue}
+      keywords={[]}
+      clips={undefined}
+      ph={ph}
+      playing={false}
+      onSeek={seek}
+      capture={capture}
+    />
+  );
+  const panel = await renderPanel(view({ state: "loading" }));
+  cleanup = panel.unmount;
+  expect(cue.current).toBeUndefined();
+  await panel.rerender(view(load));
+  expect(cue.current).toBeTypeOf("function");
+  const runs = (color: string) =>
+    Array.from(panel.host.querySelectorAll<HTMLElement>("[data-c]"))
+      .filter((run) => run.getAttribute("style")?.includes(color))
+      .map((run) => run.textContent)
+      .join("");
+  expect(runs("#f4e1b9")).toBe("");
+  expect(runs("#b9d3f5")).toBe("We measured");
+  // Linkedom has no browser range geometry. Stub only the measured rectangle.
+  vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
+  vi.spyOn(document, "createRange").mockImplementation(
+    () =>
+      ({
+        setStart() {},
+        setEnd() {},
+        getBoundingClientRect: () => ({ top: 200 }),
+      }) as unknown as Range,
+  );
+  vi.useFakeTimers();
+  await act(async () => cue.current?.(2000));
+  expect(runs("#f4e1b9")).toBe(line);
+  expect(runs("#b9d3f5")).toBe("We measured");
+  await act(async () => vi.advanceTimersByTime(1000));
+  expect(runs("#f4e1b9")).toBe("");
+  await act(async () => cue.current?.(2000));
+  expect(runs("#f4e1b9")).toBe(line);
+  await act(async () => vi.advanceTimersByTime(500));
+  expect(runs("#f4e1b9")).toBe(line);
+  await panel.rerender(view(load, 2));
+  expect(runs("#f4e1b9")).toBe(line);
+  await act(async () => vi.advanceTimersByTime(150));
+  expect(runs("#f4e1b9")).toBe("");
+  expect(runs("#b9d3f5")).toBe("We measured");
+  expect(marks).toEqual({ inMs: 0, outMs: 4000 });
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  expect(seek).not.toHaveBeenCalled();
+  await act(async () => cue.current?.(2000));
+  await panel.rerender(view({ ...load, text: transcriptText(captions) }));
+  expect(runs("#f4e1b9")).toBe("");
+  await panel.rerender(view({ state: "loading" }));
+  expect(cue.current).toBeUndefined();
+  await panel.rerender(view(load));
+  expect(runs("#f4e1b9")).toBe("");
+});
+
+it("draws a late moment before measuring it once, not again on a paused tick or fade", async () => {
+  const segments = Array.from({ length: 400 }, (_, ordinal) => ({
+    id: id(1000 + ordinal),
+    trackId: captions.track.id,
+    ordinal,
+    startMs: ordinal * 4000,
+    endMs: ordinal * 4000 + 4000,
+    text: `one two three four five six seven eight nine caption${ordinal}`,
+  }));
+  const transcript = NormalizedTranscriptSchema.parse({
+    ...captions,
+    segments,
+    tokens: segments.flatMap((segment) =>
+      segment.text.split(" ").map((text, ordinal) => ({
+        id: id(10000 + segment.ordinal * 10 + ordinal),
+        segmentId: segment.id,
+        ordinal,
+        text,
+      })),
+    ),
+  });
+  const load = {
+    state: "ready" as const,
+    transcript,
+    text: transcriptText(transcript),
+  };
+  const cue = { current: undefined as ((ms: number) => void) | undefined };
+  const seek = vi.fn();
+  const view = (ph: number) => (
+    <VideoTranscript
+      load={load}
+      momentCueRef={cue}
+      keywords={[]}
+      clips={undefined}
+      ph={ph}
+      playing={false}
+      onSeek={seek}
+    />
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const panel = await renderPanel(view(0));
+  cleanup = panel.unmount;
+  expect(panel.host.textContent).not.toContain("caption390");
+  vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
+  const measuredNode = vi.fn();
+  const measure = vi.fn(() => ({ top: 1000 }));
+  vi.spyOn(document, "createRange").mockImplementation(
+    () =>
+      ({
+        setStart: measuredNode,
+        setEnd() {},
+        getBoundingClientRect: measure,
+      }) as unknown as Range,
+  );
+  await act(async () => cue.current?.(390 * 4000 + 1000));
+  expect(panel.host.textContent).toContain("caption390");
+  expect(measure).toHaveBeenCalledTimes(1);
+  expect(measuredNode.mock.calls[0]![0].textContent).toContain("caption390");
+  await panel.rerender(view(1561));
+  await act(async () => vi.advanceTimersByTime(1900));
+  expect(measure).toHaveBeenCalledTimes(1);
+  expect(seek).not.toHaveBeenCalled();
 });
