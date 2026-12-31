@@ -11,7 +11,7 @@ import {
   requireNamedCases,
 } from "./named-browser-discovery-report.mjs";
 
-// Independent literal inventory from the four required Check lanes.
+// Independent literal inventory from the required Check lanes.
 const contracts = [
   {
     id: "source-dedup",
@@ -105,6 +105,26 @@ const contracts = [
       ["#1072 retry an unconfirmed image save with different person"],
       ["#1072 retry an unconfirmed image save with different project"],
       ["#1072 retry an unconfirmed image save with discarded draft"],
+    ],
+  },
+  {
+    id: "research-293",
+    argv: [
+      "--config",
+      "playwright.auth.config.ts",
+      "--grep",
+      "Research #293 imported provenance and exact origin navigation",
+      "--workers=1",
+    ],
+    project: "chromium-auth",
+    file: "browser-auth.spec.ts",
+    names: [
+      [
+        "Research #293 imported provenance and exact origin navigation at 1280x800",
+      ],
+      [
+        "Research #293 imported provenance and exact origin navigation at 1024x768",
+      ],
     ],
   },
   {
@@ -208,14 +228,20 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/18/33 identities", () => {
+test("the five immutable descriptors retain exactly 1/4/18/2/33 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
-    ["source-dedup", "research-276", "session-expiry", "attribution"],
+    [
+      "source-dedup",
+      "research-276",
+      "session-expiry",
+      "research-293",
+      "attribution",
+    ],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 33],
+    [1, 4, 18, 2, 33],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

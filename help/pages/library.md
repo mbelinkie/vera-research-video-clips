@@ -22,3 +22,6 @@ enable export for a source that has no supported export candidate.
 ### PDF evidence
 
 A saved PDF quote shows the retained page picture with the selected words marked (typed quotes have no marks). Choose **View larger** to see the full page; Escape closes the larger view. **Open source at p. N** returns to the saved item and its physical PDF page. If the retained picture is missing, Library says so instead of inventing a replacement.
+
+Imported items show **From** followed by the original project name, the importer
+and the date of import. Open the item for more information about its origin.

@@ -126,6 +126,7 @@ import {
   type ResearchEntry,
   type ResearchEntryRead,
   linkedProjectAccess,
+  admittedLibraryAddress,
   useProjectAccess,
   type ProjectAccessScope,
 } from "./research-project-access.ts";
@@ -219,6 +220,9 @@ import {
 import {
   memberProjectId,
   ownerAuthoringAddress,
+  libraryAddress,
+  libraryInAddress,
+  type LibraryAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -269,7 +273,27 @@ function App() {
     accountReviewInAddress(window.location),
   );
   const [researchTextSize, setResearchTextSize] = useState(100);
-  const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
+  const [libraryAddressIntent, setLibraryAddressIntent] = useState<
+    LibraryAddress | undefined
+  >(() =>
+    browserMode && !explicitFixture && !reviewRequestId
+      ? libraryInAddress(window.location)
+      : undefined,
+  );
+  const clearLibraryAddress = useCallback(
+    () => setLibraryAddressIntent(undefined),
+    [],
+  );
+  const [researchTab, setResearchTabState] = useState<ResearchTab>(() =>
+    libraryAddressIntent ? "library" : "sources",
+  );
+  const setResearchTab = useCallback(
+    (tab: ResearchTab) => {
+      clearLibraryAddress();
+      setResearchTabState(tab);
+    },
+    [clearLibraryAddress],
+  );
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
     counts: { sources: number; library: number };
@@ -300,7 +324,11 @@ function App() {
   // session, and only if it is the same person. An open link comes first.
   const placeBeforeReload = useRef(
     useState(() =>
-      browserMode && !explicitFixture && !sourceReceipt && !reviewRequestId
+      browserMode &&
+      !explicitFixture &&
+      !sourceReceipt &&
+      !libraryAddressIntent &&
+      !reviewRequestId
         ? reloadedPlace()
         : undefined,
     )[0],
@@ -541,11 +569,13 @@ function App() {
     setLinkedProjectId(undefined);
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
+    clearLibraryAddress();
     const next = new URL(window.location.href);
     // The open project's address is written again below while one stays open.
     if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
+    next.searchParams.delete("libraryItemId");
     window.history.replaceState(
       {},
       "",
@@ -617,7 +647,7 @@ function App() {
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
     },
-    [captureExpiry],
+    [captureExpiry, setResearchTab],
   );
   const discardDrafts = useCallback(() => {
     accountDrafts.current = undefined;
@@ -758,6 +788,7 @@ function App() {
         if (projectInAddress(next)) next.pathname = "/";
         next.searchParams.delete("projectId");
         next.searchParams.delete("sourceId");
+        next.searchParams.delete("libraryItemId");
         window.history.replaceState(
           {},
           "",
@@ -1868,12 +1899,22 @@ function App() {
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (projectId) {
-      const next = projectAddress(projectId, openSourceId);
+      const next =
+        libraryAddressIntent?.projectId === projectId &&
+        researchTab === "library"
+          ? libraryAddress(libraryAddressIntent)
+          : projectAddress(projectId, openSourceId);
       if (window.location.pathname + window.location.search !== next)
         window.history.replaceState({}, "", next);
     } else if (projectInAddress(window.location))
       window.history.replaceState({}, "", "/");
-  }, [projectId, openSourceId, sessionUserId]);
+  }, [
+    projectId,
+    openSourceId,
+    sessionUserId,
+    libraryAddressIntent,
+    researchTab,
+  ]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
@@ -3111,6 +3152,15 @@ function App() {
     authorization && !unresolvedLinkedProject
       ? projects.find((project) => project.id === projectId)
       : undefined;
+  useEffect(() => {
+    if (
+      libraryAddressIntent &&
+      (projectId !== libraryAddressIntent.projectId ||
+        (activeProject?.id === libraryAddressIntent.projectId &&
+          activeProject.state !== undefined))
+    )
+      clearLibraryAddress();
+  }, [libraryAddressIntent, activeProject, projectId, clearLibraryAddress]);
   const handoff = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -3302,6 +3352,7 @@ function App() {
     openFreshProject(nextProjectId);
   }
   function openFreshProject(nextProjectId: string) {
+    clearLibraryAddress();
     draftRegistryRef.current?.registry.discardPending();
     pendingProjectExpiry.current = undefined;
     readmittedProjectExpiry.current = undefined;
@@ -4448,6 +4499,14 @@ function App() {
                 (!hosted || admission?.role === frameRole)
               }
               tab={researchTab}
+              libraryAddressIntent={admittedLibraryAddress(
+                libraryAddressIntent,
+                activeProject,
+                activeAdmission,
+                sessionUserId,
+                projectRequestCurrent(),
+              )}
+              onLibraryAddressHandled={clearLibraryAddress}
               sourceId={activeReceipt?.sourceId}
               sourceTarget={
                 activeReceipt && sourceTarget?.receipt === activeReceipt

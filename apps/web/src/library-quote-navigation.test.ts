@@ -2,6 +2,7 @@ import { LibraryItemSchema } from "@research-video/contracts";
 import { expect, it, vi } from "vitest";
 import {
   locateLibraryItem,
+  locateLibraryNavigation,
   locateLibraryQuote,
   matchesLocatedQuoteDetail,
 } from "./library-quote-navigation.ts";
@@ -161,4 +162,71 @@ it("refuses a clip that is gone, older or another one (#826)", async () => {
     [quote, here],
   ] as const)
     await expect(locateClip(libraryOf(item, [...rows]))).rejects.toThrow();
+});
+
+const address = { projectId: quote.projectId, itemId: quote.id };
+const locateAddress = (
+  request: Parameters<typeof locateLibraryNavigation>[0]["request"],
+  signal = new AbortController().signal,
+) => locateLibraryNavigation({ request, address }, signal);
+
+it("locates the exact addressed audio in the hidden partition beyond page one (#293)", async () => {
+  const audio = LibraryItemSchema.parse({
+    ...clip,
+    kind: "audio",
+    hidden: true,
+  });
+  const rows = Array.from({ length: 40 }, (_, index) =>
+    snapshotRow(numbered(index), true),
+  );
+  const request = libraryOf(audio, [...rows, snapshotRow(audio.id, true)]);
+  expect(await locateAddress(request)).toEqual({
+    item: audio,
+    hidden: true,
+    page: 1,
+  });
+  expect(
+    request.mock.calls.every(([path]) =>
+      path.startsWith(`/api/projects/${address.projectId}/items/`),
+    ),
+  ).toBe(true);
+});
+
+it("falls back to the Library for a deleted original, but never for denied access (#293)", async () => {
+  for (const status of [401, 403, 503]) {
+    await expect(
+      locateAddress(async () => Response.json({}, { status })),
+    ).rejects.toMatchObject({ status });
+  }
+  const request = vi.fn(async () => Response.json({}, { status: 404 }));
+  expect(await locateAddress(request)).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+  const deletedDuringLocation = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(quote))
+    .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  expect(await locateAddress(deletedDuringLocation)).toBeNull();
+});
+
+it.each([{ id: numbered(1) }, { projectId: quote.sourceId }])(
+  "rejects a different addressed item %j before locating its page",
+  async (patch) => {
+    const request = vi.fn(async () => Response.json({ ...quote, ...patch }));
+    await expect(locateAddress(request)).rejects.toThrow(
+      "Library address did not match",
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not locate another page if address read settles after cancellation", async () => {
+  const controller = new AbortController();
+  const request = vi.fn(async () => {
+    controller.abort();
+    return Response.json(quote);
+  });
+  await expect(locateAddress(request, controller.signal)).rejects.toMatchObject(
+    { name: "AbortError" },
+  );
+  expect(request).toHaveBeenCalledTimes(1);
 });
