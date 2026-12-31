@@ -291,7 +291,7 @@ describe("Library web export", () => {
     expect(partial.entry?.clip.id).toBe(item.id);
     expect(partial.entry && webExportLeaf(partial.entry)).toMatchObject(leaf);
     expect(partial.presets).toEqual([]);
-    expect(partial.presetsUnavailable).toBe(true);
+    expect(partial.presetReadFailed).toBe(true);
     failPresets = false;
     const recovered = await readWebExportPanelData(
       request,
@@ -303,7 +303,7 @@ describe("Library web export", () => {
     expect(recovered.entry && webExportLeaf(recovered.entry)).toMatchObject(
       leaf,
     );
-    expect(recovered.presetsUnavailable).toBe(false);
+    expect(recovered.presetReadFailed).toBe(false);
     expect(recovered.presets.map((option) => option.key)).toContain(
       "application_default",
     );
@@ -375,7 +375,7 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(result.entry && webExportLeaf(result.entry)).toMatchObject(leaf);
     expect(result.presets).toEqual([]);
-    expect(result.presetsUnavailable).toBe(false);
+    expect(result.presetReadFailed).toBe(false);
   });
   it("previews named settings, creates one cloud request, and never requires a local Desktop", async () => {
     const request = vi.fn(async () => json(page([entry])));

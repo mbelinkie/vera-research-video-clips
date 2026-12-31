@@ -176,7 +176,7 @@ export async function readWebExportPanelData(
 ): Promise<{
   entry: ClipLibraryEntry | null;
   presets: ClipLibraryPresetOption[];
-  presetsUnavailable: boolean;
+  presetReadFailed: boolean;
 }> {
   const [entry, presets] = await Promise.allSettled([
     readWebExportEntry(request, item, source, signal),
@@ -195,12 +195,12 @@ export async function readWebExportPanelData(
         [401, 403, 404].includes(reason.status))
     )
       throw reason;
-    return { entry: entry.value, presets: [], presetsUnavailable: true };
+    return { entry: entry.value, presets: [], presetReadFailed: true };
   }
   return {
     entry: entry.value,
     presets: presets.value,
-    presetsUnavailable: false,
+    presetReadFailed: false,
   };
 }
 

@@ -62,7 +62,7 @@ export function WebLibraryDetailExport({
     scope: typeof scope;
     entry: ClipLibraryEntry | null;
     presets: ClipLibraryPresetOption[];
-    presetsUnavailable: boolean;
+    presetReadFailed: boolean;
   };
   const [data, setData] = useState<Data>();
   const [error, setError] = useState("");
@@ -181,7 +181,7 @@ export function WebLibraryDetailExport({
                 ? "Checking export availability…"
                 : !canWrite
                   ? "Read-only access cannot export clips."
-                  : current.presetsUnavailable && eligible
+                  : current.presetReadFailed && eligible
                     ? presetUnavailableMessage
                     : "")));
   const close = () => {
