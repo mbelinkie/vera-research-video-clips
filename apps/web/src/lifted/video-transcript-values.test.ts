@@ -435,8 +435,11 @@ describe("lifted values", () => {
     ).length;
     expect(sourceCount).toBe(2);
     expect(chip.count).toBe(String(sourceCount));
-    expect(occ(text.W, "post-canopy")).toEqual([[2, 2]]);
-    expect(occ(text.W, "canopy and post")).toEqual([[0, 2]]);
+    const matches = prepareVideoTranscript(
+      { text, keywords: ["post-canopy", "canopy and post"], clips: undefined },
+      initialTranscript,
+    ).hits;
+    expect(matches.map(({ os }) => os)).toEqual([[[2, 2]], [[0, 2]]]);
     const prepared = videoTranscriptValues(
       { text, keywords: ["Canopy"], clips: undefined, ph: 0, playing: false },
       { ...initialTranscript, kwOn: "Canopy", kwAt: { Canopy: 0 } },

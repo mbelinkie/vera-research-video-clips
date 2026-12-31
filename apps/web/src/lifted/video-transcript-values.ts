@@ -160,9 +160,15 @@ function keywordOccurrences(W: readonly Word[]) {
   };
 }
 
-/** Every place a keyword phrase occurs, as rendered word ranges. */
+/** Whole-word matches for the article and PDF readers. */
 export function occ(W: readonly Word[], phrase: string) {
-  return keywordOccurrences(W)(phrase);
+  const n = design.toks(phrase).map(norm);
+  const out: [number, number][] = [];
+  if (!n.length) return out;
+  for (let i = 0; i + n.length <= W.length; i++)
+    if (n.every((part, k) => W[i + k]?.n === part))
+      out.push([i, i + n.length - 1]);
+  return out;
 }
 
 /** Words a time range covers (the design's `wordsIn`, line 235). */
