@@ -106,6 +106,8 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  CaptureAnnotationSchema,
+  type CaptureAnnotation,
   savedPageExcerpt,
   type SavedPage,
   type SavedPageQuoteRequest,
@@ -196,7 +198,12 @@ import {
   readLibrarySourceCounts,
   listLibraryItems,
 } from "./library-queries.ts";
-import { addTopics, addSourceTopics, readSourceTopics } from "./topics.ts";
+import {
+  addTopics,
+  addSourceTopics,
+  normalizeTagName,
+  readSourceTopics,
+} from "./topics.ts";
 import {
   readEffectiveProjectRole,
   type HostedProjectAuthority,
@@ -300,7 +307,8 @@ type PreparedPdfCropPage = {
 };
 
 type StillPublication = {
-  metadata: StillUpload;
+  /** A still cut from a PDF page may go without a caption. */
+  metadata: Omit<StillUpload, "title"> & { title?: string | undefined };
   source: { create: CreateSourceRequest } | { id: string };
   provenance: StillAssetManifest["provenance"];
   images: StillImages;
@@ -310,7 +318,7 @@ type StillPublication = {
 
 // Keep the pre-existing serialization order, including omitted optional fields.
 function stillCreateRetry(
-  metadata: StillUpload,
+  metadata: StillPublication["metadata"],
   provenance: StillPublication["provenance"],
   sourceId?: string,
 ) {
@@ -687,7 +695,12 @@ export class ProjectLibrary {
       };
     });
   }
-  async captureTopics(actor: Actor, projectId: string, search: string) {
+  async captureTopics(
+    actor: Actor,
+    projectId: string,
+    search: string,
+    expanded = false,
+  ) {
     return this.write(actor, projectId, async (tx) => {
       const result = await tx.query<{ name: string }>(
         `SELECT t.name FROM clip_tags t
@@ -704,7 +717,7 @@ export class ProjectLibrary {
         [
           projectId,
           search.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
-          search ? 50 : 4,
+          search || expanded ? 50 : 4,
         ],
       );
       return result.rows.map(({ name }) => name);
@@ -2863,7 +2876,7 @@ export class ProjectLibrary {
     tx: Session,
     actor: Actor,
     projectId: string,
-    metadata: StillUpload,
+    metadata: StillPublication["metadata"],
     url: string,
   ) {
     const receipt = await findCreateReceipt(
@@ -3480,8 +3493,8 @@ export class ProjectLibrary {
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,
-             source_id,item_id,page_url,created_at,source_disposition
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             source_id,item_id,page_url,created_at,source_disposition,page_note
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           projectId,
           captureId,
@@ -3493,6 +3506,7 @@ export class ProjectLibrary {
           capturePageUrl(input),
           now,
           sourceDisposition,
+          input.kind === "page" ? (input.notes ?? null) : null,
         ],
       );
       await insertExtensionCaptureAssets(
@@ -3793,6 +3807,84 @@ export class ProjectLibrary {
         );
       await putSavedPageQuote(tx, projectId, { ...link, words });
       return (await readLibraryItemRow(tx, projectId, itemId)).item;
+    });
+  }
+
+  async annotateExtensionCapture(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+    request: CaptureAnnotation,
+  ) {
+    const input = CaptureAnnotationSchema.parse(request);
+    return this.write(actor, projectId, async (tx) => {
+      const capture = (
+        await tx.query<{
+          kind: "page" | "quote";
+          source_id: string;
+          item_id: string | null;
+          page_note: string | null;
+        }>(
+          `SELECT kind,source_id,item_id,page_note FROM extension_captures
+           WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+             AND kind IN ('page','quote') FOR UPDATE`,
+          [projectId, captureId, actor.userId],
+        )
+      ).rows[0];
+      if (!capture) throw new CatalogNotFoundError("Capture not found.");
+      const now = this.now().toISOString();
+      const checkNote = (current: string) => {
+        if (
+          input.note &&
+          current !== input.note.expected &&
+          current !== input.note.value
+        )
+          throw new CatalogConflictError(
+            "The saved note changed. Reload it before editing.",
+          );
+      };
+      if (capture.kind === "page") {
+        const current = capture.page_note ?? "";
+        checkNote(current);
+        if (input.note && input.note.value !== current)
+          await tx.query(
+            "UPDATE extension_captures SET page_note=$3 WHERE project_id=$1 AND capture_id=$2",
+            [projectId, captureId, input.note.value],
+          );
+        await addSourceTopics(
+          tx,
+          projectId,
+          capture.source_id,
+          input.topics,
+          now,
+        );
+        return { notes: input.note?.value ?? current };
+      }
+      const id = capture.item_id!;
+      // Serialize with ordinary Research edits; never replace another editor's
+      // note or remove topics added since the toolbar was opened.
+      await tx.query(
+        "SELECT id FROM library_items WHERE project_id=$1 AND id=$2 FOR UPDATE",
+        [projectId, id],
+      );
+      const { item } = await readLibraryItemRow(tx, projectId, id);
+      checkNote(item.notes);
+      const existing = new Set(item.topics.map(normalizeTagName));
+      const added = (input.topics ?? []).filter(
+        (name) => !existing.has(normalizeTagName(name)),
+      );
+      if (new Set([...existing, ...added.map(normalizeTagName)]).size > 50)
+        throw new CatalogConflictError("A quote can have at most 50 topics.");
+      if (added.length || (input.note && input.note.value !== item.notes)) {
+        await tx.query(
+          `UPDATE library_items SET notes=$3,version=version+1,updated_at=$4,
+           editorial_actor_id=$5,editorial_version=version+1
+           WHERE project_id=$1 AND id=$2`,
+          [projectId, id, input.note?.value ?? item.notes, now, actor.userId],
+        );
+        await addTopics(tx, false, projectId, id, added, now);
+      }
+      return { notes: input.note?.value ?? item.notes };
     });
   }
 

@@ -488,6 +488,7 @@ const requests: [method: string, path: string, forwarded: boolean][] = [
   ["GET", "/next/app.js", true],
   ["GET", "/next/frame.css", true],
   ["GET", "/next/fonts/Inter-Regular.ttf", true],
+  ["GET", "/next/youtube-logo.svg", true],
   ["GET", "/live-authoring.js", true],
   ["GET", "/authoring.css", true],
   ["GET", "/contracts/browser/authoring-v2-json.js", true],
@@ -555,7 +556,10 @@ describe("every Authoring address", () => {
         expiresAt: f.sessions.lastMomentMs(who.session),
       });
       // Page files name nobody; everything else names the catalog person.
-      if (/\.(?:js|css|ttf)$/u.test(path)) {
+      if (
+        /\.(?:js|css|ttf)$/u.test(path) ||
+        path === "/next/youtube-logo.svg"
+      ) {
         expect(arrived!.claims.kind).toBe("asset");
         expect(arrived!.claims).not.toHaveProperty("personId");
       } else
@@ -724,6 +728,9 @@ describe("every Authoring address", () => {
       ["GET", "/next/"],
       ["GET", "/next/../v1/x.js"],
       ["GET", "/next/regions/a.js"],
+      ["GET", "/next/other.svg"],
+      ["POST", "/next/youtube-logo.svg"],
+      ["GET", "/next/%79outube-logo.svg"],
       ["GET", `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video`],
       ["GET", `/authoring/projects/${project}/../../v1`],
       ["GET", `/authoring//projects/${project}`],
@@ -1065,7 +1072,10 @@ describe("named Authoring admission (#1191)", () => {
       );
       expect(allowed.status, path).toBe(200);
       const claims = f.authoring.seen.at(-1)!.claims;
-      if (/\.(?:js|css|ttf)$/u.test(path)) {
+      if (
+        /\.(?:js|css|ttf)$/u.test(path) ||
+        path === "/next/youtube-logo.svg"
+      ) {
         expect(claims.kind).toBe("asset");
         expect(claims).not.toHaveProperty("personId");
         expect(claims).not.toHaveProperty("csrfToken");

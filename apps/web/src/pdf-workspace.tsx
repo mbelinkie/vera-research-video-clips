@@ -7,6 +7,7 @@ import {
   useExpiryField,
 } from "./project-expiry-drafts.tsx";
 import {
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -57,12 +58,14 @@ import { PdfBoxOverlay, PdfCaptureForm } from "./pdf-box-tools.tsx";
 import type { PdfSourceTarget } from "./source-route.ts";
 import { readExactPdfTarget } from "./pdf-source-target.ts";
 import { pdfCaptureAllowed, type PdfBox } from "./pdf-box-model.ts";
+import type { Highlight } from "./pdf-highlights.tsx";
 import { PdfPage } from "./pdf-page.tsx";
 import {
   copyPdfCitation,
   isPdfCopyShortcut,
   pdfCitationText,
 } from "./pdf-clipboard.ts";
+import { PdfSelectionHandles } from "./pdf-selection-handles.tsx";
 import { SelectedQuoteForm } from "./selected-quote-form.tsx";
 import {
   initialPdfSelection,
@@ -83,6 +86,7 @@ import {
 } from "./research-catalog.tsx";
 import {
   jsonWrite,
+  listAllItems,
   listItems,
   projectPath,
   readResearch,
@@ -307,7 +311,7 @@ export function PdfWorkspace({
   const [retry, setRetry] = useState(0);
   const [formEpoch, setFormEpoch] = useState(0);
   const registry = useContext(ProjectDraftContext);
-  const pdfKey = `pdf:${sourceId}:${source.version}`;
+  const pdfKey = `pdf:${sourceId}`;
   const [page, setPage] = useExpiryField(pdfKey + ":page", 1);
   const readerWindow = useRef<HTMLDivElement>(null);
   const scrollCarry = useRef<number | undefined>(undefined);
@@ -564,6 +568,24 @@ export function PdfWorkspace({
     Boolean(view?.pdf),
     refresh,
   );
+  // The rail lists one page of quotes; the pages mark every one of them.
+  const loadMarks = useCallback(
+    async (signal: AbortSignal) => {
+      const marks = new Map<number, Highlight[]>();
+      for (const item of await listAllItems(request, projectId, signal, {
+        kind: "quote",
+        sourceId,
+      })) {
+        if (item.kind !== "quote" || !item.content.highlight) continue;
+        const { page, rectangles } = item.content.highlight;
+        if (page && rectangles)
+          marks.set(page, [...(marks.get(page) ?? []), { rectangles }]);
+      }
+      return marks;
+    },
+    [request, projectId, sourceId],
+  );
+  const quoteMarks = useResearchRead(loadMarks, Boolean(view?.pdf), refresh);
   const { memberName } = useMemberNames(
     request,
     projectId,
@@ -819,6 +841,11 @@ export function PdfWorkspace({
 
   const printed =
     labels?.pdf === pdf ? labels?.values?.[controlPage - 1] : undefined;
+  const pageCaption = (number: number) => {
+    const label =
+      labels?.pdf === pdf ? labels?.values?.[number - 1] : undefined;
+    return `PDF page ${number}${label && label !== String(number) ? ` · p. ${label}` : ""}`;
+  };
   const keywordRead = useProjectKeywordRead(request, projectId, !!pdf, refresh);
   const search = usePdfSearch(
     pdf,
@@ -1507,17 +1534,19 @@ export function PdfWorkspace({
                   const next = reader.querySelector<HTMLElement>(
                     `[data-pdf-page="${page + 1}"]`,
                   );
+                  // Its caption comes first, and moves up with it.
+                  const nextTop = (
+                    reader.querySelectorAll(".pdf-page-caption")[1] ?? next
+                  )?.getBoundingClientRect().top;
                   if (
                     !first ||
                     !next ||
+                    nextTop === undefined ||
                     first.getBoundingClientRect().bottom > pane.top ||
                     next.getBoundingClientRect().height <= 0
                   )
                     return;
-                  scrollCarry.current = Math.max(
-                    0,
-                    pane.top - next.getBoundingClientRect().top,
-                  );
+                  scrollCarry.current = Math.max(0, pane.top - nextTop);
                   setPage(page + 1);
                 }}
                 onKeyDown={(event) => {
@@ -1561,34 +1590,47 @@ export function PdfWorkspace({
                   (_, offset) => page + offset,
                 ).map((number) =>
                   preparation?.pages[number - 1]?.state === "skipped" ? (
-                    <div
-                      key={number}
-                      data-pdf-page={number}
-                      className="pdf-unavailable-sheet"
-                      role="note"
-                    >
-                      <strong>This page couldn’t be prepared</strong>
-                      <p>
-                        {canWrite
-                          ? "Text on this page can’t be read, found or quoted until it’s ready."
-                          : "Producers, Editors and Researchers can try it again."}{" "}
-                        The rest of the PDF works as normal.
-                      </p>
-                      {canWrite && (
-                        <button
-                          type="button"
-                          disabled={prepBusy}
-                          onClick={() => void prepareAction(number, "retry")}
-                        >
-                          Try again
-                        </button>
-                      )}
-                      {prepError && <p role="alert">{prepError}</p>}
-                    </div>
+                    <Fragment key={number}>
+                      <span
+                        className="pdf-page-caption"
+                        data-caption={`${pageCaption(number)} · unavailable`}
+                        aria-hidden="true"
+                      />
+                      <div
+                        data-pdf-page={number}
+                        className="pdf-unavailable-sheet"
+                        role="note"
+                      >
+                        <strong>This page couldn’t be prepared</strong>
+                        <p>
+                          {canWrite
+                            ? "Text on this page can’t be read, found or quoted until it’s ready."
+                            : "Producers, Editors and Researchers can try it again."}{" "}
+                          The rest of the PDF works as normal.
+                        </p>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            disabled={prepBusy}
+                            onClick={() => void prepareAction(number, "retry")}
+                          >
+                            Try again
+                          </button>
+                        )}
+                        {prepError && <p role="alert">{prepError}</p>}
+                      </div>
+                    </Fragment>
                   ) : (
                     <PdfPage
                       key={number}
                       embedded
+                      caption={pageCaption(number)}
+                      saved={
+                        // The words were marked on these exact pages.
+                        quotePages.data?.documentSha256 === sha256
+                          ? quoteMarks.data?.get(number)
+                          : undefined
+                      }
                       pdf={pdf}
                       page={number}
                       zoom={zoom}
@@ -1690,6 +1732,12 @@ export function PdfWorkspace({
                     />
                   ),
                 )}
+                {!pending && !activeCapture && (
+                  <PdfSelectionHandles
+                    key={`${page}:${zoom}`}
+                    reader={readerWindow}
+                  />
+                )}
               </div>
               <PdfPageStrip
                 total={pdf.numPages}
@@ -1738,7 +1786,8 @@ export function PdfWorkspace({
           )
         )}
       </div>
-      {!view?.refused && (
+      {/* While its pages are prepared a new PDF has nothing to quote or list. */}
+      {!view?.refused && (mayOpen || Boolean(quotes.data?.length)) && (
         <aside className="pdf-quote-rail" aria-label="PDF quote rail">
           {activeCapture && sha256 && (
             <div className="pdf-rail-quote" ref={capturePanel}>
@@ -1785,7 +1834,14 @@ export function PdfWorkspace({
                 </button>
               </p>
             )}
-          {pdf && !view?.error && !activeCapture && (
+          {pdf && !view?.error && !activeCapture && allScanned && (
+            <p className="pdf-rail-quote pdf-rail-hint">
+              {canWrite
+                ? "Use Box a still to save part of a page as a still, or Type a quote to log a passage by hand."
+                : "You’re a Viewer, so you can read this PDF. Producers, Editors and Researchers log quotes and stills."}
+            </p>
+          )}
+          {pdf && !view?.error && !activeCapture && !allScanned && (
             <section className="pdf-rail-quote" aria-label="Quote">
               {!(canWrite && sha256) && (
                 <div className="pdf-rail-heading">
@@ -1818,7 +1874,7 @@ export function PdfWorkspace({
               )}
               {canWrite && sha256 ? (
                 <SelectedQuoteForm
-                  key={`${source.version}:${sha256}:${formEpoch}`}
+                  key={`${sha256}:${formEpoch}`}
                   pdfRail={{
                     hasSelection: Boolean(selection),
                     confirming: Boolean(confirmation),
@@ -1836,7 +1892,7 @@ export function PdfWorkspace({
                   request={request}
                   path={`${base}/quotes`}
                   source={source}
-                  fieldKey={`pdf-quote:${source.id}:${source.version}:${sha256}`}
+                  fieldKey={`pdf-quote:${sourceId}:${sha256}`}
                   text={selection?.text ?? ""}
                   place={
                     selection
