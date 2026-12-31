@@ -88,6 +88,7 @@ function methodsAtFrontDoor(address: string): string[] {
     return address.endsWith("/") ? [] : ["POST"];
   if (
     address === "/contracts/browser/authoring-v2-json.js" ||
+    address === "/contracts/browser/graphic-background-effect.js" ||
     (/^\/next\//u.test(address) && /\.(?:js|css|ttf)$/u.test(address)) ||
     (/\.(js|css)$/u.test(address) && !section)
   )
@@ -286,6 +287,16 @@ it("admits only the named YouTube SVG as a page asset", () => {
   ]) {
     expect(methodMismatches(refused, [])).toEqual([]);
   }
+});
+
+it("serves only the two named contract files", () => {
+  for (const name of ["authoring-v2-json", "graphic-background-effect"])
+    expect(
+      matchAuthoringAddress("GET", `/contracts/browser/${name}.js`),
+    ).toMatchObject({ kind: "asset" });
+  expect(
+    matchAuthoringAddress("GET", "/contracts/browser/anything-else.js"),
+  ).toBeUndefined();
 });
 
 it("keeps cached preview plans and both narration audio paths project-scoped", () => {

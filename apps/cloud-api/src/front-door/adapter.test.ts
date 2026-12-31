@@ -492,6 +492,7 @@ const requests: [method: string, path: string, forwarded: boolean][] = [
   ["GET", "/live-authoring.js", true],
   ["GET", "/authoring.css", true],
   ["GET", "/contracts/browser/authoring-v2-json.js", true],
+  ["GET", "/contracts/browser/graphic-background-effect.js", true],
   ["GET", "/authoring/account", true],
   ["GET", `/authoring/projects/${project}`, true],
   ["GET", `/authoring/projects/${project}/document`, true],
