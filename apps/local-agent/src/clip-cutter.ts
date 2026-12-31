@@ -123,14 +123,15 @@ export type ClipCutterDependencies = {
 
 type PreparedClip = {
   clip: ClipCandidate;
+  transcriptSelection: { trackId: string; transcriptVersion: number };
   tracks: VerifiedLoggedClipTracks;
   sourceLanguageClass: SourceLanguageClass;
   target: string;
 };
 
-function pinnedTrack({ clip, tracks }: PreparedClip) {
+function pinnedTrack({ transcriptSelection, tracks }: PreparedClip) {
   return [tracks.english.track, tracks.original?.track].find(
-    (track) => track?.id === clip.selection.trackId,
+    (track) => track?.id === transcriptSelection.trackId,
   );
 }
 
@@ -160,7 +161,7 @@ export function clipCutPackageName(
 
 function assertPinnedTracks(item: PreparedClip): void {
   const { clip, tracks, sourceLanguageClass: kind } = item;
-  const { trackId, transcriptVersion } = clip.selection;
+  const { trackId, transcriptVersion } = item.transcriptSelection;
   if (
     tracks.english.track.kind !== "english" ||
     !/^en(?:-|$)/iu.test(tracks.english.track.language) ||
@@ -663,8 +664,8 @@ async function renderClip(
       catalogVideoId: clip.catalogVideoId,
       sourceVideoId: clip.video.youtubeVideoId,
       transcriptVersionId: tracks.transcriptVersionId,
-      selectionTrackId: clip.selection.trackId,
-      selectionTrackVersion: clip.selection.transcriptVersion,
+      selectionTrackId: item.transcriptSelection.trackId,
+      selectionTrackVersion: item.transcriptSelection.transcriptVersion,
       ...(clip.rangeRevision && clip.rangeRevision > 1
         ? { rangeRevision: clip.rangeRevision }
         : {}),
@@ -806,13 +807,27 @@ export async function cutLoggedClips(
       authorization: request.authorization,
       sourceLanguageClass: kind,
     });
+    const transcriptSelection =
+      clip.selection.selectionType === "player_time_range"
+        ? clip.selection.transcriptAttachment
+        : clip.selection;
+    if (!transcriptSelection)
+      throw new Error(
+        "Logged clip has no matching verified original/English track and version.",
+      );
     const target = join(
       deps.exportDirectory,
       request.expectedClipVersion === undefined
         ? clipCutPackageName(clip.id, clip.rangeRevision)
         : `${clip.id}-v${clip.version}`,
     );
-    const item = { clip, tracks, sourceLanguageClass: kind, target };
+    const item = {
+      clip,
+      transcriptSelection,
+      tracks,
+      sourceLanguageClass: kind,
+      target,
+    };
     assertPinnedTracks(item);
     prepared.push(item);
   }
