@@ -27,12 +27,19 @@ const dictionaryDeletion = "/authoring/projects/:id/dictionary/words/:id";
 const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/authoring/projects/:id/document/page-authoring/article-presentation":
     dataMethods,
+  "/authoring/projects/:id/intro-outro": dataMethods,
+  "/authoring/projects/:id/intro-picture": dataMethods,
+  "/authoring/projects/:id/intro-picture/:id": dataMethods,
   "/authoring/projects/:id/preview-plan/cached": dataMethods,
   "/authoring/projects/:id/preview-plan/cached/from/:id": dataMethods,
+  "/next/98-z83-intro-outro.region.js": ["GET"],
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
   "/next/catalog-members.js": ["GET"],
   "/next/open-research.js": ["GET"],
+  "/next/paid-requests.js": ["GET"],
+  "/next/paid-work.js": ["GET"],
+  "/next/presenter-cut-dock.js": ["GET"],
   "/next/presenter-image.js": ["GET"],
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
@@ -46,6 +53,10 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
   "/next/z44-research-capture.js": ["GET"],
+  "/next/z83-intro-outro-data.js": ["GET"],
+  "/next/z83-intro-outro-model.js": ["GET"],
+  "/next/z83-intro-outro.css": ["GET"],
+  "/next/z83-intro-outro.js": ["GET"],
   "/plain-research-card.js": ["GET"],
   "/v1/projects/:id/document/page-authoring/article-presentation": [],
 };
@@ -115,6 +126,11 @@ const patternCases: Record<
   [String.raw`^/next/fonts/([A-Za-z-]+)\.ttf$`]: [
     ["/next/fonts/Inter-Bold.ttf", ["GET"]],
   ],
+  "^/projects/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})/intro-outro/([a-z0-9]+(?:-[a-z0-9]+)*)/(bubble|second|closing)$":
+    ["bubble", "second", "closing"].map((picture) => [
+      `/projects/${id}/intro-outro/version-one/${picture}`,
+      [],
+    ]),
   "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$":
     [
       [`/projects/${id}/preview-narration/generated/${id}`, []],
@@ -154,10 +170,14 @@ const patternCases: Record<
     [apiProject, []],
     [`${apiProject}/document`, []],
   ],
-  "^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|write-session|quote-template-options|countdown|presenter-image|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$":
+  "^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|write-session|quote-template-options|countdown|presenter-image|intro-outro|intro-picture|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$":
     [
       [apiProject, []],
       [`${apiProject}/presenter-recordings/${id}`, []],
+      [`${apiProject}/intro-outro`, []],
+      [`${apiProject}/intro-outro/version-one/bubble`, []],
+      [`${apiProject}/intro-picture`, []],
+      [`${apiProject}/intro-picture/${id}`, []],
       [`${apiProject}/history/1`, []],
       [`${apiProject}/checkpoints/${id}`, []],
     ],
@@ -286,6 +306,30 @@ it("keeps cached preview plans and both narration audio paths project-scoped", (
     expect(
       methodMismatches(`/authoring/projects/not-a-project/${suffix}`, []),
     ).toEqual([]);
+  }
+});
+
+it("keeps intro and outro data and pictures project-scoped", () => {
+  for (const suffix of [
+    "intro-outro",
+    "intro-outro/version-one/bubble",
+    "intro-outro/version-one/second",
+    "intro-outro/version-one/closing",
+    "intro-picture",
+    `intro-picture/${id}`,
+  ]) {
+    const path = `/authoring/projects/${id}/${suffix}`;
+    expect(matchAuthoringAddress("GET", path)).toEqual({
+      kind: "data",
+      project: id,
+      path,
+    });
+    expect(methodMismatches(path, dataMethods)).toEqual([]);
+    expect(
+      methodMismatches(`/authoring/projects/not-a-project/${suffix}`, []),
+    ).toEqual([]);
+    expect(methodMismatches(`/projects/${id}/${suffix}`, [])).toEqual([]);
+    expect(methodMismatches(`/v1/projects/${id}/${suffix}`, [])).toEqual([]);
   }
 });
 

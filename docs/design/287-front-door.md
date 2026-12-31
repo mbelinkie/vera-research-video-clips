@@ -346,9 +346,11 @@ API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
 examples in `addresses.test.ts`. The snapshot was verified against Authoring main
-at `3f790191410bfd953a5a897ca05c4ae71844567f`. The cached preview plan and
-its audio use the existing project-scoped data rule; the raw `/projects/…`
-audio addresses remain refused. The named YouTube logo is a page file; other
+at `1dfbab01466d353b6b212fcb00649dbbe9af78d0`. The paid requests, paid work,
+presenter cut dock and intro/outro scripts and styles use the existing GET-only
+page-file rule. Intro/outro versions and pictures use the existing project-scoped
+data rule, as do the cached preview plan and its audio. The raw `/projects/…`
+and `/v1/projects/…` paths remain refused. The named YouTube logo is a page file; other
 SVG paths are not admitted. Review additions against the address table before
 updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
 and removal against that checkout. GitHub's Research and Authoring together
