@@ -967,6 +967,111 @@ describe("accepting a direct translation estimate", () => {
   );
 });
 
+describe("paid job recovery by source and service (#1281)", () => {
+  const lookup = async (sourceId: string, service: Service) => {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/projects/${projectId}/paid-service-jobs?sourceId=${sourceId}&service=${service}`,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  };
+  it("recovers a failed paid job and preserves its legitimate Retry", async () => {
+    const input = await newSource("en");
+    const item = await start(input, ["transcription"]);
+    const sourceId = item.catalogVideoId!;
+    const fake = fakeTranscribe();
+    fake.send.mockRejectedValueOnce(
+      new Error("Connection reset after acceptance"),
+    );
+    await expect(work(fake)).resolves.toBe("failed");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: {
+        id: item.id,
+        jobId: item.jobId,
+        state: "failed",
+        error: { retryable: true },
+      },
+    });
+    await retry(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, jobId: item.jobId, state: "queued" },
+    });
+    await expect(work(fake)).resolves.toBe("processed");
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  });
+  it.each(["received", "dropped"] as const)(
+    "recovers the same paid job after a %s Start response without paying twice",
+    async (reply) => {
+      const input = await newSource();
+      const sourceId = (
+        await db.query<{ id: string }>(
+          "SELECT id FROM videos WHERE youtube_video_id=$1",
+          [input],
+        )
+      ).rows[0]!.id;
+      expect(await lookup(sourceId, "translation")).toEqual({
+        job: null,
+        blocksStart: false,
+      });
+      const payload = {
+        name: "Paid translation",
+        inputs: [input],
+        acceptedEstimateMicros: 1_000_000,
+        ...batchOptions(["translation"]),
+        submissionId: randomUUID(),
+      };
+      const response = await post("transcription-batches", payload);
+      expect(response.status).toBe(201);
+      // A dropped response supplies no receipt to the next page. It recovers
+      // by source and service alone, exactly as the successful-response reload.
+      const prior = await lookup(sourceId, "translation");
+      expect(prior).toMatchObject({
+        blocksStart: true,
+        job: { catalogVideoId: sourceId, state: "queued" },
+      });
+      const item: Item = prior.job;
+      if (reply === "received")
+        expect(item.jobId).toBe(one(response.body).jobId);
+      const replay = await post("transcription-batches", payload);
+      expect(replay.status).toBe(201);
+      expect(one(replay.body).jobId).toBe(item.jobId);
+      const stale = () =>
+        post("transcription-batches", {
+          ...payload,
+          submissionId: randomUUID(),
+        });
+      expect((await stale()).status).toBe(409);
+      await expect(work()).resolves.toBe("processed");
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        blocksStart: true,
+        job: { id: item.id, jobId: item.jobId, state: "ready_for_review" },
+      });
+      wait(1);
+      const other = await start(input, ["transcription"]);
+      expect(other.jobId).not.toBe(item.jobId);
+      expect(await lookup(sourceId, "transcription")).toMatchObject({
+        job: { jobId: other.jobId },
+      });
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        job: { jobId: item.jobId },
+      });
+      expect((await stale()).status).toBe(409);
+      await expect(work()).resolves.toBe("processed");
+      await expect(work()).resolves.toBe("idle");
+      expect(paid.translation).toBe(1);
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      expect(paid.transcription).toBe(1);
+      expect(await charged(other, "transcription")).toEqual([
+        transcriptionMicros,
+      ]);
+    },
+  );
+});
+
 describe("a paid translation whose worker is cut off (#1021)", () => {
   it("is called once, and the second attempt gets the first one's result", async () => {
     const provider = gate();

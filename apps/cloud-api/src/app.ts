@@ -51,6 +51,7 @@ import {
 } from "@research-video/catalog/language-services";
 import {
   PaidServiceSchema,
+  PaidServiceJobQuerySchema,
   UpdatePaidServicePolicySchema,
   UpdatePaidServiceLimitSchema,
   CreatePaidServiceRequestSchema,
@@ -2011,6 +2012,16 @@ export function createCloudApi(
       .catch(() => undefined);
     return metadata?.videoId === videoId ? metadata.durationMs : undefined;
   };
+  app.get("/api/projects/:projectId/paid-service-jobs", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.lookupPaidServiceJob(
+      actor,
+      projectId,
+      PaidServiceJobQuerySchema.parse(request.query),
+    );
+  });
+
   const paidRequestsPath = "/api/projects/:projectId/paid-service-requests";
   const PaidRequestParamsSchema = IdParamsSchema.extend({
     requestId: z.uuid(),

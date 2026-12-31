@@ -1062,6 +1062,16 @@ authority.
   instead while that one may still be charged. A saved transcript that an
   unfinished job paid for is reused, never bought again. When the free
   translator replaces a paid one, the item says so (#963).
+- A project member can look up a paid video job by source UUID and service
+  (`GET /api/projects/:projectId/paid-service-jobs?sourceId=...&service=...`).
+  The response is `{ job: TranscriptionBatchItem | null, blocksStart: boolean }`.
+  It includes archived batches and work begun through either direct Start or
+  approval, independently of the latest worklist item. Recover the returned
+  batch/item/job identity before offering a new Start; `blocksStart` is duplicate
+  protection, not spending permission. A single-source, single-service paid
+  submission with a new submission ID rechecks the same rule under the project
+  lock and refuses a duplicate with 409. Retry the existing item where eligible;
+  an explicit new Start after a settled unsuccessful attempt remains possible.
 - A paid translation is one provider call per operation, ever. A second attempt
   waits for it and uses the result stored with its settlement. Work cut off with
   an unknown outcome is settled as spent, never as free and never bought again
@@ -1141,6 +1151,7 @@ GET    /api/projects/:id/videos
 POST   /api/projects/:id/videos/preflight
 POST   /api/projects/:id/transcription-batches
 GET    /api/projects/:id/transcription-batches/:batchId
+GET    /api/projects/:id/paid-service-jobs?sourceId=:sourceId&service=transcription|translation
 POST   /api/transcription-batches/:id/pause
 POST   /api/transcription-batches/:id/resume
 POST   /api/transcription-batches/:id/retry-failed

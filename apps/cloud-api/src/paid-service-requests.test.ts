@@ -253,6 +253,50 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     items: [{ state: "queued" }],
   });
   expect(started.text).not.toMatch(figures);
+  const lookup = `?sourceId=${sourceId}&service=translation`;
+  for (const who of ["mira", "jonah", "wren", "viewer"]) {
+    const recovered = await call(who, lookup, undefined, "paid-service-jobs");
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({
+      blocksStart: true,
+      job: { id: started.body.items[0].id, batchId: started.body.batch.id },
+    });
+    expect(recovered.text).not.toMatch(figures);
+  }
+  expect(
+    (await call("unknown", lookup, undefined, "paid-service-jobs")).status,
+  ).toBe(401);
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${randomUUID()}&service=translation`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${sourceId}&service=narration`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${sourceId}&service=transcription`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).body,
+  ).toEqual({ job: null, blocksStart: false });
+
   expect(
     (
       await db.query(
