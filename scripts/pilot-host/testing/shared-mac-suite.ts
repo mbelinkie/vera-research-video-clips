@@ -28,7 +28,7 @@ export const opened = async (mac: SyntheticMac) => {
   const { code, output } = await mac.pilot(
     "shared-activate",
     mac.live,
-    mac.at("pictures"),
+    mac.pictures,
   );
   expect(output).toContain("The shared catalog is open.");
   expect(code, output).toBe(0);

@@ -2,7 +2,7 @@
  * What the video source view's rail lists (RS-DF-13c, #256): the video's
  * logged clips, read from the project's Library, and who logged them.
  */
-import { createContext, useCallback, useContext } from "react";
+import { createContext, useCallback, useContext, useMemo } from "react";
 
 import {
   ProjectMemberSummarySchema,
@@ -14,6 +14,8 @@ import {
 import { useResearchRead } from "./research-refresh.ts";
 import {
   listAllItems,
+  listItems,
+  readItemSnapshot,
   projectPath,
   readResearch,
   ResearchScopeError,
@@ -33,18 +35,40 @@ export function useVideoRailRecords(
   sourceId: string | undefined,
   refresh: number,
 ) {
-  const loadClips = useCallback(
-    async (signal: AbortSignal): Promise<RailClip[]> =>
-      sourceId
-        ? (
-            await listAllItems(request, projectId, signal, {
-              kind: "clip",
-              sourceId,
-            })
-          ).flatMap(railClipRecord)
-        : [],
-    [projectId, request, sourceId],
-  );
+  const loadClips = useMemo(() => {
+    // A cache belongs to one signed-in reader, project and source only.
+    let previous: LibraryItem[] = [];
+    let clips: RailClip[] = [];
+    return async (signal: AbortSignal) => {
+      if (!sourceId) return [];
+      const filter = { kind: "clip", sourceId };
+      try {
+        const items =
+          previous.length < 100
+            ? await listAllItems(request, projectId, signal, filter)
+            : await refreshVideoClips(
+                request,
+                projectId,
+                signal,
+                filter,
+                previous,
+              );
+        signal.throwIfAborted();
+        if (
+          previous.length !== items.length ||
+          items.some((item, i) => previous[i] !== item)
+        ) {
+          previous = items;
+          clips = items.flatMap(railClipRecord);
+        }
+        return clips;
+      } catch (error) {
+        previous = [];
+        clips = [];
+        throw error;
+      }
+    };
+  }, [projectId, request, sourceId]);
   const enabled = Boolean(sourceId);
   const clips = useResearchRead(loadClips, enabled, refresh, true);
   const { members, memberName } = useMemberNames(
@@ -54,6 +78,54 @@ export function useVideoRailRecords(
     refresh,
   );
   return { clips: clips.data, clipsError: clips.error, memberName, members };
+}
+
+/** Once clips span pages, use a fresh ordered snapshot to detect removals,
+ * inserts, edits and retiming. A new clip at the top need not invalidate
+ * every page below it. Never combine pages if the list moved mid-read. */
+async function refreshVideoClips(
+  request: ResearchRequest,
+  projectId: string,
+  signal: AbortSignal,
+  filter: { kind: string; sourceId: string },
+  previous: LibraryItem[],
+) {
+  const rows = await readItemSnapshot(
+    request,
+    projectId,
+    signal,
+    new URLSearchParams(filter),
+  );
+  const known = new Map(previous.map((item) => [item.id, item]));
+  const result: LibraryItem[] = [];
+  for (let offset = 0; offset < rows.length; offset += 100) {
+    const page = rows.slice(offset, offset + 100);
+    const matches = (
+      item: LibraryItem | undefined,
+      row: (typeof page)[number],
+    ) =>
+      item?.id === row.id &&
+      item.version === row.version &&
+      item.createdBy === row.createdBy &&
+      item.createdAt === row.createdAt;
+    if (page.every((row) => matches(known.get(row.id), row))) {
+      for (const row of page) result.push(known.get(row.id)!);
+      continue;
+    }
+    const fresh = await listItems(
+      request,
+      projectId,
+      new URLSearchParams({ ...filter, limit: "100", offset: String(offset) }),
+      signal,
+    );
+    if (
+      fresh.length !== page.length ||
+      page.some((row, i) => !matches(fresh[i], row))
+    )
+      return listAllItems(request, projectId, signal, filter);
+    result.push(...fresh);
+  }
+  return result;
 }
 
 /** The project's members, and a member's display name by id. */
