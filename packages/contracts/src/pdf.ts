@@ -59,6 +59,8 @@ export const PdfTypedQuoteRequestSchema = PdfQuoteRequestSchema.omit({
 export type PdfTypedQuoteRequest = z.infer<typeof PdfTypedQuoteRequestSchema>;
 
 export const PdfCropRequestSchema = StillCropRequestSchema.extend({
+  /** The still's page is its name until somebody writes a caption. */
+  title: StillCropRequestSchema.shape.title.optional(),
   page: PdfPageNumberSchema,
   documentSha256: PdfSha256Schema,
 });

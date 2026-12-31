@@ -7,13 +7,15 @@ export type Highlight = Pick<
 
 export function PdfHighlights({
   highlight,
+  className = "pdf-highlight",
 }: {
   highlight: Highlight | undefined;
+  className?: string;
 }) {
   return highlight?.rectangles.map(({ x, y, width, height }, index) => (
     <span
       key={index}
-      className="pdf-highlight"
+      className={className}
       aria-hidden="true"
       style={{
         left: `${x * 100}%`,
