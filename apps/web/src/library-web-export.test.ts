@@ -309,6 +309,34 @@ describe("Library web export", () => {
     await expect(startWebExport(input)).rejects.toThrow("Refresh");
     expect(request).toHaveBeenCalledTimes(1);
   });
+  it("rechecks the exact canceled request that the user confirmed", async () => {
+    const canceled = { ...leaf, state: "canceled" };
+    const request = vi.fn(async () =>
+      json(
+        page([
+          {
+            ...entry,
+            clip: { ...clip, exportStatus: "canceled" },
+            currentLeaves: [canceled],
+          },
+        ]),
+      ),
+    );
+    const input = {
+      request,
+      item,
+      source,
+      selection,
+      confirmed: true,
+      key: "test",
+      signal: new AbortController().signal,
+      stillCurrent: () => true,
+    };
+    await expect(
+      startWebExport({ ...input, confirmedCanceledRequestId: id(99) }),
+    ).rejects.toThrow("Refresh");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it("refuses a create receipt for a different clip or project", async () => {
     for (const wrong of [
       { ...receipt, clipId: id(99) },

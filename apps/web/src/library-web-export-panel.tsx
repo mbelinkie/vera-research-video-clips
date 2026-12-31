@@ -220,6 +220,9 @@ export function WebLibraryDetailExport({
           source,
           selection: preset.selection,
           confirmed: rights,
+          ...(leaf?.state === "canceled" && confirmedFor
+            ? { confirmedCanceledRequestId: confirmedFor }
+            : {}),
           key: crypto.randomUUID(),
           signal: abort.signal,
           stillCurrent,

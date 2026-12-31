@@ -14034,6 +14034,9 @@ for (const viewport of [
       disclosureVersion: 1,
     };
     const requests = new Map<string, ExportRequest>();
+    const collaboratorCanceledId = id(998);
+    const completedHistoryId = id(999);
+    let replaceOnRead = false;
     function receipt(
       clip: (typeof clips)[number],
       requestId: string,
@@ -14070,6 +14073,13 @@ for (const viewport of [
         );
         const clip = clips.find((candidate) => candidate.id === clipId);
         if (!clip) return route.fallback();
+        if (clip.id === second.id && replaceOnRead) {
+          replaceOnRead = false;
+          requests.set(
+            clip.id,
+            receipt(clip, collaboratorCanceledId, "canceled"),
+          );
+        }
         const current = requests.get(clip.id);
         return route.fulfill({
           json: {
@@ -14091,6 +14101,17 @@ for (const viewport of [
                         requestOrigin: "clip_library",
                         updatedAt: now,
                       },
+                      ...(clip.id === second.id
+                        ? [
+                            {
+                              requestId: completedHistoryId,
+                              jobId: id(993),
+                              state: "complete",
+                              requestOrigin: "clip_library",
+                              updatedAt: now,
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
                 hasMoreLeaves: false,
@@ -14142,6 +14163,7 @@ for (const viewport of [
         ).toMatchObject({
           requestOrigin: "clip_library",
           sourceRights: rights,
+          confirmedCanceledRequestId: collaboratorCanceledId,
         });
         restarts += 1;
         const created = receipt(clips[1]!, restartedId, "queued");
@@ -14269,6 +14291,14 @@ for (const viewport of [
     await expect(start).toBeDisabled();
     await checkbox.check();
     await expect(start).toBeEnabled();
+    // A collaborator canceled another request since the panel was last read.
+    replaceOnRead = true;
+    await start.click();
+    await expect(panel).toContainText("Refresh the current export");
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    expect(restarts).toBe(0);
+    await checkbox.check();
     // Two clicks before the status read for the new request can finish.
     await start.evaluate((button: HTMLButtonElement) => {
       button.click();

@@ -8348,6 +8348,18 @@ export class SharedProjectCatalog {
       ) {
         throw new CatalogConflictError("This clip has an export in progress.");
       }
+      if (restarting || input.confirmedCanceledRequestId !== undefined) {
+        const current = restarting
+          ? (await this.loadClipLibraryLeaves(projectId, clipId)).rows.find(
+              (leaf) => leaf.state === "canceled",
+            )
+          : undefined;
+        if (!current || current.id !== input.confirmedCanceledRequestId) {
+          throw new CatalogConflictError(
+            "Refresh the current export before starting another.",
+          );
+        }
+      }
       if (revised) {
         if (reexport) {
           if (
@@ -25801,7 +25813,15 @@ export class SharedProjectCatalog {
     return this.database.query<DbRow>(
       // Only the canceled state needs a canceled leaf. Retain one for display
       // while keeping previous cancellations out of the actionable request list.
-      `SELECT * FROM (
+      `WITH latest_cancellation AS (
+         SELECT payload->>'exportRequestId' AS request_id
+         FROM sync_events
+         WHERE project_id = $1 AND entity_id = $2
+           AND event_type = 'clip_candidate.export_canceled'
+         ORDER BY sequence DESC
+         LIMIT 1
+       )
+       SELECT * FROM (
          SELECT DISTINCT ON (CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END)
                 request.*, job.state, batch_item.batch_id,
                 progress.execution_id, progress.export_request_id,
@@ -25821,9 +25841,11 @@ export class SharedProjectCatalog {
              WHERE child.retry_of_request_id = request.id
            )
          ORDER BY CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END,
+                  (job.state = 'canceled' AND request.id::text =
+                   (SELECT request_id FROM latest_cancellation)) DESC NULLS LAST,
                   request.updated_at DESC, request.id DESC
        ) leaves
-       ORDER BY updated_at DESC, id DESC
+       ORDER BY (state = 'complete'), updated_at DESC, id DESC
        LIMIT 11`,
       [projectId, clipId],
     );

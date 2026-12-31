@@ -17575,6 +17575,7 @@ describe("logged export delivery", () => {
     const restart = (
       key: string,
       origin: "clip_library" | "selection_action" = "clip_library",
+      confirmedCanceledRequestId = accepted.request.id,
     ) =>
       createLoggedExportFromClip(
         catalog,
@@ -17585,6 +17586,8 @@ describe("logged export delivery", () => {
         "h264",
         "confirmed_english",
         origin,
+        undefined,
+        origin === "clip_library" ? confirmedCanceledRequestId : undefined,
       );
     const attempts = await Promise.allSettled([
       restart("fresh-a"),
@@ -17646,7 +17649,7 @@ describe("logged export delivery", () => {
       reservationToken: delivery.reservationToken,
     };
     await catalog.acceptLoggedExportDelivery(owner, replacementCredential);
-    await catalog.reconcileLoggedExportSuccess(owner, {
+    const completed = await catalog.reconcileLoggedExportSuccess(owner, {
       ...replacementCredential,
       result: loggedExportSuccessFixture(replacement!, replacement!.createdAt),
     });
@@ -17657,6 +17660,51 @@ describe("logged export delivery", () => {
     await expect(
       catalog.getLoggedExportRequest(owner, projectId, accepted.request.id),
     ).resolves.toMatchObject({ state: "canceled" });
+
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const reexport = await catalog.reexportArtifactVersion(
+      owner,
+      projectId,
+      clipId,
+      completed.id,
+      {
+        idempotencyKey: "reexport-completed",
+        requestOrigin: "clip_library",
+        sourceLanguageClass: "confirmed_english",
+        sourceRights: accepted.request.sourceRights!,
+        settingsSelection,
+        expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      },
+    );
+    await catalog.cancelLoggedExport(owner, projectId, reexport.id, {
+      idempotencyKey: "cancel-reexport",
+    });
+    // Both cancellations happened at the same fixture time. The later clip
+    // version identifies the current one even when request timestamps tie.
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "canceled" },
+      currentLeaves: [
+        { requestId: reexport.id, state: "canceled" },
+        { requestId: replacement!.id, state: "complete" },
+      ],
+    });
+    await expect(restart("stale-confirmation")).rejects.toThrow(
+      "Refresh the current export",
+    );
+    await expect(
+      restart("fresh-confirmation", "clip_library", reexport.id),
+    ).resolves.toMatchObject({ state: "queued" });
   });
 
   it("expires stale execution ownership without allowing another attempt", async () => {
@@ -18518,6 +18566,7 @@ async function createLoggedExportFromClip(
     | "clip_library"
     | "authoring_build" = "selection_action",
   targetWorkerId?: string,
+  confirmedCanceledRequestId?: string,
 ) {
   const overrides =
     family === "hevc"
@@ -18544,6 +18593,7 @@ async function createLoggedExportFromClip(
     idempotencyKey,
     requestOrigin,
     targetWorkerId,
+    confirmedCanceledRequestId,
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),

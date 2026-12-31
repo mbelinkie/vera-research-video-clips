@@ -5574,6 +5574,7 @@ export const CreateClipExportRequestSchema = createExportRequestBaseSchema
   .safeExtend({
     sourceRights: ExportSourceRightsSnapshotSchema,
     targetWorkerId: IdSchema.optional(),
+    confirmedCanceledRequestId: IdSchema.optional(),
   })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
