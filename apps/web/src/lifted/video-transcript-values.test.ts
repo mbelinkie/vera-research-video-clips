@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { NormalizedTranscript } from "@research-video/contracts";
 import {
   allowsOverlappingCueTiming,
+  keywordTerms,
   segmentAtTime,
 } from "@research-video/transcript";
 
@@ -411,6 +412,43 @@ describe("lifted values", () => {
     // Keywords are bold in the text.
     const canopy = props.chunks[0]!.runs.find((r) => r.t === "canopy");
     expect(canopy?.st).toContain("font-weight:700");
+  });
+
+  it("counts hyphenated terms like Sources and jumps to the timed word", () => {
+    const line = segment("s1", 0, 1000, 3000, "Canopy and post-canopy.");
+    const text = transcriptText({
+      track: track("word"),
+      segments: [line],
+      tokens: line.text.split(" ").map((token, i) => ({
+        id: `token-${i}`,
+        segmentId: line.id,
+        ordinal: i,
+        text: token,
+        startMs: 1000 + i * 600,
+        endMs: 1500 + i * 600,
+      })),
+    });
+    const { props, jump } = values({ text });
+    const chip = props.kwChips.find(({ label }) => label === "Canopy")!;
+    const sourceCount = keywordTerms(line.text).filter(
+      (term) => term === "canopy",
+    ).length;
+    expect(sourceCount).toBe(2);
+    expect(chip.count).toBe(String(sourceCount));
+    expect(occ(text.W, "post-canopy")).toEqual([[2, 2]]);
+    expect(occ(text.W, "canopy and post")).toEqual([[0, 2]]);
+    const prepared = videoTranscriptValues(
+      { text, keywords: ["Canopy"], clips: undefined, ph: 0, playing: false },
+      { ...initialTranscript, kwOn: "Canopy", kwAt: { Canopy: 0 } },
+      { ...props, jump, jumpMatch: vi.fn() },
+    );
+    prepared.kwChips[0]!.jump!({} as never);
+    expect(jump).toHaveBeenCalledWith(
+      [2, 2],
+      { kwOn: "Canopy", kwAt: { Canopy: 1 } },
+      "Canopy, 2 of 2",
+    );
+    expect(seekTarget(text, jump.mock.calls[0]![0][0])).toBe(2200);
   });
 
   it("underlines logged words: solid for mine, dotted for others", () => {

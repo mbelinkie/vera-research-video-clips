@@ -19,6 +19,7 @@ import type {
 import {
   allowsOverlappingCueTiming,
   deriveTranscriptSelection,
+  keywordTerms,
   type TranscriptSelectionBoundary,
 } from "@research-video/transcript";
 import type { CaptureMarks } from "./capture-frame-values.ts";
@@ -129,8 +130,8 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138, with Unicode word characters for the transcript
-// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// Capture Frame r13 line 138, with Unicode word characters for transcript
+// and article Find. Keep the design's apostrophe and hyphen rules;
 // NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
@@ -140,15 +141,28 @@ export const norm = (t: string) =>
     .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
-/** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
+function keywordOccurrences(W: readonly Word[]) {
+  // Match the same terms as Sources, while keeping the rendered word indexes
+  // for highlighting and seeking (one displayed word can contain several terms).
+  const terms = W.flatMap((word, index) =>
+    word.gap ? [] : keywordTerms(word.t).map((term) => ({ term, index })),
+  );
+  return (phrase: string) => {
+    const wanted = keywordTerms(phrase);
+    const matches: [number, number][] = [];
+    if (!wanted.length) return matches;
+    for (let i = 0; i + wanted.length <= terms.length; i++) {
+      if (wanted.every((term, offset) => terms[i + offset]?.term === term)) {
+        matches.push([terms[i]!.index, terms[i + wanted.length - 1]!.index]);
+      }
+    }
+    return matches;
+  };
+}
+
+/** Every place a keyword phrase occurs, as rendered word ranges. */
 export function occ(W: readonly Word[], phrase: string) {
-  const n = design.toks(phrase).map(norm);
-  const out: [number, number][] = [];
-  if (!n.length) return out;
-  for (let i = 0; i + n.length <= W.length; i++)
-    if (n.every((part, k) => W[i + k]?.n === part))
-      out.push([i, i + n.length - 1]);
-  return out;
+  return keywordOccurrences(W)(phrase);
 }
 
 /** Words a time range covers (the design's `wordsIn`, line 235). */
@@ -487,11 +501,15 @@ export function prepareVideoTranscript(
   s: TranscriptState,
 ) {
   const { W, WC, VSENT } = input.text;
-  const kwOcc = input.keywords.map((label) => occ(W, label));
+  const kwOcc = input.keywords.length
+    ? input.keywords.map(keywordOccurrences(W))
+    : [];
   const isKw = new Array<boolean>(W.length).fill(false);
   kwOcc.forEach((os) =>
     os.forEach(([a, b]) => {
-      for (let i = a; i <= b; i++) isKw[i] = true;
+      for (let i = a; i <= b; i++) {
+        if (!W[i]?.gap) isKw[i] = true;
+      }
     }),
   );
   const M = searchMatches(W, s.q);
