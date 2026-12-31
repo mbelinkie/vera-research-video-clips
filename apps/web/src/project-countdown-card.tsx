@@ -19,12 +19,12 @@ export function ProjectCountdownCard({
   );
 
   useEffect(() => {
-    if (!source.authoringAvailable || !role || !host.current) return;
+    if (!source.authoringSettings || !role || !host.current) return;
     const parent = host.current;
     const lifetime = new AbortController();
     const current = () =>
       !lifetime.signal.aborted &&
-      latest.current.source.authoringAvailable === true &&
+      latest.current.source.authoringSettings === true &&
       latest.current.source.projectId === source.projectId &&
       latest.current.source.selfUserId === source.selfUserId &&
       latest.current.source.auth.authorization === source.auth.authorization &&
@@ -114,7 +114,7 @@ export function ProjectCountdownCard({
           <span className="ps-note" role="status">
             {!role
               ? "Checking project membership."
-              : !source.authoringAvailable || phase === "unavailable"
+              : !source.authoringSettings || phase === "unavailable"
                 ? "Authoring is unavailable. Open this project through the shared VERA service to read or change its countdown."
                 : "Loading countdown settings…"}
           </span>

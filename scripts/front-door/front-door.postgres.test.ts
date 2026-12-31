@@ -293,6 +293,24 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
           page.locator('[data-sub="wot"] [data-wot-folder]').textContent(),
         )
         .toBe("synthetic-countdown");
+      // An ordinary sign-in is not offered Authoring, so the same project says
+      // why there is no chooser. Waiting here for one is what timed out before.
+      stack.next.who = "owner";
+      const ordinary = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      try {
+        const other = await ordinary.newPage();
+        await other.goto(`${stack.origin}/auth/login`);
+        await other.goto(`${stack.origin}/p/${project}/research`);
+        await other.locator("[data-gear]").click();
+        await other.locator('[data-set-nav="video"]').click();
+        const card = other.locator('[data-sub="wot"]');
+        await card.getByText(/^Authoring is unavailable\./u).waitFor();
+        expect(await card.locator("[data-wot-choose]").count()).toBe(0);
+      } finally {
+        await ordinary.close();
+      }
     } finally {
       await context.close();
       await rm(folderRoot, { recursive: true, force: true });

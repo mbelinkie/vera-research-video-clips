@@ -839,7 +839,7 @@ export function ResearchSettingsR7({
                           source.selfUserId,
                           source.auth.authorization,
                           source.auth.csrfToken,
-                          source.authoringAvailable,
+                          source.authoringSettings,
                           source.archived,
                           role,
                         ])}

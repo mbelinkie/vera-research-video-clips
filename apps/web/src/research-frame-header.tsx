@@ -519,7 +519,6 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
-              authoringAvailable={!authoringDisabled}
               initialKeywords={!!keywordsEntry}
               onOpenKeywordSources={
                 props.settings.onOpenKeywordSources

@@ -16,7 +16,7 @@ const root = `/authoring/projects/${projectId}`;
 const source = {
   projectId,
   projectName: "Synthetic project",
-  authoringAvailable: true,
+  authoringSettings: true,
   selfUserId: "synthetic-user",
   openToJoin: false,
   auth: { authorization: "", csrfToken: "synthetic-csrf" },
@@ -174,7 +174,7 @@ describe("Research countdown card bridge", () => {
     fixture();
     panel = await renderPanel(
       <ProjectCountdownCard
-        source={{ ...source, authoringAvailable: false }}
+        source={{ ...source, authoringSettings: false }}
         role="owner"
       />,
     );

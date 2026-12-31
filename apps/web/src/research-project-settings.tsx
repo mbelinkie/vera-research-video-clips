@@ -46,8 +46,6 @@ import { SETTINGS_DRAFT } from "./project-settings-entry.tsx";
 
 export type ProjectSettingsSource = Readonly<{
   projectId: string;
-  /** The same verified front-door admission as the Authoring mode link. */
-  authoringAvailable?: boolean | undefined;
   projectName: string;
   initialKeywords?: boolean | undefined;
   projectDescription?: string | undefined;
