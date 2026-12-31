@@ -13,6 +13,14 @@ import {
 // The whole path with the extension's own permissions: the toolbar button,
 // the native popup, the durable worker, and what reaches VERA. Only the test server is pregranted.
 type Lab = Awaited<ReturnType<typeof openLab>>;
+type TimingSample = {
+  milestones: Record<string, number>;
+  wholePage: Record<string, number>;
+};
+type TimingWorker = typeof globalThis & {
+  veraCaptureTimingSink?: (sample: TimingSample) => void;
+  captureTimingSample?: TimingSample;
+};
 const test = base.extend<{ real: Lab }>({
   real: async ({}, use) => {
     const real = await openLab({ engine: false });
@@ -441,10 +449,28 @@ test("the quick picture is accepted before the whole page", async ({
   real,
 }) => {
   await connect(real, true);
+  await real.worker.evaluate(() => {
+    const worker = globalThis as TimingWorker;
+    worker.veraCaptureTimingSink = (sample) => {
+      worker.captureTimingSample = sample;
+    };
+  });
   const page = await openPage(real.context, real.server.url("rtl"));
   await press(real, page, "page");
   await expect.poll(() => captures(real).length).toBe(1);
   await state(real, "saved");
+  const sample = () =>
+    real.worker.evaluate(
+      () => (globalThis as TimingWorker).captureTimingSample,
+    );
+  await expect.poll(sample).toBeDefined();
+  const { milestones, wholePage } = (await sample())!;
+  expect(milestones.longStart).toBeGreaterThanOrEqual(milestones.quickReceipt);
+  expect(milestones.tabRestored).toBeGreaterThanOrEqual(milestones.longStart);
+  expect(milestones.longSend).toBeGreaterThanOrEqual(milestones.tabRestored);
+  expect(milestones.longReceipt).toBeGreaterThanOrEqual(milestones.longSend);
+  expect(wholePage.screenCount).toBeGreaterThan(0);
+  expect(wholePage.restore).toBeGreaterThanOrEqual(0);
   expect(savedPages(real)).toHaveLength(1);
   const quick = captures(real)[0]!;
   const whole = savedPages(real)[0]!;

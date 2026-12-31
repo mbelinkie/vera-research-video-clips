@@ -966,6 +966,11 @@ async function warnEverywhere() {
 }
 
 const toolbarSaves = new ToolbarSaves({
+  // An extension worker inspector or browser test can install this in memory.
+  // The installed extension has no listener and never sends timing data.
+  get captureTimingSink() {
+    return globalThis.veraCaptureTimingSink;
+  },
   store: toolbarSaveStore(),
   id: requestId,
   connection: boundToolbarConnection,
@@ -1157,7 +1162,7 @@ const toolbarSaves = new ToolbarSaves({
   async forgetQueue(job) {
     await saves.forgetToolbar(job.binding, job.id);
   },
-  async longPage(job, tab, progress) {
+  async longPage(job, tab, progress, { timings, onRestored } = {}) {
     // openPage and the image pipeline use extension worker APIs and
     // OffscreenCanvas; there is no document or second visible window.
     const active = await activeTab(tab.id, false, tab.windowId);
@@ -1204,6 +1209,8 @@ const toolbarSaves = new ToolbarSaves({
         photograph: (taken) => opened.photograph(taken),
         quote: job.kind === "quote",
         onProgress: progress,
+        timings,
+        onRestored,
         onTimeLimit: () => {
           timed = true;
         },

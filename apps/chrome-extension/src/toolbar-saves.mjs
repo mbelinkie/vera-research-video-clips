@@ -420,6 +420,13 @@ export class ToolbarSaves {
 
   async run(job, tab) {
     const awake = this.tools.keepAwake?.();
+    const sink = this.tools.captureTimingSink;
+    const timing = typeof sink === "function" ? { milestones: {} } : undefined;
+    const started = timing ? performance.now() : 0;
+    const mark = (stage) => {
+      if (timing)
+        timing.milestones[stage] = Math.round(performance.now() - started);
+    };
     try {
       const paired = await this.tools.connection(job.binding);
       if (!job.receipt && !job.quickQueued) {
@@ -437,7 +444,9 @@ export class ToolbarSaves {
           job.longTarget = result.longTarget;
           job.quickReady = true;
           await this.store.put(job);
+          mark("quickReady");
         }
+        mark("quickSend");
         const receipt = await this.tools.upload(
           paired,
           job.projectId,
@@ -460,8 +469,11 @@ export class ToolbarSaves {
           job.receipt = confirmed;
         }
         await this.store.put(job);
+        mark(receipt?.queued ? "quickQueued" : "quickReceipt");
       } else if (job.receipt?.missingPictures?.length) {
         const result = await this.tools.capture(job, tab, async () => {});
+        mark("quickReady");
+        mark("quickSend");
         const receipt = await this.tools.upload(
           paired,
           job.projectId,
@@ -482,13 +494,26 @@ export class ToolbarSaves {
         job.navigationKey = result.navigationKey;
         delete job.allowReload;
         await this.store.put(job);
+        mark("quickReceipt");
       }
       if (job.longTarget && !job.longSaved && !job.longQueued) {
         if (!job.longReady) {
-          const result = await this.tools.longPage(job, tab, (progress) => {
-            job.progress = Math.round(progress * 100);
-            void this.badge(job);
-          });
+          if (timing) timing.wholePage = {};
+          const captureTiming = timing && {
+            timings: timing.wholePage,
+            onRestored: () => mark("tabRestored"),
+          };
+          mark("longStart");
+          const result = await this.tools.longPage(
+            job,
+            tab,
+            (progress) => {
+              job.progress = Math.round(progress * 100);
+              void this.badge(job);
+            },
+            captureTiming,
+          );
+          mark("longReady");
           job.longResult = result.page;
           job.longReady = result.complete;
           job.longMessage = result.message;
@@ -500,6 +525,7 @@ export class ToolbarSaves {
           await this.store.put(job);
           if (!result.complete) throw new Error(result.message);
         }
+        mark("longSend");
         const result = await this.tools.uploadLong(paired, job, job.longResult);
         if (result?.queued) {
           job.longQueued = true;
@@ -509,6 +535,7 @@ export class ToolbarSaves {
           delete job.longResult;
         }
         await this.store.put(job);
+        mark(result?.queued ? "longQueued" : "longReceipt");
       }
       if (job.quickQueued || job.longQueued) {
         this.waiting(job);
@@ -529,6 +556,14 @@ export class ToolbarSaves {
       await this.put(job);
     } finally {
       awake?.();
+      if (timing) {
+        mark("finished");
+        try {
+          void Promise.resolve(sink(timing)).catch(() => {});
+        } catch {
+          // A test listener cannot affect a saved or queued capture.
+        }
+      }
     }
   }
 
