@@ -22,7 +22,7 @@ const catalog = new SharedProjectCatalog(
 );
 const control = new LanguageServiceControlPlane(db, now);
 const actors = Object.fromEntries(
-  ["mira", "jonah", "wren", "viewer"].map((name) => [
+  ["mira", "jonah", "wren", "viewer", "outsider"].map((name) => [
     name,
     { userId: randomUUID(), externalSubject: `fixture:${name}` },
   ]),
@@ -266,6 +266,28 @@ it("asks, approves and starts one translation over HTTP without leaking spending
   expect(
     (await call("unknown", lookup, undefined, "paid-service-jobs")).status,
   ).toBe(401);
+  expect(
+    (await call("outsider", lookup, undefined, "paid-service-jobs")).status,
+  ).toBe(403);
+  const otherProject = await catalog.createProject(actors.mira!, {
+    name: "Other harbor",
+  });
+  const foreignLookup = () =>
+    app.inject({
+      method: "GET",
+      url: `/api/projects/${otherProject.id}/paid-service-jobs${lookup}`,
+      headers: { authorization: "mira" },
+    });
+  expect((await foreignLookup()).statusCode).toBe(404);
+  const sharedSource = await catalog.addVideo(actors.mira!, otherProject.id, {
+    youtubeVideoId: "Kriolu00001",
+    canonicalUrl: "https://www.youtube.com/watch?v=Kriolu00001",
+    title: "Kriolu interview",
+  });
+  expect(sharedSource.id).toBe(sourceId);
+  const isolated = await foreignLookup();
+  expect(isolated.statusCode).toBe(200);
+  expect(isolated.json()).toEqual({ job: null, blocksStart: false });
   expect(
     (
       await call(
