@@ -11,8 +11,7 @@ import { LiftedLibraryWebExport } from "./lifted/library-web-export.generated.ts
 import { clipTimeLabel } from "./lifted/library-detail-values.ts";
 import {
   canStartWebExport,
-  readWebExportEntry,
-  readWebExportPresets,
+  readWebExportPanelData,
   startWebExport,
   updateWebExport,
   webExportEvidence,
@@ -64,6 +63,7 @@ export function WebLibraryDetailExport({
     scope: typeof scope;
     entry: ClipLibraryEntry | null;
     presets: ClipLibraryPresetOption[];
+    presetReadFailed: boolean;
   };
   const [data, setData] = useState<Data>();
   const [error, setError] = useState("");
@@ -83,23 +83,15 @@ export function WebLibraryDetailExport({
     const abort = new AbortController();
     reading.current = abort;
     try {
-      const [entry, presets] = await Promise.all([
-        readWebExportEntry(
-          scope.request,
-          scope.item,
-          scope.source,
-          abort.signal,
-        ),
-        scope.canWrite
-          ? readWebExportPresets(
-              scope.request,
-              scope.item.projectId,
-              abort.signal,
-            )
-          : Promise.resolve([]),
-      ]);
+      const result = await readWebExportPanelData(
+        scope.request,
+        scope.item,
+        scope.source,
+        scope.canWrite,
+        abort.signal,
+      );
       if (active.current !== scope || abort.signal.aborted) return;
-      setData({ scope, entry, presets });
+      setData({ scope, ...result });
       setError("");
     } catch (caught) {
       if (active.current === scope && !abort.signal.aborted) {
@@ -157,8 +149,10 @@ export function WebLibraryDetailExport({
     }
   }
   const eligible = available && !evidenceError;
+  const canChoosePreset = eligible && presets.length > 0;
   const canRetry = !!leaf && leaf.state === "failed" && canWrite;
   const retryTarget = canRetry && leaf?.requestId === retryRequestId;
+  const canConfirmRights = canChoosePreset || (retrying && retryTarget);
   const canCancel = !!leaf && leaf.state === "queued" && canWrite;
   const canStart = !!(
     current &&
@@ -169,6 +163,8 @@ export function WebLibraryDetailExport({
     (retrying ? retryTarget : eligible && preset)
   );
   const status = webExportStatus(leaf?.state);
+  const presetUnavailableMessage =
+    "Unable to load export presets. Checking again…";
   const message =
     error ||
     (busy
@@ -183,7 +179,9 @@ export function WebLibraryDetailExport({
                 ? "Checking export availability…"
                 : !canWrite
                   ? "Read-only access cannot export clips."
-                  : "")));
+                  : current.presetReadFailed && eligible
+                    ? presetUnavailableMessage
+                    : "")));
   const close = () => {
     setOpen(false);
     setPicking(false);
@@ -288,19 +286,19 @@ export function WebLibraryDetailExport({
           exDestPicking: false,
           exDests: [],
           exPreset: retrying ? retryPreset : (preset?.label ?? "Unavailable"),
-          exPresetDisabled: busy || retrying || !eligible,
+          exPresetDisabled: busy || retrying || !canChoosePreset,
           exPickPreset: () => {
-            if (!busy && !retrying && eligible) setPicking(!picking);
+            if (!busy && !retrying && canChoosePreset) setPicking(!picking);
           },
           exPresetAttr: picking,
-          exPresetPicking: picking && !busy && eligible && !retrying,
+          exPresetPicking: picking && !busy && canChoosePreset && !retrying,
           exPresets: presets.map((option) => ({
             label: option.label,
             sub: "",
             on: option.key === presetKey,
             style: optionStyle(option.key === presetKey),
             pick: () => {
-              if (!busy && eligible && !retrying) {
+              if (!busy && canChoosePreset && !retrying) {
                 setPresetKey(option.key);
                 setConfirmedFor(undefined);
                 setPicking(false);
@@ -311,11 +309,10 @@ export function WebLibraryDetailExport({
             },
           })),
           requestBusy: busy || !canWrite,
-          rightsDisabled:
-            busy || !canWrite || !(eligible || (retrying && retryTarget)),
+          rightsDisabled: busy || !canWrite || !canConfirmRights,
           webRights: rights,
           setWebRights: (event) => {
-            if (!action.current && (eligible || (retrying && retryTarget)))
+            if (!action.current && canConfirmRights)
               setConfirmedFor(event.target.checked ? rightsTarget : undefined);
           },
           exportStart: () => {
@@ -329,7 +326,7 @@ export function WebLibraryDetailExport({
           hasDesktopStatus: false,
           hasWebStatus: !!message,
           mediaStatus: message,
-          mediaStatusStyle: `font:500 12.5px/1.45 Inter,sans-serif;color:${error ? "#efb0ad" : status.color};text-wrap:pretty`,
+          mediaStatusStyle: `font:500 12.5px/1.45 Inter,sans-serif;color:${error || message === presetUnavailableMessage ? "#efb0ad" : status.color};text-wrap:pretty`,
           canCancelRequest: canCancel,
           cancelRequest: () => {
             void perform("cancel");
