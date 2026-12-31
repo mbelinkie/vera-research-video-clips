@@ -87,6 +87,7 @@ async function menu(
             .getViews({ type: "popup" })[0]
             ?.document.querySelector("#source-title")?.textContent === title,
         title,
+        { polling: 100, timeout: 10_000 },
       );
       const laterTitle = "A later tab title";
       await page.evaluate((title) => (document.title = title), laterTitle);
