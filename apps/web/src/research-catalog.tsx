@@ -3533,13 +3533,6 @@ function LibraryDetail({
         platformActions={
           item.kind === "clip" ? (
             <>
-              {videoId && (
-                <LibraryClipTimes
-                  key={`${item.id}:${item.version}`}
-                  request={request}
-                  item={item}
-                />
-              )}
               {openNotice && <p role="status">{openNotice}</p>}
               {desktopExportAuthorization && (
                 <DesktopLibraryDetailExport
@@ -3566,6 +3559,14 @@ function LibraryDetail({
                 onSaved={onMetadataSaved}
                 topicSuggestions={topicSuggestions}
               />
+              {/* A late timing notice must not move Edit during a click. */}
+              {videoId && (
+                <LibraryClipTimes
+                  key={`${item.id}:${item.version}`}
+                  request={request}
+                  item={item}
+                />
+              )}
             </>
           ) : (
             item.kind === "audio" &&

@@ -76,9 +76,8 @@ export function LibraryClipTimes({
     [request, item.projectId, item.id, item.sourceId, item.version],
   );
   const { data } = useResearchRead(load, true, 0);
-  // First among the detail's notices, above the player.
   return data?.text ? (
-    <ApproximateTimes text={data.text} style={{ order: -1, margin: 0 }} />
+    <ApproximateTimes text={data.text} style={{ margin: 0 }} />
   ) : null;
 }
 

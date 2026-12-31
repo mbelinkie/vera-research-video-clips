@@ -14457,75 +14457,100 @@ test.describe("Library detail panel (RS-DF-19c)", () => {
     );
   });
 
-  test("Library opens clip notes when export status arrives during the click (#1270)", async ({
-    page,
-  }) => {
-    const { items } = await research(page);
-    const clip = items.find((item) => item.kind === "clip")!;
-    let releaseStatus!: () => void;
-    const statusReady = new Promise<void>((resolve) => {
-      releaseStatus = resolve;
+  for (const selectionKind of ["player range", "transcript"] as const) {
+    test(`Library opens clip notes when ${selectionKind} details arrive during the click (#1270)`, async ({
+      page,
+    }) => {
+      await page.route(
+        /^https:\/\/(?:i\.ytimg\.com|www\.youtube\.com)\//u,
+        (route) => route.abort(),
+      );
+      const { items } = await research(page);
+      const clip = items.find((item) => item.kind === "clip")!;
+      let releaseDetails!: () => void;
+      const detailsReady = new Promise<void>((resolve) => {
+        releaseDetails = resolve;
+      });
+      await page.route(
+        `**/cloud-api/api/projects/${projectId}/clips/${clip.id}`,
+        async (route) => {
+          await detailsReady;
+          await route.fulfill({
+            json: ClipCandidateSchema.parse({
+              id: clip.id,
+              projectId,
+              catalogVideoId: clip.sourceId,
+              video: {
+                youtubeVideoId: "M7lc1UVf-VE",
+                canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                title: "A fixture video",
+              },
+              selection:
+                selectionKind === "transcript"
+                  ? {
+                      trackId: id(991),
+                      transcriptVersion: 1,
+                      firstSegmentId: id(992),
+                      lastSegmentId: id(992),
+                      transcriptStartMs: 0,
+                      transcriptEndMs: 2000,
+                      exportStartMs: 0,
+                      exportEndMs: 2000,
+                      text: "A clip excerpt",
+                      timingPrecision: "cue",
+                    }
+                  : {
+                      selectionType: "player_time_range",
+                      sourceStartMs: 0,
+                      sourceEndMs: 2000,
+                      exportStartMs: 0,
+                      exportEndMs: 2000,
+                      origin: "manual_player",
+                      speechStatus: "transcript_unavailable",
+                    },
+              notes: "",
+              tags: [],
+              researchStatus: "candidate",
+              exportStatus: "not_requested",
+              createdBy: userId,
+              version: clip.version,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          });
+        },
+      );
+      await page
+        .getByRole("navigation", { name: "Research", exact: true })
+        .locator(LIBRARY_TAB)
+        .click();
+      await page
+        .getByRole("option")
+        .filter({ hasText: "A clip excerpt" })
+        .click();
+      const metadata = page.getByRole("region", { name: "Clip metadata" });
+      const edit = metadata.getByRole("button", {
+        name: "Edit notes and Topics",
+      });
+      await edit.scrollIntoViewIfNeeded();
+      const box = (await edit.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      releaseDetails();
+      await expect(metadata.getByRole("status")).toHaveText(
+        "Export status: not requested",
+      );
+      if (selectionKind === "transcript") {
+        await expect(
+          page.getByText("Approximate times. Set In and Out by ear."),
+        ).toBeVisible();
+      }
+      await page.mouse.up();
+      await expect(
+        metadata.getByRole("textbox", { name: "Notes" }),
+      ).toBeFocused();
     });
-    await page.route(
-      `**/cloud-api/api/projects/${projectId}/clips/${clip.id}`,
-      async (route) => {
-        await statusReady;
-        await route.fulfill({
-          json: ClipCandidateSchema.parse({
-            id: clip.id,
-            projectId,
-            catalogVideoId: clip.sourceId,
-            video: {
-              youtubeVideoId: "M7lc1UVf-VE",
-              canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-              title: "A fixture video",
-            },
-            selection: {
-              selectionType: "player_time_range",
-              sourceStartMs: 0,
-              sourceEndMs: 2000,
-              exportStartMs: 0,
-              exportEndMs: 2000,
-              origin: "manual_player",
-              speechStatus: "transcript_unavailable",
-            },
-            notes: "",
-            tags: [],
-            researchStatus: "candidate",
-            exportStatus: "not_requested",
-            createdBy: userId,
-            version: clip.version,
-            createdAt: now,
-            updatedAt: now,
-          }),
-        });
-      },
-    );
-    await page
-      .getByRole("navigation", { name: "Research", exact: true })
-      .locator(LIBRARY_TAB)
-      .click();
-    await page
-      .getByRole("option")
-      .filter({ hasText: "A clip excerpt" })
-      .click();
-    const metadata = page.getByRole("region", { name: "Clip metadata" });
-    const edit = metadata.getByRole("button", {
-      name: "Edit notes and Topics",
-    });
-    await edit.scrollIntoViewIfNeeded();
-    const box = (await edit.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    releaseStatus();
-    await expect(metadata.getByRole("status")).toHaveText(
-      "Export status: not requested",
-    );
-    await page.mouse.up();
-    await expect(
-      metadata.getByRole("textbox", { name: "Notes" }),
-    ).toBeFocused();
-  });
+  }
 
   test("Library viewer cannot edit clip metadata", async ({ page }) => {
     await research(page, { role: "viewer" });
