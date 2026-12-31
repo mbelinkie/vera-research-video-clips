@@ -47,21 +47,21 @@ later "No bypass" rule. The ten-minute run is `npm run front-door:live-edit`.
 The adapter matches the **raw, undecoded** path against this closed list. A path
 that is not listed is 404 and never reaches Authoring.
 
-| #   | Address                                                                    | Methods               | Origin              | CSRF                | Notes                                                               |
-| --- | -------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
-| 1   | `/p/<project>/authoring`                                                   | GET                   | not required        | –                   | The page. Also needs membership                                     |
-| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`                        | GET                   | if sent, must match | –                   | Page files                                                          |
-| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/authoring-v2-json.js`     | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
-| 4   | `/authoring/account`                                                       | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
-| 5   | `/authoring/account/sign-out`                                              | POST                  | required            | required            | Answered by the front door itself                                   |
-| 6   | `/authoring/projects/<project>[/…]`                                        | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
-| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>` | DELETE                | required            | required            | Revoke a pairing offer or a paired agent                            |
-| 6b  | `/authoring/projects/<project>/dictionary/words/<word>`                    | DELETE                | required            | required            | Remove a dictionary word                                            |
-| 7   | `/authoring/projects/<project>/collaboration-ticket`                       | POST                  | required            | required            | One-use ticket                                                      |
-| 8   | `/authoring/research/<project>/…`                                          | GET                   | if sent, must match | –                   | Library reads                                                       |
-| 9   | `/authoring/<command>`                                                     | POST                  | required            | required            | Editing commands                                                    |
-| 10  | `/api/problem-reports`                                                     | POST                  | required            | required            | Report a problem                                                    |
-| 11  | `/authoring/projects/<project>/collaboration`                              | upgrade               | required            | ticket              | Live editing                                                        |
+| #   | Address                                                                       | Methods               | Origin              | CSRF                | Notes                                                               |
+| --- | ----------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
+| 1   | `/p/<project>/authoring`                                                      | GET                   | not required        | –                   | The page. Also needs membership                                     |
+| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`, `/next/youtube-logo.svg` | GET                   | if sent, must match | –                   | Page files                                                          |
+| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/authoring-v2-json.js`        | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
+| 4   | `/authoring/account`                                                          | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
+| 5   | `/authoring/account/sign-out`                                                 | POST                  | required            | required            | Answered by the front door itself                                   |
+| 6   | `/authoring/projects/<project>[/…]`                                           | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
+| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>`    | DELETE                | required            | required            | Revoke a pairing offer or a paired agent                            |
+| 6b  | `/authoring/projects/<project>/dictionary/words/<word>`                       | DELETE                | required            | required            | Remove a dictionary word                                            |
+| 7   | `/authoring/projects/<project>/collaboration-ticket`                          | POST                  | required            | required            | One-use ticket                                                      |
+| 8   | `/authoring/research/<project>/…`                                             | GET                   | if sent, must match | –                   | Library reads                                                       |
+| 9   | `/authoring/<command>`                                                        | POST                  | required            | required            | Editing commands                                                    |
+| 10  | `/api/problem-reports`                                                        | POST                  | required            | required            | Report a problem                                                    |
+| 11  | `/authoring/projects/<project>/collaboration`                                 | upgrade               | required            | ticket              | Live editing                                                        |
 
 Every row needs a live session. Page files (rows 2 and 3) are the same public
 source for everybody. For local or globally enabled access their session is checked
@@ -346,8 +346,11 @@ API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
 examples in `addresses.test.ts`. The snapshot was verified against Authoring main
-at `7bfec487`. Review additions against the address table before updating
-the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
+at `3f790191410bfd953a5a897ca05c4ae71844567f`. The cached preview plan and
+its audio use the existing project-scoped data rule; the raw `/projects/…`
+audio addresses remain refused. The named YouTube logo is a page file; other
+SVG paths are not admitted. Review additions against the address table before
+updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
 and removal against that checkout. GitHub's Research and Authoring together
 workflow runs this comparison before merging.
 `shared-host.postgres.test.ts` exercises a lost GitHub reply and checks report
