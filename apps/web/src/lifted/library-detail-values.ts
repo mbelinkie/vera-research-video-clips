@@ -15,6 +15,10 @@ import { moveMenuFocus } from "../dialog-focus.ts";
 import type { KeyboardEvent } from "react";
 import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
+import {
+  libraryImportMark,
+  type LibraryImportMark,
+} from "../library-import-mark.ts";
 import { pdfQuotePage } from "../source-route.ts";
 import { shownLocation } from "../quote-location.ts";
 import { sourceCitationParts } from "../source-citation.ts";
@@ -60,6 +64,7 @@ export type LibraryDetailState = {
   sourceTitle: string;
   /** Who logged it: "you", a member's name, or "" while members load. */
   loggedBy: string;
+  mark?: LibraryImportMark | undefined;
   /** The item's place in the whole list, across its pages. */
   index: number;
   /** Unknown for a moment, until the whole list's order has been read. */
@@ -159,6 +164,7 @@ export function liftedLibraryDetailValues(
   state: LibraryDetailState,
 ): Omit<
   LiftedLibraryDetailProps,
+  | "importMark"
   | "itemMenu"
   | "pvFrame"
   | "qpEditor"
@@ -226,12 +232,14 @@ export function liftedLibraryDetailValues(
   const logged = addedDay(item.createdAt);
   fields.push({
     k: "Logged by",
-    v: [
-      state.loggedBy,
-      logged && `${logged} ${new Date(item.createdAt).getFullYear()}`,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    v:
+      (state.mark ?? libraryImportMark(item))?.loggedBy ??
+      [
+        state.loggedBy,
+        logged && `${logged} ${new Date(item.createdAt).getFullYear()}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
     vStyle: VS,
   });
 
