@@ -417,10 +417,12 @@
       "start": "<section aria-label=\"{{ detailAria }}\"",
       "component": "LiftedLibraryDetail",
       "fills": {
+        "<dl style=\"margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif\"><sc-for list=\"{{ d.fields }}\"": "<span data-import-mark-slot=\"1\"></span><dl style=\"margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif\"><sc-for list=\"{{ d.fields }}\"",
         "<p style=\"{{ d.textStyle }}\">": "<span data-page-slot=\"1\"></span><p style=\"{{ d.textStyle }}\">",
         "data-f=\"opensrc\" onClick=\"{{ d.openSrc }}\"": "data-f=\"opensrc\" aria-label=\"{{ d.openAria }}\" onClick=\"{{ d.openSrc }}\""
       },
       "slots": {
+        "importMark": "<span data-import-mark-slot=\"1\">",
         "pagePreview": "<span data-page-slot=\"1\">",
         "itemMenu": "<sc-if value=\"{{ menuOpen }}\"",
         "pvFrame": "<sc-if value=\"{{ d.pvHasImg }}\"",
@@ -566,7 +568,11 @@
       "file": "Research App r14.dc.html",
       "start": "<section aria-label=\"{{ detailAria }}\"",
       "component": "LiftedStillDetail",
+      "fills": {
+        "<dl style=\"margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif\"><sc-for list=\"{{ d.fields }}\"": "<span data-import-mark-slot=\"1\"></span><dl style=\"margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif\"><sc-for list=\"{{ d.fields }}\""
+      },
       "slots": {
+        "importMark": "<span data-import-mark-slot=\"1\">",
         "itemMenu": "<sc-if value=\"{{ menuOpen }}\"",
         "pvFrame": "<sc-if value=\"{{ d.pvHasImg }}\"",
         "qpEditor": "<sc-if value=\"{{ d.qpEditing }}\"",

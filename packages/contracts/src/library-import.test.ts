@@ -4,6 +4,7 @@ import {
   canonicalImportSelection,
   LibraryImportRequestSchema,
   LibraryImportProvenanceSchema,
+  LibraryImportOriginSchema,
   LibraryImportReceiptSchema,
 } from "./library-import.ts";
 
@@ -58,6 +59,25 @@ it("round trips historical provenance and a durable receipt", () => {
   const selection = { originItemId: randomUUID(), originVersion: 3 };
   const provenance = { ...common, ...selection };
   expect(LibraryImportProvenanceSchema.parse(provenance)).toEqual(provenance);
+  const snapshots = {
+    ...provenance,
+    importerDisplayName: "Import Person",
+    originalLoggerDisplayName: "Original Person",
+    originalLoggedAt: "2026-12-01T09:00:00.000Z",
+  };
+  expect(LibraryImportProvenanceSchema.parse(snapshots)).toEqual(snapshots);
+  expect(
+    LibraryImportProvenanceSchema.safeParse({
+      ...provenance,
+      originalLoggerDisplayName: "Original Person",
+    }).success,
+  ).toBe(false);
+  expect(
+    LibraryImportProvenanceSchema.safeParse({
+      ...provenance,
+      currentProjectName: "Live name",
+    }).success,
+  ).toBe(false);
   const receipt = {
     ...common,
     imported: 1,
@@ -72,4 +92,40 @@ it("round trips historical provenance and a durable receipt", () => {
     ],
   };
   expect(LibraryImportReceiptSchema.parse(receipt)).toEqual(receipt);
+});
+
+it("keeps live resolution separate and rejects live metadata on unavailable responses", () => {
+  const identity = {
+    projectId: randomUUID(),
+    itemId: randomUUID(),
+    originProjectId: randomUUID(),
+    originItemId: randomUUID(),
+    originVersion: 1,
+  };
+  const unavailable = { ...identity, access: "unavailable" };
+  const member = {
+    ...identity,
+    access: "member",
+    currentProjectName: "Renamed",
+  };
+  const archived = { ...identity, access: "archived" };
+  expect(LibraryImportOriginSchema.parse(archived)).toEqual(archived);
+  expect(
+    LibraryImportOriginSchema.safeParse({
+      ...archived,
+      currentProjectName: "Private",
+    }).success,
+  ).toBe(false);
+  expect(LibraryImportOriginSchema.parse(unavailable)).toEqual(unavailable);
+  expect(LibraryImportOriginSchema.parse(member)).toEqual(member);
+  expect(
+    LibraryImportOriginSchema.safeParse({
+      ...unavailable,
+      currentProjectName: "Private",
+    }).success,
+  ).toBe(false);
+  expect(
+    LibraryImportOriginSchema.safeParse({ ...identity, access: "member" })
+      .success,
+  ).toBe(false);
 });

@@ -214,6 +214,8 @@ jobs:
         run: npm run test:research-276:ci
       - name: Session expiry draft recovery (HTTPS BFF)
         run: node scripts/run-named-browser-check.mjs session-expiry
+      - name: Imported Library provenance (#293)
+        run: node scripts/run-named-browser-check.mjs research-293
       - name: Upload the outage strip and unavailable page pictures (#308)
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

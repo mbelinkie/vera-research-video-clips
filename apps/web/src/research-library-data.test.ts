@@ -17,6 +17,7 @@ import {
   listAllItems,
   readSourceSnapshot,
   readItemSnapshot,
+  readImportOrigin,
   catalogDetailReader,
   keptItemReason,
   ResearchRequestError,
@@ -1015,4 +1016,110 @@ it("passes keyword ID and pagination to the server and uses only the returned so
     { signal },
     undefined,
   );
+});
+
+describe("target-scoped import origin resolution (#293)", () => {
+  const item = LibraryItemSchema.parse({
+    id: "019fbd01-1c70-72ea-8dbc-000000000004",
+    projectId,
+    sourceId: source.id,
+    kind: "quote",
+    createdBy: "019fbd01-1c70-72ea-8dbc-000000000005",
+    version: 7,
+    notes: "",
+    topics: [],
+    content: { text: "Copied quotation" },
+    createdAt: "2026-11-19T12:00:00.000Z",
+    updatedAt: "2026-11-19T12:00:00.000Z",
+    importProvenance: {
+      originProjectId: "019fbd01-1c70-72ea-8dbc-000000000006",
+      originProjectName: "Old name",
+      originItemId: "019fbd01-1c70-72ea-8dbc-000000000007",
+      originVersion: 3,
+      importedBy: "019fbd01-1c70-72ea-8dbc-000000000005",
+      importedAt: "2026-11-19T12:00:00.000Z",
+      operationId: "019fbd01-1c70-72ea-8dbc-000000000008",
+    },
+  });
+  const identity = {
+    projectId,
+    itemId: item.id,
+    originProjectId: item.importProvenance!.originProjectId,
+    originItemId: item.importProvenance!.originItemId,
+    originVersion: item.importProvenance!.originVersion,
+  };
+  const member = {
+    ...identity,
+    access: "member",
+    currentProjectName: "Renamed",
+  };
+  it("reads only the target copy route and accepts exact member or unavailable receipts", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(member))
+      .mockResolvedValueOnce(
+        Response.json({ ...identity, access: "unavailable" }),
+      );
+    expect(await readImportOrigin(request, projectId, item, signal)).toEqual(
+      member,
+    );
+    expect(await readImportOrigin(request, projectId, item, signal)).toEqual({
+      ...identity,
+      access: "unavailable",
+    });
+    expect(request).toHaveBeenCalledWith(
+      `/api/projects/${projectId}/items/${item.id}/import-origin`,
+      { signal },
+      undefined,
+    );
+  });
+  it.each([
+    { projectId: source.id },
+    { itemId: source.id },
+    { originProjectId: projectId },
+    { originItemId: item.id },
+    { originVersion: 4 },
+  ])(
+    "rejects a receipt bound to another target or origin %j",
+    async (patch) => {
+      await expect(
+        readImportOrigin(
+          async () => Response.json({ ...member, ...patch }),
+          projectId,
+          item,
+          signal,
+        ),
+      ).rejects.toBeInstanceOf(ResearchScopeError);
+    },
+  );
+  it("does not issue reads for ordinary items, a wrong project or a canceled request", async () => {
+    const request = vi.fn(async () => Response.json(member));
+    const { importProvenance: _history, ...ordinary } = item;
+    await expect(
+      readImportOrigin(request, projectId, ordinary, signal),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
+    await expect(
+      readImportOrigin(request, source.id, item, signal),
+    ).rejects.toBeInstanceOf(ResearchScopeError);
+    await expect(
+      readImportOrigin(request, projectId, item, AbortSignal.abort()),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("refuses a successful result after cancellation during JSON parsing", async () => {
+    const controller = new AbortController();
+    const response = Response.json(member);
+    vi.spyOn(response, "json").mockImplementation(async () => {
+      controller.abort();
+      return member;
+    });
+    await expect(
+      readImportOrigin(
+        async () => response,
+        projectId,
+        item,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
