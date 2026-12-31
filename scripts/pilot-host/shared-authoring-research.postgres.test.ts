@@ -31,6 +31,10 @@ run("Authoring's way into Research, from the host's settings", () => {
     expect(refused.output).toContain(
       "SHARED_RESEARCH_PYTHON is missing in shared.env",
     );
+    for (const command of ["disconnect", "stop"] as const) {
+      const closed = await mac.pilot(command);
+      expect(closed.code, closed.output).toBe(0);
+    }
 
     const python = join(mac.root, "media-python");
     await writeFile(python, "#!/bin/sh\nexit 4\n");
@@ -40,8 +44,6 @@ run("Authoring's way into Research, from the host's settings", () => {
       SHARED_RESEARCH_PYTHON: python,
       SHARED_RESEARCH_MEDIA_ROOT: join(mac.root, "media"),
     });
-    const stopped = await mac.pilot("stop");
-    expect(stopped.code, stopped.output).toBe(0);
     const started = await mac.pilot("start");
     expect(started.code, started.output).toBe(0);
     await expect

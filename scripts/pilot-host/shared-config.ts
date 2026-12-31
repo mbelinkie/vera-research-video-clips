@@ -131,6 +131,7 @@ async function privateFolderProblem(path: string): Promise<string | undefined> {
 export async function readSharedSettings(
   home: string,
   pilotEnv: Readonly<Record<string, string | undefined>>,
+  { closingAccess = false }: { closingAccess?: boolean } = {},
 ): Promise<SharedSettings> {
   const file = join(home, "shared.env");
   let env: Record<string, string>;
@@ -225,12 +226,10 @@ export async function readSharedSettings(
   for (const [name, value] of ports.slice(1))
     if (value === settings.authoringPort)
       problems.push(`SHARED_AUTHORING_PORT must differ from ${name}`);
-  const authoringResearch = await authoringResearchSettings(
-    env,
-    pilotEnv,
-    ports,
-    problems,
-  );
+  // Missing Authoring media tools must never prevent closing access.
+  const authoringResearch = closingAccess
+    ? undefined
+    : await authoringResearchSettings(env, pilotEnv, ports, problems);
   const destination = pilotEnv.PILOT_BACKUP_DESTINATION;
   const folders: [string, string][] = [
     ["SHARED_SECRETS_DIR", settings.secretsDir],

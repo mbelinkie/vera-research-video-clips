@@ -169,6 +169,29 @@ describe("the one switch", () => {
 });
 
 describe("shared.env", () => {
+  it("names missing Authoring media settings unless the operator is closing access", async () => {
+    await write({ ...settings(), SHARED_JOURNAL_SAME_DISK: "on" });
+    const env = {
+      AUTHORING_RESEARCH_PORT: "43216",
+      PILOT_BACKUP_DESTINATION: join(
+        root,
+        "Library/Mobile Documents/com~apple~CloudDocs/backups",
+      ),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    };
+    vi.stubEnv("HOME", root);
+    try {
+      await expect(readSharedSettings(home, env)).rejects.toThrow(
+        "SHARED_RESEARCH_MEDIA_ROOT is missing in shared.env",
+      );
+      await expect(
+        readSharedSettings(home, env, { closingAccess: true }),
+      ).resolves.toMatchObject({ authoringPort: 43215 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   const problems = async (
     change: Record<string, string | undefined>,
     env: Record<string, string> = {},

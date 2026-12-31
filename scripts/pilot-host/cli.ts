@@ -166,7 +166,7 @@ const defaultEnvFile = join(
 const agentsDir = join(homedir(), "Library/LaunchAgents");
 const DEV_API_PORT = 43_111;
 
-async function loadEnv() {
+async function loadEnv(options?: { closingAccess: boolean }) {
   const check = checkEnvironment();
   const envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile;
   if (check && (await realpath(envFile)) !== envFile)
@@ -185,7 +185,7 @@ async function loadEnv() {
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
-  const shared = await resolveSharedMode(env.PILOT_HOME!, env);
+  const shared = await resolveSharedMode(env.PILOT_HOME!, env, options);
   return { envFile, env, settings: hostSettings(env), ...shared };
 }
 type Loaded = Awaited<ReturnType<typeof loadEnv>>;
@@ -1965,7 +1965,9 @@ export async function main(argv: string[]): Promise<number> {
     case "disconnect":
     case "start":
     case "stop": {
-      const loaded = await loadEnv();
+      const loaded = await loadEnv({
+        closingAccess: command === "stop" || command === "disconnect",
+      });
       const { env, settings } = loaded;
       if (isShared(loaded) && (await readOperation(settings.home))) {
         if (command === "start" || command === "connect")
