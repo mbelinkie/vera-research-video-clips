@@ -155,6 +155,12 @@ only while the computer is idle. A clip whose words cannot be measured after
 three attempts keeps its caption times and stays usable. Only clips from English
 captions are timed, not translations.
 
+Timing moves a clip's edges, so footage made before it no longer matches. If a
+person made that footage and confirmed its source, the worker makes it again
+after the night's timing, in the same place as Authoring's own cuts. It needs
+the export source to be on (`EXPORT_SOURCE_PROVIDER=yt-dlp`), tries at
+most three nights, and leaves the earlier footage in place.
+
 If the worker reports unconfirmed aligner shutdown, the job audio is kept
 under its private data directory in `jobs/transcription-scratch`. Confirm the
 job's aligner has stopped before removing that scratch or retrying the job.
