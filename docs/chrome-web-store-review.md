@@ -1,4 +1,4 @@
-# Draft: needs Matthew's approval
+# Approved by Matthew on December 30, 2026
 
 VERA for Chrome lets researchers review and save selected quotes, pages, images, media links, and YouTube moments to a Research project where they can contribute.
 
@@ -106,11 +106,9 @@ Code references for the data list are [connection and registration](../apps/chro
 ## Before submitting
 
 - PR #1208 moves saving into the toolbar menu. Read the data list and the reviewer steps again once it lands, and retake the pictures if the screens change.
-- Store wording and pictures: [listing draft](chrome-web-store-listing.md). Privacy policy: [draft](chrome-extension-privacy-policy.md).
+- Store wording and pictures: [listing](chrome-web-store-listing.md). Privacy policy: [approved text](chrome-extension-privacy-policy.md).
+- Account requests must be switched on in VERA. Until then the extension hides **Ask for an account**, which the listing describes.
+- Fill in the policy's date and contact address, and publish it on VERA's site.
+- Create the reviewer's test account once VERA's public address is on: one sample project, no real research. Matthew chooses its password.
 
-## Questions for Matthew
-
-- Is a test account for Google's reviewer all right, with one sample project and none of your real research?
-- Which contact email should the listing and the privacy policy show?
-- Is `https://vera.matthewbelinkie.com` the address VERA will keep? Changing it later means a new version, another review, and everyone connecting again.
-- Are the times in the privacy policy right for how long saved material is kept?
+Matthew decided on December 30, 2026: VERA keeps `https://vera.matthewbelinkie.com`, the removal times in the policy stand, and Google's reviewer gets a test account.
