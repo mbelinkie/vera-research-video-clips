@@ -217,7 +217,9 @@ async function readPage(
     .streamTextContent({ disableNormalization: true })
     .getReader();
   const cancel = () => {
-    void reader.cancel().catch(() => {});
+    // PDF.js requires an Error before it marks the worker stream closed.
+    // Otherwise late chunks can reach the already cancelled browser reader.
+    void reader.cancel(new Error("PDF indexing stopped")).catch(() => {});
   };
   signal.addEventListener("abort", cancel, { once: true });
   let finished = false;

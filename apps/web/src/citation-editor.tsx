@@ -105,31 +105,45 @@ function CitationForm({
   canWrite,
   onSourceChange,
 }: CitationProps) {
-  const [draft, setDraft] = useExpiryField<
-    Partial<Record<keyof typeof fields, string>>
-  >(
-    `citation:${source.id}:${source.version}:draft`,
-    {},
-    canWrite,
-    "Source citation",
+  type Values = Partial<Record<keyof typeof fields, string>>;
+  const [edit, setEdit] = useExpiryField<
+    { version: number; values: Values; original: Values } | undefined
+  >(`citation:${source.id}:draft`, undefined, canWrite, "Source citation");
+  const draft = edit?.values ?? {};
+  const stale = !!edit && edit.version !== source.version;
+  const [conflict, setConflict] = useState(stale);
+  const [review, setReview] = useState<LibrarySource | undefined>(
+    stale ? source : undefined,
   );
-  const [version, setVersion] = useState(source.version);
-  const [conflict, setConflict] = useState(false);
-  const [review, setReview] = useState<LibrarySource>();
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
   const write = useResearchMutation();
   const path = `${projectPath(source.projectId)}/sources/${source.id}`;
-  function change(field: keyof typeof fields, value: string) {
-    if (!Object.keys(draft).length) setVersion(source.version);
-    setDraft((current) => ({ ...current, [field]: value }));
+  function change(field: keyof typeof fields, value: string, confirm = false) {
+    const initial = edit?.original[field] ?? fieldText(source, field);
+    const values = { ...draft };
+    const original = { ...edit?.original };
+    if (!confirm && value === initial) {
+      delete values[field];
+      delete original[field];
+    } else {
+      values[field] = value;
+      original[field] = initial;
+    }
+    if (Object.keys(values).length) {
+      setEdit({ version: edit?.version ?? source.version, values, original });
+    } else {
+      setEdit(undefined);
+      setConflict(false);
+      setReview(undefined);
+      setError(undefined);
+    }
     setMessage(undefined);
   }
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!canWrite || write.current || conflict || !Object.keys(draft).length)
-      return;
+    if (!canWrite || write.current || conflict || !edit) return;
     const bibliography = Object.fromEntries(
       Object.entries(draft).map(([field, input]) => {
         const value = input.trim();
@@ -151,7 +165,7 @@ function CitationForm({
       }),
     );
     const body = UpdateSourceRequestSchema.safeParse({
-      expectedVersion: version,
+      expectedVersion: edit.version,
       bibliography,
     });
     if (!body.success) {
@@ -173,7 +187,7 @@ function CitationForm({
       );
       if (controller.signal.aborted) return;
       onSourceChange(updated);
-      setDraft({});
+      setEdit(undefined);
       setMessage("Citation saved.");
     } catch (caught) {
       if (controller.signal.aborted) return;
@@ -272,7 +286,7 @@ function CitationForm({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => change(field, value)}
+                  onClick={() => change(field, value, true)}
                 >
                   Confirm {fields[field].toLowerCase()}
                 </button>
@@ -283,7 +297,7 @@ function CitationForm({
       {canWrite && (
         <button
           type="submit"
-          disabled={busy || conflict || !Object.keys(draft).length}
+          disabled={busy || conflict || !edit}
           aria-description={offReason(
             [busy, waitReason],
             [conflict, "Resolve the conflicting change first."],
@@ -303,12 +317,21 @@ function CitationForm({
           >
             Reload saved citation
           </button>
-          {review && (
+          {review && edit && (
             <button
               type="button"
               disabled={busy}
               onClick={() => {
-                setVersion(review.version);
+                setEdit({
+                  ...edit,
+                  version: review.version,
+                  original: Object.fromEntries(
+                    fieldNames.map((field) => [
+                      field,
+                      fieldText(review, field),
+                    ]),
+                  ),
+                });
                 setConflict(false);
                 setReview(undefined);
                 setError(undefined);

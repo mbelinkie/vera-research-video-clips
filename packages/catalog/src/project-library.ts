@@ -106,6 +106,8 @@ import {
   type StillUpload,
   ExtensionCaptureRequestSchema,
   type ExtensionCaptureRequest,
+  CaptureAnnotationSchema,
+  type CaptureAnnotation,
   savedPageExcerpt,
   type SavedPage,
   type SavedPageQuoteRequest,
@@ -150,6 +152,7 @@ import {
 } from "./library-reference-pictures.ts";
 import {
   extensionCaptureFingerprint,
+  hasPassageRectangles,
   insertExtensionCaptureAssets,
   keepExtensionCaptureAssets,
   readExtensionCaptureAsset,
@@ -195,7 +198,12 @@ import {
   readLibrarySourceCounts,
   listLibraryItems,
 } from "./library-queries.ts";
-import { addTopics, addSourceTopics, readSourceTopics } from "./topics.ts";
+import {
+  addTopics,
+  addSourceTopics,
+  normalizeTagName,
+  readSourceTopics,
+} from "./topics.ts";
 import {
   readEffectiveProjectRole,
   type HostedProjectAuthority,
@@ -686,7 +694,12 @@ export class ProjectLibrary {
       };
     });
   }
-  async captureTopics(actor: Actor, projectId: string, search: string) {
+  async captureTopics(
+    actor: Actor,
+    projectId: string,
+    search: string,
+    expanded = false,
+  ) {
     return this.write(actor, projectId, async (tx) => {
       const result = await tx.query<{ name: string }>(
         `SELECT t.name FROM clip_tags t
@@ -703,7 +716,7 @@ export class ProjectLibrary {
         [
           projectId,
           search.trim().normalize("NFKC").toLocaleLowerCase("en-US"),
-          search ? 50 : 4,
+          search || expanded ? 50 : 4,
         ],
       );
       return result.rows.map(({ name }) => name);
@@ -1112,6 +1125,27 @@ export class ProjectLibrary {
       rev.sourceId,
       rev.capture,
     );
+  }
+  async getPagePdfRepresentationDigest(
+    actor: Actor,
+    projectId: string,
+    pageId: string,
+    revision: number,
+    revisionHash: string,
+  ) {
+    await this.authorizeRead(actor, projectId);
+    const native = await findPdfQuoteRepresentation(
+      this.db,
+      projectId,
+      pageId,
+      revision,
+      revisionHash,
+    );
+    // A missing representation is not permission to substitute a different
+    // revision. Only an existing exact ordinary Page can return no digest.
+    if (!native)
+      await getPageRevision(this.db, projectId, pageId, revision, revisionHash);
+    return { manifestDigest: native?.manifestDigest ?? null };
   }
   // Separate negotiated endpoints; old Page/PNG responses remain unchanged.
   async getPdfQuoteRepresentation(
@@ -1916,6 +1950,7 @@ export class ProjectLibrary {
     projectId: string,
     sourceId: string,
     page: number,
+    pin?: { quoteId: string; versionId: string; sha256: string },
   ) {
     await this.authorizeRead(actor, projectId);
     PdfPageNumberSchema.parse(page);
@@ -1924,8 +1959,19 @@ export class ProjectLibrary {
       throw new CatalogNotFoundError(
         "No picture has been saved for this PDF page.",
       );
+    if (pin) {
+      const quote = await this.getVisibleQuote(actor, projectId, pin.quoteId);
+      if (
+        quote.sourceId !== sourceId ||
+        (await this.pdfPassagePage(projectId, quote)) !== page
+      )
+        throw new CatalogNotFoundError("Quote passage picture not found.");
+    }
     const ref = await readPdfPageRow(this.db, projectId, sourceId, page);
-    if (!ref)
+    if (
+      !ref ||
+      (pin && (ref.versionId !== pin.versionId || ref.sha256 !== pin.sha256))
+    )
       throw new CatalogNotFoundError(
         "No picture has been saved for this PDF page.",
       );
@@ -3446,8 +3492,8 @@ export class ProjectLibrary {
       await tx.query(
         `INSERT INTO extension_captures(
              project_id,capture_id,actor_id,kind,request_fingerprint,
-             source_id,item_id,page_url,created_at,source_disposition
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+             source_id,item_id,page_url,created_at,source_disposition,page_note
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [
           projectId,
           captureId,
@@ -3459,6 +3505,7 @@ export class ProjectLibrary {
           capturePageUrl(input),
           now,
           sourceDisposition,
+          input.kind === "page" ? (input.notes ?? null) : null,
         ],
       );
       await insertExtensionCaptureAssets(
@@ -3762,6 +3809,84 @@ export class ProjectLibrary {
     });
   }
 
+  async annotateExtensionCapture(
+    actor: Actor,
+    projectId: string,
+    captureId: string,
+    request: CaptureAnnotation,
+  ) {
+    const input = CaptureAnnotationSchema.parse(request);
+    return this.write(actor, projectId, async (tx) => {
+      const capture = (
+        await tx.query<{
+          kind: "page" | "quote";
+          source_id: string;
+          item_id: string | null;
+          page_note: string | null;
+        }>(
+          `SELECT kind,source_id,item_id,page_note FROM extension_captures
+           WHERE project_id=$1 AND capture_id=$2 AND actor_id=$3
+             AND kind IN ('page','quote') FOR UPDATE`,
+          [projectId, captureId, actor.userId],
+        )
+      ).rows[0];
+      if (!capture) throw new CatalogNotFoundError("Capture not found.");
+      const now = this.now().toISOString();
+      const checkNote = (current: string) => {
+        if (
+          input.note &&
+          current !== input.note.expected &&
+          current !== input.note.value
+        )
+          throw new CatalogConflictError(
+            "The saved note changed. Reload it before editing.",
+          );
+      };
+      if (capture.kind === "page") {
+        const current = capture.page_note ?? "";
+        checkNote(current);
+        if (input.note && input.note.value !== current)
+          await tx.query(
+            "UPDATE extension_captures SET page_note=$3 WHERE project_id=$1 AND capture_id=$2",
+            [projectId, captureId, input.note.value],
+          );
+        await addSourceTopics(
+          tx,
+          projectId,
+          capture.source_id,
+          input.topics,
+          now,
+        );
+        return { notes: input.note?.value ?? current };
+      }
+      const id = capture.item_id!;
+      // Serialize with ordinary Research edits; never replace another editor's
+      // note or remove topics added since the toolbar was opened.
+      await tx.query(
+        "SELECT id FROM library_items WHERE project_id=$1 AND id=$2 FOR UPDATE",
+        [projectId, id],
+      );
+      const { item } = await readLibraryItemRow(tx, projectId, id);
+      checkNote(item.notes);
+      const existing = new Set(item.topics.map(normalizeTagName));
+      const added = (input.topics ?? []).filter(
+        (name) => !existing.has(normalizeTagName(name)),
+      );
+      if (new Set([...existing, ...added.map(normalizeTagName)]).size > 50)
+        throw new CatalogConflictError("A quote can have at most 50 topics.");
+      if (added.length || (input.note && input.note.value !== item.notes)) {
+        await tx.query(
+          `UPDATE library_items SET notes=$3,version=version+1,updated_at=$4,
+           editorial_actor_id=$5,editorial_version=version+1
+           WHERE project_id=$1 AND id=$2`,
+          [projectId, id, input.note?.value ?? item.notes, now, actor.userId],
+        );
+        await addTopics(tx, false, projectId, id, added, now);
+      }
+      return { notes: input.note?.value ?? item.notes };
+    });
+  }
+
   async getExtensionCapture(
     actor: Actor,
     projectId: string,
@@ -3795,6 +3920,15 @@ export class ProjectLibrary {
     itemId: string,
   ) {
     await this.authorizeRead(actor, projectId);
+    const capture = await this.findExtensionCaptureForItem(projectId, itemId);
+    if (!capture)
+      throw new CatalogNotFoundError(
+        "No browser capture is linked to this item.",
+      );
+    return capture;
+  }
+
+  private async findExtensionCaptureForItem(projectId: string, itemId: string) {
     const { rows } = await this.db.query<{ capture_id: string }>(
       `SELECT capture_id FROM extension_captures
        WHERE project_id=$1 AND item_id=$2 ORDER BY created_at DESC, capture_id
@@ -3802,11 +3936,226 @@ export class ProjectLibrary {
       [projectId, itemId],
     );
     const captureId = rows[0]?.capture_id;
-    if (!captureId)
-      throw new CatalogNotFoundError(
-        "No browser capture is linked to this item.",
+    return captureId
+      ? readExtensionCaptureReceipt(this.db, projectId, captureId)
+      : undefined;
+  }
+
+  async getVisibleQuote(actor: Actor, projectId: string, itemId: string) {
+    const item = await this.getItem(actor, projectId, itemId);
+    if (item.kind !== "quote" || item.hidden)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    const source = await readLibrarySource(this.db, projectId, item.sourceId);
+    if (source.hidden)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    return item;
+  }
+
+  private async pdfPassagePage(
+    projectId: string,
+    item: Extract<LibraryItem, { kind: "quote" }>,
+  ) {
+    const page = item.content.highlight?.page;
+    if (page === undefined) return undefined;
+    // Only selected PDF quotes are bound to the retained page picture.
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM library_items
+       WHERE project_id=$1 AND id=$2 AND source_id=$3 AND pdf_page_number=$4`,
+      [projectId, item.id, item.sourceId, page],
+    );
+    return rows.length ? page : undefined;
+  }
+
+  private async savedPagePassage(
+    projectId: string,
+    item: Extract<LibraryItem, { kind: "quote" }>,
+  ) {
+    const link = await findSavedPageQuote(this.db, projectId, item.id);
+    if (!link) return undefined;
+    const { savedPageId, words } = link;
+    const page = await readSavedPage(this.db, projectId, savedPageId);
+    if (page.sourceId !== item.sourceId) return undefined;
+    const { text } = await readSavedPageWords(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+    );
+    if (words.end >= text.words.length) return undefined;
+    const selected = text.words.slice(words.start, words.end + 1);
+    const { scale } = page;
+    // One existing picture must contain the entire saved selection.
+    const first = selected[0];
+    if (!first) return undefined;
+    const strip = page.strips.find(
+      ({ top, height }) =>
+        first.y * scale >= top && first.y * scale < top + height,
+    );
+    if (!strip) return undefined;
+    const { top, width, height, index } = strip;
+    const rectangles = selected.map((word) => ({
+      x: word.x * scale,
+      y: word.y * scale - top,
+      width: word.width * scale,
+      height: word.height * scale,
+    }));
+    const pixelRectangles = rectangles.map((box) => {
+      const x = Math.floor(box.x);
+      const y = Math.floor(box.y);
+      return {
+        x,
+        y,
+        width: Math.ceil(box.x + box.width) - x,
+        height: Math.ceil(box.y + box.height) - y,
+      };
+    });
+    const normalizedRectangles = rectangles.map((box) => ({
+      x: box.x / width,
+      y: box.y / height,
+      width: box.width / width,
+      height: box.height / height,
+    }));
+    const geometry = { width, height, pixelRectangles, normalizedRectangles };
+    if (!hasPassageRectangles(geometry)) return undefined;
+    return { savedPageId, index, strip, geometry };
+  }
+
+  async getQuotePassageStrip(
+    actor: Actor,
+    projectId: string,
+    savedPageId: string,
+    index: number,
+    pin: { quoteId: string; versionId: string; sha256: string },
+  ) {
+    const quote = await this.getVisibleQuote(actor, projectId, pin.quoteId);
+    const passage = await this.savedPagePassage(projectId, quote);
+    if (
+      passage?.savedPageId !== savedPageId ||
+      passage.index !== index ||
+      passage.strip.sha256 !== pin.sha256
+    )
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    const object = await readSavedPageStrip(
+      this.db,
+      this.store,
+      projectId,
+      savedPageId,
+      index,
+    );
+    if (object.versionId !== pin.versionId || object.sha256 !== pin.sha256)
+      throw new CatalogNotFoundError("Quote passage picture not found.");
+    return object;
+  }
+
+  async getQuotePassagePicture(
+    actor: Actor,
+    projectId: string,
+    sourceId: string,
+    itemId: string,
+  ) {
+    const item = await this.getVisibleQuote(actor, projectId, itemId);
+    if (item.sourceId !== sourceId)
+      throw new CatalogNotFoundError("Visible quote not found.");
+    const capture = await this.findExtensionCaptureForItem(projectId, itemId);
+    const passage = capture?.assets.find(({ role }) => role === "passage");
+    if (
+      capture?.kind === "quote" &&
+      capture.sourceId === item.sourceId &&
+      passage &&
+      hasPassageRectangles(passage)
+    ) {
+      const {
+        revisionId,
+        versionId,
+        sha256,
+        byteCount,
+        mimeType,
+        width,
+        height,
+        normalizedRectangles,
+        pixelRectangles,
+      } = passage;
+      return {
+        state: "available" as const,
+        captureId: capture.captureId,
+        revisionId,
+        versionId,
+        sha256,
+        byteCount,
+        mimeType,
+        width,
+        height,
+        normalizedRectangles,
+        pixelRectangles,
+      };
+    }
+    const saved = await this.savedPagePassage(projectId, item);
+    if (saved) {
+      const { savedPageId, index, strip, geometry } = saved;
+      const { versionId, sha256 } = await readSavedPageStrip(
+        this.db,
+        this.store,
+        projectId,
+        savedPageId,
+        index,
       );
-    return readExtensionCaptureReceipt(this.db, projectId, captureId);
+      return {
+        state: "available" as const,
+        savedPageId,
+        index,
+        versionId,
+        sha256,
+        byteCount: strip.byteCount,
+        mimeType: strip.mimeType,
+        ...geometry,
+      };
+    }
+    const page = await this.pdfPassagePage(projectId, item);
+    if (page !== undefined) {
+      const ref = await readPdfPageRow(this.db, projectId, item.sourceId, page);
+      if (ref) {
+        const raster = await readPdfAsset(
+          this.store,
+          projectId,
+          item.sourceId,
+          ref,
+          page,
+        );
+        const png = Buffer.from(raster.bytes.subarray(0, 24));
+        const width = png.readUInt32BE(16);
+        const height = png.readUInt32BE(20);
+        const normalizedRectangles = item.content.highlight!.rectangles;
+        const pixelRectangles = normalizedRectangles.map((rectangle) => {
+          const x = Math.floor(rectangle.x * width);
+          const y = Math.floor(rectangle.y * height);
+          return {
+            x,
+            y,
+            width: Math.ceil((rectangle.x + rectangle.width) * width) - x,
+            height: Math.ceil((rectangle.y + rectangle.height) * height) - y,
+          };
+        });
+        const geometry = {
+          width,
+          height,
+          normalizedRectangles,
+          pixelRectangles,
+        };
+        if (hasPassageRectangles(geometry)) {
+          const { versionId, sha256, byteSize: byteCount } = ref;
+          return {
+            state: "available" as const,
+            page,
+            versionId,
+            sha256,
+            byteCount,
+            mimeType: "image/png" as const,
+            ...geometry,
+          };
+        }
+      }
+    }
+    return { state: "none" as const };
   }
 
   async getTopExtensionCaptureForSource(

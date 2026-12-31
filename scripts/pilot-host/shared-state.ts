@@ -371,5 +371,6 @@ export type SharedOnlyStatus = {
   database: string | null;
   jobs: Record<"broker" | "authoring", JobState>;
   authoringAnswers: string;
+  problemReportsConfigured: boolean | null;
   backups: { operation: string; at: string; kind: string }[];
 };

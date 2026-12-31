@@ -258,7 +258,7 @@ export async function startServices(
     if (
       !missing.length &&
       !problems.length &&
-      (await authoringAnswer(ctx)) !== "ok"
+      (await authoringAnswer(ctx)).authoring !== "ok"
     )
       missing = ["authoring"];
     if (!missing.length || !(await wanted())) break;
@@ -279,16 +279,25 @@ export async function startServices(
 /** What the running Research says about Authoring, with the secret it holds. */
 export async function authoringAnswer(
   ctx: Pick<SharedHostContext, "settings">,
-): Promise<string> {
+): Promise<{ authoring: string; problemReportsConfigured?: boolean }> {
   try {
     const response = await fetch(
       `http://127.0.0.1:${ctx.settings.operatorPort}/__operator/diagnostics`,
       { signal: AbortSignal.timeout(4_000), redirect: "error" },
     );
-    const body = (await response.json()) as { authoring?: string };
-    return body.authoring ?? "unknown";
+    const body = (await response.json()) as {
+      authoring?: string;
+      problemReportsConfigured?: boolean;
+    };
+    return {
+      authoring: body.authoring ?? "unknown",
+      ...(body.authoring === "ok" &&
+        typeof body.problemReportsConfigured === "boolean" && {
+          problemReportsConfigured: body.problemReportsConfigured,
+        }),
+    };
   } catch {
-    return "unknown";
+    return { authoring: "unknown" };
   }
 }
 
@@ -491,7 +500,6 @@ async function listBackup(
 /** Today's retention rule, on the listed shared backups only. */
 export function sharedBackupsToPrune(
   list: readonly SharedBackupEntry[],
-  now: Date,
   keep: readonly (string | undefined)[] = [],
 ): SharedBackupEntry[] {
   const named = new Map(
@@ -500,14 +508,14 @@ export function sharedBackupsToPrune(
       entry,
     ]),
   );
-  return backupsToPrune([...named.keys()], now)
+  return backupsToPrune([...named.keys()])
     .map((name) => named.get(name)!)
     .filter((entry) => !keep.includes(entry.operation));
 }
 
 export async function sharedBackup(
   ctx: SharedHostContext,
-  options: { drill?: boolean; now?: Date } = {},
+  options: { drill?: boolean } = {},
 ): Promise<BackupResult & { operation: string; problems: string[] }> {
   const { home, destination } = ctx.settings;
   await access(destination).catch(() => {
@@ -527,7 +535,7 @@ export async function sharedBackup(
     },
   );
   const list = await readBackups(home);
-  const doomed = sharedBackupsToPrune(list, options.now ?? new Date());
+  const doomed = sharedBackupsToPrune(list);
   for (const entry of doomed)
     if (entry.file === `vera-shared-${entry.operation}.verabk`)
       await rm(join(destination, entry.file), { force: true });

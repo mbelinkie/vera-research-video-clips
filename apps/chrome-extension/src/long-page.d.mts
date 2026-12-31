@@ -19,6 +19,7 @@ export function captureLongPage(input: {
   onProgress?: (progress: number) => void;
   onTimeLimit?: () => void;
   onQuoteMoved?: () => void;
+  onPicturesComing?: () => void;
   onRestored?: () => void;
   timings?: Record<string, number>;
 }): Promise<SavedPageRequest>;

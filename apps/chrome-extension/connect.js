@@ -1,4 +1,7 @@
+// scripts/package-chrome-extension.py replaces these two lines in the Chrome
+// Web Store copy, which connects only to VERA's own address.
 export const DEFAULT_VERA_ORIGIN = "http://127.0.0.1:43112";
+export const OTHER_SERVERS_ALLOWED = true;
 
 export function veraOrigin(value) {
   const url = new URL(value);
@@ -65,7 +68,8 @@ export async function gateway(origin, path, body, key) {
         typeof message === "string" &&
         (message === "Your Why changed; reload to see it before saving." ||
           message.startsWith("Why changed by ") ||
-          message === "Reload the saved Why before editing it.")
+          message === "Reload the saved Why before editing it." ||
+          message === "The saved note changed. Reload it before editing.")
       )
         throw new Error(message);
       if (payload?.error?.code === "project_busy")
@@ -87,6 +91,8 @@ export async function gateway(origin, path, body, key) {
       typeof (await readJson(response))?.error?.code === "string";
     const pdf = path.endsWith("/pdf");
     const audio = body?.kind === "audio";
+    const web =
+      path.endsWith("/saved-page") || ["page", "quote"].includes(body?.kind);
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",
@@ -98,7 +104,9 @@ export async function gateway(origin, path, body, key) {
         ? "VERA couldn't open this PDF. Download it, then add the file in Research."
         : audio
           ? "VERA couldn’t import this public audio. Try again or remove its topics to save just the link."
-          : "The video details are unavailable. Try again later.",
+          : web
+            ? "VERA could not save this request. Check the server and try again."
+            : "The video details are unavailable. Try again later.",
       ...(pdf && {
         400: "VERA couldn't open this PDF. Download it, then add the file in Research.",
         504: "VERA couldn't open this PDF. Download it, then add the file in Research.",

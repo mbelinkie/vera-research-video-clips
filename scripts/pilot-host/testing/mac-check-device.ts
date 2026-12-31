@@ -3,6 +3,7 @@ import { lstat, mkdir, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import {
+  cleanScratch,
   createScratch,
   openScratch,
   type CheckScratch,
@@ -154,19 +155,10 @@ export async function unmountSecondDevice(
     if (device !== undefined && device !== (await stat(scratch.root)).dev)
       throw new Error("Mac check refused: foreign device at the journal mount");
   } else if (!leaveFiles) {
-    const path = linuxPath(scratch.token);
-    const exists = await lstat(path).then(
-      () => true,
-      (e: NodeJS.ErrnoException) => {
-        if (e.code === "ENOENT") return false;
-        throw e;
-      },
+    await cleanScratch(
+      linuxPath(scratch.token),
+      async () => undefined,
+      scratch.token,
     );
-    if (exists) {
-      const second = openScratch(path);
-      if (second.token !== scratch.token)
-        throw new Error("Second device receipt does not match");
-      await second.remove();
-    }
   }
 }

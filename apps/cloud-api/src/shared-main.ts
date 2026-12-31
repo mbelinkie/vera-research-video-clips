@@ -2,6 +2,8 @@
 // ordinary command cannot select shared mode, and this one cannot run without it.
 import { loadConfig } from "@research-video/config";
 import type { SharedResearchInfrastructure } from "../../../scripts/pilot-host/shared-research-runtime.ts";
+import { drainProbe } from "../../../scripts/pilot-host/testing/mac-check-drain.ts";
+import { checkEnvironment } from "../../../scripts/pilot-host/testing/mac-check-safety.ts";
 import { startSharedCloudApi } from "./runtime.ts";
 
 if (process.argv[2] !== "--check") {
@@ -11,5 +13,10 @@ if (process.argv[2] !== "--check") {
   if (!infrastructure)
     throw new Error("The pilot host starts this command; use `pilot start`.");
   delete process.env.VERA_SHARED_INFRASTRUCTURE;
-  await startSharedCloudApi(loadConfig(), infrastructure);
+  const check = checkEnvironment();
+  await startSharedCloudApi(
+    loadConfig(),
+    infrastructure,
+    check && drainProbe(check.root),
+  );
 }

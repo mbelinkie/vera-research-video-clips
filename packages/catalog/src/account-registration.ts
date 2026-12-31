@@ -62,6 +62,7 @@ type RequestRow = {
   state: RegistrationState;
   created_at: Date | string;
   approval: unknown;
+  approval_revision: string;
   admitted_subject: string | null;
   approval_mail_sent: boolean;
 };
@@ -508,7 +509,7 @@ export class AccountRegistrationRequests {
    */
   async prepareApproval(actor: AuthenticatedActor, id: string, input: unknown) {
     const approval = RegistrationApprovalSchema.parse(input);
-    return this.db.transaction(async () => {
+    const intent = await this.db.transaction(async () => {
       await this.requireOwner(actor);
       const row = await this.locked(id);
       if (row.state === "declined")
@@ -521,20 +522,31 @@ export class AccountRegistrationRequests {
           throw conflict(
             "Approval has already started with different choices.",
           );
-        if (row.state === "approving")
-          await this.checkProjects(actor, approval);
-        return view(row);
+        if (
+          row.state === "approving" &&
+          !(await this.ownsProjects(actor, approval))
+        ) {
+          await this.reopenApproval(id, row.approval_revision);
+          return null;
+        }
+        return { ...view(row), revision: row.approval_revision };
       }
-      await this.checkProjects(actor, approval);
+      if (!(await this.ownsProjects(actor, approval))) return null;
       const result = await this.db.query<RequestRow>(
-        "UPDATE account_registration_requests SET state = 'approving', approval = $2::jsonb WHERE id = $1 RETURNING *",
+        `UPDATE account_registration_requests SET state = 'approving',
+           approval = $2::jsonb, approval_revision = gen_random_uuid()
+         WHERE id = $1 RETURNING *`,
         [id, JSON.stringify(approval)],
       );
-      return view(result.rows[0]!);
+      const prepared = result.rows[0]!;
+      return { ...view(prepared), revision: prepared.approval_revision };
     });
+    if (!intent)
+      throw new AuthorizationError("Choose only active projects you own.");
+    return intent;
   }
 
-  private async checkProjects(
+  private async ownsProjects(
     actor: AuthenticatedActor,
     approval: RegistrationApproval,
   ) {
@@ -545,27 +557,31 @@ export class AccountRegistrationRequests {
           AND m.user_id = $2 AND m.role = 'owner' FOR SHARE OF p, m`,
         [projectId, actor.userId],
       );
-      if (!project.rows.length)
-        throw new AuthorizationError("Choose only active projects you own.");
+      if (!project.rows.length) return false;
     }
+    return true;
   }
 
   /** Called only by the private admission adapter, after verifying the newly
    * provisioned immutable provider identity. Admission and final receipt must
-   * commit together; a failure leaves the exact retryable approval intent.
+   * commit together. A confirmed project refusal reopens the request under
+   * the same lock. An uncertain outcome leaves the approval frozen.
    */
   async finishApproval(
     actor: AuthenticatedActor,
     id: string,
+    revision: string,
     subject: string,
     admit: (
       request: ReturnType<typeof view>,
       approval: RegistrationApproval,
     ) => Promise<void>,
   ) {
-    return this.db.transaction(async () => {
+    const approved = await this.db.transaction(async () => {
       await this.requireOwner(actor);
       const row = await this.locked(id);
+      if (row.approval_revision !== revision)
+        throw conflict("This approval has changed. Review the request again.");
       if (row.state === "approved") {
         if (row.admitted_subject !== subject)
           throw conflict("Provider identity changed.");
@@ -574,7 +590,10 @@ export class AccountRegistrationRequests {
       if (row.state !== "approving")
         throw conflict("Approve this request first.");
       const approval = RegistrationApprovalSchema.parse(row.approval);
-      await this.checkProjects(actor, approval);
+      if (!(await this.ownsProjects(actor, approval))) {
+        await this.reopenApproval(id, revision);
+        return null;
+      }
       await admit(view(row), approval);
       const result = await this.db.query<RequestRow>(
         "UPDATE account_registration_requests SET state = 'approved', admitted_subject = $2, decided_at = $3 WHERE id = $1 RETURNING *",
@@ -583,18 +602,26 @@ export class AccountRegistrationRequests {
       await this.queueMail("approval", id, row.email);
       return view(result.rows[0]!);
     });
+    if (!approved)
+      throw new AuthorizationError("Choose only active projects you own.");
+    return approved;
   }
 
   /** A definite refusal admitted nobody, so the owner may choose again or
    * decline. An unclear provider outcome keeps the frozen intent instead. */
-  async reopen(actor: AuthenticatedActor, id: string) {
+  async reopen(actor: AuthenticatedActor, id: string, revision: string) {
     return this.db.transaction(async () => {
       await this.requireOwner(actor);
-      await this.db.query(
-        "UPDATE account_registration_requests SET state='pending', approval=NULL WHERE id=$1 AND state='approving'",
-        [id],
-      );
+      await this.reopenApproval(id, revision);
     });
+  }
+
+  private async reopenApproval(id: string, revision: string) {
+    await this.db.query(
+      `UPDATE account_registration_requests SET state='pending', approval=NULL
+       WHERE id=$1 AND approval_revision=$2 AND state='approving'`,
+      [id, revision],
+    );
   }
 
   async decline(actor: AuthenticatedActor, id: string) {

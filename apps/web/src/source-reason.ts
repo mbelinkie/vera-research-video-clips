@@ -5,7 +5,14 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { articleIdentity } from "@research-video/db-cloud/article-identity";
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   jsonWrite,
   projectPath,
@@ -107,7 +114,11 @@ export function verifyAddedWebPage(
   return source;
 }
 
-export type PendingSourceReason = { draft: string; error: string };
+export type PendingSourceReason = {
+  draft: string;
+  error: string;
+  reasonVersion?: number | undefined;
+};
 
 /** Only called after explicit Add and a verified, exact source receipt.
  * An existing different note is never overwritten as part of adding a source. */
@@ -155,6 +166,7 @@ export type ReasonHeadState = {
 };
 
 type Snapshot = ReasonHeadState & {
+  reasonVersion: number | undefined;
   confirmed?: SourceReasonResponse | undefined;
   busy: boolean;
   error: string;
@@ -179,6 +191,7 @@ export class SourceReasonController {
     this.state = {
       open: Boolean(pending),
       editing: Boolean(pending),
+      reasonVersion: pending?.reasonVersion,
       draft: pending?.draft ?? "",
       over: false,
       busy: false,
@@ -216,9 +229,18 @@ export class SourceReasonController {
         op.signal,
       );
       if (this.operation !== op || op.signal.aborted) return;
+      // Only an explicit Reload shared note advances a returning stale draft.
+      const stale =
+        this.state.editing &&
+        !this.state.needsReload &&
+        this.state.reasonVersion !== undefined &&
+        this.state.reasonVersion !== confirmed.reasonVersion;
       this.set({
         confirmed,
-        needsReload: false,
+        reasonVersion: stale
+          ? this.state.reasonVersion
+          : confirmed.reasonVersion,
+        needsReload: stale,
         ...(this.state.editing
           ? {
               error: this.state.needsReload
@@ -332,6 +354,7 @@ export class SourceReasonController {
       if (this.operation !== op || op.signal.aborted) return;
       this.set({
         confirmed: receipt,
+        reasonVersion: receipt.reasonVersion,
         editing: false,
         open: !!receipt.reason,
         draft: receipt.reason?.text ?? "",
@@ -371,6 +394,8 @@ export function useSourceReason(
   onSaved?: () => void,
   onResolved?: () => void,
 ) {
+  const registry = useContext(ProjectDraftContext);
+  const key = `why:${projectId}:${sourceId}`;
   const callbacks = useRef({ onSaved, onResolved });
   callbacks.current = { onSaved, onResolved };
   const controller = useMemo(
@@ -380,19 +405,37 @@ export function useSourceReason(
         projectId,
         sourceId,
         canWrite,
-        pending,
+        (canWrite && registry?.peek<PendingSourceReason>(key)?.value) ||
+          pending,
         () => callbacks.current.onSaved?.(),
         () => {
           if (pending) callbacks.current.onResolved?.();
         },
       ),
-    [request, projectId, sourceId, canWrite, pending],
+    [request, projectId, sourceId, canWrite, pending, registry, key],
   );
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.snapshot,
     controller.snapshot,
   );
+  useLayoutEffect(() => {
+    if (!canWrite || !registry) return;
+    registry.consume(key);
+    if (
+      state.editing &&
+      (!state.confirmed || state.draft !== (state.confirmed.reason?.text ?? ""))
+    )
+      return registry.bind(
+        key,
+        {
+          draft: state.draft,
+          reasonVersion: state.reasonVersion,
+          error: "Review the current shared note before saving your draft.",
+        },
+        "Source reason",
+      );
+  }, [registry, key, canWrite, state]);
   useLayoutEffect(() => {
     void controller.load();
     return controller.dispose;

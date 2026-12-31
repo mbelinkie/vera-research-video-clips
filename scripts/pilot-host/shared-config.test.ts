@@ -13,19 +13,22 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthorityJournal,
   initializeAuthorityJournal,
 } from "./authority-journal.ts";
 import { hasEnabledOverride, PILOT_JOBS, renderPlist } from "./launchd.ts";
+import { collectStatus, formatStatus, hostSettings } from "./operations.ts";
 import {
   readSharedSecret,
   readSharedSettings,
   sharedModeIsOn,
+  type SharedSettings,
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { isPairOf, sharedBackupsToPrune } from "./shared-host.ts";
+import { addSharedStatus } from "./shared-status.ts";
 import {
   beginOperation,
   leaseholderIsGone,
@@ -77,6 +80,69 @@ const write = (values: Record<string, string | undefined>) =>
     { mode: 0o600 },
   );
 const pilot = () => ({ PILOT_BACKUP_DESTINATION: join(root, "backups") });
+
+it("shows the report setup in pilot status without disclosing the intake token", async () => {
+  const env = settings();
+  const shared: SharedSettings = {
+    home,
+    pgPort: Number(env.SHARED_PG_PORT),
+    operatorLogin: env.SHARED_OPERATOR_LOGIN,
+    secretsDir: env.SHARED_SECRETS_DIR,
+    journalPrimary: env.SHARED_JOURNAL_PRIMARY,
+    journalSecond: env.SHARED_JOURNAL_SECOND,
+    assetsRoot: env.SHARED_ASSETS_ROOT,
+    countdownRoot: env.SHARED_COUNTDOWN_ROOT,
+    authoringPort: Number(env.SHARED_AUTHORING_PORT),
+    authoringRepo: env.SHARED_AUTHORING_REPO,
+    gateRoot: join(home, "shared/gate"),
+    brokerSocket: join(home, "shared/run/broker.sock"),
+  };
+  const host = hostSettings({
+    ...pilot(),
+    PILOT_HOME: home,
+    PILOT_PG_URL: "postgresql://unused@127.0.0.1:1/unused",
+    PILOT_OBJECT_ROOT: join(root, "objects"),
+    PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+    OPERATOR_PORT: "1",
+    PILOT_TUNNEL_METRICS_PORT: "1",
+  });
+  const stopped = async () => ({ running: false, loaded: false });
+  const status = {
+    ...(await collectStatus(host, new Date(), stopped, async () => undefined)),
+    lines: [] as string[],
+  };
+  const config = { shared, settings: host };
+  await addSharedStatus(status, config, stopped);
+  expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  status.api.running = true;
+
+  const token = "synthetic_" + randomBytes(24).toString("hex");
+  const file = join(root, "secrets/intake.token");
+  let configured: boolean | undefined = false;
+  const probe = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ authoring: "ok", problemReportsConfigured: configured }),
+    );
+  try {
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+    await writeFile(file, token + "\n", { mode: 0o600 });
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+
+    configured = true;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: set up");
+    expect(JSON.stringify(status).includes(token)).toBe(false);
+
+    configured = undefined;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  } finally {
+    probe.mockRestore();
+  }
+});
 
 describe("the one switch", () => {
   it("is off unless it says on, and accepts no other word", async () => {
@@ -148,6 +214,47 @@ describe("shared.env", () => {
     },
   );
 
+  it("lets both journal folders share a disk only when told, apart, and with copies in iCloud Drive (#1238)", async () => {
+    const on = { SHARED_JOURNAL_SAME_DISK: "on" };
+    const cloud = join(root, "Library/Mobile Documents/com~apple~CloudDocs");
+    const key = {
+      PILOT_BACKUP_DESTINATION: join(cloud, "backups"),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    };
+    const real = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      expect(await problems(on, key)).toBe("");
+      expect((await readSharedSettings(home, key)).journalSnapshot).toEqual({
+        folder: join(cloud, "backups"),
+        keyFile: join(home, "backup.key"),
+      });
+      expect(await problems(on)).toContain("PILOT_BACKUP_KEY_FILE");
+      for (const folder of [join(root, "backups"), cloud + "-other/backups"])
+        expect(
+          await problems(on, { ...key, PILOT_BACKUP_DESTINATION: folder }),
+        ).toContain("to be a folder in iCloud Drive");
+      expect(
+        await problems({ SHARED_JOURNAL_SAME_DISK: "yes" }, key),
+      ).toContain("exactly on or off");
+      expect(
+        await problems({ SHARED_JOURNAL_SAME_DISK: "off" }, key),
+      ).toContain("two separate disks");
+      await mkdir(join(root, "journal/inner"), { mode: 0o700 });
+      const second = (path: string) =>
+        problems({ ...on, SHARED_JOURNAL_SECOND: join(root, path) }, key);
+      expect(await second("journal/inner")).toContain(
+        "must not contain each other",
+      );
+      const synced = "Library/Mobile Documents/journal";
+      await mkdir(join(root, synced), { recursive: true, mode: 0o700 });
+      expect(await second(synced)).toContain("must be outside iCloud Drive");
+    } finally {
+      if (real === undefined) delete process.env.HOME;
+      else process.env.HOME = real;
+    }
+  });
+
   it("refuses a second source for the front door, open folders, and secrets beside backups", async () => {
     expect(await problems({}, { AUTHORING_PORT: "1" })).toContain(
       "remove AUTHORING_PORT",
@@ -192,6 +299,7 @@ describe("LaunchAgents", () => {
     cloudflaredPath: "/usr/local/bin/cloudflared",
     backupHour: 3,
     drillWeekday: 0,
+    liveBackup: true,
   };
   it("exist for the broker and Authoring only in shared mode", () => {
     for (const job of ["broker", "authoring"] as const) {
@@ -205,15 +313,24 @@ describe("LaunchAgents", () => {
     }
     expect(PILOT_JOBS).not.toContain("broker");
   });
-  it("leave the other five as they were, except the API's time to stop", () => {
+  it("leave the other five as they were, except the API's time to stop and a nightly backup", () => {
     for (const job of PILOT_JOBS) {
       const now = renderPlist(job, launchd);
       const shared = renderPlist(job, { ...launchd, shared: true });
       expect(now).not.toContain("<integer>150</integer>");
+      const hourly = "<dict><key>Minute</key><integer>15</integer></dict>";
+      const nightly =
+        "<dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>15</integer></dict>";
+      if (job === "backup") {
+        expect(now).toContain(hourly);
+        expect(shared).toContain(nightly);
+      }
       expect(
-        shared.replace("<integer>150</integer>", "<integer>40</integer>"),
+        shared
+          .replace("<integer>150</integer>", "<integer>40</integer>")
+          .replace(job === "backup" ? nightly : hourly, hourly),
       ).toBe(now);
-      expect(shared === now).toBe(job !== "api");
+      expect(shared === now).toBe(job !== "api" && job !== "backup");
     }
   });
   it("need their own enable override", () => {
@@ -225,7 +342,7 @@ describe("LaunchAgents", () => {
 
 it("prunes only listed shared backups, by today's rule, and keeps one it is told to", () => {
   const now = new Date("2026-12-23T04:00:00Z");
-  const list = Array.from({ length: 40 }, (_, day): SharedBackupEntry => {
+  const list = Array.from({ length: 80 }, (_, day): SharedBackupEntry => {
     const pair = { research: "/r", authoring: "/a" };
     const operation = randomUUID();
     return {
@@ -238,13 +355,11 @@ it("prunes only listed shared backups, by today's rule, and keeps one it is told
       approved: { roleAclDigest: "", schemaDigest: "" },
     };
   });
-  const doomed = sharedBackupsToPrune(list, now);
+  const doomed = sharedBackupsToPrune(list);
   expect(doomed.length).toBeGreaterThan(15);
-  for (const recent of list.slice(0, 14)) expect(doomed).not.toContain(recent);
+  for (const recent of list.slice(0, 30)) expect(doomed).not.toContain(recent);
   const kept = doomed[0]!;
-  expect(sharedBackupsToPrune(list, now, [kept.operation])).toEqual(
-    doomed.slice(1),
-  );
+  expect(sharedBackupsToPrune(list, [kept.operation])).toEqual(doomed.slice(1));
 });
 
 it("tells the new pair from the old one when only Authoring changed", () => {

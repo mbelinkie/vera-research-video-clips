@@ -293,6 +293,11 @@ takes their pictures by hand; the required Check does not run it.
 | Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"                                                   |
 | Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803)                                     |
 
+For Home’s Research and Authoring activity times, Matthew approved 12-hour
+times with lowercase am/pm on December 29, 2026. In the TL1104 r2 comparison,
+“Today 09:42” reads “Today 9:42 am” in the app. The date wording stays the same.
+[Matthew’s approval on #1103](https://github.com/mbelinkie/vera-research-video-clips/issues/1103#issuecomment-8208469689)
+
 ### Project settings: #735
 
 | Entry                                                              | State      | Evidence or gap                                                                      |

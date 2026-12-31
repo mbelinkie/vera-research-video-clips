@@ -9,6 +9,7 @@ import type { LibraryClip } from "./library-clip-metadata.ts";
 import type { UnavailableHandler } from "./browser-api.ts";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -50,7 +51,11 @@ import {
   isWordTimingUpgrade,
 } from "./transcript-timing-upgrade.ts";
 import { hostedSelectionTrack } from "./clip-request.ts";
-import type { CaptureRecoveryBinding } from "./capture-expiry-draft.ts";
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import type {
+  CaptureRecordedDraft,
+  CaptureRecoveryBinding,
+} from "./capture-expiry-draft.ts";
 import {
   captureLoggingTracks,
   captureSaveCommand,
@@ -601,6 +606,10 @@ function ScopedYouTubeSourceView({
       0,
     ) ||
       undefined);
+  const registry = useContext(ProjectDraftContext);
+  const clipKey = `capture:${projectId}:${sourceId}`;
+  const releaseClip = useRef<() => void>(undefined);
+  useLayoutEffect(() => () => releaseClip.current?.(), [registry, clipKey]);
   const staleSave = useRef(false);
   useEffect(() => {
     if (change !== "none" && !held) {
@@ -634,9 +643,10 @@ function ScopedYouTubeSourceView({
       }
       staleSave.current = false;
     }
-    if (!captureRecovery) return;
+    if (!captureRecovery && !registry) return;
     if (read.refused || targetMismatch) {
-      captureRecovery.discard();
+      registry?.consume(clipKey);
+      captureRecovery?.discard();
       return;
     }
     if (
@@ -652,15 +662,31 @@ function ScopedYouTubeSourceView({
       (sourceTarget && handledTarget.current !== sourceTarget.intentId) ||
       !captureLog?.canWrite
     ) {
-      captureRecovery.discard();
+      captureRecovery?.discard();
       return;
     }
-    const recovery = captureRecovery.take({
-      projectId,
-      sourceId,
-      videoId,
-      publication,
-    });
+    const pending = registry?.peek<CaptureRecordedDraft>(clipKey)?.value;
+    registry?.consume(clipKey);
+    const recovery =
+      captureRecovery?.take({
+        projectId,
+        sourceId,
+        videoId,
+        publication,
+      }) ??
+      (pending?.videoId === videoId &&
+      pending.sourceId === sourceId &&
+      pending.projectId === projectId
+        ? pending.selection
+          ? {
+              kind:
+                pending.publication === publication
+                  ? ("exact" as const)
+                  : ("changed" as const),
+              draft: pending,
+            }
+          : { kind: "metadata" as const, draft: pending }
+        : undefined);
     if (!recovery) return;
     const restored = recovery.draft;
     let restoredDraft =
@@ -709,6 +735,8 @@ function ScopedYouTubeSourceView({
     latestPublication,
     publication,
     captureRecovery,
+    registry,
+    clipKey,
     sourceTarget,
     targetTranscriptState,
     handledTarget,
@@ -964,9 +992,9 @@ function ScopedYouTubeSourceView({
           }
           requiresSelection={requiresSelection}
           onDraft={(metadata) => {
-            if (!captureRecovery) return;
+            releaseClip.current?.();
             if (!metadata || !videoId) {
-              captureRecovery.record(undefined);
+              captureRecovery?.record(undefined);
               return;
             }
             const identity = { projectId, sourceId, videoId, publication };
@@ -979,22 +1007,30 @@ function ScopedYouTubeSourceView({
                     selection,
                   )
                 : undefined;
-            captureRecovery.record(
-              selection
-                ? publication
-                  ? {
-                      ...identity,
-                      ...metadata,
-                      selection,
-                      ...(timingPublication ? { timingPublication } : {}),
-                    }
-                  : undefined
-                : {
+            const recorded: CaptureRecordedDraft | undefined = selection
+              ? publication
+                ? {
                     ...identity,
                     ...metadata,
-                    ...(requiresSelection ? {} : { manual }),
-                  },
-            );
+                    selection,
+                    ...(timingPublication ? { timingPublication } : {}),
+                  }
+                : undefined
+              : {
+                  ...identity,
+                  ...metadata,
+                  ...(requiresSelection ? {} : { manual }),
+                };
+            captureRecovery?.record(recorded);
+            if (recorded && (metadata.description || metadata.topics)) {
+              // Publication evidence is rechecked by the same reader as sign-in recovery.
+              const { timingPublication: _evidence, ...fields } = recorded;
+              releaseClip.current = registry?.bind(
+                clipKey,
+                fields,
+                "Clip draft",
+              );
+            }
           }}
           input={captureInput}
           data={{
