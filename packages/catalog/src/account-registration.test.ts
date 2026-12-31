@@ -64,6 +64,7 @@ it("persists requests without account writes, limits repeats, gates owner decisi
     for (const migration of [
       "0127_account_registration_requests.sql",
       "0130_registration_mail_attempts.sql",
+      "0131_registration_approval_revision.sql",
     ]) {
       await db.exec(
         await readFile(
@@ -151,9 +152,8 @@ it("persists requests without account writes, limits repeats, gates owner decisi
         }),
     ])
       await expect(attempt()).rejects.toMatchObject({ statusCode: 403 });
-    expect(await requests.prepareApproval(owner, id, choices)).toMatchObject({
-      state: "approving",
-    });
+    const intent = await requests.prepareApproval(owner, id, choices);
+    expect(intent).toMatchObject({ state: "approving" });
     await expect(
       requests.prepareApproval(owner, id, {
         ...choices,
@@ -167,7 +167,13 @@ it("persists requests without account writes, limits repeats, gates owner decisi
       throw new Error("simulated admission failure");
     });
     await expect(
-      requests.finishApproval(owner, id, "cognito:fixture#new", failed),
+      requests.finishApproval(
+        owner,
+        id,
+        intent.revision,
+        "cognito:fixture#new",
+        failed,
+      ),
     ).rejects.toThrow("simulated admission failure");
     expect(await requests.list(owner)).toMatchObject([
       { id, state: "approving", approval: choices },
@@ -181,17 +187,41 @@ it("persists requests without account writes, limits repeats, gates owner decisi
       ]);
     });
     await expect(
-      requests.finishApproval(other, id, "cognito:fixture#new", admit),
+      requests.finishApproval(
+        other,
+        id,
+        intent.revision,
+        "cognito:fixture#new",
+        admit,
+      ),
     ).rejects.toMatchObject({ statusCode: 403 });
     expect(
-      await requests.finishApproval(owner, id, "cognito:fixture#new", admit),
+      await requests.finishApproval(
+        owner,
+        id,
+        intent.revision,
+        "cognito:fixture#new",
+        admit,
+      ),
     ).toMatchObject({ state: "approved" });
     expect(
-      await requests.finishApproval(owner, id, "cognito:fixture#new", admit),
+      await requests.finishApproval(
+        owner,
+        id,
+        intent.revision,
+        "cognito:fixture#new",
+        admit,
+      ),
     ).toMatchObject({ state: "approved" });
     expect(admit).toHaveBeenCalledTimes(1);
     await expect(
-      requests.finishApproval(owner, id, "cognito:fixture#different", admit),
+      requests.finishApproval(
+        owner,
+        id,
+        intent.revision,
+        "cognito:fixture#different",
+        admit,
+      ),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await requests.list(owner)).toMatchObject([
       { id, state: "approved", approvalMailSent: false },

@@ -196,7 +196,10 @@ function ReviewRequest({
   // Approval began but its outcome is unknown: only the same choices may finish
   // it, so nobody is ever given two accounts or a different set of projects.
   const locked = request.state === "approving";
-  const ready = canStart || picked.size > 0;
+  const selected = locked
+    ? [...picked]
+    : projects.filter(({ id }) => picked.has(id)).map(({ id }) => id);
+  const ready = canStart || selected.length > 0;
   async function decide(action: "approve" | "decline") {
     if (busy || (action === "approve" && !ready)) return;
     setBusy(true);
@@ -211,7 +214,7 @@ function ReviewRequest({
           body: JSON.stringify(
             action === "approve"
               ? {
-                  projects: [...picked].map((projectId) => ({
+                  projects: selected.map((projectId) => ({
                     projectId,
                     role: roles[projectId] ?? "researcher",
                   })),
@@ -226,7 +229,7 @@ function ReviewRequest({
           response.status === 409
             ? "VERA couldn’t do that. This email may already have an account."
             : response.status === 403
-              ? "One of these projects isn’t yours to add people to anymore."
+              ? "You can’t add people to one of these projects anymore. Choose from the projects shown or decline the request."
               : "That didn’t go through. Try again.",
         );
     } catch {

@@ -616,6 +616,7 @@ export function ResearchProject({
     tab === "sources" && Boolean(sourceId && authorization) && !refusedDetails,
     sourceRetry + refresh,
     true,
+    "opening",
   );
   const offlineCache =
     !refusedDetails &&

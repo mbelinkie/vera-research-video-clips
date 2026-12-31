@@ -809,6 +809,7 @@ export function ResearchCatalog({
     active && visible && sources,
     refresh + retry,
     true,
+    "sources",
   );
   // Never display previous records after a scope or query change, or a refusal.
   // The reader drops them itself then, and keeps them through a lost connection.
@@ -3618,6 +3619,7 @@ function LibraryDetail({
                   source={source}
                   canWrite={canWrite}
                   authorization={desktopExportAuthorization}
+                  original={original}
                 />
               )}
               {webClipExports && source?.kind === "youtube" && (
