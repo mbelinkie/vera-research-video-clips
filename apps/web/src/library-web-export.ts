@@ -168,6 +168,16 @@ export function webExportLeaf(entry: ClipLibraryEntry) {
   return entry.currentLeaves[0];
 }
 
+export function canStartWebExport(entry: ClipLibraryEntry) {
+  if (entry.hasMoreLeaves) return false;
+  return (
+    (entry.clip.exportStatus === "not_requested" &&
+      entry.currentLeaves.length === 0) ||
+    (entry.clip.exportStatus === "canceled" &&
+      webExportLeaf(entry)?.state === "canceled")
+  );
+}
+
 export function webExportBody(
   clip: ClipCandidate,
   selection: ExportSettingsSelection,
@@ -228,12 +238,7 @@ export async function startWebExport(input: {
   if (!confirmed || !stillCurrent())
     throw new Error("Export confirmation expired.");
   const entry = await readWebExportEntry(request, item, source, signal);
-  if (
-    !entry ||
-    entry.clip.exportStatus !== "not_requested" ||
-    entry.currentLeaves.length ||
-    entry.hasMoreLeaves
-  )
+  if (!entry || !canStartWebExport(entry))
     throw new Error("Refresh the current export before starting another.");
   const evidence = webExportEvidence(entry.clip);
   const preview = await readResearch(

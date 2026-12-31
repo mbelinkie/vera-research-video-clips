@@ -14131,6 +14131,24 @@ for (const viewport of [
         return route.fulfill({ json: created });
       },
     );
+    const restartedId = id(997);
+    let restarts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${second.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        expect(
+          CreateClipExportRequestSchema.parse(route.request().postDataJSON()),
+        ).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+        });
+        restarts += 1;
+        const created = receipt(clips[1]!, restartedId, "queued");
+        requests.set(second.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
     await page.route(
       `**/cloud-api/api/projects/${projectId}/export-requests/${id(995)}/retry`,
       async (route) => {
@@ -14243,6 +14261,28 @@ for (const viewport of [
     await panel.locator('[data-f="export-request-cancel"]').click();
     await expect(panel).toContainText("Export canceled.");
     await capture("canceled");
+    await close();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export canceled.");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    // Two clicks before the status read for the new request can finish.
+    await start.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(restarts).toBe(1);
+    requests.set(second.id, receipt(clips[1]!, restartedId, "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      {
+        timeout: 10_000,
+      },
+    );
     expect(starts).toBe(1);
   });
 }

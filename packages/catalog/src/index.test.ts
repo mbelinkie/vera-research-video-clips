@@ -17569,6 +17569,90 @@ describe("logged export delivery", () => {
         )
       ).rows[0]!.count,
     ).toBe("0");
+
+    const { catalog, owner, accepted, worker } = fixture;
+    const { projectId, clipId } = result;
+    const restart = (
+      key: string,
+      origin: "clip_library" | "selection_action" = "clip_library",
+    ) =>
+      createLoggedExportFromClip(
+        catalog,
+        owner,
+        projectId,
+        clipId,
+        key,
+        "h264",
+        "confirmed_english",
+        origin,
+      );
+    const attempts = await Promise.allSettled([
+      restart("fresh-a"),
+      restart("fresh-b"),
+    ]);
+    const winners = attempts.flatMap((attempt) =>
+      attempt.status === "fulfilled" ? [attempt.value] : [],
+    );
+    expect(winners).toHaveLength(1);
+    expect(
+      attempts.find((attempt) => attempt.status === "rejected"),
+    ).toMatchObject({
+      reason: { statusCode: 409 },
+    });
+    const [replacement] = winners;
+    expect(replacement!.id).not.toBe(accepted.request.id);
+    expect(replacement!.retryOfRequestId).toBeUndefined();
+    await expect(
+      restart("other-entry-point", "selection_action"),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    await expect(
+      catalog.reconcileLoggedExportCanceled(owner, { ...credential, result }),
+    ).resolves.toMatchObject({ result });
+    await expect(
+      catalog.reconcileLoggedExportSuccess(
+        owner,
+        reconcileSuccessCommand(fixture),
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      catalog.reconcileLoggedExportFailure(
+        owner,
+        reconcileFailureCommand(fixture),
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const library = () =>
+      catalog.listClipLibrary(owner, projectId, { limit: 1, clipId });
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "queued" },
+      currentLeaves: [{ requestId: replacement!.id, state: "queued" }],
+    });
+
+    const delivery = (
+      await catalog.claimLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+      })
+    ).delivery!;
+    const replacementCredential = {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+      deliveryId: delivery.deliveryId,
+      generation: delivery.generation,
+      reservationToken: delivery.reservationToken,
+    };
+    await catalog.acceptLoggedExportDelivery(owner, replacementCredential);
+    await catalog.reconcileLoggedExportSuccess(owner, {
+      ...replacementCredential,
+      result: loggedExportSuccessFixture(replacement!, replacement!.createdAt),
+    });
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "complete" },
+      currentLeaves: [{ requestId: replacement!.id, state: "complete" }],
+    });
+    await expect(
+      catalog.getLoggedExportRequest(owner, projectId, accepted.request.id),
+    ).resolves.toMatchObject({ state: "canceled" });
   });
 
   it("expires stale execution ownership without allowing another attempt", async () => {
