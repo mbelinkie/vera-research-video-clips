@@ -474,6 +474,16 @@ else {
     expect(workerPolicy).not.toContain("'unsafe-eval'");
   });
 
+  it("serves packaged PDF module workers with a JavaScript MIME type", () => {
+    expect(main).toContain('"content-type": contentType(extname(filePath))');
+    expect(main).toContain('"x-content-type-options": "nosniff"');
+    const mimeSwitch = main.slice(main.indexOf("function contentType("));
+    expect(mimeSwitch).toMatch(
+      /case "\.js":\s*case "\.mjs":\s*return "text\/javascript; charset=utf-8";/u,
+    );
+    expect(mimeSwitch).toContain('return "application/octet-stream";');
+  });
+
   it("identifies bounded YouTube player requests with the installed app ID", () => {
     expect(playerAppId).toBe(forgeBundleId);
     expect(playerIdentification).toMatch(
