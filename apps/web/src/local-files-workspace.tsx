@@ -158,7 +158,7 @@ function LocalVideoWorkspace({
 }) {
   const player = useRef<HTMLVideoElement>(null);
   const anchor = useRef<TranscriptSelectionBoundary>(undefined);
-  const clipKey = `local-clip:${source.id}:${source.version}`;
+  const clipKey = `local-clip:${source.id}`;
   const [intent, setIntent] = useExpiryField(
     clipKey + ":intent",
     () => crypto.randomUUID(),

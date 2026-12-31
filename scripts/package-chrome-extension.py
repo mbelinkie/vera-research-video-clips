@@ -49,6 +49,7 @@ RUNTIME_FILES = (
     "src/offline-saves.mjs",
     "src/page-match.mjs",
     "src/tall-top.mjs",
+    "src/toolbar-saves.mjs",
     "src/whole-page.mjs",
     "welcome.html",
     "welcome.js",
