@@ -80,6 +80,25 @@ async function menu(
       id,
       targetId: targetInfos.find(({ url }) => url === page.url())!.targetId,
     });
+    if (video) {
+      await helper.waitForFunction(
+        (title) =>
+          (window as any).chrome.extension
+            .getViews({ type: "popup" })[0]
+            ?.document.querySelector("#source-title")?.textContent === title,
+        title,
+      );
+      const laterTitle = "A later tab title";
+      await page.evaluate((title) => (document.title = title), laterTitle);
+      await expect
+        .poll(() =>
+          lab.worker.evaluate(async (url) => {
+            const tabs = await (globalThis as any).chrome.tabs.query({});
+            return tabs.find((tab: { url?: string }) => tab.url === url)?.title;
+          }, page.url()),
+        )
+        .toBe(laterTitle);
+    }
     await helper.waitForFunction(
       ({ action, expected, host, note, title }) => {
         const [popup] = (window as any).chrome.extension.getViews({
