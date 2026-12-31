@@ -19,8 +19,8 @@ function answer(request) {
   });
 }
 
-async function transaction(mode, run) {
-  const request = indexedDB.open(DATABASE, 1);
+async function transaction(mode, run, database = DATABASE) {
+  const request = indexedDB.open(database, 1);
   request.onupgradeneeded = () =>
     request.result.createObjectStore(STORE, { keyPath: "id" });
   const db = await answer(request);
@@ -52,6 +52,17 @@ const durableStore = {
       return last;
     }),
 };
+
+// Only direct toolbar jobs need a durable delivery receipt after the queue
+// removes the payload. Keep it separately so Settings lists only unsent work.
+const receiptDB = "vera.toolbar-delivery";
+const durableReceipts = {
+  get: (id) => transaction("readonly", (s) => s.get(id), receiptDB),
+  put: (entry) => transaction("readwrite", (s) => s.put(entry), receiptDB),
+  remove: (id) => transaction("readwrite", (s) => s.delete(id), receiptDB),
+};
+const receiptKey = (binding, id, whole = false) =>
+  JSON.stringify([binding.origin, binding.accountId, id, whole]);
 
 // The same lock covers foreground submission, periodic replay and Settings
 // reassignment across all extension contexts. Server retry IDs additionally
@@ -149,6 +160,7 @@ function bodyForProject(body) {
 // a worker restart, and account changes without relying on a live server.
 export function pendingSaves({
   store = durableStore,
+  receipts = durableReceipts,
   lock = withLock,
   current = connection,
   verify = verifiedConnection,
@@ -163,7 +175,9 @@ export function pendingSaves({
       // Only an uncommitted queue entry may be reduced. Never change the bytes
       // (and hence the fingerprint) of an already attempted request.
       const reduced =
-        error?.name === "QuotaExceededError" && withoutPictures(entry);
+        !entry.toolbarId &&
+        error?.name === "QuotaExceededError" &&
+        withoutPictures(entry);
       if (!reduced) throw error;
       await store.put(reduced);
       return reduced;
@@ -177,6 +191,16 @@ export function pendingSaves({
       entry.problem === "review" && entry.retryAt && entry.retryAt <= now();
     if (entry.problem && entry.problem !== "connection" && !lookAgain)
       return { queued: true, problem: entry.problem };
+    const id =
+      entry.toolbarId &&
+      receiptKey(entry, entry.toolbarId, Boolean(entry.wholePage));
+    const confirmed = id && (await receipts.get(id));
+    // A crash after storing the receipt but before deleting the queue entry
+    // cannot cause a second delivery. A reassigned intent has a new project.
+    if (confirmed && confirmed.projectId === entry.projectId) {
+      await store.remove(entry.id).catch(() => {});
+      return confirmed.receipt;
+    }
     let receipt;
     try {
       receipt = await send(
@@ -215,11 +239,28 @@ export function pendingSaves({
       });
       return { queued: true, problem, captureId: entry.body.requestId };
     }
-    // A failed local delete after a committed write must retain the same key.
-    await store.remove(entry.id).catch(() => {});
-    return entry.picturesDropped
+    const result = entry.picturesDropped
       ? { ...receipt, missingPictures: [] }
       : receipt;
+    if (id) {
+      if (
+        !entry.wholePage &&
+        (result?.captureId !== entry.body.requestId || !result.sourceId)
+      ) {
+        await store.put({ ...entry, problem: "review" });
+        return { queued: true, problem: "review" };
+      }
+      await receipts.put({
+        id,
+        projectId: entry.projectId,
+        projectName: entry.projectName,
+        receipt: result,
+        ...(!entry.wholePage && { parentIntent: parentIntent(entry) }),
+      });
+    }
+    // A failed local delete after a committed write must retain the same key.
+    await store.remove(entry.id).catch(() => {});
+    return result;
   }
 
   async function submit(
@@ -229,6 +270,7 @@ export function pendingSaves({
     body,
     kind = body.kind,
     retainParent = false,
+    toolbarId,
   ) {
     if (!paired?.accountId) throw new Error("Connect to VERA before saving.");
     const id =
@@ -239,6 +281,60 @@ export function pendingSaves({
       projectId +
       ":" +
       body.requestId;
+    if (toolbarId) {
+      // The worker owns a durable draft before calling this. Serialize lookup,
+      // admission and replay so a completed/moved request is not recreated.
+      return lock(async () => {
+        const entries = await store.all();
+        const existing = entries.find(
+          (entry) =>
+            entry.toolbarId === toolbarId &&
+            !entry.wholePage &&
+            belongsTo(entry, paired),
+        );
+        const confirmed = await receipts.get(receiptKey(paired, toolbarId));
+        if (!existing && confirmed)
+          return {
+            ...confirmed.receipt,
+            parentIntent: confirmed.parentIntent,
+            projectId: confirmed.projectId,
+            projectName: confirmed.projectName,
+          };
+        const entry =
+          existing ??
+          (await keep({
+            id,
+            origin: paired.origin,
+            accountId: paired.accountId,
+            projectId,
+            projectName,
+            kind,
+            body,
+            savedAt: now(),
+            toolbarId,
+          }));
+        const latest = await current();
+        let result;
+        if (
+          latest?.origin !== paired.origin ||
+          latest?.key !== paired.key ||
+          paired.expired
+        ) {
+          await store.put({ ...entry, problem: "connection" });
+          result = { queued: true, problem: "connection" };
+        } else if (paired.offline)
+          result = { queued: true, problem: entry.problem };
+        // A refusal goes back to the toolbar's own durable job, which says why
+        // and offers Try again. A closed project waits here for another one.
+        else result = await deliver(entry, paired, "toolbar");
+        return {
+          ...result,
+          parentIntent: parentIntent(entry),
+          projectId: entry.projectId,
+          projectName: entry.projectName,
+        };
+      });
+    }
     const stored = async () =>
       (await store.all()).find((entry) => entry.id === id);
     // Kept before waiting for the lock: older saves may still be on their way,
@@ -385,6 +481,7 @@ export function pendingSaves({
           kind: body.kind,
           body,
           savedAt,
+          ...(entry.toolbarId && { toolbarId: entry.toolbarId }),
         };
         const child = {
           ...entry,
@@ -464,6 +561,32 @@ export function pendingSaves({
   ) {
     if (!paired?.accountId) throw new Error("Connect to the original account.");
     return lock(async () => {
+      const entries = await store.all();
+      let confirmedParent;
+      if (paired.toolbarId) {
+        const existing = entries.find(
+          (value) =>
+            value.toolbarId === paired.toolbarId &&
+            value.wholePage &&
+            belongsTo(value, paired),
+        );
+        const confirmed = await receipts.get(
+          receiptKey(paired, paired.toolbarId, true),
+        );
+        if (existing) return { queued: true, problem: existing.problem };
+        if (confirmed) return confirmed.receipt;
+        const queuedParent = entries.find(
+          (value) =>
+            value.toolbarId === paired.toolbarId &&
+            !value.wholePage &&
+            belongsTo(value, paired),
+        );
+        confirmedParent = await receipts.get(
+          receiptKey(paired, paired.toolbarId),
+        );
+        projectId =
+          queuedParent?.projectId ?? confirmedParent?.projectId ?? projectId;
+      }
       const id =
         paired.origin +
         ":" +
@@ -473,7 +596,6 @@ export function pendingSaves({
         ":" +
         captureId +
         ":whole";
-      const entries = await store.all();
       const parent = entries.find(
         (value) =>
           !value.wholePage &&
@@ -482,7 +604,10 @@ export function pendingSaves({
           value.projectId === projectId &&
           value.body.requestId === captureId,
       );
-      const intent = paired.parentIntent ?? (parent && parentIntent(parent));
+      const intent =
+        (parent && parentIntent(parent)) ??
+        confirmedParent?.parentIntent ??
+        paired.parentIntent;
       const entry =
         entries.find((value) => value.id === id) ??
         (await keep({
@@ -492,6 +617,7 @@ export function pendingSaves({
           projectId,
           kind: "page",
           wholePage: true,
+          ...(paired.toolbarId && { toolbarId: paired.toolbarId }),
           ...(intent && {
             parentIntent: intent,
             projectName: intent.projectName,
@@ -523,6 +649,49 @@ export function pendingSaves({
     });
   }
 
+  async function toolbarStatus(binding, id) {
+    if (!binding?.accountId) return null;
+    return lock(async () => {
+      const entries = (await store.all()).filter(
+        (entry) => entry.toolbarId === id && belongsTo(entry, binding),
+      );
+      const quick = entries.find((entry) => !entry.wholePage);
+      const whole = entries.find((entry) => entry.wholePage);
+      const quickReceipt = await receipts.get(receiptKey(binding, id));
+      const wholeReceipt = await receipts.get(receiptKey(binding, id, true));
+      const project = whole ?? quick ?? wholeReceipt ?? quickReceipt;
+      if (!project) return null;
+      return {
+        projectId: project.projectId,
+        projectName: project.projectName,
+        quick: quick
+          ? { queued: true, problem: quick.problem }
+          : quickReceipt?.projectId === project.projectId
+            ? quickReceipt
+            : null,
+        whole: whole
+          ? { queued: true, problem: whole.problem }
+          : wholeReceipt?.projectId === project.projectId
+            ? wholeReceipt
+            : null,
+      };
+    });
+  }
+
+  async function forgetToolbar(binding, id) {
+    if (!binding?.accountId) return;
+    return lock(async () => {
+      if (
+        (await store.all()).some(
+          (entry) => entry.toolbarId === id && belongsTo(entry, binding),
+        )
+      )
+        return;
+      await receipts.remove(receiptKey(binding, id));
+      await receipts.remove(receiptKey(binding, id, true));
+    });
+  }
+
   return {
     submit,
     replay,
@@ -530,6 +699,8 @@ export function pendingSaves({
     retry,
     discard,
     submitWholePage,
+    toolbarStatus,
+    forgetToolbar,
     list: () => store.all(),
   };
 }

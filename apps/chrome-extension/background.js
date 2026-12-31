@@ -1,4 +1,20 @@
-import { connection, captureBinding } from "./connect.js";
+import {
+  connection,
+  captureBinding,
+  captureConnection,
+  captureProjects,
+  sameCaptureAccount,
+  gateway,
+  rememberedProject,
+  rememberProject,
+} from "./connect.js";
+import {
+  ToolbarSaves,
+  toolbarSaveStore,
+  isWebSave,
+} from "./src/toolbar-saves.mjs";
+import { openPage, WORDS, PARTS } from "./src/whole-page.mjs";
+import { captureLongPage, LongPageStopped } from "./src/long-page.mjs";
 import {
   PENDING_CAPTURE_TTL_MS,
   base64Payload,
@@ -12,8 +28,9 @@ import {
   highlightFromVisibleRects,
   pngDimensions,
 } from "./src/highlight-geometry.mjs";
-import { sendHeldPages } from "./src/held-page.mjs";
+import { sendHeldPages, sendPage } from "./src/held-page.mjs";
 import {
+  saves,
   ensureRetryAlarm,
   retryAlarm,
   retryPendingSaves,
@@ -119,7 +136,7 @@ function statusError(error) {
   )
     return message;
   if (
-    /^(Select|This page|Keep the full|The linked resource|Choose a direct|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
+    /^(Select|This page|Keep the full|The linked resource|Choose a direct|Choose a project|Connect the extension|Return to the original|The original page|The connection changed|The saved note changed|Check the note|Finish or retry|This save|The image|This is not|The capture tab|The capture page|The capture viewport|The selected passage|Chrome returned|Invalid PNG|PNG dimensions)/.test(
       message,
     )
   ) {
@@ -181,8 +198,10 @@ function sameSourceUrl(contextUrl, currentUrl, youtube) {
   return safePageUrl(currentUrl) === contextUrl;
 }
 
-async function captureContext(tabId, requireActive) {
-  const tab = requireActive ? await activeTab(tabId) : await sourceTab(tabId);
+async function captureContext(tabId, requireActive, windowId) {
+  const tab = requireActive
+    ? await activeTab(tabId, false, windowId)
+    : await sourceTab(tabId);
   const url = safePageUrl(tab.url ?? "");
   if (!url || tab.windowId === undefined)
     throw new Error("The capture page has no safe URL");
@@ -205,7 +224,7 @@ async function assertContext(
 ) {
   const tab = await chromeApi().tabs.get(context.tabId);
   const current = requireActive
-    ? await activeTab(context.tabId)
+    ? await activeTab(context.tabId, false, context.windowId)
     : await sourceTab(context.tabId);
   if (
     tab.windowId !== context.windowId ||
@@ -554,7 +573,7 @@ async function restoreYouTubeRecord(requestIdValue) {
   return record;
 }
 
-async function captureQuote(context) {
+async function captureQuote(context, keep = async () => {}) {
   await injectContent(context.tabId);
   const prepared = await sendContent(context.tabId, {
     type: "vera.capture.prepare-quote",
@@ -567,10 +586,12 @@ async function captureQuote(context) {
   let geometry;
   try {
     await assertContext(context);
+    await keep(quotePayload(context.requestId, core), context);
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.scroll-top",
     });
     if (scrolled.value.atTop) top = await captureTallTop(context);
+    if (top) await keep(quotePayload(context.requestId, core, top), context);
     await sendContent(context.tabId, { type: "vera.capture.scroll-selection" });
     const beforeCapture = await sendContent(context.tabId, {
       type: "vera.capture.quote-data",
@@ -603,6 +624,14 @@ async function captureQuote(context) {
         "The capture viewport changed; no screenshot was attached",
       );
     }
+    await assertContext(context);
+    await keep(
+      quotePayload(context.requestId, core, top, {
+        capture: passage,
+        geometry,
+      }),
+      context,
+    );
   } finally {
     try {
       await assertContext(context);
@@ -622,7 +651,7 @@ async function captureQuote(context) {
   });
 }
 
-async function capturePage(context) {
+async function capturePage(context, keep = async () => {}) {
   await injectContent(context.tabId);
   const page = await sendContent(context.tabId, { type: "vera.capture.page" });
   const core = page.value;
@@ -630,14 +659,27 @@ async function capturePage(context) {
   context.viewport = core.viewport;
   let passage;
   let top;
+  const payload = () => ({
+    kind: "page",
+    requestId: context.requestId,
+    url: core.url,
+    metadata: core.metadata,
+    ...(core.articleText ? { articleText: core.articleText } : {}),
+    ...(passage ? { passage: imagePayload(passage) } : {}),
+    ...(top ? { top: imagePayload(top) } : {}),
+  });
   try {
     await assertContext(context);
+    await keep(payload(), context);
     passage = await capturePng(context);
     await assertContext(context);
+    if (passage) await keep(payload(), context);
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.page-top",
     });
     if (scrolled.value.atTop) top = await captureTallTop(context);
+    await assertContext(context);
+    if (top) await keep(payload(), context);
   } finally {
     try {
       await assertContext(context);
@@ -651,15 +693,7 @@ async function capturePage(context) {
       }).catch(() => undefined);
     }
   }
-  return {
-    kind: "page",
-    requestId: context.requestId,
-    url: core.url,
-    metadata: core.metadata,
-    ...(core.articleText ? { articleText: core.articleText } : {}),
-    ...(passage ? { passage: imagePayload(passage) } : {}),
-    ...(top ? { top: imagePayload(top) } : {}),
-  };
+  return payload();
 }
 
 async function captureStill(context, sourceUrl) {
@@ -850,14 +884,28 @@ async function toolbarState(windowId) {
     const selection = youtube
       ? ""
       : textField(main.result.selection, 500) || "";
-    return {
+    const state = {
       kind: youtube ? "youtube" : selection ? "quote" : "page",
+      tabId: tab.id,
+      urlDigest: await exactUrlDigest(tab.url),
       title:
         textField(main.result.title, 500) || textField(tab.title, 500) || "",
       selection,
       url: safePageUrl(tab.url),
       adPlaying: youtube && main.result.adPlaying === true,
     };
+    if (!youtube) {
+      try {
+        const binding = await captureBinding(await connection());
+        state.save = await toolbarSaves.status(
+          { ...tab, urlDigest: state.urlDigest },
+          binding,
+        );
+      } catch {
+        // A failed status lookup must not misclassify the current page.
+      }
+    }
+    return state;
   } catch {
     return { kind: "restricted" };
   }
@@ -889,6 +937,429 @@ async function pdfDraft(tab, windowId) {
   if (current.url !== tab.url)
     throw new CaptureSafetyError("The capture page changed");
   return { kind: "pdf", requestId: requestId(), url, title };
+}
+
+async function boundToolbarConnection(binding) {
+  const paired = await connection();
+  if (!paired || !binding || paired.origin !== binding.origin)
+    throw new Error(
+      "The connection changed. Reconnect to the original account.",
+    );
+  const verified = await captureConnection(paired);
+  if (!(await sameCaptureAccount(binding, verified)))
+    throw new Error(
+      "The connection changed. Reconnect to the original account.",
+    );
+  return verified;
+}
+
+/** "!" on every tab that has no badge of its own, until a menu opens. */
+async function warnEverywhere() {
+  await chromeApi().action?.setBadgeText?.({ text: "!" });
+  await chromeApi().action?.setBadgeBackgroundColor?.({ color: "#e0a23c" });
+}
+
+const toolbarSaves = new ToolbarSaves({
+  store: toolbarSaveStore(),
+  id: requestId,
+  connection: boundToolbarConnection,
+  keepAwake() {
+    const timer = setInterval(
+      () => void chromeApi().runtime.getPlatformInfo?.(),
+      20_000,
+    );
+    return () => clearInterval(timer);
+  },
+  async clearBadge(tab) {
+    await chromeApi().action?.setBadgeText?.({ tabId: tab.id, text: "" });
+  },
+  async badge(job) {
+    const current =
+      job.tabId == null
+        ? null
+        : await chromeApi()
+            .tabs.get(job.tabId)
+            .catch(() => null);
+    const needsAttention =
+      job.state === "failed" ||
+      (job.state === "queued" && Boolean(job.queueProblem));
+    if (
+      !current ||
+      (await exactUrlDigest(current.url ?? "")) !== job.urlDigest
+    ) {
+      // The page is gone, so its own badge can't be seen. Any tab's menu
+      // lists the unfinished save and clears this warning.
+      if (needsAttention) await warnEverywhere();
+      return;
+    }
+    const text =
+      job.state === "saved"
+        ? "✓"
+        : needsAttention
+          ? "!"
+          : job.progress
+            ? job.progress + "%"
+            : "…";
+    const color =
+      job.state === "saved"
+        ? "#3f9d6b"
+        : needsAttention
+          ? "#e0a23c"
+          : "#c49b50";
+    await chromeApi().action?.setBadgeText?.({ tabId: job.tabId, text });
+    await chromeApi().action?.setBadgeBackgroundColor?.({
+      tabId: job.tabId,
+      color,
+    });
+  },
+  error(error, job) {
+    if (error instanceof LongPageStopped) {
+      const [title, detail] = WORDS[error.reason] ?? WORDS.failed;
+      return title + ". " + detail;
+    }
+    if (
+      typeof error?.message === "string" &&
+      !/[\u0000-\u001f\u007f]/u.test(error.message) &&
+      error.message.length <= 512
+    ) {
+      // Only display known gateway and capture messages; never leak a raw URL.
+      if (
+        error.status ||
+        /^(The connection|Choose a project|The original|Return to|Saved\.|Part of|Top of|First screen|The whole page|VERA can’t)/u.test(
+          error.message,
+        )
+      )
+        // Only a refused whole page still has the quick picture to report.
+        return (
+          error.message +
+          (error.status && job.receipt && job.longTarget
+            ? " Your quick picture is saved."
+            : "")
+        );
+    }
+    return (
+      statusError(error) + (job.receipt ? " Your quick picture is saved." : "")
+    );
+  },
+  async capture(job, tab, keep) {
+    await releaseLongPage(tab.id);
+    const active = await activeTab(tab.id, false, tab.windowId);
+    if ((await exactUrlDigest(active.url)) !== job.urlDigest)
+      throw new CaptureSafetyError(
+        "The capture page changed. Return to the original page.",
+      );
+    const context = await captureContext(tab.id, true, tab.windowId);
+    context.requestId = job.id;
+    const original = job.payload;
+    // The first document in this explicit attempt becomes the new identity.
+    // Never carry pixels from a different document into a fresh screenshot.
+    const previousNavigation = job.navigationKey;
+    let attemptNavigation;
+    const validate = async (payload, captured) => {
+      const navigationKey = await exactUrlDigest(captured.navigationKey);
+      if (
+        (attemptNavigation && attemptNavigation !== navigationKey) ||
+        (!job.allowReload &&
+          previousNavigation &&
+          previousNavigation !== navigationKey) ||
+        (original && payload.url !== original.url) ||
+        (original?.quote && payload.quote?.text !== original.quote.text) ||
+        (previousNavigation &&
+          previousNavigation !== navigationKey &&
+          ((original?.articleText &&
+            payload.articleText !== original.articleText) ||
+            (original?.quote?.surroundingWords &&
+              JSON.stringify(payload.quote?.surroundingWords) !==
+                JSON.stringify(original.quote.surroundingWords)))) ||
+        (job.selection &&
+          payload.quote?.text.trim().slice(0, 500) !== job.selection)
+      )
+        throw new Error(
+          "The original page or selected passage changed. The kept capture and note are unchanged.",
+        );
+      // Only publish a new durable snapshot after the exact original source is
+      // verified. A failed retry must not discard already validated images.
+      attemptNavigation = navigationKey;
+      const merged =
+        original &&
+        (!previousNavigation || previousNavigation === navigationKey)
+          ? {
+              ...payload,
+              ...(payload.top ? {} : original.top ? { top: original.top } : {}),
+              ...(payload.passage
+                ? {}
+                : original.passage
+                  ? {
+                      passage: original.passage,
+                      ...(original.quote?.highlight
+                        ? {
+                            quote: {
+                              ...payload.quote,
+                              highlight: original.quote.highlight,
+                            },
+                          }
+                        : {}),
+                    }
+                  : {}),
+            }
+          : payload;
+      if (!previousNavigation || previousNavigation === navigationKey)
+        await keep({ payload: merged, navigationKey });
+      return merged;
+    };
+    const payload = await (job.kind === "quote" ? captureQuote : capturePage)(
+      context,
+      validate,
+    );
+    const merged = await validate(payload, context);
+    const target = await longPageTarget(context, job.kind);
+    return {
+      payload: merged,
+      navigationKey: await exactUrlDigest(context.navigationKey),
+      longTarget: target.longPage
+        ? { quote: target.longPage.quote }
+        : undefined,
+    };
+  },
+  async upload(paired, projectId, body, job) {
+    const current = await connection();
+    if (paired.origin !== current?.origin || paired.key !== current?.key)
+      throw new Error(
+        "The connection changed. Reconnect to the original account.",
+      );
+    // Picture repair is a distinct server operation, not a new save intent.
+    if (body.repairCaptureId)
+      return gateway(
+        paired.origin,
+        "projects/" + encodeURIComponent(projectId) + "/captures",
+        body,
+        paired.key,
+      );
+    return saves.submit(
+      paired,
+      projectId,
+      job.projectName,
+      body,
+      body.kind,
+      Boolean(job.longTarget),
+      job.id,
+    );
+  },
+  queueStatus(job) {
+    return saves.toolbarStatus(job.binding, job.id);
+  },
+  async forgetQueue(job) {
+    await saves.forgetToolbar(job.binding, job.id);
+  },
+  async longPage(job, tab, progress) {
+    // openPage and the image pipeline use extension worker APIs and
+    // OffscreenCanvas; there is no document or second visible window.
+    const active = await activeTab(tab.id, false, tab.windowId);
+    if ((await exactUrlDigest(active.url)) !== job.urlDigest)
+      throw new LongPageStopped("changed");
+    await injectContent(tab.id);
+    let identity = await sendContent(tab.id, { type: "vera.capture.identity" });
+    let navigationKey = identity?.value?.navigationKey;
+    if (
+      job.allowReload &&
+      navigationKey &&
+      (await exactUrlDigest(navigationKey)) !== job.navigationKey
+    ) {
+      // Revalidate the original article/quote on the explicitly reopened page.
+      // This does not upload or replace the already accepted quick capture.
+      const checked = await this.capture(job, tab, async () => {});
+      identity = await sendContent(tab.id, { type: "vera.capture.identity" });
+      navigationKey = identity?.value?.navigationKey;
+      if (
+        !navigationKey ||
+        (await exactUrlDigest(navigationKey)) !== checked.navigationKey
+      )
+        throw new LongPageStopped("changed");
+      job.navigationKey = checked.navigationKey;
+      delete job.allowReload;
+    }
+    if (
+      !identity?.ok ||
+      !navigationKey ||
+      (await exactUrlDigest(navigationKey)) !== job.navigationKey
+    )
+      throw new LongPageStopped("changed");
+    const opened = await openPage({
+      ...job.longTarget,
+      tabId: tab.id,
+      windowId: tab.windowId,
+      navigationKey,
+    });
+    let timed = false,
+      moved = false;
+    try {
+      const page = await captureLongPage({
+        page: opened.page,
+        photograph: (taken) => opened.photograph(taken),
+        quote: job.kind === "quote",
+        onProgress: progress,
+        onTimeLimit: () => {
+          timed = true;
+        },
+        onQuoteMoved: () => {
+          moved = true;
+        },
+      });
+      const codes = new Set(page.warnings.map(({ code }) => code));
+      const retry =
+        timed ||
+        moved ||
+        [...codes].some(
+          (code) =>
+            !["page_longer_than_capture", "quote_below_capture"].includes(code),
+        );
+      const part = PARTS.find(([code]) => codes.has(code));
+      return {
+        page,
+        complete: !retry,
+        message: part
+          ? part[1] + ". " + part[2] + " Your quick picture is saved."
+          : retry
+            ? "The whole page wasn’t saved. Your quick picture is saved."
+            : "",
+      };
+    } finally {
+      opened.close();
+    }
+  },
+  async uploadLong(_paired, job, page) {
+    const paired = await boundToolbarConnection(job.binding);
+    return sendPage(
+      {
+        ...paired,
+        projectId: job.projectId,
+        captureId: job.id,
+        parentIntent: job.parentIntent,
+        toolbarId: job.id,
+      },
+      page,
+    );
+  },
+  async annotate(_paired, job, body) {
+    const paired = await boundToolbarConnection(job.binding);
+    return gateway(
+      paired.origin,
+      "projects/" +
+        encodeURIComponent(job.projectId) +
+        "/captures/" +
+        encodeURIComponent(job.receipt.captureId) +
+        "/annotation",
+      body,
+      paired.key,
+    );
+  },
+});
+
+async function toolbarTab(tab) {
+  return {
+    ...tab,
+    urlDigest: await exactUrlDigest(tab.url),
+    safeUrl: safePageUrl(tab.url),
+  };
+}
+
+/** The words highlighted now, as the menu will read them. */
+async function highlightedWords(tabId) {
+  try {
+    const [main] = await chromeApi().scripting.executeScript({
+      target: { tabId },
+      injectImmediately: true,
+      func: () => ({
+        selection: window.getSelection()?.toString().trim().slice(0, 500) ?? "",
+      }),
+    });
+    return textField(main?.result?.selection, 500);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Save clicked in the menu. Chrome closes the menu, and the note with it, as
+ * soon as another tab is chosen. So the save is stored from what the menu
+ * already verified, before anything waits for VERA or the page. The worker
+ * then checks the account, tab and address, and a failure keeps the note. */
+async function acceptMenuSave(kind, message) {
+  const connected = await connection();
+  if (!connected) throw new Error("Connect the extension to VERA in Settings.");
+  const binding = await captureBinding(connected);
+  const chosen = (list) => list.find((entry) => entry.id === message.projectId);
+  const project =
+    chosen(
+      await captureProjects({ ...connected, offline: true }).catch(() => []),
+    ) ?? chosen(await captureProjects(await captureConnection(connected)));
+  if (!project) throw new Error("Choose a project in the VERA menu.");
+  const tab = await chromeApi()
+    .tabs.get(message.tabId)
+    .catch(() => null);
+  return acceptSave(
+    {
+      tab: {
+        id: message.tabId,
+        windowId: message.windowId ?? tab?.windowId,
+        urlDigest: message.urlDigest,
+        safeUrl: safePageUrl(message.url ?? "") ?? undefined,
+      },
+      binding,
+      kind,
+      projectId: project.id,
+      projectName: project.name,
+      fields: message,
+      annotate: false,
+      selection: message.selection,
+    },
+    connected,
+  );
+}
+
+/** A shortcut or right-click: saved at once, to the project used last. */
+async function beginToolbarSave(kind, tab) {
+  const connected = await connection();
+  if (!connected) throw new Error("Connect the extension to VERA in Settings.");
+  const highlighted =
+    kind === "page" ? await highlightedWords(tab.id) : undefined;
+  const paired = await captureConnection(connected);
+  const binding = await captureBinding(paired);
+  const projects = await captureProjects(paired);
+  const projectId =
+    (await rememberedProject(paired, projects)) ||
+    (projects.length === 1 ? projects[0].id : "");
+  const project = projects.find((entry) => entry.id === projectId);
+  if (!project) throw new Error("Choose a project in the VERA menu.");
+  // Fetching projects may have taken time. Never capture the next tab or a
+  // newly navigated document under the old shortcut's intent.
+  const current = await activeTab(tab.id, true, tab.windowId);
+  if (current.url !== tab.url)
+    throw new CaptureSafetyError("The capture page changed. Reopen the menu.");
+  await boundToolbarConnection(binding);
+  return acceptSave(
+    {
+      tab: await toolbarTab(tab),
+      binding,
+      kind,
+      projectId: project.id,
+      projectName: project.name,
+      annotate: true,
+      highlighted,
+    },
+    paired,
+  );
+}
+
+async function acceptSave(save, paired) {
+  const id = await toolbarSaves.start(save);
+  // From here the save reports its own trouble. Drop the last capture's
+  // failure, or every other page's menu keeps showing it.
+  rememberStatus({ scope: "global", ok: true, message: "Save accepted." });
+  await rememberFailedAction(undefined);
+  // The save is already durable. A convenience preference failure must not
+  // tell the user that the accepted job failed to start.
+  await rememberProject(paired, save.projectId).catch(() => {});
+  return id;
 }
 
 async function startCapture({ kind, tabId, sourceUrl, title, binding }) {
@@ -946,6 +1417,17 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
     .catch(() => null);
   const binding = await captureBinding(await connection());
   try {
+    if (
+      isWebSave(kind) &&
+      original &&
+      supportedPage(original) &&
+      !(await isPdfTab(original)) &&
+      !normalizeYouTubeUrl(original.url)
+    ) {
+      const result = await beginToolbarSave(kind, original);
+      await rememberFailedAction(undefined);
+      return result;
+    }
     const result = await startCapture({
       kind,
       tabId,
@@ -1030,6 +1512,18 @@ chromeApi().runtime.onInstalled.addListener((details) => {
   }
 });
 chromeApi().runtime.onStartup?.addListener(createContextMenus);
+// Badges don't survive a Chrome restart, but an unfinished save does.
+chromeApi().runtime.onStartup?.addListener(() => {
+  void (async () => {
+    const binding = await captureBinding(await connection());
+    if (
+      (await toolbarSaves.list(binding)).some(
+        (job) => job.state === "failed" && !job.dismissed,
+      )
+    )
+      await warnEverywhere();
+  })().catch(() => {});
+});
 chromeApi().tabs.onActivated?.addListener(({ windowId }) => {
   activationEpoch.set(windowId, (activationEpoch.get(windowId) ?? 0) + 1);
 });
@@ -1177,6 +1671,44 @@ async function sampleYouTube(requestIdValue, sender) {
   return result;
 }
 
+// A shortcut-saved page and a new quote can share the same menu. Keep the
+// fields until the menu closes or chooses the quote, in port message order.
+chromeApi().runtime.onConnect?.addListener((port) => {
+  if (
+    port.name !== "vera.capture.page-draft" ||
+    port.sender?.url !== chromeApi().runtime.getURL("popup.html")
+  )
+    return;
+
+  let draft;
+  port.onMessage.addListener((message) => {
+    if (message.type === "draft") draft = message;
+    if (message.type !== "quote") return;
+    draft = undefined;
+    void (async () => {
+      const tab = { id: message.tabId, urlDigest: message.urlDigest };
+      const binding = await captureBinding(await connection());
+      const page = await toolbarSaves.owned(message.saveId, tab, binding);
+      if (page.kind !== "page" || page.projectId !== message.projectId)
+        throw new Error("The saved page changed. Reopen the menu.");
+      return acceptMenuSave("quote", message);
+    })()
+      .then(
+        (id) => port.postMessage({ ok: true, requestId: id }),
+        (error) => port.postMessage({ ok: false, error: statusError(error) }),
+      )
+      .catch(() => {}); // The accepted save can outlive the menu.
+  });
+  port.onDisconnect.addListener(() => {
+    if (!draft) return;
+    void (async () => {
+      const binding = await captureBinding(await connection());
+      const tab = { id: draft.tabId, urlDigest: draft.urlDigest };
+      await toolbarSaves.annotate(draft.saveId, tab, binding, draft);
+    })().catch(() => {});
+  });
+});
+
 chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return undefined;
   if (message.type === "vera.capture.toolbar-state") {
@@ -1229,8 +1761,25 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
+      // Only for a page the menu itself read as an ordinary web page.
+      const read =
+        Number.isInteger(message.tabId) &&
+        /^[0-9a-f]{64}$/u.test(message.urlDigest);
+      if (isWebSave(kind) && read) return acceptMenuSave(kind, message);
       const tab = await activeTab(undefined, true, message.windowId);
       const selectedKind = kind ?? (await actionKindForTab(tab));
+      if (
+        isWebSave(selectedKind) &&
+        supportedPage(tab) &&
+        !(await isPdfTab(tab)) &&
+        !normalizeYouTubeUrl(tab.url)
+      ) {
+        if (!read)
+          throw new CaptureSafetyError(
+            "The capture page changed. Reopen the menu.",
+          );
+        return acceptMenuSave(selectedKind, message);
+      }
       return invokeCapture(selectedKind, tab.id, undefined, tab.title);
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),
@@ -1238,12 +1787,82 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
-  if (message.type === "vera.capture.retry") {
+  if (message.type === "vera.capture.recoverable") {
+    if (
+      !["popup.html", "options.html"].some(
+        (file) =>
+          sender.url?.split("?")[0] === chromeApi().runtime.getURL(file),
+      )
+    ) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      const binding = await captureBinding(await connection());
+      await toolbarSaves.refreshQueued();
+      return { ok: true, saves: await toolbarSaves.list(binding) };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.remove") {
+    if (
+      sender.url?.split("?")[0] !== chromeApi().runtime.getURL("options.html")
+    ) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      await toolbarSaves.remove(
+        message.saveId,
+        await captureBinding(await connection()),
+      );
+      return { ok: true };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.dismiss") {
     if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
       sendResponse({ ok: false });
       return false;
     }
     void (async () => {
+      const tab = await activeTab(undefined, true, message.windowId);
+      await toolbarSaves.dismiss(
+        message.saveId,
+        await toolbarTab(tab),
+        await captureBinding(await connection()),
+      );
+      return { ok: true };
+    })().then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.retry") {
+    const popup = sender.url === chromeApi().runtime.getURL("popup.html");
+    const settings =
+      sender.url?.split("?")[0] === chromeApi().runtime.getURL("options.html");
+    if (!popup && !(settings && message.saveId && message.detached === true)) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      if (message.saveId) {
+        const tab =
+          message.detached === true
+            ? null
+            : await activeTab(undefined, true, message.windowId);
+        return toolbarSaves.retry(
+          message.saveId,
+          tab ? await toolbarTab(tab) : null,
+          await captureBinding(await connection()),
+          message.keepPart === true,
+        );
+      }
       const action = await lastFailedAction();
       if (!action) throw new Error("Return to the source and save again.");
       const currentBinding = await captureBinding(await connection());
@@ -1265,6 +1884,28 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
     })().then(
       (value) => sendResponse({ ok: true, requestId: value }),
       (error) => sendResponse({ ok: false, error: statusError(error) }),
+    );
+    return true;
+  }
+  if (message.type === "vera.capture.annotation") {
+    if (sender.url !== chromeApi().runtime.getURL("popup.html")) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void (async () => {
+      const tab = await activeTab(undefined, true, message.windowId);
+      await toolbarSaves.annotate(
+        message.saveId,
+        await toolbarTab(tab),
+        await captureBinding(await connection()),
+        message,
+      );
+      return { ok: true };
+    })().then(sendResponse, (error) =>
+      sendResponse({
+        ok: false,
+        error: error.status ? error.message : statusError(error),
+      }),
     );
     return true;
   }
@@ -1417,7 +2058,9 @@ chromeApi().tabs.onRemoved?.addListener((tabId) => {
 if (chromeApi().alarms) {
   const retry = () => {
     void ensureRetryAlarm().catch(() => {});
-    void retryPendingSaves().catch(() => {});
+    void retryPendingSaves()
+      .then(() => toolbarSaves.refreshQueued())
+      .catch(() => {});
   };
   chromeApi().alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === retryAlarm) retry();

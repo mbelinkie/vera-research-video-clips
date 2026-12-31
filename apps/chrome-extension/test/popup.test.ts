@@ -76,6 +76,116 @@ it.each([
     message: "Chrome won't let VERA read this page.",
   },
   { kind: "local-pdf", actions: [], message: "Add this file in Research." },
+  {
+    kind: "page",
+    actions: ["page"],
+    message: "",
+    topicNames: ["History", "Politics", "Art", "Music", "Science", "Film"],
+  },
+  {
+    kind: "page",
+    actions: ["page"],
+    message: "",
+    topicNames: ["History", "Politics", "Art", "Music"],
+  },
+  {
+    kind: "page",
+    actions: [],
+    message: "",
+    topicNames: ["History", "Politics", "Art", "Music", "Science"],
+    save: {
+      id: "shortcut-save",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      notes: "",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
+    // Saved by shortcut while these same words were highlighted.
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "highlighted-save",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Selected words",
+      notes: "",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "highlighted-page-with-note",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Selected words",
+      notes: "Existing page note",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
+    // Other words: a new quote, not the page saved before.
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "earlier-save",
+      kind: "page",
+      state: "saved",
+      annotate: true,
+      highlighted: "Different words",
+      notes: "Page note",
+      topics: [],
+      projectId,
+      sourceId,
+      message: "Saved to Editorial.",
+    },
+  },
+  {
+    kind: "quote",
+    actions: ["quote"],
+    message: "",
+    save: {
+      id: "queued-save",
+      kind: "quote",
+      state: "queued",
+      notes: "Old queued note",
+      topics: ["History"],
+      projectId,
+      message: "Waiting to send.",
+    },
+  },
+  {
+    kind: "page",
+    actions: [],
+    message: "",
+    save: {
+      id: "failed-save",
+      kind: "quote",
+      state: "failed",
+      notes: "Preserved note",
+      topics: ["History"],
+      projectId,
+      message: "Select words.",
+    },
+  },
 ])(
   "offers only actions for $kind and actual shortcuts",
   async ({
@@ -87,6 +197,8 @@ it.each([
     adPlaying,
     failure,
     canStartProjects,
+    topicNames,
+    save,
   }) => {
     const html = await readFile(
       new URL("../popup.html", import.meta.url),
@@ -104,41 +216,67 @@ it.each([
       disabled: tag.includes("disabled"),
       addEventListener: vi.fn(),
     }));
-    const nodes = new Map<
-      string,
-      {
-        textContent: string;
-        hidden: boolean;
-        value: string;
-        href?: string;
-        replaceChildren: () => void;
-        add: () => void;
-      }
-    >();
+    type FakeNode = {
+      textContent: string;
+      hidden: boolean;
+      value: string;
+      href?: string;
+      children: FakeNode[];
+      replaceChildren: (...children: FakeNode[]) => void;
+      append: (...children: FakeNode[]) => void;
+      setAttribute: (name: string, value: string) => void;
+      dataset: Record<string, string>;
+      add: () => void;
+      focus: () => void;
+      onclick?: () => unknown;
+      oninput?: () => unknown;
+      onchange?: () => unknown;
+    };
+    const createNode = (): FakeNode => ({
+      textContent: "",
+      hidden: true,
+      value: "",
+      children: [],
+      replaceChildren(...children) {
+        this.children = children;
+      },
+      append(...children) {
+        this.children.push(...children);
+      },
+      setAttribute() {},
+      dataset: {},
+      add() {},
+      focus() {},
+    });
+    const nodes = new Map<string, FakeNode>();
     const node = (id: string) => {
-      if (!nodes.has(id))
-        nodes.set(id, {
-          textContent: "",
-          hidden: true,
-          value: "",
-          replaceChildren() {},
-          add() {},
-        });
+      if (!nodes.has(id)) nodes.set(id, createNode());
       return nodes.get(id)!;
     };
-    const sendMessage = vi.fn(async () => ({
-      ok: true,
-      kind,
-      title: "Fixture article",
-      selection: "Selected words",
-      url: "https://example.test/article",
-      canonical: "https://example.test/canonical-story",
-      adPlaying,
-      ...(failure && {
-        status: { ok: false, message: failure },
-        retryable: true,
-      }),
-    }));
+    const sendMessage = vi.fn(async (request: { type: string }) => {
+      if (request.type === "vera.capture.recoverable")
+        return { ok: true, saves: save ? [save] : [] };
+      if (
+        ["vera.capture.annotation", "vera.capture.dismiss"].includes(
+          request.type,
+        )
+      )
+        return { ok: true };
+      return {
+        ok: true,
+        kind,
+        title: "Fixture article",
+        selection: "Selected words",
+        url: "https://example.test/article",
+        canonical: "https://example.test/canonical-story",
+        adPlaying,
+        save,
+        ...(failure && {
+          status: { ok: false, message: failure },
+          retryable: true,
+        }),
+      };
+    });
     let resolveLookup!: (value: unknown) => void;
     const lookupPromise = new Promise((resolve) => {
       resolveLookup = resolve;
@@ -146,27 +284,46 @@ it.each([
     const gateway = vi.fn(async (_origin: string, path: string) =>
       path === "projects"
         ? (projects ?? [{ id: projectId, name: "Editorial" }])
-        : path === "connection-info"
-          ? { canStartProjects }
-          : lookup
-            ? lookupPromise
-            : { sourceId: null, quoteCount: 0 },
+        : path.endsWith("/capture-topics")
+          ? (topicNames ?? [])
+          : path === "connection-info"
+            ? { canStartProjects }
+            : lookup
+              ? lookupPromise
+              : { sourceId: null, quoteCount: 0 },
     );
+    const postMessage = vi.fn();
+    const reply = { addListener: vi.fn(), removeListener: vi.fn() };
+    const close = vi.fn();
     runInNewContext(script.replace(/^import [\s\S]*?;\s*/u, ""), {
       connection: async () => ({
         origin: "https://vera.example",
         key: "fixture",
       }),
       gateway,
+      captureConnection: async (paired: unknown) => paired,
       captureProjects: () => gateway("https://vera.example", "projects"),
       rememberedProject: async () => "",
       rememberProject: async () => {},
       Option: class {},
+      window: { close },
+      setInterval: vi.fn(),
       URL,
       URLSearchParams,
-      document: { querySelector: node, querySelectorAll: () => buttons },
+      document: {
+        querySelector: node,
+        querySelectorAll: () => buttons,
+        createElement: createNode,
+      },
       chrome: {
-        runtime: { sendMessage },
+        runtime: {
+          sendMessage,
+          connect: () => ({
+            postMessage,
+            onMessage: reply,
+            onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+          }),
+        },
         windows: { getCurrent: async () => ({ id: 7 }) },
         commands: {
           getAll: async () => [
@@ -216,9 +373,18 @@ it.each([
           (adPlaying === true && button.dataset.kind === "youtube-moment"),
       );
     // The last failed save is explained here, with Try again.
-    expect(node("#last-failure").hidden).toBe(!failure);
-    expect(node("#failure-message").textContent).toBe(failure ?? "");
-    if (failure) expect(node("#retry-capture").hidden).toBe(false);
+    const failedSave = save?.state === "failed";
+    expect(node("#last-failure").hidden).toBe(!failure && !failedSave);
+    expect(node("#failure-message").textContent).toBe(
+      failedSave ? save.message : (failure ?? ""),
+    );
+    // A failed page or quote gives its reason once, in its own box.
+    if (failedSave) {
+      expect(node("#web-save-message").textContent).toBe(save.message);
+      expect(node("#failure-message").hidden).toBe(true);
+    } else if (failure) expect(node("#failure-message").hidden).toBe(false);
+    if (failure || failedSave)
+      expect(node("#retry-capture").hidden).toBe(false);
     await vi.waitFor(() => expect(node("#status").textContent).toBe(message));
     expect(node("#source-title").textContent).toBe("Fixture article");
     expect(node("#new-project").hidden).toBe(canStartProjects !== true);
@@ -228,5 +394,156 @@ it.each([
       windowId: 7,
     });
     expect(sendMessage).toHaveBeenCalledWith({ type: "vera.capture.status" });
+    if (topicNames) {
+      await vi.waitFor(() =>
+        expect(
+          node("#toolbar-topics").children.map((child) => child.textContent),
+        ).toEqual([
+          ...topicNames.slice(0, 4),
+          ...(topicNames.length > 4 ? ["More topics…"] : []),
+          "+ New topic",
+        ]),
+      );
+      if (topicNames.length > 4) {
+        node("#toolbar-topics").children.find(
+          (child) => child.textContent === "More topics…",
+        )!.onclick!();
+        expect(node("#toolbar-topic-panel").hidden).toBe(false);
+        expect(
+          node("#toolbar-topic-results").children.map(
+            (child) => child.textContent,
+          ),
+        ).toEqual(topicNames.slice(4));
+        node("#toolbar-topic-search").value = "science";
+        node("#toolbar-topic-search").oninput!();
+        expect(
+          node("#toolbar-topic-results").children.map(
+            (child) => child.textContent,
+          ),
+        ).toEqual(["Science"]);
+      }
+    }
+    if (save?.id === "shortcut-save") {
+      expect(node("#annotation-hint").hidden).toBe(false);
+      node("#toolbar-topic-results").children[0]!.onclick!();
+      await vi.waitFor(() =>
+        expect(sendMessage).toHaveBeenCalledWith({
+          type: "vera.capture.annotation",
+          saveId: "shortcut-save",
+          windowId: 7,
+          topics: ["Science"],
+          notes: "",
+        }),
+      );
+      node("#toolbar-note").value = "Why I kept this";
+      node("#toolbar-note").oninput!();
+      await vi.waitFor(() =>
+        expect(sendMessage).toHaveBeenCalledWith({
+          type: "vera.capture.annotation",
+          saveId: "shortcut-save",
+          windowId: 7,
+          topics: ["Science"],
+          notes: "Why I kept this",
+        }),
+      );
+      // Look at another project and come back: the added note is still there,
+      // and a topic picked now does not send the older, empty one.
+      node("#project").value = "another-project";
+      await node("#project").onchange!();
+      expect(node("#toolbar-note").value).toBe("");
+      node("#project").value = projectId;
+      await node("#project").onchange!();
+      expect(node("#toolbar-note").value).toBe("Why I kept this");
+      await vi.waitFor(() =>
+        expect(node("#toolbar-topics").children[0]?.textContent).toBe(
+          "History",
+        ),
+      );
+      node("#toolbar-topics").children[0]!.onclick!();
+      await vi.waitFor(() =>
+        expect(sendMessage).toHaveBeenLastCalledWith({
+          type: "vera.capture.annotation",
+          saveId: "shortcut-save",
+          windowId: 7,
+          topics: ["Science", "History"],
+          notes: "Why I kept this",
+        }),
+      );
+    }
+    if (
+      save?.id === "highlighted-save" ||
+      save?.id === "highlighted-page-with-note"
+    ) {
+      expect(node("#annotation-hint").hidden).toBe(false);
+      expect(node("#web-save-fields").hidden).toBe(false);
+      const note = node("#toolbar-note");
+      const originalNote = save.notes;
+      note.value = "Why these words matter";
+      note.oninput!();
+      await Promise.resolve();
+      expect(sendMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "vera.capture.annotation" }),
+      );
+      expect(postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "draft",
+          saveId: save.id,
+          notes: note.value,
+        }),
+      );
+      expect(save.notes).toBe(originalNote);
+
+      if (save.id === "highlighted-page-with-note") {
+        node("#project").value = "another-project";
+        await node("#project").onchange!();
+        node("#project").value = projectId;
+        await node("#project").onchange!();
+        expect(note.value).toBe("Why these words matter");
+        const quote = buttons.find(
+          (button) => button.dataset.kind === "quote",
+        )!;
+        const clicked = quote.addEventListener.mock.calls[0]![1]();
+        await vi.waitFor(() =>
+          expect(postMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              type: "quote",
+              projectId,
+              notes: "Why these words matter",
+            }),
+          ),
+        );
+        reply.addListener.mock.calls[0]![0]({ ok: true });
+        await clicked;
+        expect(close).toHaveBeenCalledOnce();
+        expect(save.notes).toBe(originalNote);
+      }
+    }
+    if (save?.id === "earlier-save") {
+      expect(node("#annotation-hint").hidden).toBe(true);
+      expect(node("#web-save-status").hidden).toBe(true);
+      expect(node("#toolbar-note").value).toBe("");
+    }
+    if (save?.state === "queued") {
+      expect(node("#web-save-fields").hidden).toBe(false);
+      expect(node("#toolbar-note").value).toBe("");
+      expect(node("#web-save-heading").textContent).toBe("Waiting to send");
+    }
+    if (failedSave) {
+      expect(node("#dismiss-save").hidden).toBe(false);
+      await node("#dismiss-save").onclick!();
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: "vera.capture.dismiss",
+        saveId: "failed-save",
+        windowId: 7,
+      });
+      expect(
+        buttons.find((button) => button.dataset.kind === "page")?.hidden,
+      ).toBe(false);
+      await vi.waitFor(() =>
+        expect(node("#recoverable-list").children[0]?.textContent).toContain(
+          "Preserved note",
+        ),
+      );
+    }
   },
 );

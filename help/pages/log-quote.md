@@ -23,3 +23,14 @@ Parts of a saved web page’s picture may appear one at a time. If a part fails 
 ### PDF pages
 
 Select words on a PDF page to log a quote. On an image-only page, use **Type a quote** to enter the words yourself; the saved page picture has no text highlight. Use **Box a still** to select a picture on a prepared page: drag or click two corners, or press Enter to place a box, use the arrow keys to move it and Shift+arrow to resize. Add a caption and credit, then save. Escape cancels the box. Viewers can read but cannot save.
+
+### Quotes from Chrome
+
+Highlight the words on a web page and open the VERA toolbar menu. Choose
+a project, add any topics or a note, then choose **Log quote** to save the
+quote and its page without opening another window. If the toolbar icon shows
+an exclamation mark, reopen the menu to see what happened and try again.
+
+If you used the **Save page** shortcut while the words were highlighted, you
+can reopen the menu and add a note or topics. Choose **Log quote** to attach
+them to the quote, or close the menu to add them to the saved page.
