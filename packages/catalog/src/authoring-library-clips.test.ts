@@ -261,6 +261,9 @@ it("gives an imported copy its own project, ID, version and import mark", async 
         importedBy: actor.userId,
         importedAt: expect.any(String),
         operationId: receipt.operationId,
+        importerDisplayName: "Clip reader",
+        originalLoggerDisplayName: "Clip reader",
+        originalLoggedAt: expect.any(String),
       },
     }),
   ]);
