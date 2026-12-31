@@ -360,7 +360,7 @@ function StillWorkspaceSession({
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
-  const stillKey = `stills:${scopedSource?.id ?? "intake"}:${scopedSource?.version ?? ""}`;
+  const stillKey = `stills:${scopedSource?.id ?? "intake"}`;
   const registry = useContext(ProjectDraftContext);
   const [open, setOpen] = useExpiryField(
     stillKey + ":open",
