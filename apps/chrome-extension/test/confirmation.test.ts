@@ -799,6 +799,15 @@ it.each([
       await expect(
         gateway("https://vera.example", "projects/p/captures", {}, "key"),
       ).rejects.toThrow("The video details are unavailable. Try again later.");
+    // A refused page or quote must not talk about a video.
+    if (status === 422)
+      for (const [path, body] of [
+        ["projects/p/captures", { kind: "page" }],
+        ["projects/p/captures/c/saved-page", {}],
+      ] as const)
+        await expect(
+          gateway("https://vera.example", path, body, "key"),
+        ).rejects.toThrow("VERA could not save this request.");
   },
 );
 

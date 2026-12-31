@@ -695,6 +695,7 @@ export async function getResearchSource(
 
 export const CaptureReceiptSchema = z.object({
   captureId: z.uuid(),
+  notes: z.string().optional(),
   itemId: z.uuid().optional(),
   sourceId: z.uuid(),
   assets: z.array(
