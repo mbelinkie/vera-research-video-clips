@@ -590,3 +590,126 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
     await panel.unmount();
   }
 });
+
+test.each(["ready", "unavailable", "moved"] as const)(
+  "1244 release focus after delayed opening-mode refresh: %s",
+  async (outcome) => {
+    const first = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "A different project",
+      description: "",
+      kind: "shared" as const,
+      visibility: "invitation_only" as const,
+      version: 1,
+      createdAt: "2026-12-18T00:00:00Z",
+      updatedAt: "2026-12-18T00:00:00Z",
+      currentUserRole: "owner" as const,
+      memberCount: 1,
+      releaseRevision: 0,
+    };
+    const target = {
+      ...first,
+      id: "22222222-2222-4222-8222-222222222222",
+      name: "Z released project",
+    };
+    const release = {
+      markId: "33333333-3333-4333-8333-333333333333",
+      markedBy: first.id,
+      revision: 1,
+      markedAt: first.updatedAt,
+    };
+    let marked = false;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith("/release/mark")) {
+        marked = true;
+        return { projectId: target.id, revision: 1, markId: release.markId };
+      }
+      if (path.endsWith("/release"))
+        return marked ? { ...target, release, releaseRevision: 1 } : target;
+      return [];
+    });
+    let finishModes!: (status: "ready" | "unavailable") => void;
+    function Home() {
+      const [modeStatus, setModeStatus] = useState<
+        "ready" | "pending" | "unavailable"
+      >("ready");
+      finishModes = setModeStatus;
+      return (
+        <FirstProjectPage
+          name="Wren"
+          busy={false}
+          projects={[
+            first,
+            marked ? { ...target, release, releaseRevision: 1 } : target,
+          ]}
+          onSignOut={() => {}}
+          onCreate={async () => {}}
+          request={request}
+          onRefresh={async () => setModeStatus("pending")}
+          openingMode={() =>
+            modeStatus === "ready"
+              ? { status: "ready", mode: "research" }
+              : { status: modeStatus }
+          }
+        />
+      );
+    }
+    const panel = await renderPanel(<Home />);
+    const doc = panel.host.ownerDocument;
+    let active: HTMLElement | undefined;
+    // Linkedom doesn't model the active element. Model the browser's focus loss
+    // when a node is removed; all actual React menu/dialog code is exercised.
+    Object.defineProperty(doc, "activeElement", {
+      configurable: true,
+      get: () => (active?.isConnected ? active : doc.body),
+    });
+    const focus = vi
+      .spyOn(window.HTMLElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLElement) {
+        active = this;
+      });
+    const targetSelector = `[data-release-menu-trigger="${target.id}"]`;
+    try {
+      const trigger = panel.find<HTMLButtonElement>(targetSelector);
+      trigger.focus();
+      await act(async () => panel.click(trigger));
+      const mark = [
+        ...doc.querySelectorAll<HTMLElement>("[role=menuitem]"),
+      ].find((item) => item.textContent === "Mark as released")!;
+      await act(async () => {
+        panel.click(mark);
+        await vi.dynamicImportSettled();
+      });
+      const save = doc.querySelector<HTMLElement>(".release-theater")!;
+      expect(save).toBeTruthy();
+      await act(async () => {
+        panel.click(save);
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+      });
+      expect(marked).toBe(true);
+      expect(doc.querySelector(".release-dialog")).toBeNull();
+      expect(panel.host.querySelector(targetSelector)).toBeNull();
+      expect(doc.activeElement?.hasAttribute("data-release-menu-trigger")).toBe(
+        false,
+      );
+      expect(doc.activeElement?.hasAttribute("data-newp-btn")).toBe(false);
+      expect(doc.activeElement).toBe(panel.find(".research-home-page"));
+      if (outcome === "moved") panel.find("[data-newp-btn]").focus();
+      await act(async () =>
+        finishModes(outcome === "unavailable" ? "unavailable" : "ready"),
+      );
+      expect(doc.activeElement).toBe(
+        panel.find(
+          outcome === "moved"
+            ? "[data-newp-btn]"
+            : outcome === "unavailable"
+              ? "[data-home-mode-retry]"
+              : targetSelector,
+        ),
+      );
+    } finally {
+      focus.mockRestore();
+      await panel.unmount();
+    }
+  },
+);

@@ -58,6 +58,22 @@ test("distinct large authorized catalogs and roles use matching scoped IDs", () 
   ).toMatchObject({ kind: "blocked" });
 });
 
+test("1244 authoritative opening modes cover every admitted fixture project", () => {
+  const path = "/cloud-api/api/home/opening-modes";
+  expect(body(path)).toEqual({
+    authoringGated: true,
+    projects: projects.map(({ id }) => ({
+      projectId: id,
+      opensIn: "research",
+    })),
+  });
+  expect(get(path, new Set([b!.id]))).toMatchObject({
+    kind: "json",
+    status: 200,
+    json: { projects: [{ projectId: a!.id, opensIn: "research" }] },
+  });
+});
+
 test("revocation refuses stale Home admission and all project reads without affecting the other project", () => {
   const revoked = new Set([b!.id]);
   expect(get(base, revoked)).toMatchObject({
