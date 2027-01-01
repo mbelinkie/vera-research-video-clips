@@ -124,6 +124,10 @@ export async function startSyntheticMac(
       checkout: string;
       second: string;
       resume: boolean;
+      initialReleases?: Record<
+        "research" | "authoring",
+        { root: string; commit: string }
+      >;
     };
   } = {},
 ) {
@@ -402,13 +406,14 @@ export async function startSyntheticMac(
       return { root: folder, commit };
     };
     const initial = (product: "research" | "authoring", digit: string) => {
-      const commit = digit.repeat(40);
+      const prepared = check?.initialReleases?.[product];
+      const commit = prepared?.commit ?? digit.repeat(40);
       return resume
         ? {
             root: join(home, "releases", `${commit.slice(0, 12)}-${product}`),
             commit,
           }
-        : release(product, commit);
+        : release(product, commit, undefined, prepared?.root);
     };
     const first = {
       research: await initial("research", "1"),
@@ -791,9 +796,8 @@ export async function startSyntheticMac(
           },
           body === undefined ? undefined : JSON.stringify(body),
         );
-      const project = `/authoring/projects/${projectId}`;
-      const document = async () => {
-        const answer = await call("GET", project + "/document");
+      const document = async (id = projectId) => {
+        const answer = await call("GET", `/authoring/projects/${id}/document`);
         if (answer.status !== 200)
           throw new Error(`${answer.status} ${answer.text}`);
         return JSON.parse(answer.text) as {
@@ -806,11 +810,12 @@ export async function startSyntheticMac(
         document,
         edit: () => edit(cookie, call),
         /** The narration of every saved version, oldest first, each read back. */
-        async history() {
-          const { revision } = await document();
+        async history(id = projectId) {
+          const historyProject = `/authoring/projects/${id}`;
+          const { revision } = await document(id);
           const texts: string[] = [];
           for (let n = 0; n <= revision; n++) {
-            const answer = await call("GET", `${project}/history/${n}`);
+            const answer = await call("GET", `${historyProject}/history/${n}`);
             if (answer.status !== 200)
               throw new Error(`${answer.status} ${answer.text}`);
             texts.push(
