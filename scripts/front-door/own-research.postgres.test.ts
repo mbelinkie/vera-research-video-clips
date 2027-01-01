@@ -354,7 +354,27 @@ describe.skipIf(!canRunStack)(
       b.on("framenavigated", () => loads++);
       const slow = { timeout: 20_000 };
 
-      // Place the clip. The other page draws it.
+      // The first row was inserted without a browser, so no automatic
+      // preparation started. Keep exercising the explicit Bind control there.
+      const firstFootageCard = `[data-z31-footage][data-z31-row="${firstRow}"]`;
+      for (const page of [b, a]) {
+        await page.locator(firstFootageCard).click();
+        await panel(page).waitFor();
+      }
+      await a.locator("[data-occurrence-bind]").click(slow);
+      await expect.poll(() => range(b), slow).toContain("Frames 0–48");
+      await expect
+        .poll(
+          async () =>
+            (await footage(project, clip.id)).find(({ id }) => id === firstRow)
+              ?.frameBinding,
+          slow,
+        )
+        .toMatchObject({ clipId: clip.id });
+      await a.locator("[data-occurrence-preview-close]").click();
+      await b.locator("[data-occurrence-preview-close]").click();
+
+      // Place the clip in the browser. The other page draws it.
       const card = a.locator(`[data-z41-card="${clip.id}"]`);
       await card.waitFor(slow);
       await card.locator("[data-fplace]").focus();
@@ -370,16 +390,16 @@ describe.skipIf(!canRunStack)(
       await expect.poll(async () => !!(await placed()), slow).toBe(true);
       const footageCard = `[data-z31-footage][data-z31-row="${(await placed())!.id}"]`;
 
-      // Bind it to verified footage.
+      // A browser gap placement prepares verified footage automatically.
       for (const page of [b, a]) {
         await page.locator(footageCard).click();
         await panel(page).waitFor();
       }
-      await a.locator("[data-occurrence-bind]").click(slow);
       await expect.poll(() => range(b), slow).toContain("Frames 0–48");
       await expect
         .poll(async () => (await placed())!.frameBinding, slow)
         .toMatchObject({ clipId: clip.id });
+      await expect(a.locator("[data-occurrence-bind]")).toBeHidden();
 
       // Trim one frame off its end.
       await a.locator("[data-occurrence-toggle]").click();
