@@ -15,6 +15,12 @@ Anyone changing what people see in Research also updates its page here ([the rul
 
 If no page is approved, Help stays off whatever the setting says.
 
+The standalone web hosting bundle is prepared locally by `npm run build:help:hosting`
+using the approved root HTTPS Help address. It never publishes anything. See the
+[Help hosting and withdrawal runbook](../docs/operations/help-hosting.md) before
+any separately authorized release; an app setting alone does not publish or
+withdraw the public site.
+
 ## A page
 
 One file in `pages/` is one page. Its file name is its web address, so `log-clip.md` is at `…/log-clip/`.
