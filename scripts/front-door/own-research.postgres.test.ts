@@ -399,7 +399,9 @@ describe.skipIf(!canRunStack)(
       await expect
         .poll(async () => (await placed())!.frameBinding, slow)
         .toMatchObject({ clipId: clip.id });
-      await expect(a.locator("[data-occurrence-bind]")).toBeHidden();
+      await expect
+        .poll(() => a.locator("[data-occurrence-bind]").isHidden(), slow)
+        .toBe(true);
 
       // Trim one frame off its end.
       await a.locator("[data-occurrence-toggle]").click();
