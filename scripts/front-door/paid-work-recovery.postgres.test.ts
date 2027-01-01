@@ -162,6 +162,21 @@ describe.skipIf(!canRunStack)(
         },
       });
       owner = await stack.signIn("owner");
+      // Prove that the worker transport is not a browser-session bypass.
+      const claimPath = "/api/transcription-jobs/claim";
+      const claim = { executionLocation: "local", leaseSeconds: 120 };
+      expect((await stack.call(owner, "POST", claimPath, claim)).status).toBe(
+        404,
+      );
+      expect(
+        (
+          await fetch(stack.workerHttp!.baseUrl + claimPath, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(claim),
+          })
+        ).status,
+      ).toBe(401);
       const actor = stack.actor("owner", owner);
       await confirmRightsBasis(stack.catalog, actor, stack.projectId);
       for (const service of services)
@@ -310,25 +325,20 @@ describe.skipIf(!canRunStack)(
       expect(await act(page, "online").count()).toBe(0);
     }
     async function runWorker(language: "en" | "fr") {
+      const workerHttp = stack.workerHttp!;
       const http = {
-        baseUrl: stack.origin,
-        authorization: "synthetic",
+        ...workerHttp,
         fetcher: (async (url, init) => {
           const target = new URL(String(url));
           if (
-            target.origin !== stack.origin ||
+            target.origin !== workerHttp.baseUrl ||
             !target.pathname.startsWith("/api/transcription-jobs/") ||
             init?.method !== "POST"
           )
             throw new Error(
               "Worker attempted non-fixture transport: " + target.pathname,
             );
-          return stack.call(
-            owner,
-            "POST",
-            target.pathname,
-            JSON.parse(String(init.body)),
-          );
+          return fetch(target, { ...init, redirect: "error" });
         }) as typeof fetch,
       };
       const recognize = (id: string): SpeechToTextProvider => ({
@@ -399,7 +409,7 @@ describe.skipIf(!canRunStack)(
         }),
         {
           checkLanguageSupport: recognize(provider("transcription"))
-            .checkLanguageSupport,
+            .checkLanguageSupport!,
         },
       );
       return new ClaimingTranscriptionWorker(
