@@ -32,6 +32,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/authoring/projects/:id/intro-picture/:id": dataMethods,
   "/authoring/projects/:id/preview-plan/cached": dataMethods,
   "/authoring/projects/:id/preview-plan/cached/from/:id": dataMethods,
+  "/contracts/browser/graphic-background-effect.js": ["GET"],
   "/next/98-z83-intro-outro.region.js": ["GET"],
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
@@ -258,6 +259,26 @@ it("serves the YouTube logo and no other picture from Authoring's files", () => 
     "/youtube-logo.svg",
   ])
     expect(matchAuthoringAddress("GET", path), path).toBeUndefined();
+});
+
+it("admits only the two named browser contract modules, for GET", () => {
+  for (const path of [
+    "/contracts/browser/authoring-v2-json.js",
+    "/contracts/browser/graphic-background-effect.js",
+  ]) {
+    expect(matchAuthoringAddress("GET", path)).toEqual({ kind: "asset", path });
+    expect(methodMismatches(path, ["GET"])).toEqual([]);
+  }
+  for (const path of [
+    "/contracts/browser/other.js",
+    "/contracts/browser/graphic-background-effect.js.bak",
+    "/contracts/browser/graphic-background-effect.css",
+    "/contracts/browser/%67raphic-background-effect.js",
+    "/contracts/browser/nested/graphic-background-effect.js",
+    "/contracts/graphic-background-effect.js",
+  ]) {
+    expect(methodMismatches(path, [])).toEqual([]);
+  }
 });
 
 it("checks every retained Authoring pattern against the front door", () => {
