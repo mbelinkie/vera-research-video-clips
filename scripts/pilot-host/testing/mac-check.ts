@@ -39,7 +39,12 @@ import {
   withCheckLock,
   type CheckScratch,
 } from "./mac-check-safety.ts";
-import { captureLostHost, rehearseLostHost } from "./mac-check-lost-host.ts";
+import {
+  captureLostHost,
+  downloadLostHost,
+  rehearseLostHost,
+} from "./mac-check-lost-host.ts";
+import { createSnapshotRehearsal } from "./mac-check-snapshot-root.ts";
 import { drainDelayMs } from "./mac-check-drain.ts";
 import { requireRehearsalResearch } from "./mac-check-release.ts";
 import {
@@ -69,12 +74,15 @@ const checks = [
   "update",
   "backup-time",
   "lost-host",
+  "lost-host-snapshot",
   "before-restart",
   "after-restart",
 ] as const;
 type Check = (typeof checks)[number];
 const regular = checks.slice(0, -2);
-const defaults = regular.filter((check) => check !== "lost-host");
+const defaults = regular.filter(
+  (check) => check !== "lost-host" && check !== "lost-host-snapshot",
+);
 const uid = userInfo().uid;
 const domain = `gui/${uid}`;
 const target = (scratch: CheckScratch, job: (typeof checkJobs)[number]) =>
@@ -152,11 +160,14 @@ function options(args: string[]) {
     "Supply both update release folders",
   );
   assert(
-    !["update", "lost-host"].includes(opts.only ?? "") || opts.research,
-    "Update and lost-host each require both release folders",
+    !["update", "lost-host", "lost-host-snapshot"].includes(opts.only ?? "") ||
+      opts.research,
+    "Update and lost-host checks require both release folders",
   );
   assert(
-    !opts.only || ["update", "lost-host"].includes(opts.only) || !opts.research,
+    !opts.only ||
+      ["update", "lost-host", "lost-host-snapshot"].includes(opts.only) ||
+      !opts.research,
     "Release folders are only used by update or lost-host",
   );
   return opts;
@@ -746,7 +757,7 @@ async function main(args: string[]) {
       "npm run pilot:mac-check -- [--only CHECK | --platform-only | --before-restart | --after-restart | --clean]",
     );
     console.log(
-      "Update and lost-host take --research-release DIR --authoring-release DIR. Checks: " +
+      "Update and lost-host checks take --research-release DIR --authoring-release DIR. Checks: " +
         checks.join(", "),
     );
     return;
@@ -847,12 +858,17 @@ async function main(args: string[]) {
     );
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
     await withCheckLock(location, startTime, async () => {
-      if (opts.only === "lost-host") {
+      if (opts.only === "lost-host" || opts.only === "lost-host-snapshot") {
+        const check = opts.only;
         assert(
           research && authoring,
           "Lost-host requires both prepared releases",
         );
         const initialReleases = { research, authoring };
+        const cloud =
+          check === "lost-host-snapshot"
+            ? await createSnapshotRehearsal(token)
+            : undefined;
         const withLab = async <T>(
           labToken: string,
           work: (mac: SyntheticMac, scratch: CheckScratch) => Promise<T>,
@@ -863,7 +879,14 @@ async function main(args: string[]) {
               flag: "wx",
               mode: 0o600,
             });
-            const second = await mountSecondDevice(scratch, false);
+            let second;
+            if (cloud) {
+              await cloud.bind(scratch);
+              second = join(scratch.root, "journal-second");
+              await mkdir(second, { mode: 0o700 });
+            } else {
+              second = await mountSecondDevice(scratch, false);
+            }
             const mac = await startSyntheticMac({
               check: {
                 scratch,
@@ -871,6 +894,7 @@ async function main(args: string[]) {
                 second,
                 resume: false,
                 initialReleases,
+                ...(cloud && { snapshotDestination: cloud.folder }),
               },
             });
             return await work(mac, scratch);
@@ -882,19 +906,27 @@ async function main(args: string[]) {
           const evidence = await withLab(token, async (mac, scratch) => {
             await succeeded(mac, "shared-activate", mac.live, mac.pictures);
             await healthy(mac);
-            return captureLostHost(mac, scratch);
+            return captureLostHost(mac, scratch, cloud);
           });
+          if (cloud) await downloadLostHost(evidence, cloud);
           const fresh = randomBytes(8).toString("hex");
           assert(fresh !== token, "Fresh lab token collided");
           await checkVacantLab(location, fresh);
           await checkPorts(checkPortsList);
           const result = await withLab(fresh, (mac, scratch) =>
-            rehearseLostHost(mac, scratch, evidence),
+            rehearseLostHost(mac, scratch, evidence, cloud),
           );
-          record("lost-host", "PASSED | " + result);
+          if (cloud && onMac)
+            console.log(
+              "Encrypted synthetic iCloud artifacts retained in " +
+                cloud.folder,
+            );
+          record(check, "PASSED | " + result);
         } catch (error) {
-          record("lost-host", "FAILED | " + message(error));
+          record(check, "FAILED | " + message(error));
           throw error;
+        } finally {
+          await cloud?.clean();
         }
         return;
       }

@@ -26,9 +26,18 @@ import {
   readKeyFile,
 } from "./backup-crypto.ts";
 import { ensurePrivateDir } from "./files.ts";
+import {
+  cloudDocs,
+  verifySnapshotRehearsal,
+  type SnapshotRehearsal,
+} from "./testing/mac-check-snapshot-root.ts";
 
 /** Where the copies go, and the backup key that encrypts them. */
-export type SnapshotTarget = { folder: string; keyFile: string };
+export type SnapshotTarget = {
+  folder: string;
+  keyFile: string;
+  rehearsal?: SnapshotRehearsal;
+};
 /** File name to content, sorted by name. The key is base64, the rest is text. */
 type Files = Record<string, string>;
 export type JournalCapture = { files: Files; changedAt: string };
@@ -233,14 +242,28 @@ export async function publishQueued(
 type PublishRun = (signal: AbortSignal) => Promise<unknown>;
 /** A folder in iCloud Drive can hang, so another process touches it. */
 export const publishElsewhere =
-  (independent: string, folder: string, deployment: string): PublishRun =>
-  (signal) => {
+  (
+    independent: string,
+    folder: string,
+    deployment: string,
+    rehearsal?: SnapshotRehearsal,
+  ): PublishRun =>
+  async (signal) => {
+    if (rehearsal) await verifySnapshotRehearsal(rehearsal, folder);
     const script = fileURLToPath(
       new URL("./journal-snapshot-publish.ts", import.meta.url),
     );
     return promisify(execFile)(
       process.execPath,
-      ["--import", "tsx", script, independent, folder, deployment],
+      [
+        "--import",
+        "tsx",
+        script,
+        independent,
+        folder,
+        deployment,
+        ...(rehearsal ? ["--rehearsal"] : []),
+      ],
       {
         cwd: dirname(script),
         // None of the pilot's secrets: the files are encrypted already.
@@ -248,6 +271,10 @@ export const publishElsewhere =
           PATH: process.env.PATH,
           HOME: process.env.HOME,
           TMPDIR: process.env.TMPDIR,
+          ...(rehearsal && {
+            VERA_MAC_CHECK_TOKEN: process.env.VERA_MAC_CHECK_TOKEN,
+            PILOT_ENV_FILE: process.env.PILOT_ENV_FILE,
+          }),
         },
         timeout: 120_000,
         killSignal: "SIGKILL",
@@ -300,15 +327,14 @@ export const snapshotFailed = (error: unknown) =>
     `The journal copy for iCloud Drive is not finished and will be tried again: ${error instanceof Error ? error.message : String(error)}\n`,
   );
 
-const CLOUD = "Library/Mobile Documents/com~apple~CloudDocs";
 /** By its path alone, so that a start never waits for iCloud. */
 export const isInICloudDrive = (folder: string, home = homedir()) =>
-  folder.startsWith(join(home, CLOUD) + sep);
+  folder.startsWith(join(home, cloudDocs) + sep);
 
 /** Before the one-way opening: without a real iCloud folder and a working key,
  * every copy of the journal would be on the one disk. */
 export async function assertSnapshotReady(
-  { folder, keyFile }: SnapshotTarget,
+  { folder, keyFile, rehearsal }: SnapshotTarget,
   uploaded: UploadState | undefined = process.platform === "darwin"
     ? uploadedToICloud
     : undefined,
@@ -318,11 +344,13 @@ export async function assertSnapshotReady(
       `Nothing was opened: ${keyFile} is not a usable backup key, so the journal could not be copied to iCloud Drive.`,
     );
   });
+  if (rehearsal) await verifySnapshotRehearsal(rehearsal, folder);
   const [real, home] = await Promise.all([
     realpath(folder).catch(() => ""),
-    realpath(homedir()),
+    realpath(rehearsal?.cloudHome ?? homedir()),
   ]);
   if (
+    (rehearsal && real !== rehearsal.folder) ||
     !isInICloudDrive(real, home) ||
     !(await lstat(real)).isDirectory() ||
     // macOS knows no upload state for a folder that iCloud does not sync.

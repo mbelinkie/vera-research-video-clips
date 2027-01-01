@@ -6,7 +6,11 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPrivateEnvFile } from "./files.ts";
-import { isInICloudDrive } from "./journal-snapshot.ts";
+import { isInICloudDrive, type SnapshotTarget } from "./journal-snapshot.ts";
+import {
+  verifySnapshotRehearsal,
+  type SnapshotRehearsal,
+} from "./testing/mac-check-snapshot-root.ts";
 import {
   AUTHORING_RESEARCH_NAMES,
   authoringResearchSettings,
@@ -24,7 +28,7 @@ export type SharedSettings = Readonly<{
   journalPrimary: string;
   journalSecond: string;
   /** #1238: set when both journal folders may share a disk. */
-  journalSnapshot?: { folder: string; keyFile: string };
+  journalSnapshot?: SnapshotTarget;
   assetsRoot: string;
   countdownRoot: string;
   authoringPort: number;
@@ -131,7 +135,10 @@ async function privateFolderProblem(path: string): Promise<string | undefined> {
 export async function readSharedSettings(
   home: string,
   pilotEnv: Readonly<Record<string, string | undefined>>,
-  { closingAccess = false }: { closingAccess?: boolean } = {},
+  {
+    closingAccess = false,
+    rehearsal,
+  }: { closingAccess?: boolean; rehearsal?: SnapshotRehearsal } = {},
 ): Promise<SharedSettings> {
   const file = join(home, "shared.env");
   let env: Record<string, string>;
@@ -181,7 +188,19 @@ export async function readSharedSettings(
       `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION and PILOT_BACKUP_KEY_FILE in pilot.env`,
     );
   // Anywhere else, one dead disk could take the journal and every copy of it.
-  if (sameDisk === "on" && copyTo && !isInICloudDrive(copyTo))
+  if (rehearsal) await verifySnapshotRehearsal(rehearsal, copyTo);
+  if (
+    rehearsal &&
+    (sameDisk !== "on" ||
+      copyTo !== rehearsal.folder ||
+      keyFile !== join(home, "backup.key"))
+  )
+    problems.push("snapshot rehearsal paths differ from the private lab");
+  if (
+    sameDisk === "on" &&
+    copyTo &&
+    !isInICloudDrive(copyTo, rehearsal?.cloudHome)
+  )
     problems.push(
       `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION to be a folder in iCloud Drive`,
     );
@@ -194,7 +213,13 @@ export async function readSharedSettings(
     journalSecond: folder("SHARED_JOURNAL_SECOND"),
     ...(sameDisk === "on" &&
       copyTo &&
-      keyFile && { journalSnapshot: { folder: copyTo, keyFile } }),
+      keyFile && {
+        journalSnapshot: {
+          folder: copyTo,
+          keyFile,
+          ...(rehearsal && { rehearsal }),
+        },
+      }),
     assetsRoot: folder("SHARED_ASSETS_ROOT"),
     countdownRoot: folder("SHARED_COUNTDOWN_ROOT"),
     authoringPort: port("SHARED_AUTHORING_PORT", env.SHARED_AUTHORING_PORT),

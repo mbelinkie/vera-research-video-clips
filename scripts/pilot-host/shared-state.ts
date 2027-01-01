@@ -162,7 +162,7 @@ export const writeRecord = (home: string, record: SharedRecord) =>
 export async function resolveSharedMode(
   home: string,
   env: Record<string, string>,
-  options?: { closingAccess: boolean },
+  options?: Parameters<typeof readSharedSettings>[2],
 ): Promise<{ shared?: SharedSettings; record?: SharedRecord }> {
   if (!(await sharedModeIsOn(home, env))) return {};
   // A rebuild (#1256) that was cut off between two renames left no gate folder,
