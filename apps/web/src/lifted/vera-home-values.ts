@@ -98,6 +98,8 @@ type HomeInput = {
   /** Previous activity to use for ordering while someone is interacting with a row. */
   sortActivity?: OwnHomeState | null;
   activityPending?: boolean | undefined;
+  /** Hosted Home only: without a receipt, no actionable card may be rendered. */
+  openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   /** Tests only: the moment that "Today" is measured from. */
   now?: Date;
   tooltip: string | null;
@@ -191,14 +193,14 @@ export function veraHomeValues(
   // Apply the activity together, but honor an access restriction immediately.
   const sortByAuthoring =
     input.own?.authoringGated === false && applied?.authoringGated === false;
+  const matching = input.projects.filter(
+    (p) =>
+      !query || (p.name + " " + p.description).toLowerCase().includes(query),
+  );
   const rows = ready
-    ? input.projects
-        .filter(
-          (p) =>
-            !query ||
-            (p.name + " " + p.description).toLowerCase().includes(query),
-        )
+    ? matching
         .map((project) => {
+          const resolved = input.openingMode?.(project);
           const otherProject = isOtherProject(project);
           const own = otherProject ? undefined : activity.get(project.id);
           const previous = otherProject
@@ -210,8 +212,9 @@ export function veraHomeValues(
               sortByAuthoring ? previous?.authoringLastChange : undefined,
             ),
           );
-          return { project, otherProject, own, updated };
+          return { project, otherProject, own, updated, resolved };
         })
+        .filter(({ resolved }) => !resolved || resolved.status === "ready")
         .sort(
           (a, b) =>
             Number(a.otherProject) - Number(b.otherProject) ||
@@ -219,7 +222,7 @@ export function veraHomeValues(
             a.project.name.localeCompare(b.project.name) ||
             a.project.id.localeCompare(b.project.id),
         )
-        .map(({ project: p, otherProject, own }) => {
+        .map(({ project: p, otherProject, own, resolved }) => {
           const roster = input.rosters?.get(p.id);
           // A count in the authorized project summary is not a roster or a role breakdown.
           const members =
@@ -260,8 +263,13 @@ export function veraHomeValues(
             : p.currentUserRole;
           const pending =
             !otherProject && !own && input.activityPending === true;
-          const opensIn =
-            !gated && own?.opensIn === "authoring" ? "Authoring" : "Research";
+          const opensIn = (
+            resolved?.status === "ready"
+              ? resolved.mode === "authoring"
+              : !gated && own?.opensIn === "authoring"
+          )
+            ? "Authoring"
+            : "Research";
           const rNew = own?.researchUpdated === true;
           const research = lastUpdate(
             own?.researchLastChange,
@@ -381,7 +389,7 @@ export function veraHomeValues(
     setSort: (e) =>
       input.onSort(e.currentTarget.value === "name" ? "name" : "updated"),
     clearQ: () => input.onQuery(""),
-    noMatch: Boolean(query && !rows.length),
+    noMatch: Boolean(query && !matching.length),
     retryHome: () => input.onRetry(),
     rows,
     headRowStyle:

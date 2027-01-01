@@ -17,6 +17,7 @@ import {
   veraHomeValues,
   isOtherProject,
   type HomeProject,
+  type HomeModeReadiness,
   type HomeRoster,
   type HomeSort,
   type HomeStatus,
@@ -147,6 +148,7 @@ export function FirstProjectPage({
   rosters,
   own,
   activityPending,
+  openingMode,
   ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
   onBeginCreate,
@@ -173,6 +175,7 @@ export function FirstProjectPage({
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
   activityPending?: boolean | undefined;
+  openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
   onBeginCreate?(): void;
@@ -535,9 +538,11 @@ export function FirstProjectPage({
       if (sortActivity === next || rowPresses.current.size) return;
       const canHover = window.matchMedia?.("(any-hover: hover)").matches;
       const hovering = canHover && page.querySelector("[data-prow]:hover");
-      const rowInUse = page.querySelector(
-        '[data-prow]:focus-within, [data-release-menu-trigger][aria-expanded="true"]',
-      );
+      const focusedRow =
+        page.ownerDocument.activeElement?.closest("[data-prow]");
+      const rowInUse =
+        (focusedRow && page.contains(focusedRow)) ||
+        page.querySelector('[data-release-menu-trigger][aria-expanded="true"]');
       if (!hovering && !rowInUse) setSortActivity(next);
     };
     let frame: number | undefined;
@@ -582,6 +587,7 @@ export function FirstProjectPage({
     own,
     sortActivity,
     activityPending,
+    openingMode,
     userId,
     tooltip,
     renderMenu: (project) => (
@@ -605,6 +611,7 @@ export function FirstProjectPage({
     onTooltip: setTooltip,
     onRetry: () => void onRefresh(),
   });
+  const modes = projects.map((project) => openingMode?.(project)?.status);
   const otherIds = new Set(projects.filter(isOtherProject).map((p) => p.id));
   const otherRows = homeValues.rows.filter((row) =>
     otherIds.has(String(row.id)),
@@ -672,6 +679,21 @@ export function FirstProjectPage({
           accessPanel={
             status === "ready" ? (
               <>
+                {modes.includes("pending") && (
+                  <div role="status">Loading project opening modes…</div>
+                )}
+                {modes.includes("unavailable") && (
+                  <div role="alert">
+                    Some project opening modes couldn’t be loaded.{" "}
+                    <button
+                      type="button"
+                      data-home-mode-retry="1"
+                      onClick={() => void onRefresh()}
+                    >
+                      Try again
+                    </button>
+                  </div>
+                )}
                 {otherRows.length > 0 && (
                   <section
                     aria-label="Other projects"

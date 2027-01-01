@@ -1,4 +1,10 @@
-import { act } from "react";
+import { act, useCallback, useMemo, useState } from "react";
+import type { OwnHomeState } from "@research-video/contracts";
+import {
+  homeOpeningMode,
+  type HomeProject,
+} from "./lifted/vera-home-values.ts";
+import { useHomeRead, type HomeReadState } from "./research-home-access.ts";
 import { expect, test, vi } from "vitest";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { renderPanel } from "./test-support/render-panel.ts";
@@ -385,6 +391,137 @@ test("848 the welcome page has the small logo, without the full name", async () 
     expect(panel.find("main .vera-logo").getAttribute("width")).toBe("26");
     expect(main.textContent).toMatch(/^Welcome to VERA/);
     expect(main.textContent).not.toContain("Video Essay");
+  } finally {
+    await panel.unmount();
+  }
+});
+
+test("1244 the first actionable restored card uses the fresh saved mode, with stale reply and retry", async () => {
+  const project: HomeProject = {
+    id: "11111111-1111-4111-8111-111111111111",
+    name: "Restored project",
+    description: "",
+    currentUserRole: "owner",
+    memberCount: 1,
+    updatedAt: "2026-12-18T00:00:00Z",
+  };
+  const initial = [project];
+  const restored = [{ ...project }];
+  const payload = (mode: "research" | "authoring"): OwnHomeState => ({
+    authoringGated: false,
+    ownProjectNames: [project.name],
+    projects: [
+      {
+        projectId: project.id,
+        lastMode: mode,
+        opensIn: mode,
+        researchUpdated: false,
+        researchLastChange: null,
+        authoringUpdated: false,
+        authoringLastChange: null,
+      },
+    ],
+  });
+  const reads: {
+    resolve(value: unknown): void;
+    reject(error: Error): void;
+    signal?: AbortSignal | null | undefined;
+    active(): boolean;
+  }[] = [];
+  const read = vi.fn(
+    (
+      _path: string,
+      init: RequestInit,
+      _optional: boolean,
+      active: () => boolean,
+    ) =>
+      new Promise<unknown>((resolve, reject) =>
+        reads.push({ resolve, reject, signal: init.signal, active }),
+      ),
+  );
+  const otherRequest = vi.fn(async () => []);
+  const opened = vi.fn();
+  const created = vi.fn(async () => {});
+  // Keep the real hosted mode effect and the real Home component together.
+  // The read ignores abort on purpose, so late replies exercise the guard.
+  function Home({
+    listed,
+    generation = 1,
+    visible = true,
+  }: {
+    listed: HomeProject[];
+    generation?: number;
+    visible?: boolean;
+  }) {
+    const [retryList, setRetryList] = useState<HomeProject[]>();
+    const projects = retryList ?? listed;
+    const [state, setState] = useState<HomeReadState>();
+    const scope = useMemo(
+      () => ({ generation, projects }),
+      [generation, projects],
+    );
+    const current = useCallback(() => visible, [visible]);
+    useHomeRead(scope, visible, read, current, setState);
+    const openingMode = (p: HomeProject) =>
+      homeOpeningMode(p, scope, state?.confirmed, state?.settled);
+    if (!visible) return null;
+    return (
+      <FirstProjectPage
+        name="Wren"
+        busy={false}
+        projects={projects}
+        onSignOut={() => {}}
+        onCreate={created}
+        request={otherRequest}
+        onRefresh={async () => setRetryList([...projects])}
+        own={state?.own ?? undefined}
+        openingMode={openingMode}
+        onOpen={(id) => {
+          const mode = openingMode(projects.find((p) => p.id === id)!);
+          if (mode.status === "ready") opened(id, mode.mode);
+        }}
+      />
+    );
+  }
+  const selector = "[data-popen]";
+  const panel = await renderPanel(<Home listed={initial} />);
+  try {
+    expect(reads).toHaveLength(1);
+    expect(panel.host.querySelector(selector)).toBeNull();
+    expect(panel.host.querySelector("[data-home-empty]")).toBeNull();
+    expect(panel.host.textContent).toContain("Loading project opening modes");
+    await panel.rerender(<Home listed={restored} />);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.signal?.aborted).toBe(true);
+    expect(reads[0]!.active()).toBe(false);
+    await act(async () => reads[0]!.resolve(payload("research")));
+    expect(panel.host.querySelector(selector)).toBeNull();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => reads[1]!.reject(new Error("unavailable")));
+    expect(panel.host.querySelector(selector)).toBeNull();
+    expect(panel.host.querySelector("[data-home-empty]")).toBeNull();
+    expect(panel.host.textContent).toContain(
+      "opening modes couldn’t be loaded",
+    );
+    expect(panel.find("[data-newp-btn]")).toBeTruthy();
+    await act(async () => panel.click(panel.find("[data-home-mode-retry]")));
+    expect(reads).toHaveLength(3);
+    expect(panel.host.querySelector(selector)).toBeNull();
+    await act(async () => reads[2]!.resolve(payload("authoring")));
+    const firstCard = panel.find<HTMLAnchorElement>(selector);
+    expect(firstCard.getAttribute("href")).toBe(`/p/${project.id}/authoring`);
+    expect(firstCard.getAttribute("aria-label")).toContain("in Authoring");
+    expect(panel.host.textContent).toContain("Opens in Authoring");
+    await act(async () => panel.click(firstCard));
+    expect(opened).toHaveBeenCalledExactlyOnceWith(project.id, "authoring");
+    await panel.rerender(<Home listed={restored} visible={false} />);
+    await panel.rerender(<Home listed={restored} />);
+    expect(reads).toHaveLength(4);
+    expect(panel.host.querySelector(selector)).toBeNull();
+    await act(async () => reads[3]!.resolve(payload("research")));
+    expect(panel.find(selector).getAttribute("href")).toBe(
+      `/p/${project.id}/research`,
+    );
   } finally {
     await panel.unmount();
   }
