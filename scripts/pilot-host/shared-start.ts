@@ -10,7 +10,7 @@ import {
   openAuthorityPermitDatabase,
 } from "./authority-broker.ts";
 import { listenSharedAuthorityBroker } from "./authority-broker-ipc.ts";
-import { AuthorityJournal } from "./authority-journal.ts";
+import { AuthorityJournal, type JournalPaths } from "./authority-journal.ts";
 import { ownerStillRunning, type GateOwner } from "./operations.ts";
 import { readState, writeState } from "./files.ts";
 import { secretForms } from "./log-redaction.ts";
@@ -234,6 +234,7 @@ export async function authoringCommand(
   );
   await access(script, constants.R_OK);
   const intake = await intakeTokenFile(settings);
+  const research = settings.authoringResearch;
   return {
     cwd: root,
     args: ["--import", "tsx", script],
@@ -242,6 +243,7 @@ export async function authoringCommand(
       VERA_STT_SHARED_HOST: "127.0.0.1",
       VERA_STT_SHARED_PORT: String(settings.authoringPort),
       VERA_STT_SOURCE_SHA: record.releases.authoring,
+      VERA_SHARED_PICTURES_ROOT: record.pictures,
       VERA_STT_SHARED_CONTRACT: String(contract),
       VERA_STT_SHARED_DATABASE_PORT: String(settings.pgPort),
       VERA_STT_SHARED_PASSWORD_FILE: join(
@@ -257,6 +259,16 @@ export async function authoringCommand(
       VERA_STT_SHARED_ADMISSION_ROOT: settings.gateRoot,
       VERA_STT_SHARED_IDENTITY: JSON.stringify(record.identity),
       VERA_STT_SHARED_PENDING_FILE: pendingReleasePath(record.roots.research),
+      // Off by default. Authoring proves who is asking, and holds no credential.
+      ...(research && {
+        VERA_STT_SHARED_RESEARCH_ORIGIN: `http://127.0.0.1:${research.port}`,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: research.mediaRoot,
+        VERA_STT_SHARED_RESEARCH_PYTHON: research.python,
+        VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: research.exportRoot,
+        ...(research.preparedRoot && {
+          VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: research.preparedRoot,
+        }),
+      }),
     },
   };
 }
@@ -288,12 +300,17 @@ async function clearLeftoverSocket(settings: SharedSettings) {
   await rm(settings.brokerSocket);
 }
 
+export const journalPathsOf = (
+  settings: SharedSettings,
+  deployment: string,
+): JournalPaths => ({
+  primary: settings.journalPrimary,
+  independent: settings.journalSecond,
+  deployment,
+  ...(settings.journalSnapshot && { snapshot: settings.journalSnapshot }),
+});
 export const journalOf = (settings: SharedSettings, deployment: string) =>
-  new AuthorityJournal({
-    primary: settings.journalPrimary,
-    independent: settings.journalSecond,
-    deployment,
-  });
+  new AuthorityJournal(journalPathsOf(settings, deployment));
 
 /** The journal broker, in this very process. Returns how to stop it. */
 export async function startBroker(
@@ -333,13 +350,20 @@ export async function startBroker(
     )(error);
   });
   await writeState(brokerOwner(settings.home), thisProcess());
+  const stopSnapshots = await journal.startSnapshots();
   const listener = await listenSharedAuthorityBroker(
     settings.brokerSocket,
     record.identity,
     gate,
     new AuthorityBroker(record.identity, gate, journal, permits.database),
     permits.close,
-  );
+  ).catch((error: unknown) => {
+    stopSnapshots();
+    throw error;
+  });
   await noteStart(settings.home, "broker", []);
-  return () => listener.close();
+  return async () => {
+    stopSnapshots();
+    await listener.close();
+  };
 }

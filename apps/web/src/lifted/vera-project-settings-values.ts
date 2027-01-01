@@ -474,7 +474,8 @@ export function projectSettingsValues(
     otjConfirmOn:
       canChangeVisibility && ui.confirm?.command.kind === "visibility",
     otjConfirmText: ui.confirm?.text,
-    otjConfirmLabel: ui.confirm?.label,
+    // In an array, so the button holds the plain words r7 draws.
+    otjConfirmLabel: ui.confirm && [ui.confirm.label],
     otjOk: accept,
     otjCancel: cancel,
     setAria: "Project settings · " + input.projectName,

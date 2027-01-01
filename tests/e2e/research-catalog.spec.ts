@@ -226,7 +226,8 @@ async function research(
       ),
     )
     .digest("hex");
-  const sessionUserId = options.sessionUserId ?? userId;
+  let sessionUserId = options.sessionUserId ?? userId;
+  let admissionEpoch = 1;
   const retryAudio = options.localAudio === "retry";
   const audioIdentity = retryAudio ? retryAudioIdentity : localAudioIdentity;
   const audioDurationMs = retryAudio ? 12000 : 32_000;
@@ -543,7 +544,7 @@ async function research(
             userId: sessionUserId,
             role: options.role ?? (options.reader ? "viewer" : "owner"),
             version: 1,
-            admissionEpoch: 1,
+            admissionEpoch,
             createdAt: now,
             updatedAt: now,
           },
@@ -1398,6 +1399,12 @@ async function research(
     page.getByRole("region", { name: "Research sources" }),
   ).toBeVisible();
   return {
+    renewMembership: () => {
+      admissionEpoch++;
+    },
+    switchAccount: (id: string) => {
+      sessionUserId = id;
+    },
     sent,
     articleQuotePatches,
     sources,
@@ -1926,6 +1933,40 @@ test("#914 every dialog here takes focus and gives it back to its opener", async
     workspace.getByRole("button", { name: "Type a quote" }),
     workspace.getByRole("dialog", { name: "Type a quote" }),
   );
+});
+
+test("#1263 a local clip note survives citation save, reload and close warnings, and Back to Sources", async ({
+  page,
+}) => {
+  await research(page, { localVideo: true });
+  const open = page.getByRole("button", {
+    name: "Fixture local_video",
+    exact: true,
+  });
+  await open.click();
+  const note = page.getByRole("textbox", { name: "Notes", exact: true });
+  await note.fill("Keep this local clip note");
+  await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+  await page.getByRole("button", { name: "Save citation" }).click();
+  await expect(page.getByText("Citation saved.")).toBeVisible();
+
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await page.evaluate(() => window.setTimeout(() => location.reload(), 0));
+  await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+  await expect(note).toHaveValue("Keep this local clip note");
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => dialogs).toEqual(["beforeunload", "beforeunload"]);
+  await expect(note).toHaveValue("Keep this local clip note");
+
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await open.click();
+  await expect(note).toHaveValue("Keep this local clip note");
 });
 
 test("plays a shared local video preview and logs a cue-backed clip in Library", async ({
@@ -2949,6 +2990,7 @@ async function installLocalVideoStub(
         "loadedmetadata",
         "canplay",
         "durationchange",
+        "playing",
         "timeupdate",
       ];
       for (const name of events)
@@ -3136,6 +3178,41 @@ async function openLocalVideo(
 }
 
 for (const caller of ["Sources", "Library"] as const) {
+  test(`local converted video: ${caller} falls back when a playing original has no picture`, async ({
+    page,
+  }) => {
+    const { path, checks } = await stubLocalVideo(page, "available");
+    await openLocalVideo(page, caller);
+    const original = page.getByLabel("Original video", { exact: true });
+    const converted = page.getByLabel("Converted original video", {
+      exact: true,
+    });
+    await expect(original).toHaveAttribute("src", path + "/original");
+    const initialChecks = await checks();
+    await videoMetadata(original, 40);
+    await original.evaluate((element: HTMLVideoElement) => {
+      Object.defineProperties(element, {
+        readyState: { value: 2 },
+        videoWidth: { value: 0, configurable: true },
+        seeking: { value: false },
+      });
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect(original).toBeVisible();
+    await original.evaluate(async (element: HTMLVideoElement, caller) => {
+      await element.play();
+      if (caller === "Sources") {
+        element.dispatchEvent(new Event("playing"));
+      } else {
+        element.currentTime = 1;
+        element.dispatchEvent(new Event("timeupdate"));
+      }
+    }, caller);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    await expect(original).toHaveCount(0);
+    expect(await checks()).toBe(initialChecks);
+  });
+
   test(`local converted video: ${caller} plays 31s saved range on relative clock`, async ({
     page,
   }) => {
@@ -3475,6 +3552,13 @@ test("local converted video: working original retains absolute clock and does no
   await openLocalVideo(page, "Library");
   const original = page.getByLabel("Original video", { exact: true });
   await videoMetadata(original, 32);
+  await original.evaluate((element: HTMLVideoElement) => {
+    Object.defineProperties(element, {
+      readyState: { value: 2 },
+      videoWidth: { value: 640 },
+      seeking: { value: false },
+    });
+  });
   const initialChecks = await checks();
   await page.getByRole("button", { name: "Play saved range" }).click();
   expect(
@@ -4427,12 +4511,19 @@ for (const desktop of [false, true]) {
         await back.click();
         continue;
       }
-      // A video's and a web page's own head replaces the plain heading.
+      // A video's, a web page's and a PDF's own head replaces the plain
+      // heading. The PDF's shows its title too, so that one gets long.
       if (!["A fixture video", "A fixture article"].includes(title))
-        await page.locator(".research-source-heading h2").evaluate((node) => {
-          node.textContent =
-            "A long title that needs more than one line ".repeat(4);
-        });
+        await page
+          .locator(
+            title === "Fixture pdf"
+              ? ".video-source-frame [data-f='srctitle']"
+              : ".research-source-heading h2",
+          )
+          .evaluate((node) => {
+            node.textContent =
+              "A long title that needs more than one line ".repeat(4);
+          });
       await check(
         title,
         title === "A fixture article"
@@ -6810,6 +6901,349 @@ for (const viewport of [
   });
 }
 
+async function editOfflineNote(page: Page, hosted: boolean) {
+  const { items, sources, switchAccount, renewMembership } = await research(
+    page,
+    hosted
+      ? {
+          attribution: { browserSession: true, roster: async () => [] },
+        }
+      : {},
+  );
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(1217),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "An unfinished thought", speaker: "Witness" },
+    notes: "Original note",
+  });
+  items.push(quote);
+  const open = page.getByRole("button", {
+    name: "Fixture offline",
+    exact: true,
+  });
+  const edit = page.getByRole("button", {
+    name: "Edit quoted person",
+    exact: true,
+  });
+  const note = page.getByRole("textbox", { name: "Quote note", exact: true });
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Unfinished note");
+  return {
+    open,
+    edit,
+    note,
+    quote,
+    items,
+    sources,
+    switchAccount,
+    renewMembership,
+  };
+}
+
+test("#1217 project drafts follow verified membership and stay private across accounts", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account and membership fixture.",
+  );
+  const { open, edit, note, switchAccount, renewMembership } =
+    await editOfflineNote(page, true);
+  const picker = page.getByLabel("Target project");
+  const away = async () => {
+    await picker.selectOption(otherProjectId);
+    await expect(
+      page.getByRole("button", { name: "Other project article", exact: true }),
+    ).toBeVisible();
+    await expect(note).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+  };
+  await away();
+  await picker.selectOption(projectId);
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await away();
+  renewMembership();
+  await picker.selectOption(projectId);
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  await note.fill("Private to the new membership");
+  await away();
+  switchAccount(secondMemberId);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator(`[data-popen="${projectId}"]`).click();
+  await open.click();
+  await edit.click();
+  await expect(note).toHaveValue("Original note");
+  expect(
+    await page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ),
+  ).toBe(false);
+});
+
+test("#1217 downtime notice warns for either changed field until cancelled", async ({
+  page,
+}, info) => {
+  test.skip(
+    info.project.name !== "chromium-attribution",
+    "Requires the hosted account menu.",
+  );
+  await research(page, {
+    attribution: {
+      browserSession: true,
+      roster: async () => [],
+      plannedDowntime: { canManage: true, notice: null },
+    },
+  });
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  const dialog = page.getByRole("dialog", { name: "Planned downtime notice" });
+  const warns = () =>
+    page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel("Message").fill("Maintenance");
+  expect(await warns()).toBe(true);
+  await dialog.getByLabel("Message").fill("");
+  expect(await warns()).toBe(false);
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  expect(await warns()).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await warns()).toBe(false);
+  await page.route("**/cloud-api/api/planned-downtime", (route) =>
+    route.fulfill({
+      json: {
+        canManage: true,
+        notice: { ...route.request().postDataJSON(), revision: id(1217) },
+      },
+    }),
+  );
+  await page.locator("[data-acct-btn]").click();
+  await page.locator("[data-acct-downtime]").click();
+  await expect(dialog.getByLabel(/Show until/)).toHaveValue("");
+  await dialog.getByLabel("Message").fill("Maintenance");
+  await dialog.getByLabel(/Show until/).fill("2032-12-01T00:00:00Z");
+  await dialog.getByRole("button", { name: "Show notice" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await warns()).toBe(false);
+});
+
+for (const action of ["reload", "tab close"] as const) {
+  test(`#1217 warns on ${action} and keeps the note when I stay`, async ({
+    page,
+  }, info) => {
+    const { note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const dialogs: string[] = [];
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.type());
+      await dialog.dismiss();
+    });
+    if (action === "reload") {
+      // A dismissed reload never commits a navigation for Playwright to await.
+      await page.evaluate(() => window.setTimeout(() => location.reload(), 0));
+    } else {
+      await page.close({ runBeforeUnload: true });
+    }
+    await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+    await expect(note).toHaveValue("Unfinished note");
+  });
+}
+
+test("#1217 Back to Sources keeps a note until saved, then reload is quiet", async ({
+  page,
+}, info) => {
+  const hosted = info.project.name === "chromium-attribution";
+  const { open, note, edit } = await editOfflineNote(page, hosted);
+  if (hosted)
+    await expect(page.getByText("Synced", { exact: true })).toBeHidden();
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.accept();
+  });
+  await page.reload();
+  expect(dialogs).toEqual([]);
+  if (!hosted) {
+    await page
+      .getByLabel("Development session credential")
+      .fill(`Bearer ${userId}|fixture:research`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+  }
+  await edit.click();
+  await expect(note).toHaveValue("Unfinished note");
+});
+
+test("#1217 switching quote editors keeps both drafts", async ({
+  page,
+}, info) => {
+  const { edit, note } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  const type = page.getByRole("button", { name: "Type a quote", exact: true });
+  const text = page.locator('[data-f="tq-text"]');
+  await type.press("Enter");
+  await text.fill("New quotation");
+  await edit.press("Enter");
+  await expect(note).toHaveValue("Unfinished note");
+  await type.press("Enter");
+  await expect(text).toHaveValue("New quotation");
+});
+
+for (const mode of ["new", "existing"]) {
+  test(`#1217 saving a citation preserves the ${mode} quote draft`, async ({
+    page,
+  }, info) => {
+    const { open, note } = await editOfflineNote(
+      page,
+      info.project.name === "chromium-attribution",
+    );
+    const field = mode === "new" ? page.locator('[data-f="tq-text"]') : note;
+    if (mode === "new") {
+      await note.fill("Original note");
+      await page
+        .getByRole("button", { name: "Type a quote", exact: true })
+        .press("Enter");
+      await field.fill("Unfinished note");
+    }
+    await page
+      .locator("summary")
+      .filter({ hasText: "Citation" })
+      .press("Enter");
+    await page.getByLabel("Publisher", { exact: true }).fill("Revised Press");
+    await page.getByRole("button", { name: "Save citation" }).press("Enter");
+    await expect(page.getByText("Citation saved.")).toBeVisible();
+    await expect(field).toHaveValue("Unfinished note");
+    expect(
+      await page.evaluate(
+        () =>
+          !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          ),
+      ),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: "Back to Sources", exact: true })
+      .press("Enter");
+    await open.click();
+    await expect(field).toHaveValue("Unfinished note");
+  });
+}
+
+test("a typed note returns after another member revises the source while away", async ({
+  page,
+}) => {
+  const { open, note, quote, sources } = await editOfflineNote(page, false);
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === quote.sourceId)!.version++;
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeEnabled();
+});
+
+test("#1263 Library reopens a parked person draft after a citation revision", async ({
+  page,
+}) => {
+  const { items, sources } = await research(page);
+  const quote = LibraryItemSchema.parse({
+    ...items[0]!,
+    id: id(1263),
+    sourceId: id(14),
+    kind: "quote",
+    content: { text: "Words with a person draft", speaker: "Witness" },
+    notes: "Original note",
+  });
+  items.push(quote);
+  const nav = page.getByRole("navigation", { name: "Research", exact: true });
+  const row = page.locator(`[data-row="${quote.id}"]`);
+  const detail = page.getByRole("region", { name: "Library item detail" });
+  const speaker = detail.getByRole("textbox", { name: "Speaker name" });
+  await nav.locator(LIBRARY_TAB).click();
+  await row.click();
+  await detail.getByRole("button", { name: "Edit", exact: true }).click();
+  await speaker.fill("Parked speaker name");
+
+  await nav.locator(SOURCES_TAB).click();
+  await expect(speaker).toHaveCount(0);
+  const source = sources.find(({ id }) => id === quote.sourceId)!;
+  source.version++;
+  source.bibliography.publisher = confirmed("Revised Press");
+
+  await nav.locator(LIBRARY_TAB).click();
+  await row.click();
+  await expect(detail).toContainText("Revised Press");
+  await expect(speaker).toHaveValue("Parked speaker name");
+  await detail.getByRole("button", { name: "Save changes" }).click();
+  await expect(speaker).toHaveCount(0);
+  expect(items.find(({ id }) => id === quote.id)).toMatchObject({
+    version: quote.version + 1,
+    content: { speaker: "Parked speaker name" },
+    notes: "Original note",
+  });
+});
+
+test("#1217 a newer quote requires review before saving a returning draft", async ({
+  page,
+}, info) => {
+  const { open, note, items, quote } = await editOfflineNote(
+    page,
+    info.project.name === "chromium-attribution",
+  );
+  await page
+    .getByRole("button", { name: "Back to Sources", exact: true })
+    .click();
+  await expect(open).toBeVisible();
+  items[items.indexOf(quote)] = LibraryItemSchema.parse({
+    ...quote,
+    version: 2,
+    notes: "Another member's note",
+  });
+  await open.click();
+  await expect(note).toHaveValue("Unfinished note");
+  await expect(
+    page.getByRole("button", { name: "Save changes", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Reload latest quote" }).click();
+  await expect(
+    page.getByText("Another member's note", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Discard my draft and reload" })
+    .click();
+  await expect(note).toHaveValue("Another member's note");
+});
+
 test("#806 a typed page reads p. 12 on the source, in Library and when copied; an older bare number keeps its record", async ({
   page,
 }) => {
@@ -7349,6 +7783,29 @@ async function selectArticlePassage(
     selection.addRange(range);
   }, quote);
 }
+
+test("article selection and note survive a citation revision while away", async ({
+  page,
+}) => {
+  const { sources } = await research(page);
+  const open = page.getByRole("button", {
+    name: "A fixture article",
+    exact: true,
+  });
+  await open.click();
+  const text = page.getByRole("document", { name: /^Article text/ });
+  await expect(text).toContainText("Literal");
+  await selectArticlePassage(text, "Literal");
+  const form = page.locator(".research-quote-form");
+  const note = form.getByRole("textbox", { name: "Note", exact: true });
+  await note.fill("My article note");
+  await page.locator('[data-f="back"]').click();
+  await expect(open).toBeVisible();
+  sources.find((source) => source.id === articleId)!.version++;
+  await open.click();
+  await expect(form.locator("blockquote")).toHaveText("Literal");
+  await expect(note).toHaveValue("My article note");
+});
 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
@@ -7902,10 +8359,13 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
 });
 
 const savedOriginalUrl = "https://example.org/article?q=1#section";
+const viewerBlockedMessage =
+  /^This address or page could not be accessed publicly\.( Nothing was logged from it\.)?$/;
 
 async function expectSavedOriginalTab(
   page: Page,
   activate: () => Promise<void>,
+  expectedGuidance: string | RegExp,
 ) {
   const context = page.context();
   // Context routing also covers the initial request of a newly opened tab.
@@ -7928,9 +8388,7 @@ async function expectSavedOriginalTab(
     await expect(originalTab).toHaveTitle("Saved original fixture");
     expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
     await expect(page).toHaveURL(previousUrl);
-    await expect(
-      page.getByText(webPageExtractionMessages.blocked),
-    ).toBeVisible();
+    await expect(page.getByText(expectedGuidance)).toBeVisible();
   } finally {
     await originalTab.close();
   }
@@ -8138,8 +8596,16 @@ for (const viewport of [
       await expect(original).toBeEnabled();
       await original.focus();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
-      await expectSavedOriginalTab(page, () => original.click());
-      await expectSavedOriginalTab(page, () => original.press("Enter"));
+      await expectSavedOriginalTab(
+        page,
+        () => original.click(),
+        webPageExtractionMessages.blocked,
+      );
+      await expectSavedOriginalTab(
+        page,
+        () => original.press("Enter"),
+        webPageExtractionMessages.blocked,
+      );
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -8277,9 +8743,10 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
+      await expect(page.getByText(viewerBlockedMessage)).toBeVisible();
       await expect(
         page.getByText(webPageExtractionMessages.blocked),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
@@ -8288,8 +8755,16 @@ for (const viewport of [
       ).toHaveCount(0);
       const original = page.getByRole("button", { name: "Open original" });
       await expect(original).toBeEnabled();
-      await expectSavedOriginalTab(page, () => original.click());
-      await expectSavedOriginalTab(page, () => original.press("Space"));
+      await expectSavedOriginalTab(
+        page,
+        () => original.click(),
+        viewerBlockedMessage,
+      );
+      await expectSavedOriginalTab(
+        page,
+        () => original.press("Space"),
+        viewerBlockedMessage,
+      );
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -8349,8 +8824,15 @@ for (const viewport of [
             ),
           ).toBe(false);
           await expect(
-            page.getByText(webPageExtractionMessages.blocked),
+            reader
+              ? page.getByText(viewerBlockedMessage)
+              : page.getByText(webPageExtractionMessages.blocked),
           ).toBeVisible();
+          if (reader) {
+            await expect(
+              page.getByText(webPageExtractionMessages.blocked),
+            ).toHaveCount(0);
+          }
           expect(pageErrors).toEqual([]);
           expect(sent).toEqual([]);
           expect(writes).toEqual([]);
@@ -13620,6 +14102,9 @@ for (const viewport of [
       disclosureVersion: 1,
     };
     const requests = new Map<string, ExportRequest>();
+    const collaboratorCanceledId = id(998);
+    const completedHistoryId = id(999);
+    let replaceOnRead = false;
     function receipt(
       clip: (typeof clips)[number],
       requestId: string,
@@ -13656,6 +14141,13 @@ for (const viewport of [
         );
         const clip = clips.find((candidate) => candidate.id === clipId);
         if (!clip) return route.fallback();
+        if (clip.id === second.id && replaceOnRead) {
+          replaceOnRead = false;
+          requests.set(
+            clip.id,
+            receipt(clip, collaboratorCanceledId, "canceled"),
+          );
+        }
         const current = requests.get(clip.id);
         return route.fulfill({
           json: {
@@ -13677,6 +14169,17 @@ for (const viewport of [
                         requestOrigin: "clip_library",
                         updatedAt: now,
                       },
+                      ...(clip.id === second.id
+                        ? [
+                            {
+                              requestId: completedHistoryId,
+                              jobId: id(993),
+                              state: "complete",
+                              requestOrigin: "clip_library",
+                              updatedAt: now,
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
                 hasMoreLeaves: false,
@@ -13714,6 +14217,25 @@ for (const viewport of [
         starts += 1;
         const created = receipt(clips[0]!, id(994), "queued");
         requests.set(first.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
+    const restartedId = id(997);
+    let restarts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${second.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        expect(
+          CreateClipExportRequestSchema.parse(route.request().postDataJSON()),
+        ).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+          confirmedCanceledRequestId: collaboratorCanceledId,
+        });
+        restarts += 1;
+        const created = receipt(clips[1]!, restartedId, "queued");
+        requests.set(second.id, created);
         return route.fulfill({ json: created });
       },
     );
@@ -13829,6 +14351,36 @@ for (const viewport of [
     await panel.locator('[data-f="export-request-cancel"]').click();
     await expect(panel).toContainText("Export canceled.");
     await capture("canceled");
+    await close();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export canceled.");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    // A collaborator canceled another request since the panel was last read.
+    replaceOnRead = true;
+    await start.click();
+    await expect(panel).toContainText("Refresh the current export");
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    expect(restarts).toBe(0);
+    await checkbox.check();
+    // Two clicks before the status read for the new request can finish.
+    await start.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(restarts).toBe(1);
+    requests.set(second.id, receipt(clips[1]!, restartedId, "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      {
+        timeout: 10_000,
+      },
+    );
     expect(starts).toBe(1);
   });
 }
@@ -15967,6 +16519,289 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         },
       };
     }
+    // #1290: enough words to exceed the staged transcript draw, a genuine
+    // silent gap, and room before/after the spoken transcript in the player.
+    const longPublication = (timed: boolean) => {
+      const publication = publish(timed);
+      const track = timed
+        ? publication.english.track
+        : { ...publication.english.track, timingPrecision: "cue" };
+      const words = (i: number) => [
+        `caption${i}`,
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+      ];
+      const start = (i: number) => 2_000 + i * 4_000 + (i >= 301 ? 6_000 : 0);
+      const segments = Array.from({ length: 400 }, (_, i) => ({
+        id: id(0xa000 + i),
+        trackId: track.id,
+        ordinal: i,
+        startMs: start(i),
+        endMs: start(i) + 3_000,
+        text: words(i).join(" "),
+      }));
+      const english = {
+        track,
+        segments,
+        tokens: segments.flatMap((segment, i) =>
+          words(i).map((text, k) => ({
+            id: id(0xb000 + i * 20 + k),
+            segmentId: segment.id,
+            ordinal: i * 20 + k,
+            text,
+            ...(timed
+              ? {
+                  startMs: start(i) + k * 250,
+                  endMs: start(i) + (k + 1) * 250,
+                  alignmentStatus: "acoustic",
+                }
+              : {}),
+          })),
+        ),
+      };
+      return { ...publication, english, original: english };
+    };
+    const momentTimes = [
+      1_202_350, 1_206_000, 1_208_500, 1_211_000, 1_000, 1_700_000,
+    ];
+    async function openMomentTranscript(
+      page: Page,
+      timed: boolean,
+      hold?: Promise<void>,
+      desktop = false,
+    ) {
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        desktop ? { durationMs: 1_800_000, playerDuration: 1800 } : undefined,
+        async () => {
+          if (!desktop)
+            await page.route("https://www.youtube.com/iframe_api", (route) =>
+              route.fulfill({
+                contentType: "application/javascript",
+                body: youtubeApiStub
+                  .replace(
+                    "getDuration(){return 600}",
+                    "getDuration(){return 1800}",
+                  )
+                  .replace(
+                    "window.__veraSeekCalls=[];",
+                    "window.__veraSeekCalls=[];window.__veraPlayCalls=0;",
+                  )
+                  .replace(
+                    "playVideo(){",
+                    "playVideo(){window.__veraPlayCalls++;",
+                  ),
+              }),
+            );
+          await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+            route.fulfill({
+              json: {
+                sourceId: videoId,
+                title: "A fixture video",
+                reason: null,
+                url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                moments: momentTimes.map((timecodeMs, i) => ({
+                  id: id(900 + i),
+                  timecodeMs,
+                  note: `Moment ${i}`,
+                  authorId: userId,
+                  authorName: "Fixture Researcher",
+                  createdAt: now,
+                })),
+              },
+            }),
+          );
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+            async (route) => {
+              await hold;
+              await route.fulfill({ json: longPublication(timed) });
+            },
+          );
+          // This immutable publication is still current on a refresh. Without
+          // its version receipt the reader must rebuild the word map, which
+          // legitimately invalidates an in-flight flash.
+          await page.route(
+            "**/transcripts/clip-evidence-version/M7lc1UVf-VE",
+            (route) =>
+              route.fulfill({
+                json: {
+                  transcriptVersionId: id(timed ? 0x9102 : 0x9101),
+                  preferredLanguage: "en",
+                  translationVersionIds: [],
+                },
+              }),
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      const rail = page.getByRole("complementary", { name: "Player" });
+      return {
+        text,
+        rail,
+        scroller: text.locator("xpath=.."),
+        amber: text.locator(
+          '[data-c][style*="244, 225, 185"], [data-c][style*="#f4e1b9"]',
+        ),
+        cue: (i: number) =>
+          rail.getByRole("button", {
+            name: new RegExp(`^Cue the player to .*Moment ${i}(?:$|[,.])`),
+          }),
+      };
+    }
+
+    for (const timed of [false, true]) {
+      test(`saved moment transcript: late paused cue, gap and endpoints (${timed ? "word" : "caption"} timing)`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({
+          reducedMotion: timed ? "reduce" : "no-preference",
+        });
+        const f = await openMomentTranscript(page, timed);
+        await expect(f.text).toContainText("caption0");
+        const scrollTop = () => f.scroller.evaluate((node) => node.scrollTop);
+        const resetScroll = () =>
+          f.scroller.evaluate((node) => {
+            node.scrollTop = 0;
+          });
+        const expected = (i: number) =>
+          `caption${i} one two three four five six seven eight nine`;
+        const flash = async (i: number, phrase: string) => {
+          const cue = f.cue(i);
+          await cue.click();
+          // The amber phase lasts only 650 ms. Sample the text and geometry
+          // together, before unrelated player assertions, so a fade between
+          // separate browser calls cannot masquerade as a failed scroll.
+          await expect
+            .poll(
+              () =>
+                f.amber.evaluateAll((runs) => {
+                  const view = runs[0]
+                    ?.closest('[role="document"]')
+                    ?.parentElement?.getBoundingClientRect();
+                  return {
+                    phrase: runs.map((run) => run.textContent).join(""),
+                    visible:
+                      !!view &&
+                      runs.every((run) => {
+                        const rect = run.getBoundingClientRect();
+                        return (
+                          rect.top >= view.top && rect.bottom <= view.bottom
+                        );
+                      }),
+                  };
+                }),
+              { intervals: [20, 50, 100] },
+            )
+            .toEqual({ phrase, visible: true });
+          await expect(cue).toBeFocused();
+          await expect(
+            f.rail.getByRole("button", { name: "Play", exact: true }),
+          ).toBeVisible();
+          await expect
+            .poll(() => seeks(page).then((calls) => calls.at(-1)))
+            .toBe(momentTimes[i]! / 1000);
+        };
+        await resetScroll();
+        await flash(0, timed ? "one" : expected(300));
+        expect(await scrollTop()).toBeGreaterThan(300);
+        expect(
+          await f.scroller.evaluate(
+            (node) => getComputedStyle(node).scrollBehavior,
+          ),
+        ).toBe("auto");
+        // The same moment restarts its flash, and the user may read elsewhere.
+        await expect(f.amber).toHaveCount(0);
+        await resetScroll();
+        await flash(0, timed ? "one" : expected(300));
+        await resetScroll();
+        await expect(f.amber).toHaveCount(0);
+        expect(await scrollTop()).toBe(0);
+        await flash(1, expected(300));
+        await flash(2, expected(300)); // equal gap distance: earlier line
+        await flash(3, expected(301));
+        await flash(4, expected(0));
+        await flash(5, expected(399));
+        expect(
+          await page.evaluate(() => Reflect.get(window, "__veraPlayCalls")),
+        ).toBe(0);
+        expect(await seeks(page)).toEqual(
+          [momentTimes[0], ...momentTimes].map((ms) => ms! / 1000),
+        );
+      });
+    }
+
+    test("saved moment transcript: selection and both marks survive a cue", async ({
+      page,
+    }) => {
+      const f = await openMomentTranscript(page, true, undefined, true);
+      await expect(f.text).toContainText("caption0");
+      await f.text.focus();
+      await f.text.press("Shift+ArrowRight");
+      await f.text.press("Shift+ArrowRight");
+      const tools = page.locator('[data-f="tools"]');
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      const blue = f.text.locator(
+        '[data-c][style*="#b9d3f5"], [data-c][style*="185, 211, 245"]',
+      );
+      await expect(input).toBeVisible();
+      await expect(output).toBeVisible();
+      const selection = (await blue.allTextContents()).join("");
+      expect(selection.trim()).not.toBe("");
+      const marks = [await input.inputValue(), await output.inputValue()];
+      await f.cue(0).click();
+      await expect(f.amber).toHaveText("one");
+      expect((await blue.allTextContents()).join("")).toBe(selection);
+      // Before the first word cues the entire first caption, including the
+      // selected words. Preserve blue and show the amber edge on that overlap.
+      await f.cue(4).click();
+      await expect
+        .poll(() => f.amber.allTextContents().then((runs) => runs.join("")))
+        .toBe("caption0 one two three four five six seven eight nine");
+      await expect(blue.first()).toHaveCSS("box-shadow", /inset/);
+      expect((await blue.allTextContents()).join("")).toBe(selection);
+      await expect(input).toHaveValue(marks[0]!);
+      await expect(output).toHaveValue(marks[1]!);
+      await expect(
+        f.rail.getByRole("button", { name: "Play", exact: true }),
+      ).toBeVisible();
+    });
+
+    test("saved moment transcript: loading cue is never replayed on readiness", async ({
+      page,
+    }) => {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        const f = await openMomentTranscript(page, false, hold);
+        await expect(f.text).toHaveCount(0);
+        await f.cue(0).click();
+        await expect.poll(() => seeks(page)).toEqual([momentTimes[0]! / 1000]);
+        release();
+        await expect(f.text).toContainText("caption0");
+        await expect(f.text).toContainText("caption399");
+        await expect(f.amber).toHaveCount(0);
+        expect(await f.scroller.evaluate((node) => node.scrollTop)).toBe(0);
+        await f.cue(0).click();
+        await expect(f.amber.first()).toBeVisible();
+      } finally {
+        release();
+      }
+    });
+
     const at = (page: Page, seconds: number) =>
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
@@ -16379,9 +17214,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         page.getByRole("region", { name: "Transcript" }),
       ).toContainText("Trying again automatically.");
       ready = true;
+      // A failed publication read backs off to the four-second refresh
+      // cadence, plus the polling tick and rendering. Keep the actual arrival
+      // and all draft assertions, but allow multiple retry ticks on a busy host.
       await expect(
         page.getByRole("document", { name: /^Transcript\./ }),
-      ).toContainText("Line number0 shade cover");
+      ).toContainText("Line number0 shade cover", { timeout: 12_000 });
       await expect(
         tools.getByRole("textbox", { name: /^In time/ }),
       ).toHaveValue("0:00.0");

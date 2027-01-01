@@ -73,6 +73,8 @@ import {
   type Rect,
 } from "./still-crop-geometry.ts";
 
+import { StillCropHandles } from "./still-crop-handles.tsx";
+
 type StillsWorkspaceProps = {
   hidden?: boolean;
   authorization: string;
@@ -358,7 +360,7 @@ function StillWorkspaceSession({
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
-  const stillKey = `stills:${scopedSource?.id ?? "intake"}:${scopedSource?.version ?? ""}`;
+  const stillKey = `stills:${scopedSource?.id ?? "intake"}`;
   const registry = useContext(ProjectDraftContext);
   const [open, setOpen] = useExpiryField(
     stillKey + ":open",
@@ -696,17 +698,18 @@ function StillWorkspaceSession({
   }, [selectedItemId, projectId, authorization]);
 
   const editKey =
-    selectedItem &&
-    `still-edit:${selectedItem.id}:${selectedItem.sourceId}:${selectedItem.version}`;
+    selectedItem && `still-edit:${selectedItem.id}:${selectedItem.sourceId}`;
   useEffect(() => {
     if (!registry || !canWrite || !selectedItem || !editKey) return;
-    const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
-      editKey,
-    )?.value;
+    const saved = registry.peek<{
+      draft: Draft;
+      conflict: boolean;
+      version: number;
+    }>(editKey)?.value;
     if (!saved) return;
     setEditDraft(saved.draft);
     setEditVersion(selectedItem.version);
-    setEditConflict(saved.conflict);
+    setEditConflict(saved.conflict || saved.version !== selectedItem.version);
     setEditing(true);
   }, [registry, canWrite, editKey]);
   useLayoutEffect(() => {
@@ -722,8 +725,15 @@ function StillWorkspaceSession({
     registry.consume(editKey);
     return registry.bind(
       editKey,
-      { draft: editDraft, conflict: editConflict },
-      "Still metadata",
+      { draft: editDraft, conflict: editConflict, version: editVersion },
+      selectedItem.kind === "still" &&
+        (editDraft.title !== (selectedItem.content.title ?? "") ||
+          editDraft.credit !== (selectedItem.content.credit ?? "") ||
+          editDraft.licence !== (selectedItem.content.licence ?? "") ||
+          editDraft.usageNote !== (selectedItem.content.usageNote ?? "") ||
+          editDraft.topics !== selectedItem.topics.join(", "))
+        ? "Still metadata"
+        : undefined,
     );
   }, [
     registry,
@@ -1047,6 +1057,26 @@ function StillWorkspaceSession({
       active.targetId === gestureTargetId &&
       active.projectId === projectId
     );
+  }
+
+  function resizeCropWithKeys(corner: Corner, delta: Point) {
+    if (formBusy || cropGesture.current || !cropPreviewUrl || !cropBounds)
+      return;
+    const image = cropImageRef.current;
+    const raster = image && rasterBounds(image);
+    const minimum =
+      raster &&
+      image &&
+      minimumPointerCrop(
+        { width: image.naturalWidth, height: image.naturalHeight },
+        raster,
+      );
+    if (!minimum) return;
+    setCrop(
+      (current) =>
+        resizedCropByDelta(current, corner, delta, minimum) ?? current,
+    );
+    setFormError(undefined);
   }
 
   function handleCropPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -1678,6 +1708,8 @@ function StillWorkspaceSession({
                           (cropTargetId && cropTargetId !== item.id)
                         )
                           resetForm();
+                        if (item.id !== selectedItemId)
+                          registry?.retainForNavigation("still-edit:");
                         setSelectedItemId(item.id);
                       }}
                       aria-pressed={item.id === selectedItemId}
@@ -2262,7 +2294,6 @@ function StillWorkspaceSession({
                             <div
                               ref={cropSurfaceRef}
                               className="stills-crop-surface"
-                              aria-hidden="true"
                               style={{
                                 left: cropBounds.left,
                                 top: cropBounds.top,
@@ -2297,15 +2328,10 @@ function StillWorkspaceSession({
                                   height: `${crop.height * 100}%`,
                                 }}
                               >
-                                {(["nw", "ne", "sw", "se"] as const).map(
-                                  (corner) => (
-                                    <span
-                                      className="stills-crop-handle"
-                                      data-crop-corner={corner}
-                                      key={corner}
-                                    />
-                                  ),
-                                )}
+                                <StillCropHandles
+                                  disabled={formBusy}
+                                  onResize={resizeCropWithKeys}
+                                />
                               </div>
                             </div>
                           ) : null}

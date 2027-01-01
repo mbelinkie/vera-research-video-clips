@@ -616,6 +616,7 @@ export function ResearchProject({
     tab === "sources" && Boolean(sourceId && authorization) && !refusedDetails,
     sourceRetry + refresh,
     true,
+    "opening",
   );
   const offlineCache =
     !refusedDetails &&
@@ -661,7 +662,7 @@ export function ResearchProject({
       ? retainedTarget
       : undefined;
   const draftRegistry = useContext(ProjectDraftContext);
-  const editorKey = source && `source-editor:${source.id}:${source.version}`;
+  const editorKey = source && `source-editor:${source.id}`;
   const [editorRecoveryError, setEditorRecoveryError] = useState<string>();
   const [editorRecoveryRetry, setEditorRecoveryRetry] = useState(0);
   type EditorIntent = {
@@ -669,7 +670,7 @@ export function ResearchProject({
     quote?: { id: string; version: number };
   };
   // Restore an editor only once its source and, for an existing quote, the
-  // exact item version have been freshly read in this generation.
+  // item have been freshly read in this generation.
   useEffect(() => {
     if (
       !draftRegistry ||
@@ -698,12 +699,13 @@ export function ResearchProject({
             item.kind !== "quote" ||
             item.projectId !== projectId ||
             item.sourceId !== source.id ||
-            item.id !== intent.quote.id ||
-            item.version !== intent.quote.version
+            item.id !== intent.quote.id
           ) {
             draftRegistry.consume(editorKey);
             return;
           }
+          // The editor compares its saved baseline with this fresh version
+          // and requires conflict review before it will allow a write.
           quote = item;
         } catch (error) {
           if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
@@ -896,18 +898,20 @@ export function ResearchProject({
     }
   }, [sourceId, tab]);
 
-  // A video's head replaces the loading heading, and focus would go with it:
-  // put it back on the video's own (visually hidden) heading.
-  const framedId = framed?.id;
+  // A video's or PDF's head replaces the loading heading, and focus would go
+  // with it: put it back on that source's own (visually hidden) heading.
+  const headId = framed?.id ?? (source?.kind === "pdf" ? source.id : undefined);
   useEffect(() => {
-    if (framedId && document.activeElement === document.body)
+    if (headId && document.activeElement === document.body)
       sourceHeading.current?.focus();
-  }, [framedId]);
+  }, [headId]);
 
   // The quote editor closes back to the button that opened it (#914).
   const manualQuoteOpener = useRef<Element | null>(null);
   function openManualQuote(value: NonNullable<typeof manualQuote>) {
     manualQuoteOpener.current = document.activeElement;
+    if (manualQuote && manualQuote.quote?.id !== value.quote?.id)
+      draftRegistry?.retainForNavigation("typed-quote:");
     setManualQuote(value);
   }
   function closeManualQuote() {
@@ -1294,6 +1298,23 @@ export function ResearchProject({
                 />
               )}
             </>
+          ) : source?.kind === "pdf" ? (
+            <>
+              <h2 ref={sourceHeading} tabIndex={-1} className="visually-hidden">
+                {sourceTitle(source)}
+              </h2>
+              <FramedSourceHead
+                key={source.id}
+                request={request}
+                projectId={projectId}
+                source={source}
+                canWrite={canWrite}
+                pending={undefined}
+                onBack={onCloseSource}
+                onSaved={bump}
+                onResolved={() => {}}
+              />
+            </>
           ) : source?.kind !== "audio" ? (
             <div className="section-heading research-source-heading">
               <button type="button" onClick={onCloseSource}>
@@ -1584,6 +1605,7 @@ export function ResearchProject({
                     load={reviewLoad}
                     translation={translation}
                     keywordTarget={playback.keywordTarget}
+                    momentCueRef={playback.momentCueRef}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
@@ -1739,9 +1761,13 @@ export function ResearchProject({
                 // A new quote uses r14's panel; editing keeps the versioned
                 // quote editor.
                 if (quote) {
+                  if (typeQuoteOpen)
+                    draftRegistry?.retainForNavigation("type-quote:");
                   setTypeQuote(undefined);
                   openManualQuote({ sourceId: source.id, quote });
                 } else {
+                  if (manualQuote)
+                    draftRegistry?.retainForNavigation("typed-quote:");
                   setManualQuote(undefined);
                   setTypeQuote({
                     request,
@@ -1792,16 +1818,21 @@ export function ResearchProject({
             source.kind !== "web_page" &&
             source.kind !== "youtube" && (
               <div className="research-detail">
-                <CitationEditor
-                  key={source.id}
-                  request={request}
-                  source={source}
-                  canWrite={canWrite}
-                  onSourceChange={sourceChanged}
-                />
-                {source.kind !== "audio" && (
-                  <p>Open Library to see logged items from this source.</p>
-                )}
+                <div>
+                  <CitationEditor
+                    key={source.id}
+                    request={request}
+                    source={source}
+                    canWrite={canWrite}
+                    onSourceChange={sourceChanged}
+                  />
+                  {source.kind !== "audio" && (
+                    <p>Open Library to see logged items from this source.</p>
+                  )}
+                </div>
+                {/* A PDF's own head has the approved layout, without this. It
+                    shares the citation's row instead (#812). */}
+                {source.kind === "pdf" && textSizeControl}
               </div>
             )}
         </section>
@@ -1838,11 +1869,17 @@ function FramedSourceHead({
     onSaved,
     onResolved,
   );
+  const pageCount =
+    "pageCount" in source.details ? source.details.pageCount : undefined;
   return (
     <VideoSourceHead
       title={sourceTitle(source)}
       kindLine={
-        source.kind === "youtube" ? undefined : sourceKinds[source.kind]
+        source.kind === "youtube"
+          ? undefined
+          : pageCount
+            ? `${sourceKinds[source.kind]} · ${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`
+            : sourceKinds[source.kind]
       }
       durationMs={
         "durationMs" in source.details ? source.details.durationMs : undefined

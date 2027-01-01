@@ -9622,6 +9622,24 @@ describe("player-range clip authority and export eligibility", () => {
     await expect(
       catalog.reconcileLoggedExportSuccess(owner, reconcileCommand),
     ).resolves.toEqual(completed);
+    // Who confirmed the source for this exported range (#1189), once.
+    const { rows: confirmations } = await database.query(
+      `SELECT made.clip_id, made.range_revision, made.made_by,
+              made.confirmed_by, made.confirmed_at = er.created_at AS then,
+              made.rights_basis_version = er.rights_basis_version AS basis
+       FROM clip_footage_confirmations made
+       JOIN export_requests er ON er.clip_id = made.clip_id`,
+    );
+    expect(confirmations).toEqual([
+      {
+        clip_id: created.id,
+        range_revision: 1,
+        made_by: "library_export",
+        confirmed_by: owner.userId,
+        then: true,
+        basis: true,
+      },
+    ]);
     const exportNotifications = await catalog.listNotificationFeed(owner, {
       limit: 25,
     });
@@ -17569,6 +17587,142 @@ describe("logged export delivery", () => {
         )
       ).rows[0]!.count,
     ).toBe("0");
+
+    const { catalog, owner, accepted, worker } = fixture;
+    const { projectId, clipId } = result;
+    const restart = (
+      key: string,
+      origin: "clip_library" | "selection_action" = "clip_library",
+      confirmedCanceledRequestId = accepted.request.id,
+    ) =>
+      createLoggedExportFromClip(
+        catalog,
+        owner,
+        projectId,
+        clipId,
+        key,
+        "h264",
+        "confirmed_english",
+        origin,
+        undefined,
+        origin === "clip_library" ? confirmedCanceledRequestId : undefined,
+      );
+    const attempts = await Promise.allSettled([
+      restart("fresh-a"),
+      restart("fresh-b"),
+    ]);
+    const winners = attempts.flatMap((attempt) =>
+      attempt.status === "fulfilled" ? [attempt.value] : [],
+    );
+    expect(winners).toHaveLength(1);
+    expect(
+      attempts.find((attempt) => attempt.status === "rejected"),
+    ).toMatchObject({
+      reason: { statusCode: 409 },
+    });
+    const [replacement] = winners;
+    expect(replacement!.id).not.toBe(accepted.request.id);
+    expect(replacement!.retryOfRequestId).toBeUndefined();
+    await expect(
+      restart("other-entry-point", "selection_action"),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    await expect(
+      catalog.reconcileLoggedExportCanceled(owner, { ...credential, result }),
+    ).resolves.toMatchObject({ result });
+    await expect(
+      catalog.reconcileLoggedExportSuccess(
+        owner,
+        reconcileSuccessCommand(fixture),
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      catalog.reconcileLoggedExportFailure(
+        owner,
+        reconcileFailureCommand(fixture),
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const library = () =>
+      catalog.listClipLibrary(owner, projectId, {
+        limit: 1,
+        clipId,
+        completed: "any",
+      });
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "queued" },
+      currentLeaves: [{ requestId: replacement!.id, state: "queued" }],
+    });
+
+    const delivery = (
+      await catalog.claimLoggedExportDelivery(owner, {
+        workerId: worker.workerId,
+        workerEpoch: worker.epoch,
+      })
+    ).delivery!;
+    const replacementCredential = {
+      workerId: worker.workerId,
+      workerEpoch: worker.epoch,
+      deliveryId: delivery.deliveryId,
+      generation: delivery.generation,
+      reservationToken: delivery.reservationToken,
+    };
+    await catalog.acceptLoggedExportDelivery(owner, replacementCredential);
+    const completed = await catalog.reconcileLoggedExportSuccess(owner, {
+      ...replacementCredential,
+      result: loggedExportSuccessFixture(replacement!, replacement!.createdAt),
+    });
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "complete" },
+      currentLeaves: [{ requestId: replacement!.id, state: "complete" }],
+    });
+    await expect(
+      catalog.getLoggedExportRequest(owner, projectId, accepted.request.id),
+    ).resolves.toMatchObject({ state: "canceled" });
+
+    const settingsSelection = {
+      base: "application_default" as const,
+      overrides: {},
+    };
+    const preview = await catalog.previewProjectExportSettings(
+      owner,
+      projectId,
+      {
+        sourceLanguageClass: "confirmed_english",
+        selection: settingsSelection,
+      },
+    );
+    const reexport = await catalog.reexportArtifactVersion(
+      owner,
+      projectId,
+      clipId,
+      completed.id,
+      {
+        idempotencyKey: "reexport-completed",
+        requestOrigin: "clip_library",
+        sourceLanguageClass: "confirmed_english",
+        sourceRights: accepted.request.sourceRights!,
+        settingsSelection,
+        expectedResolutionFingerprint: preview.snapshot.resolutionFingerprint!,
+      },
+    );
+    await catalog.cancelLoggedExport(owner, projectId, reexport.id, {
+      idempotencyKey: "cancel-reexport",
+    });
+    // Both cancellations happened at the same fixture time. The later clip
+    // version identifies the current one even when request timestamps tie.
+    expect((await library()).entries[0]).toMatchObject({
+      clip: { exportStatus: "canceled" },
+      currentLeaves: [
+        { requestId: reexport.id, state: "canceled" },
+        { requestId: replacement!.id, state: "complete" },
+      ],
+    });
+    await expect(restart("stale-confirmation")).rejects.toThrow(
+      "Refresh the current export",
+    );
+    await expect(
+      restart("fresh-confirmation", "clip_library", reexport.id),
+    ).resolves.toMatchObject({ state: "queued" });
   });
 
   it("expires stale execution ownership without allowing another attempt", async () => {
@@ -18202,6 +18356,72 @@ describe("logged export batches", () => {
   });
 });
 
+describe("who confirmed a retried export's source (#1189)", () => {
+  it("is whoever made the first request, not who retried it", async () => {
+    const clock = { now: new Date("2026-08-20T12:00:00.000Z") };
+    const f = await createAcceptedLoggedExportResultFixture(clock);
+    const projectId = f.accepted.request.projectId!;
+    const editor = fixtureActor("retry-editor");
+    await f.catalog.registerUser(editor, "Retry editor");
+    await inviteAndAcceptFixtureMember(
+      f.catalog,
+      f.owner,
+      projectId,
+      editor.userId,
+      "editor",
+    );
+    let accepted = f.accepted;
+    const command = () => ({
+      workerId: accepted.workerId,
+      workerEpoch: accepted.workerEpoch,
+      deliveryId: accepted.deliveryId,
+      generation: accepted.generation,
+      reservationToken: accepted.reservationToken,
+    });
+    // Two retries, so the whole chain is followed and not only one parent.
+    for (const idempotencyKey of ["first-retry", "second-retry"]) {
+      await f.catalog.reconcileLoggedExportFailure(f.owner, {
+        ...command(),
+        result: loggedExportFailureFixture(accepted.request),
+      });
+      clock.now = new Date(clock.now.getTime() + 1_000);
+      await f.catalog.retryLoggedExport(
+        editor,
+        projectId,
+        accepted.request.id,
+        { idempotencyKey },
+      );
+      const reserved = (
+        await f.catalog.claimLoggedExportDelivery(f.owner, {
+          workerId: f.worker.workerId,
+          workerEpoch: f.worker.epoch,
+        })
+      ).delivery!;
+      accepted = await f.catalog.acceptLoggedExportDelivery(f.owner, {
+        workerId: f.worker.workerId,
+        workerEpoch: f.worker.epoch,
+        deliveryId: reserved.deliveryId,
+        generation: reserved.generation,
+        reservationToken: reserved.reservationToken,
+      });
+    }
+    await f.catalog.reconcileLoggedExportSuccess(f.owner, {
+      ...command(),
+      result: loggedExportSuccessFixture(
+        accepted.request,
+        clock.now.toISOString(),
+      ),
+    });
+    const { rows } = await f.database.query(
+      `SELECT made.confirmed_by, made.confirmed_at = er.created_at AS then
+       FROM clip_footage_confirmations made
+       JOIN export_requests er
+         ON er.clip_id = made.clip_id AND er.retry_of_request_id IS NULL`,
+    );
+    expect(rows).toEqual([{ confirmed_by: f.owner.userId, then: true }]);
+  });
+});
+
 function fixtureActor(name: string): AuthenticatedActor {
   return { userId: randomUUID(), externalSubject: `fixture:${name}` };
 }
@@ -18430,6 +18650,7 @@ async function createLoggedExportFromClip(
     | "clip_library"
     | "authoring_build" = "selection_action",
   targetWorkerId?: string,
+  confirmedCanceledRequestId?: string,
 ) {
   const overrides =
     family === "hevc"
@@ -18456,6 +18677,9 @@ async function createLoggedExportFromClip(
     idempotencyKey,
     requestOrigin,
     targetWorkerId,
+    ...(confirmedCanceledRequestId === undefined
+      ? {}
+      : { confirmedCanceledRequestId }),
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),

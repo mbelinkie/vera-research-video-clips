@@ -636,7 +636,11 @@ import {
   importDialogRecords,
   readDialogImportStatus,
 } from "./library-import.ts";
-import { searchMemberResearch, searchDialogImport } from "./library-queries.ts";
+import {
+  importProvenanceOf,
+  searchMemberResearch,
+  searchDialogImport,
+} from "./library-queries.ts";
 import {
   libraryClipBasis,
   lockLibraryClipForBuild,
@@ -1263,6 +1267,37 @@ const clipCanBeRetimed = `(c.export_status NOT IN ('queued', 'processing')
            OR (c.export_status = 'failed' AND er.batch_item_id IS NOT NULL)))
   AND NOT EXISTS (SELECT 1 FROM clip_language_evidence e
                   WHERE e.clip_id = c.id AND e.role = 'preferred'))`;
+const footageRangeAdvancedByTiming = `EXISTS (
+  SELECT 1 FROM jobs timing
+  WHERE timing.kind = 'word_timing' AND timing.state = 'complete'
+    AND timing.project_id = c.project_id
+    AND timing.payload->'clips' @> jsonb_build_array(
+          jsonb_build_object('id', c.id::text,
+                             'rangeRevision', c.range_revision - 1),
+          jsonb_build_object('id', c.id::text,
+                             'rangeRevision', c.range_revision)))`;
+const footageConfirmerMayExport = `(NOT member.admission_disabled AND NOT member.profile_pending
+  AND confirmer.role IN ('owner', 'administrator', 'editor', 'researcher'))`;
+
+type ClipFootageConfirmationRequired = {
+  code: "fresh_confirmation_required";
+  reason:
+    | "confirmation_missing"
+    | "range_changed"
+    | "source_changed"
+    | "rights_basis_changed"
+    | "confirmer_lost_access";
+};
+/** A timed clip whose footage is made again, as the person who confirmed it. */
+export type ClipFootageRemake = {
+  projectId: string;
+  clipId: string;
+  clipVersion: number;
+  rangeRevision: number;
+  confirmedBy: AuthenticatedActor;
+  /** The project's rights basis that was confirmed. */
+  rightsBasisVersion: number;
+};
 const inActiveProject = (alias: "j" | "job" | "er") =>
   `EXISTS (SELECT 1 FROM projects active_project
     WHERE active_project.id = ${alias}.project_id AND active_project.state = 'active')`;
@@ -1546,6 +1581,7 @@ export class SharedProjectCatalog {
     displayName: string,
     observation: EmailObservation,
     generation?: number,
+    { requireAdmission = false } = {},
   ): Promise<User> {
     if (!subject.startsWith("cognito:"))
       throw new AuthenticationError("A verified Cognito identity is required.");
@@ -1559,6 +1595,8 @@ export class SharedProjectCatalog {
       const existing = await this.findUserByVerifiedSubject(subject, {
         includePendingProfile: true,
       });
+      if (requireAdmission && !existing)
+        throw new AuthenticationError("Account approval is required.");
       const user = await this.registerUser(
         { userId: existing?.id ?? randomUUID(), externalSubject: subject },
         displayName,
@@ -1891,7 +1929,7 @@ export class SharedProjectCatalog {
   async subjectAdmission(
     subject: string,
     lock = false,
-  ): Promise<{ generation: number; disabled: boolean }> {
+  ): Promise<{ generation: number; disabled: boolean; recorded: boolean }> {
     const result = await this.database.query<{
       admission_generation: string;
       admission_disabled: boolean;
@@ -1902,6 +1940,7 @@ export class SharedProjectCatalog {
     return {
       generation: Number(result.rows[0]?.admission_generation ?? 0),
       disabled: result.rows[0]?.admission_disabled ?? false,
+      recorded: Boolean(result.rows[0]),
     };
   }
 
@@ -2386,6 +2425,7 @@ export class SharedProjectCatalog {
   async finishAccountRegistration(
     actor: AuthenticatedActor,
     requestId: string,
+    revision: string,
     verifiedNewSubject: string,
   ) {
     const owner = this.hostedProjectCreation?.ownerSubject;
@@ -2403,6 +2443,7 @@ export class SharedProjectCatalog {
     return this.accountRegistrationRequests.finishApproval(
       actor,
       requestId,
+      revision,
       verifiedNewSubject,
       async (request, approval) => {
         // Never repurpose an existing catalog account or treat a supplied
@@ -3670,10 +3711,7 @@ export class SharedProjectCatalog {
             "A different immutable cancellation is already reconciled.",
           );
         }
-        if (
-          String(delivery.state) !== "canceled" ||
-          String(delivery.delivery_clip_export_status) !== "canceled"
-        ) {
+        if (String(delivery.state) !== "canceled") {
           throw new CatalogConflictError(
             "The existing cancellation has inconsistent authoritative state.",
           );
@@ -3991,6 +4029,31 @@ export class SharedProjectCatalog {
           "The exact logged clip is no longer queued for completion.",
         );
       }
+      // Whoever asked for the export confirmed the source then (#1189). A retry
+      // asks nothing new, so the first request of its chain is the confirmation.
+      // A range can't be saved while its export runs, so this is that range.
+      await this.database.query(
+        `INSERT INTO clip_footage_confirmations
+           (id, project_id, clip_id, range_revision, source_media_id, made_by,
+            confirmed_by, confirmed_at, rights_basis_version)
+         WITH RECURSIVE chain AS (
+           SELECT retry_of_request_id, requested_by, created_at
+           FROM export_requests WHERE id = $2
+           UNION ALL
+           SELECT parent.retry_of_request_id, parent.requested_by,
+                  parent.created_at
+           FROM export_requests parent
+           JOIN chain ON parent.id = chain.retry_of_request_id
+         )
+         SELECT $1, c.project_id, c.id, c.range_revision, c.youtube_video_id,
+                'library_export', origin.requested_by, origin.created_at,
+                er.rights_basis_version
+         FROM export_requests er JOIN clip_candidates c ON c.id = er.clip_id
+         JOIN chain origin ON origin.retry_of_request_id IS NULL
+         WHERE er.id = $2 AND c.source_provider = 'youtube'
+           AND er.rights_basis_version IS NOT NULL`,
+        [randomUUID(), delivery.id],
+      );
       await this.database.query(
         `INSERT INTO sync_events
            (project_id, event_type, entity_id, server_version, payload, created_at)
@@ -4770,10 +4833,13 @@ export class SharedProjectCatalog {
     state: "active" | "archived" = "active",
     /** Account-personal views are not widened by project authority. */
     membersOnly = false,
+    /** A private credential only lists memberships it was issued under. */
+    issuedMemberships?: ReadonlyMap<string, number>,
   ): Promise<ProjectSummary[]> {
     await this.requireRegistered(actor);
     const administrator =
       !membersOnly &&
+      issuedMemberships === undefined &&
       (await isVeraAdministrator(this.sql, actor, this.hostedProjectCreation));
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
@@ -4789,6 +4855,8 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
        WHERE (pm.user_id IS NOT NULL OR $5::boolean) AND p.state = $3
+         AND ($7::uuid[] IS NULL OR (pm.project_id, pm.version) IN
+           (SELECT * FROM unnest($7::uuid[], $8::integer[])))
          AND (NOT $2::boolean
               OR $5::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
@@ -4800,6 +4868,8 @@ export class SharedProjectCatalog {
         this.now().toISOString(),
         administrator,
         actor.externalSubject,
+        issuedMemberships ? [...issuedMemberships.keys()] : null,
+        issuedMemberships ? [...issuedMemberships.values()] : null,
       ],
     );
     const veraAdministrator =
@@ -4885,10 +4955,45 @@ export class SharedProjectCatalog {
        WHERE m.user_id=$1 AND p.id=$2`,
       [actor.userId, projectId],
     );
-    await this.recordOwnObservedShellMode(actor, projectId, {
+    const observed = ObservedShellModeSchema.parse({
       mode,
       admissionEpoch,
       revision: rows[0]?.revision ?? null,
+    });
+    // This writes only the reader's own state. Take shared authority locks
+    // in governance order before locking that row. A Library write can hold
+    // the member for share and then need a project FK check. Taking both
+    // for update here would wait for that writer while blocking its check.
+    await this.transaction(async () => {
+      const tx = this.database;
+      const project = await tx.query(
+        "SELECT id FROM projects WHERE id=$1 AND state <> 'closed' FOR SHARE",
+        [projectId],
+      );
+      const user = await tx.query(
+        "SELECT id FROM users WHERE id=$1 AND external_subject=$2 AND NOT admission_disabled AND NOT profile_pending FOR SHARE",
+        [actor.userId, actor.externalSubject],
+      );
+      if (!project.rows.length || !user.rows.length)
+        throw new AuthorizationError("You do not have access to this project.");
+      const member = await tx.query<{ role: ProjectRole }>(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR SHARE",
+        [projectId, actor.userId],
+      );
+      requirePermission(member.rows[0]?.role, "read");
+      // Read the epoch after any concurrent removal/re-admission has settled.
+      const access = await this.getOwnProjectAccess(actor, projectId);
+      if (access.membership.admissionEpoch !== observed.admissionEpoch)
+        throw new AuthorizationError("You do not have access to this project.");
+      await tx.query(
+        `INSERT INTO project_member_shell_state
+           (project_id, user_id, last_mode, research_seen_revision)
+         VALUES ($1,$2,'research',$3)
+         ON CONFLICT (project_id,user_id) DO UPDATE SET
+           last_mode=excluded.last_mode,
+           research_seen_revision=GREATEST(project_member_shell_state.research_seen_revision,excluded.research_seen_revision)`,
+        [projectId, actor.userId, observed.revision],
+      );
     });
   }
 
@@ -6241,7 +6346,8 @@ export class SharedProjectCatalog {
         }
         const result = await this.database.query<DbRow>(
           `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
-            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+            ${importProvenanceOf(withLibrary ? "logged" : "c")} AS import_provenance
            FROM ${clipIndex} c
            ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
@@ -6287,8 +6393,15 @@ export class SharedProjectCatalog {
           projectId,
           clips: rows.map(
             (row) =>
-              libraryClips?.get(String(row.listed_id)) ??
-              mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+              libraryClips?.get(String(row.listed_id)) ?? {
+                ...mapClipCandidateBase(
+                  row,
+                  tagsByClip.get(String(row.id)) ?? [],
+                ),
+                ...(row.import_provenance
+                  ? { importProvenance: row.import_provenance }
+                  : {}),
+              },
           ),
           nextCursor:
             result.rows.length > parsed.limit && last
@@ -6755,11 +6868,21 @@ export class SharedProjectCatalog {
     actor: AuthenticatedActor,
     projectId: string,
     clipId: string,
-  ): Promise<ClipCandidate> {
+    includeFootageConfirmation = false,
+  ): Promise<
+    ClipCandidate & { footageConfirmation?: ClipFootageConfirmationRequired }
+  > {
     return this.transaction(
       async () => {
         await this.authorize(actor, projectId, "read");
-        return this.readClipCandidate(projectId, clipId);
+        const clip = await this.readClipCandidate(projectId, clipId);
+        if (!includeFootageConfirmation || (clip.rangeRevision ?? 1) < 2)
+          return clip;
+        const footageConfirmation = await this.readClipFootageConfirmation(
+          projectId,
+          clip.id,
+        );
+        return footageConfirmation ? { ...clip, footageConfirmation } : clip;
       },
       { repeatableRead: true },
     );
@@ -6874,7 +6997,7 @@ export class SharedProjectCatalog {
     const requests = (
       await this.database.query<DbRow>(
         `SELECT er.id, er.job_id, er.selection_snapshot, er.batch_item_id,
-              er.retry_of_request_id, j.state
+              er.retry_of_request_id, er.request_origin, j.state
        FROM export_requests er
        LEFT JOIN jobs j ON j.id = er.job_id AND j.project_id = er.project_id
        WHERE er.project_id = $1 AND er.clip_id = $2`,
@@ -8374,16 +8497,33 @@ export class SharedProjectCatalog {
         clipId,
         clipRow,
       );
-      if (revised) {
-        const active = history.some(
+      const fromLibrary = input.requestOrigin === "clip_library";
+      const restarting =
+        !reexport && fromLibrary && clipRow.export_status === "canceled";
+      if (
+        history.some(
           ({ request }) =>
+            (revised ||
+              fromLibrary ||
+              request.request_origin === "clip_library") &&
             !["complete", "failed", "canceled"].includes(String(request.state)),
-        );
-        if (active) {
+        )
+      ) {
+        throw new CatalogConflictError("This clip has an export in progress.");
+      }
+      if (restarting || input.confirmedCanceledRequestId !== undefined) {
+        const current = restarting
+          ? (await this.loadClipLibraryLeaves(projectId, clipId)).rows.find(
+              (leaf) => leaf.state === "canceled",
+            )
+          : undefined;
+        if (!current || current.id !== input.confirmedCanceledRequestId) {
           throw new CatalogConflictError(
-            "This clip has an export in progress.",
+            "Refresh the current export before starting another.",
           );
         }
+      }
+      if (revised) {
         if (reexport) {
           if (
             !history.some(
@@ -8396,7 +8536,7 @@ export class SharedProjectCatalog {
               "This artifact version was exported from an earlier or unverified range of the clip.",
             );
           }
-        } else {
+        } else if (!restarting) {
           const allHistorical = history.every(
             ({ relation }) => relation === "historical",
           );
@@ -8415,7 +8555,8 @@ export class SharedProjectCatalog {
         }
       } else if (
         !reexport &&
-        input.requestOrigin === "clip_library" &&
+        fromLibrary &&
+        !restarting &&
         clipRow.export_status !== "not_requested"
       ) {
         throw new CatalogConflictError(
@@ -8424,6 +8565,7 @@ export class SharedProjectCatalog {
       }
       if (
         !reexport &&
+        !restarting &&
         history.some(
           ({ request, relation }) =>
             request.batch_item_id && relation !== "historical",
@@ -21094,6 +21236,219 @@ export class SharedProjectCatalog {
     });
   }
 
+  /** Records that a person confirmed the source when Authoring made this saved
+   * range's footage (#1189). The rights basis version is the one in force when
+   * the cut started, not when it finished. */
+  async recordAuthoringFootage(
+    actor: AuthenticatedActor,
+    projectId: string,
+    clip: Pick<ClipCandidate, "id" | "rangeRevision">,
+    confirmedAt: Date,
+    rightsBasisVersion: number,
+  ): Promise<void> {
+    await this.authorize(actor, projectId, "write");
+    if (rightsBasisVersion < 1) return;
+    await this.database.query(
+      `INSERT INTO clip_footage_confirmations
+         (id, project_id, clip_id, range_revision, source_media_id, made_by,
+          confirmed_by, confirmed_at, rights_basis_version)
+       SELECT $1, c.project_id, c.id, $4, c.youtube_video_id, 'authoring_cut',
+              $5, $6, $7
+       FROM clip_candidates c
+       WHERE c.project_id = $2 AND c.id = $3 AND c.source_provider = 'youtube'`,
+      [
+        randomUUID(),
+        projectId,
+        clip.id,
+        clip.rangeRevision ?? 1,
+        actor.userId,
+        confirmedAt.toISOString(),
+        rightsBasisVersion,
+      ],
+    );
+  }
+
+  /** Explain why an earlier confirmation cannot cover this range. When there
+   * are several confirmations, any eligible one is enough. */
+  private async readClipFootageConfirmation(projectId: string, clipId: string) {
+    const { rows } = await this.database.query<{
+      reason: ClipFootageConfirmationRequired["reason"] | null;
+    }>(
+      `SELECT CASE
+           WHEN made.id IS NULL THEN 'confirmation_missing'
+           WHEN NOT (${footageRangeAdvancedByTiming})
+             OR made.range_revision <> c.range_revision - 1 THEN 'range_changed'
+           WHEN c.source_provider <> 'youtube'
+             OR made.source_media_id <> c.youtube_video_id THEN 'source_changed'
+           WHEN made.rights_basis_version <> p.rights_basis_version THEN 'rights_basis_changed'
+           WHEN NOT COALESCE(${footageConfirmerMayExport}, false) THEN 'confirmer_lost_access'
+         END AS reason
+       FROM clip_candidates c
+       JOIN projects p ON p.id = c.project_id
+       LEFT JOIN clip_footage_confirmations made
+         ON made.clip_id = c.id AND made.range_revision < c.range_revision
+       LEFT JOIN users member ON member.id = made.confirmed_by
+       LEFT JOIN project_members confirmer
+         ON confirmer.project_id = c.project_id AND confirmer.user_id = made.confirmed_by
+       WHERE c.project_id = $1 AND c.id = $2
+         AND (made.id IS NOT NULL OR ${footageRangeAdvancedByTiming})
+         AND NOT EXISTS (
+           SELECT 1 FROM clip_footage_confirmations current
+           WHERE current.clip_id = c.id AND current.range_revision = c.range_revision)
+         AND NOT EXISTS (
+           SELECT 1 FROM clip_footage_remakes again
+           WHERE again.clip_id = c.id AND again.range_revision = c.range_revision
+             AND again.made_at IS NOT NULL)
+       ORDER BY (made.range_revision = c.range_revision - 1) DESC,
+                (made.source_media_id = c.youtube_video_id) DESC,
+                (made.rights_basis_version = p.rights_basis_version) DESC,
+                (${footageConfirmerMayExport}) DESC NULLS LAST
+       LIMIT 1`,
+      [projectId, clipId],
+    );
+    const reason = rows[0]?.reason;
+    return reason
+      ? ({ code: "fresh_confirmation_required", reason } as const)
+      : undefined;
+  }
+
+  /** The next clip whose words were timed after its footage was made, and whose
+   * footage may be made again on the same confirmation (#1189). Anything but
+   * timing since then means a person is asked, as before: another saved range,
+   * another source, a new rights basis, or a confirmer who can no longer export
+   * in the project. A failed attempt waits for the next `retryBefore`. */
+  async claimClipFootageRemake(
+    actor: AuthenticatedActor,
+    retryBefore: Date,
+  ): Promise<ClipFootageRemake | undefined> {
+    await this.requireRegistered(actor);
+    return this.transaction(async () => {
+      const { rows } = await this.database.query<DbRow>(
+        `SELECT c.id, c.project_id, c.version, c.range_revision,
+                made.id AS confirmation_id, made.rights_basis_version,
+                member.id AS member_id,
+                member.external_subject, COALESCE(again.attempt, 0) AS attempt
+         FROM clip_candidates c
+         JOIN projects p ON p.id = c.project_id
+         JOIN project_members pm
+           ON pm.project_id = c.project_id AND pm.user_id = $1
+         JOIN clip_footage_confirmations made
+           ON made.clip_id = c.id
+          AND made.range_revision = c.range_revision - 1
+          AND made.source_media_id = c.youtube_video_id
+          AND made.rights_basis_version = p.rights_basis_version
+         JOIN users member ON member.id = made.confirmed_by
+         JOIN project_members confirmer
+           ON confirmer.project_id = c.project_id
+          AND confirmer.user_id = made.confirmed_by
+         LEFT JOIN clip_footage_remakes again
+           ON again.clip_id = c.id AND again.range_revision = c.range_revision
+         WHERE ${timingWorkerMay} AND c.source_provider = 'youtube'
+           AND c.export_status NOT IN ('queued', 'processing')
+           AND ${footageConfirmerMayExport}
+           AND ${footageRangeAdvancedByTiming}
+           AND NOT EXISTS (
+             SELECT 1 FROM clip_footage_confirmations current
+             WHERE current.clip_id = c.id
+               AND current.range_revision = c.range_revision)
+           AND (again.clip_id IS NULL
+                OR (again.made_at IS NULL AND again.attempt < $3
+                    AND again.attempted_at <= $2))
+         ORDER BY c.range_revised_at, c.id, made.confirmed_at DESC
+         LIMIT 1 FOR UPDATE OF c SKIP LOCKED`,
+        [actor.userId, retryBefore.toISOString(), maximumWordTimingAttempts],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const attempt = Number(row.attempt) + 1;
+      await this.database.query(
+        `INSERT INTO clip_footage_remakes
+           (clip_id, range_revision, project_id, confirmation_id, attempt,
+            attempted_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (clip_id, range_revision) DO UPDATE
+         SET confirmation_id = EXCLUDED.confirmation_id,
+             attempt = EXCLUDED.attempt, attempted_at = EXCLUDED.attempted_at`,
+        [
+          row.id,
+          row.range_revision,
+          row.project_id,
+          row.confirmation_id,
+          attempt,
+          this.now().toISOString(),
+        ],
+      );
+      return {
+        projectId: String(row.project_id),
+        clipId: String(row.id),
+        clipVersion: Number(row.version),
+        rangeRevision: Number(row.range_revision),
+        confirmedBy: {
+          userId: String(row.member_id),
+          externalSubject: String(row.external_subject),
+        },
+        rightsBasisVersion: Number(row.rights_basis_version),
+      };
+    });
+  }
+
+  /** Recheck the claimed confirmation immediately before fetching the source. */
+  async assertClipFootageRemakeAllowed({
+    projectId,
+    clipId,
+    clipVersion,
+    rangeRevision,
+    confirmedBy,
+    rightsBasisVersion,
+  }: ClipFootageRemake): Promise<void> {
+    await this.transaction(
+      async () => {
+        await this.authorize(confirmedBy, projectId, "write");
+        const basis = await this.loadProjectRightsBasis(projectId);
+        if (basis.version !== rightsBasisVersion)
+          throw new CatalogConflictError(
+            "The rights basis changed since the source was confirmed.",
+          );
+        const { rows } = await this.database.query(
+          `SELECT 1 FROM clip_candidates c
+           JOIN clip_footage_remakes again
+             ON again.clip_id = c.id AND again.range_revision = c.range_revision
+           JOIN clip_footage_confirmations made ON made.id = again.confirmation_id
+           WHERE c.project_id = $1 AND c.id = $2 AND c.version = $3
+             AND c.range_revision = $4 AND c.source_provider = 'youtube'
+             AND made.range_revision = c.range_revision - 1
+             AND made.source_media_id = c.youtube_video_id
+             AND made.confirmed_by = $5 AND made.rights_basis_version = $6`,
+          [
+            projectId,
+            clipId,
+            clipVersion,
+            rangeRevision,
+            confirmedBy.userId,
+            rightsBasisVersion,
+          ],
+        );
+        if (!rows.length)
+          throw new CatalogConflictError(
+            "The clip no longer matches the confirmation.",
+          );
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  async completeClipFootageRemake(
+    actor: AuthenticatedActor,
+    { clipId, projectId, rangeRevision }: ClipFootageRemake,
+  ): Promise<void> {
+    await this.authorize(actor, projectId, "write");
+    await this.database.query(
+      `UPDATE clip_footage_remakes SET made_at = $1
+       WHERE clip_id = $2 AND range_revision = $3 AND made_at IS NULL`,
+      [this.now().toISOString(), clipId, rangeRevision],
+    );
+  }
+
   /** Saves a foreign video's own transcript and leaves its job waiting for a
    * person: translating takes minutes of this Mac, so nobody starts it unasked. */
   async keepOriginalTranscript(
@@ -25832,22 +26187,41 @@ export class SharedProjectCatalog {
 
   private loadClipLibraryLeaves(projectId: string, clipId: string) {
     return this.database.query<DbRow>(
-      `SELECT request.*, job.state, batch_item.batch_id,
-              progress.execution_id, progress.export_request_id,
-              progress.attempt, progress.sequence, progress.stage,
-              progress.basis_points, progress.updated_at AS progress_updated_at
-       FROM export_requests request
-       JOIN jobs job ON job.id = request.job_id
-       LEFT JOIN logged_export_batch_items batch_item
-         ON batch_item.id = request.batch_item_id
-       LEFT JOIN logged_export_execution_progress progress
-         ON progress.export_request_id = request.id
-       WHERE request.project_id = $1 AND request.clip_id = $2
-         AND NOT EXISTS (
-           SELECT 1 FROM export_requests child
-           WHERE child.retry_of_request_id = request.id
-         )
-       ORDER BY request.updated_at DESC, request.id DESC
+      // Only the canceled state needs a canceled leaf. Retain one for display
+      // while keeping previous cancellations out of the actionable request list.
+      `WITH latest_cancellation AS (
+         SELECT payload->>'exportRequestId' AS request_id
+         FROM sync_events
+         WHERE project_id = $1 AND entity_id = $2
+           AND event_type = 'clip_candidate.export_canceled'
+         ORDER BY sequence DESC
+         LIMIT 1
+       )
+       SELECT * FROM (
+         SELECT DISTINCT ON (CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END)
+                request.*, job.state, batch_item.batch_id,
+                progress.execution_id, progress.export_request_id,
+                progress.attempt, progress.sequence, progress.stage,
+                progress.basis_points, progress.updated_at AS progress_updated_at
+         FROM export_requests request
+         JOIN jobs job ON job.id = request.job_id
+         JOIN clip_candidates clip ON clip.id = request.clip_id
+         LEFT JOIN logged_export_batch_items batch_item
+           ON batch_item.id = request.batch_item_id
+         LEFT JOIN logged_export_execution_progress progress
+           ON progress.export_request_id = request.id
+         WHERE request.project_id = $1 AND request.clip_id = $2
+           AND (job.state <> 'canceled' OR clip.export_status = 'canceled')
+           AND NOT EXISTS (
+             SELECT 1 FROM export_requests child
+             WHERE child.retry_of_request_id = request.id
+           )
+         ORDER BY CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END,
+                  (job.state = 'canceled' AND request.id::text =
+                   (SELECT request_id FROM latest_cancellation)) DESC NULLS LAST,
+                  request.updated_at DESC, request.id DESC
+       ) leaves
+       ORDER BY (state = 'complete'), updated_at DESC, id DESC
        LIMIT 11`,
       [projectId, clipId],
     );

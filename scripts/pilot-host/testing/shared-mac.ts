@@ -65,6 +65,30 @@ export const researchCheckout = resolve(
   "../../..",
 );
 const repo = researchCheckout;
+const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
+
+export async function writeSyntheticLaunchctl(
+  bin: string,
+  root: string,
+  guarded: boolean,
+) {
+  const shellQuote = (value: string) =>
+    "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  // The caller can run from a staged release or scratch with a clean environment.
+  const args = guarded
+    ? [
+        "--import",
+        import.meta.resolve("tsx"),
+        join(repo, "scripts/pilot-host/testing/mac-check-launchctl.ts"),
+      ]
+    : [fake, join(root, "launchd")];
+  await writeFile(
+    join(bin, "launchctl"),
+    `#!/bin/sh\nexec ${[process.execPath, ...args].map(shellQuote).join(" ")} "$@"\n`,
+    { flag: "wx", mode: 0o755 },
+  );
+}
+
 const issuer =
   "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_synthetic";
 export const producerSubject = `cognito:${issuer}#5b0f6a52-7f0e-4c57-9d5c-3f0e7a1c2b4d`;
@@ -92,6 +116,7 @@ export type SyntheticMac = Awaited<ReturnType<typeof startSyntheticMac>>;
 
 export async function startSyntheticMac(
   options: {
+    prepareAuthoring?: (releaseRoot: string, scratch: string) => Promise<void>;
     secondRoot?: string;
     researchWeb?: string;
     check?: {
@@ -197,21 +222,9 @@ export async function startSyntheticMac(
             { mode: 0o700 },
           );
         } else await symlink(join(bins, tool), join(bin, tool));
-    const fake = join(repo, "scripts/pilot-host/testing/fake-launchd.mjs");
-    const shellQuote = (value: string) =>
-      "'" + value.replaceAll("'", "'\"'\"'") + "'";
     const useFake = !check || process.platform !== "darwin";
     let launchd: ReturnType<typeof spawn> | undefined;
-    if (!resume && (check || useFake)) {
-      const args = check
-        ? [join(repo, "scripts/pilot-host/testing/mac-check-launchctl.ts")]
-        : [fake, at("launchd")];
-      await writeFile(
-        join(bin, "launchctl"),
-        `#!/bin/sh\nexec ${[process.execPath, ...args].map(shellQuote).join(" ")} "$@"\n`,
-        { flag: "wx", mode: 0o755 },
-      );
-    }
+    if (!resume) await writeSyntheticLaunchctl(bin, root, Boolean(check));
     if (useFake) {
       const daemon = spawn(process.execPath, [fake, at("launchd"), "serve"], {
         env: { HOME: root },
@@ -255,15 +268,16 @@ export async function startSyntheticMac(
     const frontDoor = resume
       ? await savedSecret("front-door.secret")
       : randomBytes(32).toString("base64url");
-    const intakeToken = resume
-      ? await savedSecret("intake.token")
-      : "synthetic_" + randomBytes(24).toString("hex");
+    // Only the report fixture installs a fake GitHub for Authoring's readiness probe.
+    const intakeToken = options.prepareAuthoring
+      ? "synthetic_" + randomBytes(24).toString("hex")
+      : undefined;
     if (!resume)
       for (const [name, value] of [
         ...Object.entries(passwords).map(([k, v]) => [k + ".password", v]),
         ["operator.password", operatorPassword],
         ["front-door.secret", frontDoor],
-        ["intake.token", intakeToken],
+        ...(intakeToken ? [["intake.token", intakeToken]] : []),
       ])
         await writeFile(at("secrets", name!), value + "\n", { mode: 0o600 });
     const [api, operatorPort, metrics, owner, authoringPort] = check
@@ -307,7 +321,6 @@ export async function startSyntheticMac(
       WORKER_EXECUTION_LOCATION: "local",
       DATA_DIR: at("data"),
       PILOT_DISK_PAUSE_BELOW_MB: "256",
-      ...(check && { NODE_OPTIONS: `--import=${at("drain.mjs")}` }),
     };
     const sharedEnv: Record<string, string> = {
       SHARED_PG_PORT: String(postgres.port),
@@ -379,6 +392,8 @@ export async function startSyntheticMac(
         }
         await writeReleaseReceipt(join(folder, ".pilot-pending"), "");
       }
+      if (product === "authoring")
+        await options.prepareAuthoring?.(folder, root);
       await change?.(folder);
       await writeReleaseReceipt(
         join(folder, ".pilot-release.json"),
@@ -830,7 +845,7 @@ export async function startSyntheticMac(
         ...Object.values(passwords),
         operatorPassword,
         frontDoor,
-        intakeToken,
+        ...(intakeToken ? [intakeToken] : []),
       ],
       first,
       release,

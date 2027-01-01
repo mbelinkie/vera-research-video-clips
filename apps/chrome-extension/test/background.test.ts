@@ -1,5 +1,58 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const webProject = "11111111-1111-4111-8111-111111111111";
+const webSource = "22222222-2222-4222-8222-222222222222";
+const fakeStores = vi.hoisted(() => ({ jobs: new Map<string, any>() }));
+vi.mock("../src/toolbar-saves.mjs", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    toolbarSaveStore: () => ({
+      put: async (job: any) => {
+        fakeStores.jobs.set(job.id, structuredClone(job));
+      },
+      get: async (id: string) => structuredClone(fakeStores.jobs.get(id)),
+      remove: async (id: string) => {
+        fakeStores.jobs.delete(id);
+      },
+      all: async () =>
+        [...fakeStores.jobs.values()].map((job) => structuredClone(job)),
+    }),
+  };
+});
+
+vi.mock("../src/offline-saves.mjs", async (importOriginal) => {
+  const actual = await importOriginal<any>();
+  const entries = new Map<string, any>();
+  const receipts = new Map<string, any>();
+  const store = {
+    all: async () =>
+      [...entries.values()].map((entry) => structuredClone(entry)),
+    put: async (entry: any) => {
+      entries.set(entry.id, structuredClone(entry));
+    },
+    remove: async (id: string) => {
+      entries.delete(id);
+    },
+  };
+  return {
+    ...actual,
+    saves: actual.pendingSaves({
+      store,
+      receipts: {
+        get: async (id: string) => structuredClone(receipts.get(id)),
+        put: async (entry: any) => {
+          receipts.set(entry.id, structuredClone(entry));
+        },
+        remove: async (id: string) => {
+          receipts.delete(id);
+        },
+      },
+      lock: (run: () => Promise<unknown>) => run(),
+    }),
+  };
+});
+
 type Tab = {
   id: number;
   windowId: number;
@@ -10,6 +63,7 @@ type Tab = {
 type Event = {
   addListener(listener: (...args: any[]) => any): void;
   dispatch(...args: any[]): any;
+  dispatchAll(...args: any[]): void;
 };
 
 const REQUEST_ID_PATTERN = /^[0-9a-f-]{36}$/u;
@@ -33,6 +87,9 @@ function event(): Event {
     },
     dispatch(...args) {
       return listeners[0]?.(...args);
+    },
+    dispatchAll(...args) {
+      for (const listener of listeners) listener(...args);
     },
   };
 }
@@ -87,12 +144,15 @@ function createFixture(
   const extensionId = "a".repeat(32);
   const captureTimes: number[] = [];
   const sessionStore = options.sessionStore ?? {};
+  const uploads: any[] = [];
   const chrome: any = {
+    __uploads: uploads,
     runtime: {
       getURL: (file: string) => `chrome-extension://${extensionId}/${file}`,
       onInstalled: event(),
       onStartup: event(),
       onMessage: runtimeOnMessage,
+      onConnect: event(),
     },
     tabs: {
       query: vi.fn(async (query: { active?: boolean; windowId?: number }) => {
@@ -262,10 +322,96 @@ function createFixture(
 }
 
 async function loadWorker(chrome: any) {
+  fakeStores.jobs.clear();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/connection-info"))
+        return new Response(
+          JSON.stringify({
+            accountId: "44444444-4444-4444-8444-444444444444",
+            account: "Fixture account",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          }),
+        );
+      if (url.endsWith("/projects"))
+        return new Response(
+          JSON.stringify([{ id: webProject, name: "Editorial" }]),
+        );
+      if (url.endsWith("/captures")) {
+        const body = JSON.parse(String(init?.body));
+        chrome.__uploads.push(body);
+        return new Response(
+          JSON.stringify({
+            captureId: body.repairCaptureId ?? body.requestId,
+            sourceId: webSource,
+            missingPictures: ["top", "passage"].filter((role) => !body[role]),
+          }),
+        );
+      }
+      if (url.endsWith("/annotation")) {
+        const body = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ notes: body.note.value }));
+      }
+      throw new Error("Unexpected test gateway: " + url);
+    }),
+  );
   (globalThis as Record<string, unknown>).chrome = chrome;
   vi.resetModules();
   // @ts-expect-error The JavaScript service worker is exercised under fake Chrome.
   await import("../background.js");
+}
+
+function connectWeb(fixture: ReturnType<typeof createFixture>) {
+  fixture.chrome.storage.local.get.mockImplementation(async (key: string) =>
+    key === "connection"
+      ? { connection: { origin: "https://vera.example", key: "fixture" } }
+      : {},
+  );
+}
+async function startWeb(
+  fixture: ReturnType<typeof createFixture>,
+  kind: string,
+  windowId?: number,
+) {
+  connectWeb(fixture);
+  const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+  const state = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.toolbar-state", windowId },
+    sender,
+  );
+  const result = await runtimeMessage(
+    fixture,
+    {
+      type: "vera.capture.start",
+      kind,
+      windowId,
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      projectId: webProject,
+    },
+    sender,
+  );
+  expect(result.ok).toBe(true);
+  return result;
+}
+async function webUpload(
+  fixture: ReturnType<typeof createFixture>,
+  start?: { requestId: string },
+) {
+  await vi.waitFor(
+    () => {
+      const job = start
+        ? fakeStores.jobs.get(start.requestId)
+        : [...fakeStores.jobs.values()][0];
+      expect(job?.state).toMatch(/^(saved|failed)$/);
+      expect(fixture.chrome.__uploads.length).toBeGreaterThan(0);
+    },
+    { timeout: 5000 },
+  );
+  expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+  return fixture.chrome.__uploads[0];
 }
 
 async function runtimeMessage(
@@ -303,6 +449,7 @@ async function readDraft(
 afterEach(() => {
   delete (globalThis as Record<string, unknown>).chrome;
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("PDF capture", () => {
@@ -390,6 +537,7 @@ describe("PDF capture", () => {
       });
       await loadWorker(fixture.chrome);
       const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+      connectWeb(fixture);
       if (entry === "toolbar") {
         expect(
           await runtimeMessage(
@@ -398,12 +546,7 @@ describe("PDF capture", () => {
             sender,
           ),
         ).toEqual({ ok: true, pdf: false });
-        const start = await runtimeMessage(
-          fixture,
-          { type: "vera.capture.start", kind: "page" },
-          sender,
-        );
-        expect(start.ok).toBe(true);
+        await startWeb(fixture, "page");
       } else if (entry === "shortcut")
         fixture.chrome.commands.onCommand.dispatch("save-page");
       else
@@ -411,13 +554,7 @@ describe("PDF capture", () => {
           { menuItemId: "vera-save-page" },
           tab,
         );
-      await vi.waitFor(
-        () => expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
-        { timeout: 5_000 },
-      );
-      const { url } = fixture.chrome.windows.create.mock.calls[0][0];
-      const requestId = new URL(url).hash.slice(1);
-      expect(await readDraft(fixture, { requestId }, 100)).toMatchObject({
+      expect(await webUpload(fixture)).toMatchObject({
         kind: "page",
         articleText: "Article text only",
       });
@@ -429,15 +566,8 @@ describe("PDF capture", () => {
       documentType: "text/html",
     });
     await loadWorker(fixture.chrome);
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "auto" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
-    expect(start.ok).toBe(true);
-    expect(await readDraft(fixture, start, 100)).toMatchObject({
-      kind: "quote",
-    });
+    const start = await startWeb(fixture, "auto");
+    expect(await webUpload(fixture, start)).toMatchObject({ kind: "quote" });
   });
   it("routes the right-click page entry to a PDF draft on a PDF", async () => {
     const tab = { ...source, url: "https://example.test/download?edition=2" };
@@ -596,8 +726,54 @@ describe("toolbar state", () => {
     expect(await readDraft(fixture, result, 100)).toMatchObject({
       kind: "youtube",
       initialMoment: true,
+      title: source.title,
     });
   });
+  it.each([
+    {
+      change: "video",
+      tab: { url: "https://www.youtube.com/watch?v=AAAAAAAAAAA" },
+      error: "The capture page changed. Reopen the menu.",
+    },
+    {
+      change: "tab",
+      tab: { id: 8 },
+      error: "The capture tab is no longer active",
+    },
+  ])(
+    "rejects a YouTube menu save after the $change changed",
+    async ({ tab, error }) => {
+      const activeTab = {
+        ...source,
+        url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+      };
+      const fixture = createFixture({ activeTab });
+      await loadWorker(fixture.chrome);
+      const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+      const state = await runtimeMessage(
+        fixture,
+        { type: "vera.capture.toolbar-state", windowId: source.windowId },
+        popup,
+      );
+      expect(state.kind).toBe("youtube");
+      fixture.setActiveTab({ ...activeTab, ...tab });
+      expect(
+        await runtimeMessage(
+          fixture,
+          {
+            type: "vera.capture.start",
+            kind: "youtube-moment",
+            windowId: source.windowId,
+            tabId: state.tabId,
+            urlDigest: state.urlDigest,
+            title: state.title,
+          },
+          popup,
+        ),
+      ).toEqual({ ok: false, error });
+      expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("capture worker", () => {
@@ -605,14 +781,11 @@ describe("capture worker", () => {
     const fixture = createFixture();
     await loadWorker(fixture.chrome);
 
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "page" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
+    const start = await startWeb(fixture, "page");
 
     expect(start.ok).toBe(true);
     expect(REQUEST_ID_PATTERN.test(start.requestId)).toBe(true);
+    const draft = await webUpload(fixture, start);
     expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(2);
     const [firstCapture, secondCapture] = fixture.captureTimes as [
       number,
@@ -625,14 +798,12 @@ describe("capture worker", () => {
       ),
     ).toContain("vera.capture.page-restore");
 
-    const draft = await readDraft(fixture, start, 100);
     expect(draft.kind).toBe("page");
     expect(draft.top).toMatchObject({ width: 2, height: 3 });
     expect(draft.passage).toMatchObject({ width: 2, height: 3 });
     expect(draft.articleText).toBe("Article text only");
-    expect(await readDraft(fixture, start, 100, "reloaded-document")).toEqual(
-      draft,
-    );
+    expect(fakeStores.jobs.get(start.requestId).state).toBe("saved");
+    expect(fakeStores.jobs.get(start.requestId).payload).toBeUndefined();
   }, 10_000);
 
   it.each(["save", "cancel", "close", "expiry"])(
@@ -729,13 +900,9 @@ describe("capture worker", () => {
       },
     });
     await loadWorker(fixture.chrome);
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "page" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
+    const start = await startWeb(fixture, "page");
     expect(start.ok).toBe(true);
-    const draft = await readDraft(fixture, start, 100);
+    const draft = await webUpload(fixture, start);
     expect(draft).not.toHaveProperty("top");
     expect(draft.passage).toBeDefined();
     expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(1);
@@ -750,12 +917,8 @@ describe("capture worker", () => {
     const fixture = createFixture();
     await loadWorker(fixture.chrome);
 
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "quote" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
-    const draft = await readDraft(fixture, start, 100);
+    const start = await startWeb(fixture, "quote");
+    const draft = await webUpload(fixture, start);
 
     expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(2);
     expect(draft.quote.text).toBe("Selected words");
@@ -787,13 +950,9 @@ describe("capture worker", () => {
       .mockResolvedValueOnce(PNG_DATA_URL);
     await loadWorker(fixture.chrome);
 
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "quote" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
+    const start = await startWeb(fixture, "quote");
     expect(start.ok).toBe(true);
-    const draft = await readDraft(fixture, start, 100);
+    const draft = await webUpload(fixture, start);
     const messages = fixture.chrome.tabs.sendMessage.mock.calls.map(
       ([, message]: any[]) => message.type,
     );
@@ -825,13 +984,9 @@ describe("capture worker", () => {
       },
     });
     await loadWorker(fixture.chrome);
-    const start = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "page" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
-    );
+    const start = await startWeb(fixture, "page");
     expect(start.ok).toBe(true);
-    const draft = await readDraft(fixture, start, 100);
+    const draft = await webUpload(fixture, start);
     expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(3);
     expect(draft.top).toMatchObject({ width: 2, height: 3 });
     expect(draft.passage).toMatchObject({ width: 2, height: 3 });
@@ -860,13 +1015,9 @@ describe("capture worker", () => {
         );
       }
       await loadWorker(fixture.chrome);
-      const start = await runtimeMessage(
-        fixture,
-        { type: "vera.capture.start", kind: "quote" },
-        { url: fixture.chrome.runtime.getURL("popup.html") },
-      );
+      const start = await startWeb(fixture, "quote");
       expect(start.ok).toBe(true);
-      const draft = await readDraft(fixture, start, 100);
+      const draft = await webUpload(fixture, start);
       expect(draft).not.toHaveProperty("top");
       expect(draft.passage).toBeDefined();
       expect(draft.quote.text).toBeTruthy();
@@ -886,13 +1037,12 @@ describe("capture worker", () => {
     });
     await loadWorker(fixture.chrome);
 
-    const result = await runtimeMessage(
-      fixture,
-      { type: "vera.capture.start", kind: "page" },
-      { url: fixture.chrome.runtime.getURL("popup.html") },
+    const result = await startWeb(fixture, "page");
+    await vi.waitFor(() =>
+      expect(fakeStores.jobs.get(result.requestId).state).toBe("failed"),
     );
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain("viewport");
+    expect(fakeStores.jobs.get(result.requestId).message).toContain("viewport");
+    expect(fixture.chrome.__uploads).toHaveLength(0);
     expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
   });
 
@@ -1032,7 +1182,9 @@ describe("capture worker", () => {
     );
     const confirmation =
       await first.chrome.windows.create.mock.results.at(-1)?.value;
-    await readDraft(first, start, 100);
+    expect(await readDraft(first, start, 100)).toMatchObject({
+      title: source.title,
+    });
     const saved = Object.values(sessionStore)[0] as Record<string, any>;
     expect(saved.sampleContext.navigationKey).toBeUndefined();
     expect(JSON.stringify(saved)).not.toContain("authToken");
@@ -1045,6 +1197,13 @@ describe("capture worker", () => {
       },
     });
     await loadWorker(second.chrome);
+    expect(
+      await runtimeMessage(
+        second,
+        { type: "vera.capture.read", requestId: start.requestId },
+        confirmationSender(confirmation.tabs[0].url, 100),
+      ),
+    ).toMatchObject({ title: source.title });
     const sampled = await runtimeMessage(
       second,
       { type: "vera.capture.youtube-playhead", requestId: start.requestId },
@@ -1104,44 +1263,76 @@ describe("capture worker", () => {
   });
 });
 
-it("allows picture retry only from the bound confirmation tab for the original active source", async () => {
-  const fixture = createFixture();
-  await loadWorker(fixture.chrome);
-  const start = await runtimeMessage(
-    fixture,
-    { type: "vera.capture.start", kind: "page" },
-    { url: fixture.chrome.runtime.getURL("popup.html") },
-  );
-  expect(start.ok).toBe(true);
-  const url = fixture.chrome.runtime.getURL("confirm.html#" + start.requestId);
-  await readDraft(fixture, start, 100);
-  const message = {
-    type: "vera.capture.repair-pictures",
-    requestId: start.requestId,
-  };
-  expect(
-    await runtimeMessage(fixture, message, {
-      url,
-      frameId: 0,
-      tab: { id: 101 },
-      documentId: "doc-1",
-    }),
-  ).toMatchObject({ ok: false });
-  const sender = { url, frameId: 0, tab: { id: 100 }, documentId: "doc-1" };
-  const repaired = await runtimeMessage(fixture, message, sender);
-  expect(repaired).toMatchObject({
-    ok: true,
-    payload: { kind: "page", url: "https://example.test/article?story=7" },
+it("repairs only the original web capture, including after reopening it in a new tab", async () => {
+  let reloaded = false;
+  const fixture = createFixture({
+    onContent: (tab, message) => {
+      if (!reloaded) return;
+      const value = { ...identity(tab), navigationKey: "fixture-reloaded" };
+      if (message.type === "vera.capture.identity") return { ok: true, value };
+      if (message.type === "vera.capture.page")
+        return {
+          ok: true,
+          value: {
+            ...value,
+            metadata: { title: tab.title ?? "Fixture" },
+            articleText: "Article text only",
+          },
+        };
+    },
   });
-  fixture.setActiveTab({ ...source, id: 8 });
-  fixture.chrome.windows.update.mockClear();
+  fixture.chrome.tabs.captureVisibleTab.mockRejectedValueOnce(
+    new Error("missing picture"),
+  );
+  await loadWorker(fixture.chrome);
+  const start = await startWeb(fixture, "page");
+  await webUpload(fixture, start);
+  expect(fakeStores.jobs.get(start.requestId).state).toBe("failed");
+  const message = { type: "vera.capture.retry", saveId: start.requestId };
+  expect(
+    await runtimeMessage(fixture, message, { url: source.url }),
+  ).toMatchObject({ ok: false });
+  const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+  fixture.setActiveTab({
+    ...source,
+    id: 8,
+    url: "https://example.test/different",
+  });
   fixture.chrome.tabs.captureVisibleTab.mockClear();
   expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
     ok: false,
   });
-  // Refusal must precede focusing the source window or reading any pixels.
-  expect(fixture.chrome.windows.update).not.toHaveBeenCalled();
   expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  const reopened = { ...source, id: 8 };
+  fixture.tabsById.set(reopened.id, reopened);
+  fixture.setActiveTab(reopened);
+  reloaded = true;
+  const options = { url: fixture.chrome.runtime.getURL("options.html") };
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.recoverable" },
+      options,
+    ),
+  ).toMatchObject({
+    ok: true,
+    saves: [{ id: start.requestId, state: "failed", needsSource: true }],
+  });
+  expect(
+    await runtimeMessage(fixture, { ...message, detached: true }, options),
+  ).toMatchObject({ ok: false });
+  expect(await runtimeMessage(fixture, message, sender)).toMatchObject({
+    ok: true,
+  });
+  await vi.waitFor(
+    () => expect(fakeStores.jobs.get(start.requestId).state).toBe("saved"),
+    { timeout: 5000 },
+  );
+  expect(fixture.chrome.__uploads[1]).toMatchObject({
+    repairCaptureId: start.requestId,
+    kind: "page",
+  });
+  expect(fixture.chrome.windows.create).not.toHaveBeenCalled();
 });
 
 it("retains a failed action through worker restart but refuses another tab and clears a successful retry", async () => {
@@ -1203,18 +1394,34 @@ it("reads and saves the tab in the toolbar menu's own window, not the last windo
   const fixture = createFixture();
   await loadWorker(fixture.chrome);
   const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
-  for (const message of [
+  connectWeb(fixture);
+  const state = await runtimeMessage(
+    fixture,
     { type: "vera.capture.toolbar-state", windowId: 42 },
-    { type: "vera.capture.start", kind: "page", windowId: 42 },
-  ]) {
-    fixture.chrome.tabs.query.mockClear();
-    expect(await runtimeMessage(fixture, message, popup)).toMatchObject({
-      ok: true,
-    });
-    expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
-      { active: true, windowId: 42 },
-    ]);
-  }
+    popup,
+  );
+  expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
+    { active: true, windowId: 42 },
+  ]);
+  fixture.chrome.tabs.query.mockClear();
+  const start = await runtimeMessage(
+    fixture,
+    {
+      type: "vera.capture.start",
+      kind: "page",
+      windowId: 42,
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      projectId: webProject,
+    },
+    popup,
+  );
+  expect(start.ok).toBe(true);
+  // The save is stored first; the page is read right after.
+  await webUpload(fixture, start);
+  expect(fixture.chrome.tabs.query.mock.calls[0]).toEqual([
+    { active: true, windowId: 42 },
+  ]);
 });
 
 it("names the right-click actions as the menu's buttons do", async () => {
@@ -1252,11 +1459,269 @@ it("clears the warning badge once the failure has been seen", async () => {
 it("starts a quote from its shortcut on a page that is already saved or not", async () => {
   const fixture = createFixture();
   await loadWorker(fixture.chrome);
+  connectWeb(fixture);
   fixture.chrome.commands.onCommand.dispatch("log-quote");
-  await vi.waitFor(() =>
-    expect(fixture.chrome.windows.create).toHaveBeenCalledOnce(),
-  );
+  expect(await webUpload(fixture)).toMatchObject({ kind: "quote" });
   expect(fixture.chrome.tabs.sendMessage).toHaveBeenCalledWith(source.id, {
     type: "vera.capture.prepare-quote",
   });
 });
+
+it("clears the previous global shortcut error when a later toolbar save succeeds", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  fixture.chrome.commands.onCommand.dispatch("save-page");
+  await vi.waitFor(() =>
+    expect(fixture.chrome.storage.local.set).toHaveBeenCalledWith({
+      veraCaptureStatus: expect.objectContaining({ ok: false }),
+    }),
+  );
+  connectWeb(fixture);
+  const start = await startWeb(fixture, "page");
+  await webUpload(fixture, start);
+  await vi.waitFor(() =>
+    expect(fixture.chrome.storage.local.set).toHaveBeenCalledWith({
+      veraCaptureStatus: expect.objectContaining({ ok: true }),
+    }),
+  );
+  expect(
+    await runtimeMessage(fixture, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ ok: true, status: { ok: true } });
+});
+
+it("a save finishing in the background leaves another capture's failure to be read", async () => {
+  const fixture = createFixture({
+    onContent: (_tab, message) => {
+      if (message.type === "vera.capture.still")
+        return { ok: true, value: { error: "The image could not be copied" } };
+    },
+  });
+  await loadWorker(fixture.chrome);
+  const popup = { url: fixture.chrome.runtime.getURL("popup.html") };
+  const start = await startWeb(fixture, "page");
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.start", kind: "still" },
+      popup,
+    ),
+  ).toMatchObject({ ok: false });
+  await webUpload(fixture, start);
+  expect(fakeStores.jobs.get(start.requestId).state).toBe("saved");
+  expect(
+    await runtimeMessage(fixture, { type: "vera.capture.status" }, popup),
+  ).toMatchObject({ status: { ok: false }, retryable: true });
+});
+
+it("warns on every tab when the saved page's own tab is gone, and again after Chrome restarts", async () => {
+  let fixture!: ReturnType<typeof createFixture>;
+  fixture = createFixture({
+    onContent: (tab, message) => {
+      if (message.type !== "vera.capture.page") return undefined;
+      fixture.tabsById.delete(tab.id);
+      throw new Error("No tab with id");
+    },
+  });
+  await loadWorker(fixture.chrome);
+  const start = await startWeb(fixture, "page");
+  const warned = () =>
+    expect(fixture.chrome.action.setBadgeText).toHaveBeenCalledWith({
+      text: "!",
+    });
+  await vi.waitFor(warned);
+  expect(fakeStores.jobs.get(start.requestId).state).toBe("failed");
+
+  fixture.chrome.action.setBadgeText.mockClear();
+  fixture.chrome.runtime.onStartup.dispatchAll();
+  await vi.waitFor(warned);
+
+  // Settings can remove it for good; a web page or the menu can't.
+  const remove = { type: "vera.capture.remove", saveId: start.requestId };
+  for (const url of [source.url, fixture.chrome.runtime.getURL("popup.html")])
+    expect(await runtimeMessage(fixture, remove, { url })).toEqual({
+      ok: false,
+    });
+  expect(
+    await runtimeMessage(fixture, remove, {
+      url: fixture.chrome.runtime.getURL("options.html"),
+    }),
+  ).toEqual({ ok: true });
+  expect(fakeStores.jobs.size).toBe(0);
+});
+
+it("keeps a menu save and its note when the reader switches tabs before VERA answers", async () => {
+  const fixture = createFixture();
+  await loadWorker(fixture.chrome);
+  connectWeb(fixture);
+  const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+  const state = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.toolbar-state" },
+    sender,
+  );
+  const started = runtimeMessage(
+    fixture,
+    {
+      type: "vera.capture.start",
+      kind: "page",
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      url: state.url,
+      projectId: webProject,
+      notes: "Why I need this",
+      topics: ["History"],
+    },
+    sender,
+  );
+  // Chrome closes the menu here, and what was typed in it is gone.
+  fixture.setActiveTab({ ...source, id: 8, url: "https://example.test/other" });
+  const { ok, requestId } = await started;
+  expect(ok).toBe(true);
+  await vi.waitFor(() =>
+    expect(fakeStores.jobs.get(requestId).state).toBe("failed"),
+  );
+  expect(fakeStores.jobs.get(requestId)).toMatchObject({
+    notes: "Why I need this",
+    topics: ["History"],
+    sourceUrl: "https://example.test/article?story=7",
+  });
+  expect(fixture.chrome.__uploads).toHaveLength(0);
+  expect(fixture.chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  // Back on the page, Try again sends it once, note included.
+  fixture.setActiveTab(source);
+  expect(
+    await runtimeMessage(
+      fixture,
+      { type: "vera.capture.retry", saveId: requestId },
+      sender,
+    ),
+  ).toMatchObject({ ok: true });
+  await vi.waitFor(
+    () => expect(fakeStores.jobs.get(requestId).state).toBe("saved"),
+    { timeout: 5000 },
+  );
+  expect(fixture.chrome.__uploads).toHaveLength(1);
+  expect(fixture.chrome.__uploads[0]).toMatchObject({
+    notes: "Why I need this",
+    topics: ["History"],
+  });
+});
+
+it("remembers which words were highlighted when a shortcut saves the page", async () => {
+  const fixture = createFixture({ toolbarSelection: "Exact words" });
+  await loadWorker(fixture.chrome);
+  connectWeb(fixture);
+  fixture.chrome.commands.onCommand.dispatch("save-page");
+  expect(await webUpload(fixture)).toMatchObject({ kind: "page" });
+  expect([...fakeStores.jobs.values()][0]).toMatchObject({
+    kind: "page",
+    highlighted: "Exact words",
+  });
+  const state = await runtimeMessage(
+    fixture,
+    { type: "vera.capture.toolbar-state" },
+    { url: fixture.chrome.runtime.getURL("popup.html") },
+  );
+  expect(state.save.highlighted).toBe(state.selection);
+});
+
+it.each([
+  { action: "close", pageNote: "", note: "Why I saved it" },
+  { action: "quote", pageNote: "", note: "Why these words matter" },
+  {
+    action: "quote",
+    pageNote: "Existing page note",
+    note: "A separate quote note",
+  },
+  { action: "quote", pageNote: "Existing page note", note: "" },
+])(
+  "routes the note after a shortcut page save when the menu action is $action (page note: '$pageNote', draft: '$note')",
+  async ({ action, pageNote, note }) => {
+    const fixture = createFixture({ toolbarSelection: "Selected words" });
+    await loadWorker(fixture.chrome);
+    connectWeb(fixture);
+    fixture.chrome.commands.onCommand.dispatch("save-page");
+    expect(await webUpload(fixture)).toMatchObject({ kind: "page" });
+    const sender = { url: fixture.chrome.runtime.getURL("popup.html") };
+    const state = await runtimeMessage(
+      fixture,
+      { type: "vera.capture.toolbar-state", windowId: 1 },
+      sender,
+    );
+    expect(state.save.highlighted).toBe(state.selection);
+    const saveId = state.save.id;
+    if (pageNote) {
+      expect(
+        await runtimeMessage(
+          fixture,
+          {
+            type: "vera.capture.annotation",
+            saveId,
+            windowId: 1,
+            notes: pageNote,
+          },
+          sender,
+        ),
+      ).toMatchObject({ ok: true });
+      await vi.waitFor(() =>
+        expect(fakeStores.jobs.get(saveId).confirmedNote).toBe(pageNote),
+      );
+    }
+    vi.mocked(fetch).mockClear();
+    const port = {
+      name: "vera.capture.page-draft",
+      sender,
+      onMessage: event(),
+      onDisconnect: event(),
+      postMessage: vi.fn(),
+    };
+    fixture.chrome.runtime.onConnect.dispatch(port);
+    const fields = {
+      saveId,
+      tabId: state.tabId,
+      urlDigest: state.urlDigest,
+      notes: note,
+      topics: ["History"],
+    };
+    port.onMessage.dispatch({ ...fields, type: "draft" });
+    if (action === "close") {
+      port.onDisconnect.dispatch();
+      await vi.waitFor(() =>
+        expect(fakeStores.jobs.get(saveId)).toMatchObject({
+          notes: note,
+          confirmedNote: note,
+          topics: ["History"],
+        }),
+      );
+      expect(fixture.chrome.__uploads).toHaveLength(1);
+    } else {
+      port.onMessage.dispatch({
+        ...fields,
+        type: "quote",
+        projectId: webProject,
+        url: state.url,
+        selection: state.selection,
+      });
+      await vi.waitFor(() =>
+        expect(port.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ ok: true }),
+        ),
+      );
+      port.onDisconnect.dispatch();
+      const [{ requestId }] = port.postMessage.mock.calls[0]!;
+      await webUpload(fixture, { requestId });
+      const quote = fixture.chrome.__uploads.find(
+        (entry: { kind: string }) => entry.kind === "quote",
+      );
+      expect(quote).toMatchObject({ kind: "quote", topics: ["History"] });
+      expect(quote.notes ?? "").toBe(note);
+      expect(fakeStores.jobs.get(saveId).notes).toBe(pageNote);
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([url]) => String(url).endsWith("/annotation")),
+      ).toBe(false);
+    }
+  },
+);

@@ -87,7 +87,7 @@ import {
   PublishedEnglishTranscriptSchema,
   ClipEvidenceVersionSchema,
   PublishedClipEvidenceTracksSchema,
-  encodeCompactClipEvidence,
+  encodeVerifiedCompactClipEvidence,
   AssignableProjectRoleSchema,
   CreateProjectInvitationRequestSchema,
   ProjectInvitationListQuerySchema,
@@ -274,6 +274,7 @@ import { registerExtensionCaptureRoutes } from "./extension-capture.ts";
 import { isSavedPageDownload } from "./saved-pages.ts";
 import { registerPageRoutes } from "./page-routes.ts";
 import {
+  installPublicRegistrationLimits,
   registerAccountRegistrationRoutes,
   type RegistrationAdmission,
 } from "./account-registration-routes.ts";
@@ -334,6 +335,7 @@ export interface CloudApiDependencies {
         BrowserAuth,
         | "verifiedSubject"
         | "admitPublicLogin"
+        | "onRequest"
         | "frontDoor"
         | "discordSignInEnabled"
       >
@@ -382,6 +384,11 @@ export interface CloudApiDependencies {
   };
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
+  authoringPassagePictures?: true;
+  /** Private Authoring credentials enumerate only their issued memberships. */
+  issuedProjectMemberships?: (
+    request: FastifyRequest,
+  ) => ReadonlyMap<string, number>;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -575,6 +582,7 @@ export function createCloudApi(
     app.addHook("onRequest", (request, reply) =>
       browserBoundary.admitPublicLogin!(request, reply),
     );
+  if (dependencies) installPublicRegistrationLimits(app, dependencies);
   const researchSessions = dependencies?.browserAuth?.frontDoor;
   const authoringSessions = dependencies?.authoring?.sessions;
   const frontDoor = authoringSessions ?? researchSessions;
@@ -1798,7 +1806,11 @@ export function createCloudApi(
     const { state } = z
       .object({ state: z.enum(["active", "archived"]).default("active") })
       .parse(request.query);
-    return catalog.listProjects(await authenticate(request), false, state);
+    const actor = await authenticate(request);
+    const issuedMemberships = dependencies.issuedProjectMemberships?.(request);
+    return issuedMemberships
+      ? catalog.listProjects(actor, false, state, true, issuedMemberships)
+      : catalog.listProjects(actor, false, state);
   });
 
   /** Each person's own view of their projects, never anyone else's (#306). */
@@ -3613,7 +3625,7 @@ export function createCloudApi(
       projectId,
       clipId,
     );
-    const clip = await catalog.getClipCandidate(actor, projectId, clipId);
+    const clip = await catalog.getClipCandidate(actor, projectId, clipId, true);
     return wordTiming ? { ...clip, wordTiming } : clip;
   });
 
@@ -4990,10 +5002,10 @@ export function createCloudApi(
         projectId,
         youtubeVideoId,
       );
-      // Only a page that asks for the smaller form gets it (#777). Older pages
-      // and installed desktop apps never do.
+      // The catalog has already verified and parsed each track. Pack that
+      // result for callers asking for the compact form (#777).
       return (request.query as { form?: unknown }).form === "compact"
-        ? encodeCompactClipEvidence(tracks)
+        ? encodeVerifiedCompactClipEvidence(tracks)
         : PublishedClipEvidenceTracksSchema.parse(tracks);
     },
   );

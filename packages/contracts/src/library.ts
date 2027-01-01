@@ -826,6 +826,18 @@ export const YouTubeSourceLookupQuerySchema = z.strictObject({
 });
 
 export const SourceListQuerySchema = z.strictObject({
+  /** The distinct sources of a Library page and its open detail. */
+  ids: z
+    .string()
+    .max(37 * (libraryPageSize + 1))
+    .transform((value) => value.split(","))
+    .pipe(
+      z
+        .array(IdSchema)
+        .min(1)
+        .max(libraryPageSize + 1),
+    )
+    .optional(),
   ...ListQueryFields,
   keywordId: IdSchema.optional(),
   kind: SourceKindSchema.optional(),
@@ -1187,7 +1199,20 @@ const PageCapture = z.strictObject({
   kind: z.literal("page"),
   ...webCapture,
   topics: TopicsSchema.optional(),
+  notes: NotesSchema.optional(),
 });
+
+// A post-save edit is bound to an existing capture, not a new capture.
+export const CaptureAnnotationSchema = z.strictObject({
+  topics: TopicsSchema.optional(),
+  note: z
+    .strictObject({
+      expected: NotesSchema,
+      value: NotesSchema,
+    })
+    .optional(),
+});
+export type CaptureAnnotation = z.infer<typeof CaptureAnnotationSchema>;
 const QuoteCapture = z
   .strictObject({
     kind: z.literal("quote"),

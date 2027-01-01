@@ -142,7 +142,7 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
       const confirmButton = markup.match(
         /data-otj-ok="1"[^>]*>(.*?)<\/button>/,
       )?.[1];
-      expect(confirmButton).toContain(label);
+      expect(confirmButton).toBe(label);
     },
   );
 

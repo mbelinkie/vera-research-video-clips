@@ -573,6 +573,7 @@ export type PageServer = {
   answer: {
     savedPage: number;
     unavailable: boolean;
+    captureUnavailable: boolean;
     alternateProject: boolean;
     /** What a waiting PDF gets: 504 is VERA saying its website was too slow. */
     pdf: 201 | 504;
@@ -587,6 +588,7 @@ export async function servePages(): Promise<PageServer> {
   const answer: PageServer["answer"] = {
     savedPage: 201,
     unavailable: false,
+    captureUnavailable: false,
     alternateProject: false,
     pdf: 201,
     connectionMs: 0,
@@ -610,7 +612,11 @@ export async function servePages(): Promise<PageServer> {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(value));
         };
-        if (answer.unavailable) reply(503, {});
+        if (
+          answer.unavailable ||
+          (answer.captureUnavailable && path.endsWith("/captures"))
+        )
+          reply(503, {});
         else if (path === "projects")
           reply(200, [
             { id: project, name: "Harbor Lights" },
@@ -622,7 +628,10 @@ export async function servePages(): Promise<PageServer> {
           setTimeout(
             () =>
               reply(200, {
-                accountId: "44444444-4444-4444-8444-444444444444",
+                accountId:
+                  request.headers["x-vera-capture-key"] === "b".repeat(64)
+                    ? "88888888-8888-4888-8888-888888888888"
+                    : "44444444-4444-4444-8444-444444444444",
                 account: "Synthetic account",
                 expiresAt: "2099-01-01T00:00:00.000Z",
               }),
@@ -648,8 +657,8 @@ export async function servePages(): Promise<PageServer> {
           reply(200, { sourceId: null, quoteCount: 0 });
         else if (path === `projects/${project}/capture-topics`) reply(200, []);
         else if (
-          path ===
-          `projects/${project}/captures/22222222-2222-4222-8222-222222222222/saved-page`
+          path.startsWith(`projects/${project}/captures/`) &&
+          path.endsWith("/saved-page")
         )
           reply(answer.savedPage, {});
         else if (
@@ -672,7 +681,7 @@ export async function servePages(): Promise<PageServer> {
           reply(201, {});
         else if (path === `projects/${project}/captures`)
           reply(201, {
-            captureId: "22222222-2222-4222-8222-222222222222",
+            captureId: body.requestId,
             sourceId: "33333333-3333-4333-8333-333333333333",
             sourceDisposition: "created",
             missingPictures: [],

@@ -25,7 +25,11 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch, requireCurrentResponse } from "./browser-api.ts";
+import {
+  cloudFetch,
+  openingBodyFailure,
+  requireCurrentResponse,
+} from "./browser-api.ts";
 import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
@@ -68,9 +72,20 @@ export class ResearchRequestError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
+}
+
+function retryAfterMs(header: string | null) {
+  if (!header) return undefined;
+  const wait = /^\d+$/u.test(header)
+    ? Number(header) * 1000
+    : Date.parse(header) - Date.now();
+  return Number.isFinite(wait) && wait > 0
+    ? Math.min(wait, 2_147_483_647)
+    : undefined;
 }
 
 export class ResearchScopeError extends Error {}
@@ -89,7 +104,10 @@ export async function readResearch<T>(
   const response = await request(path, init, target);
   if (read) init?.signal?.throwIfAborted();
   requireCurrentResponse(response);
-  const payload: unknown = await response.json().catch(() => undefined);
+  const payload: unknown = await response.json().catch((error: unknown) => {
+    if (response.ok && init?.signal) openingBodyFailure(init.signal, error);
+    return undefined;
+  });
   requireCurrentResponse(response);
   if (read) init?.signal?.throwIfAborted();
   if (!response.ok) {
@@ -100,6 +118,7 @@ export async function readResearch<T>(
         ? error.data.error.message
         : "Research could not complete this request.",
       error.success ? error.data.error.code : undefined,
+      retryAfterMs(response.headers.get("retry-after")),
     );
   }
   return schema.parse(payload);
@@ -707,6 +726,7 @@ export async function getResearchSource(
 
 export const CaptureReceiptSchema = z.object({
   captureId: z.uuid(),
+  notes: z.string().optional(),
   itemId: z.uuid().optional(),
   sourceId: z.uuid(),
   assets: z.array(

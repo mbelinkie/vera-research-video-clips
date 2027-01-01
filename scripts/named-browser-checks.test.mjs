@@ -137,6 +137,17 @@ const contracts = [
       ["RS#292 exact imported Library view at 1024x768"],
       ["RS#292 exact imported Library view keeps nothing for signed out"],
       ["RS#292 exact imported Library view keeps nothing for another account"],
+      [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+      ],
+      ["#1217 downtime notice warns for either changed field until cancelled"],
+      ["#1217 warns on reload and keeps the note when I stay"],
+      ["#1217 warns on tab close and keeps the note when I stay"],
+      ["#1217 Back to Sources keeps a note until saved, then reload is quiet"],
+      ["#1217 switching quote editors keeps both drafts"],
+      ["#1217 saving a citation preserves the new quote draft"],
+      ["#1217 saving a citation preserves the existing quote draft"],
+      ["#1217 a newer quote requires review before saving a returning draft"],
       ["Sources creator attribution and scoped roster at 1280x800"],
       ["Sources creator attribution and scoped roster at 1024x768"],
       [
@@ -221,7 +232,7 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the five immutable descriptors retain exactly 1/4/18/2/28 identities", () => {
+test("the five immutable descriptors retain exactly 1/4/18/2/37 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     [
@@ -234,7 +245,7 @@ test("the five immutable descriptors retain exactly 1/4/18/2/28 identities", () 
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 2, 28],
+    [1, 4, 18, 2, 37],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

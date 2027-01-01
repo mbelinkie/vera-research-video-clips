@@ -325,22 +325,28 @@ differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632, #735, #516).** Fifteen Members views are `locked` at
+**Members views (#632, #735, #516).** All 21 Members views are `locked` at
 both sizes against `tl1106-settings-r7`, the approved 920-wide Project settings
 window. r7 has one Members state, so its own controls reach each view. The app
-keeps its own words in seven places, each a named exception that masks only its
-lines of text: `members-735-editor-description` and the six `members-632-*` ones
-the Producer signed off on 2026-12-23. These regions set `plainBackdrop: true`:
+keeps its own words in ten places, each a named exception that masks only its
+lines of text: `members-735-editor-description`, the six `members-632-*` ones
+the Producer signed off on 2026-12-23, and three `members-516-*` ones. These regions set `plainBackdrop: true`:
 before capture, both sides replace the page behind the floating panel with one
 flat colour and square off the design's simulated window, because both show in
 the pixels around the panel's rounded corners. The panel, its corners, border
 and shadow are still compared exactly. `validateRegionMap` limits the setting to
-these panels.
+these panels and the separately approved session-expired notice (#1077).
 
-Six stay `pending`, each for words or privacy the Producer has not accepted:
-`members-editor-view`, `members-researcher-view`, `members-viewer`,
-`members-invite-sent`, `members-conflict` and `members-open-to-join`. Their notes
-in `regions.json` say what differs.
+`members-516-reader-privacy` covers the Editor, Researcher and Viewer views,
+which show no email addresses and no ⋯ button on the person's own row. The
+button is the one use of `structure.absent`, which names a single design control
+by its exact path, tag, text and label. It must be missing from the app, and
+everything else is still compared.
+
+The two first sign-in views (`onb-new-account`, `onb-empty-name`) are `locked`
+against `tl1104-shell-r2-research-516`, which draws the app's general welcome
+and Sign out. Claude made the #516 decisions while the Producer was away, and
+the Producer asked on 2026-12-29 for them to be recorded.
 
 Four of the locked views,
 `members-20`, `members-long`, `members-owner-long` and `members-pending`, show
@@ -534,8 +540,8 @@ their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
 50 px shorter because Sign out and its margin sat below it. #573 moves the
 real action inside the captured main; the historical difference was a product
 difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
-sizes, but the profile regions remained pending (truthful copy, real Sign out
-and focus outline). The first-project card measured identical at both sizes;
+sizes, but the profile regions remained pending until #516 (truthful copy, real
+Sign out and focus outline). The first-project card measured identical at both sizes;
 its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
@@ -570,11 +576,13 @@ The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
 because the approved words name an Authoring script, its two sample edits, an
 email address the Research session does not carry, and "this browser" where the
 drafts live in one tab. The Producer approved those four lines on #903, and
-`session-expired-research-words` accepts exactly them. Expiry stays pending for
-one other reason: 92 pixels at the notice's four rounded corners, where the page
-behind shows through. The design draws a bare Authoring page there; the app draws
-the person's own Sources page, dimmed by the open Add a source window. Its lock
-is #1077. Welcome and returning were locked by #616;
+`session-expired-research-words` accepts exactly them. The remaining 92 pixels
+were at the notice's four rounded corners, where the page behind shows through.
+For #1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
+notice alone. With the page behind blanked on both sides, both nominal sizes
+measured 0 changed pixels and 0 structural differences, so expiry is locked.
+The existing wording exceptions remain unchanged; the notice, border and corners
+are still compared exactly. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 

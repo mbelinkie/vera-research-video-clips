@@ -174,7 +174,7 @@ export async function listLibrarySources(
   projectId: string,
   query: SourceListQuery,
 ) {
-  const pageSql = sourcePageSql("s.*");
+  const pageSql = sourcePageSql("s.*", query);
   const { rows } = await db.query(
     query.includeLoggedCounts ? countedSourcePage(pageSql) : pageSql,
     sourceListParams(projectId, query),
@@ -214,11 +214,12 @@ export function sourceListPredicates(
        AND (${subtypeParam}::text IS NULL OR s.details ->> 'subtype' = ${subtypeParam})`;
 }
 
-function sourcePageSql(fields: string) {
+function sourcePageSql(fields: string, query: SourceListQuery) {
   return `SELECT ${fields}, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE ${sourceListPredicates("$8", "$11")}
+       ${query.ids ? "AND s.id = ANY($12::uuid[])" : ""}
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
          FROM project_keyword_selected_scans($1, $10) latest
@@ -267,6 +268,7 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.keywordId ?? null,
     ProjectKeywordScannerSchemaVersion,
     query.subtype ?? null,
+    ...(query.ids ? [query.ids] : []),
   ];
 }
 
@@ -285,19 +287,20 @@ export async function readLibrarySourceChanges(
   query: SourceListQuery,
   known: CatalogKnownRows,
 ) {
-  const page = sourcePageSql("s.id, s.project_id, s.version");
+  const page = sourcePageSql("s.id, s.project_id, s.version", query);
+  const params = sourceListParams(projectId, query);
   const scoped = query.includeLoggedCounts ? countedSourcePage(page) : page;
   const { rows } = await db.query(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($12::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($${params.length + 1}::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body
      FROM revisions
      ORDER BY CASE WHEN $7::boolean THEN added_at END DESC NULLS LAST, id`,
-    [...sourceListParams(projectId, query), known],
+    [...params, known],
   );
   return changedRows(rows, mapSource);
 }
@@ -349,7 +352,8 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemImportProvenance = `(
+/** Where one project's own copy came from. `row` has that copy's id and project_id. */
+export const importProvenanceOf = (row: string) => `(
   SELECT jsonb_strip_nulls(jsonb_build_object(
     'originProjectId', p.origin_project_id,
     'originProjectName', p.origin_project_name,
@@ -362,8 +366,9 @@ const itemImportProvenance = `(
     'originalLoggerDisplayName', p.original_logger_display_name,
     'originalLoggedAt', p.original_logged_at
   )) FROM library_import_provenance p
-  WHERE p.project_id = i.project_id AND p.target_item_id = i.id
+  WHERE p.project_id = ${row}.project_id AND p.target_item_id = ${row}.id
 )`;
+const itemImportProvenance = importProvenanceOf("i");
 
 const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
   ${itemImportProvenance} AS import_provenance,

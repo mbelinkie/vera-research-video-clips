@@ -1169,3 +1169,55 @@ describe("desktop preferred evidence policy", () => {
     ).toEqual({ state: "not_required" });
   });
 });
+
+it("recovers a transient initial transcript failure on the next second without waiting for a normal poll", async () => {
+  vi.useFakeTimers();
+  let attempts = 0;
+  const published = publication(first, "Recovered words");
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path === keywordsPath) return Response.json(catalog());
+    if (path === transcriptPath(first))
+      return ++attempts === 1
+        ? apiError(500, "Temporary failure")
+        : Response.json(receipt(published));
+    throw new Error("Unexpected request");
+  });
+  try {
+    const hook = await video(request);
+    expect(hook.current.load.state).toBe("error");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expectReady(hook.current.load, published, ["Recovered", "words"]);
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(attempts).toBe(2);
+  } finally {
+    await cleanup?.();
+    vi.useRealTimers();
+  }
+});
+
+it("bounds a stalled publication body and ignores it when it finally arrives", async () => {
+  vi.useFakeTimers();
+  const stalled = deferred<unknown>();
+  const response = Response.json({});
+  vi.spyOn(response, "json").mockReturnValue(stalled.promise);
+  const published = publication(first, "Recovered words");
+  let attempts = 0;
+  const request = vi.fn<ResearchRequest>(async (path) => {
+    if (path === keywordsPath) return Response.json(catalog());
+    return ++attempts === 1 ? response : Response.json(receipt(published));
+  });
+  try {
+    const hook = await video(request);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(attempts).toBe(2);
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    expectReady(hook.current.load, published, ["Recovered", "words"]);
+    await act(async () =>
+      stalled.resolve(receipt(publication(first, "Stale words"))),
+    );
+    expectReady(hook.current.load, published, ["Recovered", "words"]);
+  } finally {
+    await cleanup?.();
+    vi.useRealTimers();
+  }
+});

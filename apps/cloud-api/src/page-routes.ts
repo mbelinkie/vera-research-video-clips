@@ -185,6 +185,24 @@ export function registerPageRoutes(
     },
   );
   app.get(
+    root + "/pages/:pageId/revisions/:revision/pdf-representation/digest",
+    async (request, reply) => {
+      const { projectId, pageId, revision } = Revision.parse(request.params);
+      const actor = await authenticate(request);
+      const { revisionHash } = z
+        .strictObject({ revisionHash: Digest })
+        .parse(request.query);
+      reply.header("cache-control", "private, no-store");
+      return lib.getPagePdfRepresentationDigest(
+        actor,
+        projectId,
+        pageId,
+        revision,
+        revisionHash,
+      );
+    },
+  );
+  app.get(
     root + "/pages/:pageId/revisions/:revision/pdf-representation",
     async (request, reply) => {
       reply.header("cache-control", "private, no-store");

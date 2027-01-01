@@ -11,6 +11,17 @@ import { liftedCode as failedHeadCode } from "./web-page-failed-head-code.genera
 import type { LiftedWebPageFailedHeadProps } from "./web-page-failed-head.generated.tsx";
 import { whyShown } from "./video-source-head-values.ts";
 
+// A Viewer can read the saved original, but cannot retry extraction, submit a
+// browser capture or create a quote. Keep the reason without write instructions.
+const viewerExtractionMessages = {
+  blocked: "This address or page could not be accessed publicly.",
+  unavailable: "The page could not be downloaded.",
+  not_html: "The address did not return a supported HTML page.",
+  too_large: "The page exceeded the extraction size limit.",
+  timed_out: "The page took too long to download.",
+  no_article: "No readable article text was found.",
+} satisfies Record<keyof typeof webPageExtractionMessages, string>;
+
 type FailedDesign = {
   pill: string;
   pillStyle(pill: string): string;
@@ -106,7 +117,9 @@ export function webPageFailedValues(
       pillStyle: design.pillStyle(design.pill),
       body:
         (failed
-          ? webPageExtractionMessages[extraction.reason]
+          ? (data.canWrite
+              ? webPageExtractionMessages
+              : viewerExtractionMessages)[extraction.reason]
           : "Clean article text is unavailable for this source.") +
         // As r14's capOther says it (line 634), once that is known.
         (failed && data.quotesLoaded && !quotes.length

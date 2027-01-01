@@ -570,8 +570,62 @@
   overflow-anchor: none;
   position: relative;
 }
-.pdf-reader-sheet + .pdf-reader-sheet {
+.pdf-page-caption {
+  display: block;
+  height: 16px;
+  margin-block-end: 6px;
+  overflow: hidden;
+  color: #8b929e;
+  font:
+    500 11px/16px Inter,
+    sans-serif;
+  text-align: center;
+  white-space: nowrap;
+  user-select: none;
+}
+/* Keep native word movement from stopping in the caption. */
+.pdf-page-caption::before {
+  content: attr(data-caption);
+}
+.pdf-page-caption:not(:first-child) {
   margin-block-start: 12px;
+}
+.pdf-saved-mark {
+  position: absolute;
+  background: rgb(214 170 70 / 24%);
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+/* The selection's two ends: a bar beside the words and a knob to hold. */
+.pdf-selection-handle {
+  position: absolute;
+  z-index: 3;
+  width: 2px;
+  margin-inline-start: -1px;
+  background: #2b5fb3;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.pdf-selection-handle::after {
+  content: "";
+  position: absolute;
+  left: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #2b5fb3;
+  box-shadow: 0 0 0 2px #fff;
+}
+.pdf-selection-handle.start::after {
+  top: -11px;
+}
+.pdf-selection-handle.end::after {
+  bottom: -11px;
+}
+/* A PDF that isn't ready shows only that; its citation line comes after. */
+.pdf-workspace:has(> .pdf-preparation) ~ .research-detail {
+  display: none;
 }
 .pdf-unavailable-sheet {
   min-height: 320px;
