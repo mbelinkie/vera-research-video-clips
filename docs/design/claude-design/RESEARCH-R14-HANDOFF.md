@@ -92,6 +92,19 @@ The design-fidelity gate (`design/fidelity/README.md`) checks every committed fi
 | ----------------------------------------------------------- | ------------------------------------------------------------------ |
 | `TL1104 VERA shell r2 - Research 1170 account menu.dc.html` | `a5c72165c871136b85b17045ecd9047e8a7eae8283d656778aee74bb7d53aa56` |
 
+### Research #516 — First sign-in without an inviter (2026-12-29)
+
+[The decision to keep the app as it is](https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386). VERA does not know who invited a new person or to which project, so the page where they give their name has a general welcome, and Sign out beside Continue. Claude decided this while the Producer was away, and on December 29 the Producer asked for it to be recorded. The revision starts from the #848 file and changes only that page: the logo in place of the badge, its four sentences, and Continue with the account menu's own Sign out row beside it. "No project yet" is not compared with this file. The Producer has not looked at it separately.
+
+| Size     | Before                                                                 | After                                                                     |
+| -------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| 1280×800 | ![An inviter and a project](screenshots/issue-516/before-1280x800.png) | ![General welcome and Sign out](screenshots/issue-516/after-1280x800.png) |
+| 1024×768 | ![An inviter and a project](screenshots/issue-516/before-1024x768.png) | ![General welcome and Sign out](screenshots/issue-516/after-1024x768.png) |
+
+| File                                                        | SHA-256                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| `TL1104 VERA shell r2 - Research 516 first sign-in.dc.html` | `5ac021f76c6950c550711ce4aa758721e450a0de60549ed1ee4cbaa00a615c5d` |
+
 ## Shared Project settings r7 (TL1106)
 
 The Producer [approved r7 on December 8, 2026](https://github.com/mbelinkie/vera-script-to-timeline/issues/1106#issuecomment-7525151271). The files below are copied byte for byte from Timeline PR #1993 revision `0670d5e4`, approved ZIP SHA-256 `0349c9b469360cad750cc9d407b2300fbf2f1c6b37ff41e7906c52606bfb2e9b`. Only the pending Research Project settings region changes authority; the existing r2 header, account and other locks remain unchanged. The repo package contains the approved gray presenter placeholder and the same `support.js` already hash-listed above.
