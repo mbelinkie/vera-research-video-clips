@@ -82,7 +82,7 @@ export function VideoTransport({
   playerRef: RefObject<YouTubePlayerHandle | null>;
   onReady?: () => void;
   /** Seek to a moment (it waits for the player if it is not ready yet). */
-  onCue(timecodeMs: number): void;
+  onCue(timecodeMs: number, reason: "moment" | "start"): void;
   /** Where Capture Frame's tools mount (RS#257), below the transport. */
   tools?: ReactNode;
   /** The playhead in seconds and whether it plays (the transcript, 13d), and
@@ -383,7 +383,7 @@ export function VideoTransport({
       stopClip: pause,
       cue: (timecodeMs) => {
         pause();
-        onCue(timecodeMs);
+        onCue(timecodeMs, "moment");
         say(`Cued to ${momentTime(timecodeMs)}, paused.`);
       },
       ...(capture
@@ -395,7 +395,7 @@ export function VideoTransport({
               }
               if (!capture.startMoment(moment)) return;
               pause();
-              onCue(moment.timecodeMs);
+              onCue(moment.timecodeMs, "start");
               say(
                 `In set at ${momentTime(moment.timecodeMs)} from the moment. Set Out, then log the clip.`,
               );

@@ -1602,6 +1602,7 @@ export function ResearchProject({
                     load={reviewLoad}
                     translation={translation}
                     keywordTarget={playback.keywordTarget}
+                    momentCueRef={playback.momentCueRef}
                     keywords={transcript.keywords}
                     clips={railRecords.clips}
                     userId={userId}
