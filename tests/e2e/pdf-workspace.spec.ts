@@ -2482,6 +2482,242 @@ for (const height of [8000, 14400] as const) {
   });
 }
 
+test("#1027 replays a cancelled committed PDF link across Add entry paths, but not after confirmation or a scope change", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
+  const cloud = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    publicPdfReader: async () => pdfFixture(firstPdfLine),
+  });
+  const link = "https://example.org/cancelled.pdf";
+  const owner = randomUUID();
+  const other = randomUUID();
+  const auth = (user: string) => ({
+    authorization: `Bearer ${user}|fixture:${user}`,
+  });
+  const writes: {
+    projectId: string;
+    authorization: string | undefined;
+    key: string;
+    sourceId: string;
+  }[] = [];
+  // One barrier per cancelled request: wait only after real catalog commit.
+  let held: { promise: Promise<void>; release: () => void } | undefined;
+  function holdNextReceipt() {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => (release = resolve));
+    held = { promise, release };
+  }
+  let deliveredOrDiscarded = 0;
+  try {
+    for (const user of [owner, other]) {
+      const registered = await cloud.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers: auth(user),
+        payload: { displayName: `PDF researcher ${user}` },
+      });
+      expect(registered.statusCode, registered.body).toBe(200);
+    }
+    async function project(name: string) {
+      const created = await cloud.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: auth(owner),
+        payload: { name },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      return created.json<{ id: string }>().id;
+    }
+    const first = await project("PDF retry project");
+    const second = await project("Other PDF retry project");
+    // Synthetic existing membership: use the same project for the account
+    // boundary rather than conflating an account change with a project change.
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'editor')",
+      [second, other],
+    );
+    async function rows(projectId: string) {
+      const response = await cloud.inject({
+        url: `/api/projects/${projectId}/sources`,
+        headers: auth(owner),
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ id: string; kind: string }[]>();
+    }
+    await page.route("**/cloud-api/api/**", async (route) => {
+      const request = route.request();
+      const target = new URL(request.url());
+      const url = target.pathname.slice("/cloud-api".length) + target.search;
+      const headers = await request.allHeaders();
+      const isPdf =
+        request.method() === "POST" && url.endsWith("/pdfs/from-url");
+      const barrier = isPdf ? held : undefined;
+      const response = await cloud.inject({
+        method: request.method() as "GET" | "POST" | "PATCH" | "DELETE",
+        url,
+        headers,
+        ...(request.postDataBuffer()
+          ? { payload: request.postDataBuffer()! }
+          : {}),
+      });
+      if (isPdf) {
+        expect(response.statusCode, response.body).toBe(201);
+        const body = request.postDataJSON() as {
+          url: string;
+          idempotencyKey: string;
+        };
+        expect(body.url).toBe(link);
+        writes.push({
+          projectId: url.split("/")[3]!,
+          authorization: headers.authorization,
+          key: body.idempotencyKey,
+          sourceId: response.json<{ id: string }>().id,
+        });
+      }
+      if (barrier) {
+        await barrier.promise;
+        // The user already cancelled; discard the receipt like a lost network
+        // response. Chromium may already have cancelled the intercepted route.
+        await route.abort().catch(() => {});
+        deliveredOrDiscarded++;
+        return;
+      }
+      await route.fulfill({
+        status: response.statusCode,
+        body: response.rawPayload,
+        ...(response.headers.etag
+          ? { headers: { etag: String(response.headers.etag) } }
+          : {}),
+        ...(response.headers["content-type"]
+          ? { contentType: String(response.headers["content-type"]) }
+          : {}),
+      });
+    });
+
+    async function connect(user: string, projectId: string) {
+      await page
+        .getByLabel("Development session credential")
+        .fill(auth(user).authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(projectId);
+    }
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const workspace = page.getByLabel("PDF workspace");
+    async function submit(entry: "Link" | "PDF") {
+      await page.getByRole("button", { name: "+ Add source" }).click();
+      await dialog.getByRole("tab", { name: entry, exact: true }).click();
+      if (entry === "PDF") {
+        await dialog.getByRole("radio", { name: "Public URL" }).click();
+        await dialog.getByLabel("PDF URL").fill(link);
+      } else await dialog.getByLabel("Link", { exact: true }).fill(link);
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+    }
+    async function cancelCommitted(entry: "Link" | "PDF", count: number) {
+      holdNextReceipt();
+      await submit(entry);
+      await expect.poll(() => writes.length).toBe(count);
+      await expect(dialog.getByRole("status")).toHaveText("Saving…");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      const discarded = deliveredOrDiscarded;
+      held!.release();
+      held = undefined;
+      await expect.poll(() => deliveredOrDiscarded).toBe(discarded + 1);
+      await expect(workspace).toHaveCount(0);
+    }
+    async function confirmed(entry: "Link" | "PDF", count: number) {
+      await submit(entry);
+      await expect.poll(() => writes.length).toBe(count);
+      await expect(dialog).toHaveCount(0);
+      await expect(workspace).toHaveCount(0);
+      // Injected requests have no runtime worker. Prepare the retained PDF
+      // pages through the same durable path as the other reader fixtures.
+      while (await catalog.library.runPdfPreparationOnce(preparePdfPage)) {}
+      // Adding stays on Sources. Open the confirmed row by ID because a
+      // deliberate repeat can have the same title as the original.
+      const { sourceId } = writes[count - 1]!;
+      await page
+        .locator(`[data-srow="${sourceId}"]`)
+        .getByRole("button", { name: link, exact: true })
+        .click();
+      await expect(workspace).toBeVisible();
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 1" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText(firstPdfLine, { timeout: 30_000 });
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await expect(workspace).toHaveCount(0);
+    }
+
+    await page.goto("/");
+    await connect(owner, first);
+    await cancelCommitted("Link", 1);
+    expect(await rows(first)).toMatchObject([
+      { id: writes[0]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Retry by the other entry path: same key, same actual stored row.
+    await confirmed("PDF", 2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(await rows(first)).toMatchObject([
+      { id: writes[0]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Confirmation retires the pending intent; deliberate repeat is a new PDF.
+    await confirmed("Link", 3);
+    expect(writes[2]!.key).not.toBe(writes[1]!.key);
+    expect(writes[2]!.sourceId).not.toBe(writes[1]!.sourceId);
+    expect((await rows(first)).map(({ id }) => id).sort()).toEqual(
+      [writes[0]!.sourceId, writes[2]!.sourceId].sort(),
+    );
+
+    // Leave a new, unanswered intent behind before changing project.
+    await cancelCommitted("PDF", 4);
+    await page.getByLabel("Target project").selectOption(second);
+    await cancelCommitted("Link", 5);
+    expect(writes[4]).toMatchObject({
+      projectId: second,
+      authorization: auth(owner).authorization,
+    });
+    expect(writes[4]!.key).not.toBe(writes[3]!.key);
+    expect(await rows(second)).toMatchObject([
+      { id: writes[4]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Change the development credential in the same browser document and
+    // project: even a module-global registry must not leak the old key.
+    await connect(other, second);
+    await confirmed("PDF", 6);
+    expect(writes[5]).toMatchObject({
+      projectId: second,
+      authorization: auth(other).authorization,
+    });
+    expect(writes[5]!.key).not.toBe(writes[4]!.key);
+    expect((await rows(second)).map(({ id }) => id).sort()).toEqual(
+      [writes[4]!.sourceId, writes[5]!.sourceId].sort(),
+    );
+    expect(new Set(writes.map(({ key }) => key)).size).toBe(5);
+  } finally {
+    held?.release();
+    await cloud.close();
+    await database.close();
+  }
+});
+
 test("Viewer finds across printed PDF pages and copies exact words with citation without logging", async ({
   page,
 }) => {
