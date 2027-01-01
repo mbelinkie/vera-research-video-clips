@@ -862,7 +862,9 @@ export function PdfWorkspace({
     skippedPages,
   ]);
   const ocr = usePdfOcr(pdf, searchScope);
-  const noSelectableText = allScanned && ocr.pages.size === 0;
+  // A digest-bound staged quote remains usable after session OCR is cleared
+  // (citation refresh or reopening the source). Keep its form and Clear action.
+  const noSelectableText = allScanned && ocr.pages.size === 0 && !pending;
   const recognizing = ocr.status?.kind === "running";
   const recognitionAllowed = !pending && !activeCapture && !recognizing;
   const search = usePdfSearch(

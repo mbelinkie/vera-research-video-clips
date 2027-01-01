@@ -468,11 +468,50 @@ async function pdfWorkspaceScenario(
       await page.mouse.up();
       const form = workspace.getByRole("form", { name: "Log PDF quote" });
       await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+      const note = "Retain this recognized passage while editing its citation.";
+      if (readerCheck === "ocr-scan-only") {
+        await form.getByRole("button", { name: "Add topics or note" }).click();
+        await form
+          .getByRole("textbox", { name: "Note", exact: true })
+          .fill(note);
+        await page
+          .getByLabel("Publisher", { exact: true })
+          .fill("Revised Press");
+        await page.getByRole("button", { name: "Save citation" }).click();
+        await expect(page.getByText("Citation saved.")).toBeVisible();
+        await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+        await expect(form.getByLabel("Note", { exact: true })).toHaveValue(
+          note,
+        );
+        await page
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await expect(workspace).toHaveCount(0);
+        await page
+          .getByRole("button", { name: "Public record.pdf", exact: true })
+          .click();
+        await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+        await expect(form.getByLabel("Note", { exact: true })).toHaveValue(
+          note,
+        );
+        await expect(
+          form.getByRole("button", { name: "Clear", exact: true }),
+        ).toBeEnabled();
+        expect(quotePosts).toBe(0);
+      }
       await form.getByRole("button", { name: "Log quote · Q" }).click();
       await expect(
         workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
       ).toBeVisible();
       expect(savedQuotes).toHaveLength(1);
+      if (readerCheck === "ocr-scan-only") {
+        expect(savedQuotes).toMatchObject([
+          {
+            notes: note,
+            content: { text: "Scanned evidence", highlight: { page: 1 } },
+          },
+        ]);
+      }
       expect(quotePosts).toBe(1);
       await expect(
         workspace
@@ -2733,7 +2772,7 @@ test("RS-1233 recognizes raster PDF text locally, finds and quotes it, and permi
   );
 });
 
-test("RS-1233 recognized words in an entirely scanned PDF can be quoted", async ({
+test("RS-1233 recognized words in an entirely scanned PDF retain an unfinished quote through citation edits and reopening", async ({
   page,
 }) => {
   test.setTimeout(180_000);
