@@ -442,6 +442,7 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
   const otherRequest = vi.fn(async () => []);
   const opened = vi.fn();
   const created = vi.fn(async () => {});
+  let currentRead = true;
   // Keep the real hosted mode effect and the real Home component together.
   // The read ignores abort on purpose, so late replies exercise the guard.
   function Home({
@@ -460,7 +461,7 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
       () => ({ generation, projects }),
       [generation, projects],
     );
-    const current = useCallback(() => visible, [visible]);
+    const current = useCallback(() => visible && currentRead, [visible]);
     useHomeRead(scope, visible, read, current, setState);
     const openingMode = (p: HomeProject) =>
       homeOpeningMode(p, scope, state?.confirmed, state?.settled);
@@ -490,11 +491,18 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
     expect(panel.host.querySelector(selector)).toBeNull();
     expect(panel.host.querySelector("[data-home-empty]")).toBeNull();
     expect(panel.host.textContent).toContain("Loading project opening modes");
+    // The hosted latest-list ref can change before effect cleanup. Even with
+    // a still-live AbortSignal, that response must not become authoritative.
+    currentRead = false;
+    expect(reads[0]!.signal?.aborted).toBe(false);
+    expect(reads[0]!.active()).toBe(false);
+    await act(async () => reads[0]!.resolve(payload("research")));
+    expect(panel.host.querySelector(selector)).toBeNull();
+    currentRead = true;
     await panel.rerender(<Home listed={restored} />);
     expect(reads).toHaveLength(2);
     expect(reads[0]!.signal?.aborted).toBe(true);
     expect(reads[0]!.active()).toBe(false);
-    await act(async () => reads[0]!.resolve(payload("research")));
     expect(panel.host.querySelector(selector)).toBeNull();
     expect(opened).not.toHaveBeenCalled();
     await act(async () => reads[1]!.reject(new Error("unavailable")));

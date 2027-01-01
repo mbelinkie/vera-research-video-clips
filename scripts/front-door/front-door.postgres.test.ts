@@ -346,106 +346,176 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
   });
 
   // #286, with nothing pretended but the sign-in page.
-  it("archives, restores and deletes from either mode, and tells whoever has it open", async () => {
-    const owner = await stack.signIn("owner");
-    const editor = await stack.signIn("editor");
-    const api = async (
-      who: typeof owner,
-      method: string,
-      path: string,
-      body?: unknown,
-    ) => {
-      const response = await stack.call(who, method, "/api" + path, body);
-      expect(response.status, path).toBeLessThan(300);
-      return (await response.json()) as Record<string, never>;
-    };
-    const name = "Both modes";
-    const { id } = await api(owner, "POST", "/projects", { name });
-    const { handle } = await api(editor, "GET", "/session/profile");
-    const invitation = await api(owner, "POST", `/projects/${id}/invitations`, {
-      handle,
-      role: "editor",
-      idempotencyKey: randomUUID(),
-      expiresInDays: 7,
-    });
-    await api(editor, "PATCH", `/project-invitations/${invitation.id}`, {
-      decision: "accept",
-      expectedVersion: invitation.version,
-      idempotencyKey: randomUUID(),
-    });
-    const errors: string[] = [];
-    const enter = async (who: "owner" | "editor") => {
-      const context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
-      });
-      stack.next.who = who;
-      const page = await context.newPage();
-      page.on("pageerror", (error) => errors.push(error.message));
-      return page;
-    };
-    const authoring = async (page: Page) => {
-      await page.goto(`${stack.origin}/p/${id}/authoring`);
-      await page.locator('#next-frame[data-state="ready"]').waitFor();
-    };
-    const left = async (page: Page, kind: string) => {
-      await page
-        .locator(`[data-project-left="${kind}"]`)
-        .waitFor({ timeout: 20_000 });
-      expect(new URL(page.url()).pathname).toBe("/");
-      expect(await page.locator("[data-project-left]").innerText()).toContain(
-        name,
+  it.each([
+    {
+      name: "archives, restores and deletes from either mode, and tells whoever has it open",
+      delayed: false,
+    },
+    {
+      name: "archives, restores and deletes with a delayed opening mode",
+      delayed: true,
+    },
+  ])(
+    "$name",
+    async ({ delayed }) => {
+      const owner = await stack.signIn("owner");
+      const editor = await stack.signIn("editor");
+      const api = async (
+        who: typeof owner,
+        method: string,
+        path: string,
+        body?: unknown,
+      ) => {
+        const response = await stack.call(who, method, "/api" + path, body);
+        expect(response.status, path).toBeLessThan(300);
+        return (await response.json()) as Record<string, never>;
+      };
+      const name = "Both modes";
+      const { id } = await api(owner, "POST", "/projects", { name });
+      const { handle } = await api(editor, "GET", "/session/profile");
+      const invitation = await api(
+        owner,
+        "POST",
+        `/projects/${id}/invitations`,
+        {
+          handle,
+          role: "editor",
+          idempotencyKey: randomUUID(),
+          expiresInDays: 7,
+        },
       );
-      expect(await page.locator(`[data-popen="${id}"]`).count()).toBe(0);
-    };
-    const ownerPage = await enter("owner");
-    await authoring(ownerPage);
-    const editorPage = await enter("editor");
-    await authoring(editorPage);
-    try {
-      // Archived in Authoring. The editor was in Authoring too.
-      await ownerPage.locator("[data-gear]").click();
-      await ownerPage.locator('[data-set-nav="general"]').click();
-      await ownerPage.locator('[data-closure-open="archive"]').click();
-      await ownerPage.locator("[data-closure-confirm]:enabled").click();
-      await left(ownerPage, "archived");
-      await left(editorPage, "archived");
-      // Restored from the list, and open for work again in both modes.
-      await ownerPage.locator("[data-archived-link]").click();
-      await ownerPage.locator(`[data-restore="${id}"]`).click();
-      const restored = ownerPage.locator(`[data-popen="${id}"]`);
-      // The row can appear before /api/home supplies the owner's last mode.
-      await restored
-        .and(ownerPage.locator(`[href="/p/${id}/authoring"]`))
-        .click();
-      await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
-      await ownerPage.goto(`${stack.origin}/p/${id}/research`);
-      await ownerPage
-        .locator(".research-frame-header")
-        .getByRole("heading", { name, exact: true })
-        .waitFor();
+      await api(editor, "PATCH", `/project-invitations/${invitation.id}`, {
+        decision: "accept",
+        expectedVersion: invitation.version,
+        idempotencyKey: randomUUID(),
+      });
+      const errors: string[] = [];
+      const enter = async (who: "owner" | "editor") => {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 800 },
+        });
+        stack.next.who = who;
+        const page = await context.newPage();
+        page.on("pageerror", (error) => errors.push(error.message));
+        return page;
+      };
+      const authoring = async (page: Page) => {
+        await page.goto(`${stack.origin}/p/${id}/authoring`);
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+      };
+      const left = async (page: Page, kind: string) => {
+        await page
+          .locator(`[data-project-left="${kind}"]`)
+          .waitFor({ timeout: 20_000 });
+        expect(new URL(page.url()).pathname).toBe("/");
+        expect(await page.locator("[data-project-left]").innerText()).toContain(
+          name,
+        );
+        expect(await page.locator(`[data-popen="${id}"]`).count()).toBe(0);
+      };
+      const ownerPage = await enter("owner");
+      await authoring(ownerPage);
+      const editorPage = await enter("editor");
       await authoring(editorPage);
-      // Research moved Delete to the project's menu on Home (#980).
-      await ownerPage.locator("[data-vera-home]").click();
-      await ownerPage.waitForURL(`${stack.origin}/`);
-      await ownerPage.locator(`[data-release-menu-trigger="${id}"]`).click();
-      await ownerPage.locator('[data-closure-open="delete"]').click();
-      await ownerPage.locator("[data-closure-name]").fill(name);
-      await ownerPage.locator("[data-closure-confirm]:enabled").click();
-      await ownerPage.getByText(`${name} was deleted for everyone.`).waitFor();
-      await restored.waitFor({ state: "detached" });
-      await left(editorPage, "gone");
-      for (const who of [owner, editor])
-        for (const path of [
-          `/api/projects/${id}/my-membership`,
-          `/authoring/projects/${id}/document`,
-        ])
-          expect((await stack.call(who, "GET", path)).status, path).toBe(403);
-      expect(errors).toEqual([]);
-    } finally {
-      await ownerPage.context().close();
-      await editorPage.context().close();
-    }
-  }, 90_000);
+      let releaseMode!: () => void;
+      const modeRelease = new Promise<void>((resolve) => {
+        releaseMode = resolve;
+      });
+      let heldMode: string | undefined;
+      const wrongModeRequests: string[] = [];
+      ownerPage.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (
+          path === `/p/${id}/research` ||
+          path === `/api/projects/${id}/opened`
+        )
+          wrongModeRequests.push(path);
+      });
+      try {
+        // Archived in Authoring. The editor was in Authoring too.
+        await ownerPage.locator("[data-gear]").click();
+        await ownerPage.locator('[data-set-nav="general"]').click();
+        await ownerPage.locator('[data-closure-open="archive"]').click();
+        await ownerPage.locator("[data-closure-confirm]:enabled").click();
+        await left(ownerPage, "archived");
+        await left(editorPage, "archived");
+        // Restored from the list, and open for work again in both modes.
+        await ownerPage.locator("[data-archived-link]").click();
+        if (delayed) {
+          await ownerPage.route("**/api/home", async (route) => {
+            const response = await route.fetch();
+            const payload = response.ok() ? await response.json() : null;
+            const row = payload?.projects?.find(
+              (project: { projectId: string }) => project.projectId === id,
+            );
+            // Only hold a real response that contains the restored member. An
+            // older active-only list must not satisfy this synchronization.
+            if (row) {
+              heldMode = row.opensIn;
+              await modeRelease;
+            }
+            await route.fulfill({ response });
+          });
+        }
+        await ownerPage.locator(`[data-restore="${id}"]`).click();
+        const restored = ownerPage.locator(`[data-popen="${id}"]`);
+        if (delayed) {
+          await expect
+            .poll(() => heldMode, { timeout: 20_000 })
+            .toBe("authoring");
+          // Restore has completed both list refreshes; the new list initiated
+          // a real mode read, but its reply has not been delivered.
+          await ownerPage
+            .getByText(`“${name}” is back in everyone’s project list.`, {
+              exact: true,
+            })
+            .waitFor();
+          expect(await restored.count()).toBe(0);
+          await ownerPage
+            .getByText("Loading project opening modes…", { exact: true })
+            .waitFor();
+          expect(wrongModeRequests).toEqual([]);
+          releaseMode();
+        }
+        // The first actionable card, without qualifying its href.
+        await restored.click();
+        await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
+        await ownerPage.locator('#next-frame[data-state="ready"]').waitFor();
+        expect(wrongModeRequests).toEqual([]);
+        await ownerPage.goto(`${stack.origin}/p/${id}/research`);
+        await ownerPage
+          .locator(".research-frame-header")
+          .getByRole("heading", { name, exact: true })
+          .waitFor();
+        await authoring(editorPage);
+        // Research moved Delete to the project's menu on Home (#980).
+        await ownerPage.locator("[data-vera-home]").click();
+        await ownerPage.waitForURL(`${stack.origin}/`);
+        await ownerPage.locator(`[data-release-menu-trigger="${id}"]`).click();
+        await ownerPage.locator('[data-closure-open="delete"]').click();
+        await ownerPage.locator("[data-closure-name]").fill(name);
+        await ownerPage.locator("[data-closure-confirm]:enabled").click();
+        await ownerPage
+          .getByText(`${name} was deleted for everyone.`)
+          .waitFor();
+        await restored.waitFor({ state: "detached" });
+        await left(editorPage, "gone");
+        for (const who of [owner, editor])
+          for (const path of [
+            `/api/projects/${id}/my-membership`,
+            `/authoring/projects/${id}/document`,
+          ])
+            expect((await stack.call(who, "GET", path)).status, path).toBe(403);
+        expect(errors).toEqual([]);
+      } finally {
+        releaseMode();
+        if (delayed) await ownerPage.unrouteAll({ behavior: "wait" });
+        await ownerPage.context().close();
+        await editorPage.context().close();
+      }
+    },
+    90_000,
+  );
 
   it("ends a removed member's access in both modes at once", async () => {
     const editor = await stack.signIn("editor");
