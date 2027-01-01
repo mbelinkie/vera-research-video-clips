@@ -23348,29 +23348,34 @@ for (const viewport of [
       content: { text: "Not in receipt" },
     });
     const prefix = `**/cloud-api/api/projects/${projectId}/library`;
-    await page.route(prefix + "/import-search?**", (route) =>
-      route.fulfill({
+    await page.route(prefix + "/import-search?**", (route) => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      const already = query === "already imported";
+      const results =
+        query === "unmatched"
+          ? []
+          : already
+            ? [originItem]
+            : [originItem, ...extraOriginItems];
+      return route.fulfill({
         json: {
           targetProjectId: projectId,
           targetRole: "owner",
           projects: [origin],
           loggers: [{ id: userId, name: "Fixture Owner" }],
           hasMoreLoggers: false,
-          results:
-            new URL(route.request().url()).searchParams.get("q") === "unmatched"
-              ? []
-              : [originItem, ...extraOriginItems].map((item) => ({
-                  project: origin,
-                  item,
-                  source,
-                  loggerName: "Fixture Owner",
-                  canImport: true,
-                  copyStatus: "new",
-                })),
+          results: results.map((item) => ({
+            project: origin,
+            item,
+            source,
+            loggerName: "Fixture Owner",
+            canImport: !already,
+            copyStatus: already ? "already" : "new",
+          })),
           hasMore: false,
         },
-      }),
-    );
+      });
+    });
     let posts = 0;
     let sent: unknown;
     await page.route(prefix + "/imports", async (route) => {
@@ -23469,6 +23474,28 @@ for (const viewport of [
       "font-size",
       "11.5px",
     );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "color",
+      "rgb(154, 161, 171)",
+    );
+    await expect(cancel).toHaveCSS("height", "30px");
+    await expect(cancel).toHaveCSS("font-size", "12.5px");
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "font-size",
+      "11px",
+    );
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "color",
+      "rgb(143, 184, 214)",
+    );
+    await expect(dialog.locator(".ri-row-source").first()).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
     await expect(dialog.getByText("Tick all 3 results")).toHaveCSS(
       "color",
       "rgb(231, 228, 221)",
@@ -23478,6 +23505,27 @@ for (const viewport of [
       dialog.getByText(originItem.id, { exact: true }),
     ).toBeVisible();
     const ticks = dialog.locator("[data-tick]");
+    await search.fill("already imported");
+    const alreadyStatus = dialog.getByText("Already in this Library", {
+      exact: true,
+    });
+    await expect(alreadyStatus).toHaveCSS("font-weight", "600");
+    await expect(alreadyStatus).toHaveCSS("color", "rgb(231, 228, 221)");
+    await expect(ticks).toHaveCount(1);
+    await expect(ticks.first()).toBeDisabled();
+    await expect(ticks.first()).toHaveCSS("opacity", "1");
+    await expect(ticks.first()).toHaveCSS("width", "16px");
+    await expect(ticks.first()).toHaveCSS(
+      "border-top-color",
+      "rgb(107, 114, 124)",
+    );
+    await expect(ticks.first()).toHaveCSS(
+      "background-color",
+      "rgb(27, 30, 36)",
+    );
+    await expect(dialog.getByText(copy.id, { exact: true })).toHaveCount(0);
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(ticks).toHaveCount(3);
     await ticks.first().press("Space");
     await expect(dialog.getByRole("listitem").first()).toHaveCSS(
       "background-color",
@@ -23536,6 +23584,18 @@ for (const viewport of [
       "line-height",
       "23.25px",
     );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-weight",
+      "400",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "color",
+      "rgb(217, 220, 226)",
+    );
     await expect(preview.getByText("Topics", { exact: true })).toHaveCount(0);
     await expect(preview.getByText("Note", { exact: true })).toHaveCount(0);
     await expect(previewClose).toBeVisible();
@@ -23557,6 +23617,13 @@ for (const viewport of [
     await go.press("Enter");
     await expect(dialog.locator("[data-imp-banner]")).toContainText(
       "Fixture refusal",
+    );
+    await expect(dialog.locator("[data-imp-banner] strong")).toHaveText(
+      "Nothing was imported.",
+    );
+    await expect(dialog.locator("[data-imp-banner]")).toHaveCSS(
+      "font-size",
+      "12.5px",
     );
     await expect(go).toHaveText("Try again");
     await expect(go).toBeFocused();

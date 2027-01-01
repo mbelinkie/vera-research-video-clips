@@ -129,26 +129,35 @@ the same account and admission after a fresh server check, and drops it on a
 confirmed sign-out, another account, a lost or changed admission, or Close.
 The dialog then reopens at **Check again** with the same operation.
 
-## r3 comparison scope
+## r3 comparison and exceptions requested
 
 The approved r3 governs the Research import dialog. Authoring placement and
 Research arrivals and provenance outside the dialog have their own acceptance.
+Use the two-size synthetic pairs to review the dialog. Native pointer,
+keyboard and VoiceOver still need their separate checks.
 
-- The search result and preview show the real **origin** item UUID. The catalog
-  does not have r3's short display codes. The UUID can wrap within the preview
-  heading while the controls stay alongside it.
-- An already-imported result says “Already in this Library”. The search
-  contract exposes that status without the **target** item ID or target counts.
-- Preview images use existing authorized still and reference-picture reads.
-  The mockup supplies clip posters that the import search contract does not
-  provide. Clip previews show the available text, source, and timecode.
-- Recovery after a connection break follows the account and admission checks
-  above. A sent import can resume after the same account reconnects.
+### Requested exceptions for the Producer
 
-These entries describe product scope and remaining visual differences. They do
-not record Producer-approved exceptions. Compare with the locked r3 at
-1280×800 and 1024×768. Synthetic browser checks exercise the dialog independently
-of the remaining native pointer, keyboard and VoiceOver checks.
+- **Origin UUIDs.** The results and preview show the catalog's actual origin
+  UUID in place of the prototype's short display code. The UUID can wrap
+  within the heading while Back, Close and the kind tag stay alongside it.
+- **Already-imported status.** The row says “Already in this Library”. The
+  search contract provides the status without disclosing the target item ID or
+  target counts. It does not support the prototype's “as Q-0047” suffix.
+- **Clip posters.** The prototype supplies posters for clips. The import
+  search contract does not supply them. An available still or a saved quote
+  reference picture uses its existing authorized read. Clip previews show the
+  available text, source and timecode.
+- **Refusal and reconnection messages.** The banner follows the prototype's
+  layout and emphasises the lead sentence. Its detail reports the server
+  reason or the outcome that is actually known. When the account reconnects,
+  retry and Check again use the original submitted operation under the
+  admission rules above.
+
+These differences are proposed for review. The Producer's acceptance of each
+is pending. Synthetic items and matching prototype states can use different
+content. Such pairs support comparison of the controls and layout, and
+full matched-data pixel parity remains unverified.
 
 ## Independent pre-code design review
 

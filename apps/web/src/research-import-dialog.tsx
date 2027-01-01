@@ -254,7 +254,7 @@ function ImportDialog({
   const [showTicked, setShowTicked] = useState(false);
   const [previewKey, setPreviewKey] = useState<string>();
   const [phase, setPhase] = useState<Phase>(pending ? "unknown" : "search");
-  const [banner, setBanner] = useState("");
+  const [banner, setBanner] = useState<{ lead: string; detail?: string }>();
   const [lost, setLost] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchError, setSearchError] = useState("");
@@ -364,7 +364,7 @@ function ImportDialog({
     setPreviewKey(undefined);
     setShowTicked(false);
     setPhase("search");
-    setBanner("");
+    setBanner(undefined);
     setLost([]);
     setLoadedScope(undefined);
     // Only the scope it was reopened for, never a later one, takes it over.
@@ -375,9 +375,10 @@ function ImportDialog({
       drafts?.consume(pendingImportKey(actorId, targetProjectId));
       focusImport.current = true;
       setPhase("unknown");
-      setBanner(
-        "VERA lost its connection before it heard back. The import may have finished. Check again to find out. Checking never adds anything twice.",
-      );
+      setBanner({
+        lead: "VERA lost its connection before it heard back. The import may have finished.",
+        detail: "Check again to find out. Checking never adds anything twice.",
+      });
     }
     return () => {
       active.current = false;
@@ -696,13 +697,13 @@ function ImportDialog({
     const selection = shift ? rangeRows(visible, anchor.current, key) : [row];
     setTicks((old) => tickRows(old, selection, currentRole, !old.has(key)));
     anchor.current = key;
-    setBanner("");
+    setBanner(undefined);
     setPhase("search");
   }
 
   function close() {
     if (running.current) {
-      setBanner("The import can’t be stopped partway.");
+      setBanner({ lead: "The import can’t be stopped partway." });
       return;
     }
     onClose();
@@ -746,7 +747,7 @@ function ImportDialog({
     const controller = new AbortController();
     readController.current = controller;
     setPhase(mode === "check" ? "checking" : "importing");
-    setBanner("");
+    setBanner(undefined);
     let dispatched = false;
     let received = false;
     try {
@@ -763,14 +764,17 @@ function ImportDialog({
         if (mode === "submit") {
           settle();
           setPhase("failed");
-          setBanner(
-            "Nothing was imported. Access changed. Your other ticks are kept.",
-          );
+          setBanner({
+            lead: "Nothing was imported.",
+            detail: "Access changed. Your other ticks are kept.",
+          });
         } else {
           setPhase("unknown");
-          setBanner(
-            "Access changed. The import may have finished; its outcome cannot be checked with your current access.",
-          );
+          setBanner({
+            lead: "Access changed.",
+            detail:
+              "The import may have finished; its outcome cannot be checked with your current access.",
+          });
         }
         return;
       }
@@ -782,9 +786,11 @@ function ImportDialog({
       if (!scopeIsCurrent()) return;
       if (!receipt) {
         setPhase("retry-unknown");
-        setBanner(
-          "No completed import was found yet. The import may still finish. Try again safely with the same import. Your ticks are kept.",
-        );
+        setBanner({
+          lead: "No completed import was found yet.",
+          detail:
+            "The import may still finish. Try again safely with the same import. Your ticks are kept.",
+        });
         return;
       }
       received = true;
@@ -799,9 +805,11 @@ function ImportDialog({
         )
       ) {
         setPhase("unknown");
-        setBanner(
-          "Access changed. The import may have finished; its outcome cannot be shown with your current access.",
-        );
+        setBanner({
+          lead: "Access changed.",
+          detail:
+            "The import may have finished; its outcome cannot be shown with your current access.",
+        });
         return;
       }
       settle();
@@ -812,7 +820,7 @@ function ImportDialog({
         onImported(receipt);
       } else {
         setPhase("result");
-        setBanner(receiptMessage(receipt));
+        setBanner({ lead: receiptMessage(receipt) });
         setRevision((r) => r + 1);
       }
     } catch (error) {
@@ -835,18 +843,28 @@ function ImportDialog({
       ) {
         settle();
         setPhase("failed");
-        setBanner(
-          error instanceof ResearchRequestError &&
+        setBanner({
+          lead: "Nothing was imported.",
+          detail:
+            error instanceof ResearchRequestError &&
             definitiveImportRefusal(error)
-            ? `Nothing was imported. ${error.message} Your ticks are kept.`
-            : "Nothing was imported. VERA couldn’t complete the import. Your ticks are kept.",
-        );
+              ? `${error.message} Your ticks are kept.`
+              : "VERA couldn’t complete the import. Your ticks are kept.",
+        });
       } else {
         setPhase("unknown");
         setBanner(
           mode === "check"
-            ? "Still can’t reach VERA. The import may have finished. Check again in a moment. Your ticks are kept."
-            : "VERA lost its connection before it heard back. The import may have finished. Check again to find out. Checking never adds anything twice. Your ticks are kept.",
+            ? {
+                lead: "Still can’t reach VERA.",
+                detail:
+                  "The import may have finished. Check again in a moment. Your ticks are kept.",
+              }
+            : {
+                lead: "VERA lost its connection before it heard back. The import may have finished.",
+                detail:
+                  "Check again to find out. Checking never adds anything twice. Your ticks are kept.",
+              },
         );
       }
     } finally {
@@ -896,8 +914,8 @@ function ImportDialog({
       <section className="ri-controls">
         {lost.map((name) => (
           <div className="ri-banner ri-unknown" role="alert" key={name}>
-            You no longer have access to {name}. Its results and ticks were
-            removed. Your other ticks are kept.
+            <strong>You no longer have access to {name}.</strong> Its results
+            and ticks were removed. Your other ticks are kept.
           </div>
         ))}
         {banner && (
@@ -906,7 +924,8 @@ function ImportDialog({
             data-imp-banner={phase}
             role={phase === "result" ? "status" : "alert"}
           >
-            {banner}
+            <strong>{banner.lead}</strong>
+            {banner.detail && ` ${banner.detail}`}
           </div>
         )}
         {searchError && (
@@ -1030,7 +1049,7 @@ function ImportDialog({
                       setTicks((old) =>
                         tickRows(old, importable, currentRole, !allOn),
                       );
-                      setBanner("");
+                      setBanner(undefined);
                       setPhase("search");
                     }}
                   />
@@ -1147,6 +1166,7 @@ function ImportDialog({
                     <input
                       type="checkbox"
                       data-tick={key}
+                      data-tick-unavailable={!canTick || undefined}
                       checked={ticked && canTick}
                       disabled={locked || !canTick}
                       aria-label={`${row.copyStatus === "already" ? "Already in this Library" : "Tick for import"}: ${libraryKindName[row.item.kind]} from ${row.project.name}, ${text.slice(0, 60)}`}
@@ -1178,7 +1198,9 @@ function ImportDialog({
                         />
                       )}
                     </span>
-                    {libraryKindName[row.item.kind]}
+                    <span className={`ri-kind-label ri-label-${row.item.kind}`}>
+                      {libraryKindName[row.item.kind]}
+                    </span>
                   </div>
                   <div className="ri-row-content">
                     <button
@@ -1202,7 +1224,7 @@ function ImportDialog({
                               : ""}
                           </span>
                         )}
-                      <span>{sourceTitle(row)}</span>
+                      <span className="ri-row-source">{sourceTitle(row)}</span>
                     </button>
                     <span className="ri-meta">
                       <span className="ri-item-id">{row.item.id}</span>
@@ -1211,7 +1233,14 @@ function ImportDialog({
                         {row.loggerName} · {addedDay(row.item.createdAt)}
                       </span>
                     </span>
-                    {rowStatus(row) && <span>{rowStatus(row)}</span>}
+                    {rowStatus(row) && (
+                      <span
+                        className="ri-import-status"
+                        data-already={row.copyStatus === "already" || undefined}
+                      >
+                        {rowStatus(row)}
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -1264,7 +1293,11 @@ function ImportDialog({
                     {previewSource.title}{" "}
                     <span>· {previewSource.kindLabel}</span>
                   </strong>
-                  {previewSource.sub && <span>{previewSource.sub}</span>}
+                  {previewSource.sub && (
+                    <span className="ri-source-detail">
+                      {previewSource.sub}
+                    </span>
+                  )}
                 </div>
               )}
               <dl>
@@ -1321,7 +1354,14 @@ function ImportDialog({
                   {new Date(preview.item.createdAt).getFullYear()}
                 </dd>
               </dl>
-              {rowStatus(preview) && <p>{rowStatus(preview)}</p>}
+              {rowStatus(preview) && (
+                <p
+                  className="ri-import-status"
+                  data-already={preview.copyStatus === "already" || undefined}
+                >
+                  {rowStatus(preview)}
+                </p>
+              )}
               {writable(currentRole) && (
                 <button
                   data-pv-tick="1"
