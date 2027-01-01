@@ -34,7 +34,7 @@ const fs = require("node:fs");
 const lines = require("node:readline").createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const next = async () => JSON.parse((await lines.next()).value);
 (async () => {
-  const { action, pin, projectId, privateResearchOrigin } = await next();
+  const { action, pin, rowId, payloadId, privateResearchOrigin } = await next();
   const note = { action, argv: process.argv.slice(2), bearer: process.env.VERA_RESEARCH_BEARER ?? null };
   const rate = { numerator: 24, denominator: 1 };
   if (action === "prepare_clip_audio") {
@@ -47,11 +47,44 @@ const next = async () => JSON.parse((await lines.next()).value);
   }
   fs.appendFileSync(__dirname + "/calls.jsonl", JSON.stringify(note) + "\\n");
   if (action !== "resolve") process.exit(4);
+  // Match the real resolver's evidence for this synthetic 48-frame silent cut.
+  // An empty audio map proves silence. An absent map cannot verify audio policy.
+  const { createHash } = require("node:crypto");
+  const fingerprint = (part) => "sha256:" + createHash("sha256")
+    .update(JSON.stringify([part, pin.researchProjectId, pin.clipId, pin.clipVersion])).digest("hex");
+  const contentHash = fingerprint("synthetic cut");
+  const probeHash = fingerprint("synthetic probe");
+  const frameCount = 48;
+  const zero = { numerator: 0, denominator: 1 };
+  const sourceFrameMap = {
+    packageFrameZeroLogicalFrame: 0,
+    packageVideoPtsOrigin: zero,
+    loggedTimeAtPackageFrameZero: zero,
+    decodedPackageFrameRate: rate,
+    decodedPackageFrameCount: frameCount,
+    packageVideoTimeBase: { numerator: 1, denominator: 24 },
+    sourceAudioStreamMappings: [],
+    descriptorHash: probeHash,
+    probeHash,
+  };
   console.log(JSON.stringify({
     binding: { clipId: pin.clipId, clipVersion: pin.clipVersion, mediaReferenceId: pin.clipId,
-      loggedStartFrame: 0, loggedEndFrame: 48 },
-    sourceFrameMap: { decodedPackageFrameRate: rate },
-    descriptor: { logicalSourceBounds: { frameRate: rate } },
+      loggedStartFrame: 0, loggedEndFrame: frameCount },
+    sourceFrameMap,
+    descriptor: {
+      owner: { kind: "visual_only_block", blockId: rowId },
+      payloadId,
+      mediaReferenceId: pin.clipId,
+      sourceSnapshot: {
+        system: "research", snapshotId: pin.clipId, version: pin.clipVersion,
+        packageId: pin.clipId, contentHash, probeHash,
+      },
+      logicalSourceBounds: { startFrame: 0, endFrame: frameCount, frameRate: rate },
+      sourceFrameMap,
+      occurrenceSourceInFrame: 0,
+      selectedSourceRange: { startFrame: 0, endFrame: frameCount },
+      preparedMediaRequirementKey: null,
+    },
   }));
   process.exit(0);
 })();
