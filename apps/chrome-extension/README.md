@@ -30,7 +30,7 @@ An exclamation mark means a save needs you. Open the menu to see why, then choos
 
 Videos, stills, audio and PDFs still open a confirmation window, which shows the destination project before you save. **Cancel** discards the capture. Reloading the same confirmation window keeps an unsaved still and its entered fields until the capture expires (two minutes from creation). It does not recover a capture after closing the window or restarting Chrome.
 
-A saved video opens with your saved Why in the same project. Choose Moment to log a separate timestamp when playback can be verified. You can save a position by itself, including 0:00.
+A saved video opens with your saved Why in the same project. Choose Moment to log a separate timestamp when playback can be verified. You can save a position by itself, including 0:00. After saving a video or moment, the confirmation stays open until you choose **Open in Research** or **Close**, or press Escape. If the save is waiting to be sent, the message stays open with **Close** but without an **Open in Research** link.
 
 If Chrome cannot capture a picture of a page or quote, the menu says some pictures are missing. Choose **Try again** while the original page and exact passage are still available. VERA adds missing pictures to the original capture without requiring a repair code.
 

@@ -337,6 +337,42 @@
       }
     },
     {
+      "id": "tl1104-shell-r2-research-516",
+      "title": "TL1104 shell r2 — Research #516 first sign-in without an inviter",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-29",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386",
+        "note": "Claude decided on December 26, while the Producer was away, to keep the app's general welcome and Sign out. On December 29 the Producer asked for that decision to be recorded. This file copies the app's words and layout, with the #848 logo; the Producer has not looked at it separately"
+      },
+      "authority": [
+        "The two first sign-in pages where a new account gives its name"
+      ],
+      "background": [
+        "The #848 file; only these two pages change",
+        "All other TL1104 shell regions retain the original r2 authority"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/design/claude-design/tl1104-r2",
+        "files": {
+          "TL1104 VERA shell r2 - Research 516 first sign-in.dc.html": {
+            "size": 156080,
+            "sha256": "5ac021f76c6950c550711ce4aa758721e450a0de60549ed1ee4cbaa00a615c5d"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r2 - Research 516 first sign-in.dc.html"
+      }
+    },
+    {
       "id": "tl1104-shell-r2-research-1170",
       "title": "TL1104 shell r2 — Research #1170 Your settings in the account menu",
       "role": "feature",

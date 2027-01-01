@@ -89,34 +89,33 @@ function textField(page: Page, selector: "#reason" | "#note"): Locator {
   return page.locator(`${selector}:visible`).first();
 }
 
-/** What the window says once saved, read before it closes by itself. */
-function shownWhenSaved(page: Page) {
-  return page.evaluate(
-    () =>
-      new Promise<{ status: string; href: string | null }>((resolve) => {
-        const status = document.querySelector("#status")!;
-        const link = document.querySelector<HTMLAnchorElement>("#open-source")!;
-        const read = () => {
-          const text = status.textContent ?? "";
-          if (link.hidden || !text || text.startsWith("Saving")) return;
-          observer.disconnect();
-          resolve({ status: text, href: link.href });
-        };
-        const observer = new MutationObserver(() => queueMicrotask(read));
-        observer.observe(document.body, {
-          subtree: true,
-          childList: true,
-          characterData: true,
-          attributes: true,
-        });
-      }),
-  );
+// Deliberately observe beyond the old 900 ms auto-close deadline. The
+// separate acceptance check covers the full 30 seconds for each save kind.
+async function expectPersistentYouTubeConfirmation(page: Page) {
+  const close = page.locator("#cancel");
+  await expect(close).toHaveText("Close");
+  await expect(close).toBeEnabled();
+  await expect(page.locator("#submit")).toBeDisabled();
+  await page.waitForTimeout(1_200);
+  expect(page.isClosed()).toBe(false);
+  await expect(close).toBeVisible();
+  await expect(close).toBeEnabled();
+  await expect(page.locator("#submit")).toBeDisabled();
+}
+
+async function closeYouTubeConfirmation(page: Page) {
+  await Promise.all([
+    page.waitForEvent("close"),
+    page.locator("#cancel").click(),
+  ]);
+  expect(page.isClosed()).toBe(true);
 }
 
 async function saveYouTubeConfirmation(
   page: Page,
   project: string,
   origin: string,
+  dismiss: "close" | "open" = "close",
 ): Promise<{
   receipt: ReturnType<typeof youtubeReceipt>;
   request: PlaywrightRequest;
@@ -129,7 +128,6 @@ async function saveYouTubeConfirmation(
       request.url().endsWith("/captures"),
     { timeout: 5_000 },
   );
-  const shown = shownWhenSaved(page);
   await page.locator("#submit").click();
   const request = await requestPromise.catch(async () => {
     throw new Error(
@@ -139,19 +137,35 @@ async function saveYouTubeConfirmation(
   const response = await request.response();
   expect(response?.status()).toBe(201);
   const receipt = youtubeReceipt(await response!.json(), origin);
-  const { status, href } = await shown;
+  const status = page.locator("#status");
+  const link = page.locator("#open-source");
+  const expectedUrl = new URL(receipt.sourcePath, origin).href;
+  await expect(status).toContainText(/(?:Moment|Video) saved/u);
+  await expect(link).toBeVisible();
+  await expect(link).toHaveJSProperty("href", expectedUrl);
+  await expectPersistentYouTubeConfirmation(page);
+  await expect(status).toContainText(/(?:Moment|Video) saved/u);
   if (receipt.sourceDisposition === "reused")
-    expect(status).toContain("Already in this project");
-  if (receipt.status === "queued") expect(status).toContain("queue");
-  expect(href).toBe(new URL(receipt.sourcePath, origin).href);
-  if (
-    ["needs_language_confirmation", "blocked", "canceled"].includes(
-      receipt.status,
-    )
-  ) {
-    await page.close();
+    await expect(status).toContainText("Already in this project");
+  if (receipt.status === "queued") await expect(status).toContainText("queue");
+  await expect(link).toBeVisible();
+  await expect(link).toHaveJSProperty("href", expectedUrl);
+  if (dismiss === "open") {
+    // Listen before clicking: the new tab must survive the confirmation closing.
+    const [opened] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.waitForEvent("close"),
+      link.click(),
+    ]);
+    try {
+      expect(page.isClosed()).toBe(true);
+      await expect(opened).toHaveURL(expectedUrl);
+      expect(opened.isClosed()).toBe(false);
+    } finally {
+      if (!opened.isClosed()) await opened.close();
+    }
   } else {
-    await expect.poll(() => page.isClosed()).toBe(true);
+    await closeYouTubeConfirmation(page);
   }
   return { receipt, request };
 }
@@ -1160,6 +1174,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         firstGeneral,
         primaryProjectName,
         destinationUrl.origin,
+        "open",
       );
       expect(firstSave.receipt.status).toBe("queued");
       const primaryProjectId = firstSave.receipt.projectId;
@@ -1273,7 +1288,13 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
       // The route handler sets this after the request event fires.
       await expect.poll(() => lostReceipt).toBe(true);
       expect((await lostRequest.response())?.status()).toBe(201);
-      await expect.poll(() => firstMoment.isClosed()).toBe(true);
+      await expect(firstMoment.locator("#open-source")).toBeHidden();
+      await expectPersistentYouTubeConfirmation(firstMoment);
+      await expect(firstMoment.locator("#status")).toHaveText(
+        `Moment saved in ${primaryProjectName}.`,
+      );
+      await expect(firstMoment.locator("#open-source")).toBeHidden();
+      await closeYouTubeConfirmation(firstMoment);
       const replayResponse = await replayResponsePromise;
       expect(replayResponse.status()).toBe(201);
       expect(replayResponse.request().postDataJSON()).toEqual(
@@ -1322,6 +1343,7 @@ test.describe("Research #79 real Chrome synthetic capture", () => {
         secondMoment,
         primaryProjectName,
         destinationUrl.origin,
+        "open",
       );
       expect(secondMomentSave.receipt.sourceId).toBe(primarySourceId);
       await aliasWatch.close();

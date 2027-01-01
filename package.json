@@ -64,6 +64,7 @@
     "build:help:hosting": "node --import tsx scripts/build-help-hosting.ts",
     "test:help": "npm run build:web && vite build --config tests/help/vite.config.ts && playwright test -c playwright.help.config.ts",
     "test:e2e:extension:headless": "unset VERA_EXTENSION_PROFILE_DIR; export VERA_EXTENSION_REAL_CHROME=1 VERA_EXTENSION_HEADLESS=1; VERA_EXTENSION_CHROME_PATH=\"$(node --input-type=module -e 'import { chromium } from \"@playwright/test\"; console.log(chromium.executablePath())')\" && export VERA_EXTENSION_CHROME_PATH && playwright test -c playwright.extension.config.ts",
+    "test:e2e:extension:managed-275": "bash scripts/test-extension-managed-275.sh",
     "test:extension:reload": "bash scripts/test-extension-reload.sh",
     "test:research-274:native": "node scripts/verify-research-274-native.mjs",
     "test:research-276:ci": "node scripts/test-research-276-ci.mjs",
