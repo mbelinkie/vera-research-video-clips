@@ -386,7 +386,31 @@ in Research and in a separate Script to Timeline checkout first.
      --authoring-release /absolute/path/to/authoring-release
    ```
 
-4. With the Producer ready to restart the Mac, run the first command and wait
+4. Rehearse a lost host with the same prepared pair. Use a Research release
+   that includes the lost-host check.
+
+   ```sh
+   npm run pilot:mac-check -- --only lost-host \
+     --research-release /absolute/path/to/research-release \
+     --authoring-release /absolute/path/to/authoring-release
+   ```
+
+   The first synthetic host backs up both apps and then permanently closes
+   a project. After that host is removed, a fresh home and PostgreSQL cluster
+   restore the backup and the surviving journal. The check verifies the script
+   history and that the deleted project has no members. Both labs are cleaned up.
+   For the same-disk variant, first get approval to create a new folder inside
+   `VERA Synthetic Recovery Rehearsals` in the login user's iCloud Drive.
+   Run the same prepared pair with `--only lost-host-snapshot` in place of
+   `--only lost-host`. The check uses two same-disk journals in each private lab.
+   It retains only encrypted synthetic artifacts in the run folder, waits for
+   native upload receipts, and re-downloads the objects before opening a fresh
+   host. The key stays outside iCloud. It also previews the older uploaded
+   baseline without disconnecting the Mac and checks that the later removal
+   and closure survive the confirmed recovery of the newest snapshot.
+   The prepared Research release must include this variant.
+
+5. With the Producer ready to restart the Mac, run the first command and wait
    for `before-restart PASSED`. The drill stays paused inside its dump, with
    the synthetic PostgreSQL cluster running and the journal image mounted.
    Restart the Mac to interrupt that drill, then log back in as the same user
@@ -400,7 +424,7 @@ in Research and in a separate Script to Timeline checkout first.
    npm run pilot:mac-check -- --after-restart
    ```
 
-5. To discard a paused rehearsal or clean up after an interrupted run, use
+6. To discard a paused rehearsal or clean up after an interrupted run, use
    the cleanup command from the same checkout and login. The ownership record
    stays in place until scratch deletion finishes, so cleanup can be retried
    if interrupted.

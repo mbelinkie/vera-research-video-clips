@@ -23296,3 +23296,531 @@ test("RS-1046 retained speech opens the exact cue without autoplay or logging", 
   ).toBeInViewport();
   expect(sent).toEqual([]);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS#292 exact imported Library view at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires signed-in browser fixture",
+    );
+    await page.setViewportSize(viewport);
+    const { items, sources } = await research(page, {
+      attribution: { browserSession: true, roster: async () => [] },
+    });
+    const origin = {
+      id: otherProjectId,
+      name: "Other fixture",
+      role: "owner" as const,
+    };
+    const source = { ...sources[0]!, projectId: otherProjectId };
+    const originItem = LibraryItemSchema.parse({
+      id: id(7001),
+      projectId: otherProjectId,
+      sourceId: source.id,
+      kind: "quote",
+      content: {
+        text: "Cross-project exact quotation",
+        speaker: "Fixture speaker",
+        location: "¶3",
+      },
+      notes: "Keep this exact quotation.",
+      topics: ["Fixture topic"],
+      version: 1,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const extraOriginItems = [id(7004), id(7005)].map((itemId, index) =>
+      LibraryItemSchema.parse({
+        ...originItem,
+        id: itemId,
+        notes: "",
+        topics: [],
+        ...(index === 0
+          ? {
+              kind: "clip",
+              content: {
+                text: "Cross-project timed clip",
+                startMs: 760_000,
+                endMs: 772_500,
+              },
+            }
+          : { content: { text: "Cross-project range item 2" } }),
+      }),
+    );
+    const copy = LibraryItemSchema.parse({
+      ...originItem,
+      id: id(7002),
+      projectId,
+      sourceId: sources[0]!.id,
+    });
+    // Same-time non-receipt record must not appear.
+    const decoy = LibraryItemSchema.parse({
+      ...copy,
+      id: id(7003),
+      content: { text: "Not in receipt" },
+    });
+    const prefix = `**/cloud-api/api/projects/${projectId}/library`;
+    await page.route(prefix + "/import-search?**", (route) => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      const already = query === "already imported";
+      const results =
+        query === "unmatched"
+          ? []
+          : already
+            ? [originItem]
+            : [originItem, ...extraOriginItems];
+      return route.fulfill({
+        json: {
+          targetProjectId: projectId,
+          targetRole: "owner",
+          projects: [origin],
+          loggers: [{ id: userId, name: "Fixture Owner" }],
+          hasMoreLoggers: false,
+          results: results.map((item) => ({
+            project: origin,
+            item,
+            source,
+            loggerName: "Fixture Owner",
+            canImport: !already,
+            copyStatus: already ? "already" : "new",
+          })),
+          hasMore: false,
+        },
+      });
+    });
+    let posts = 0;
+    let sent: unknown;
+    await page.route(prefix + "/imports", async (route) => {
+      posts++;
+      const body = route.request().postDataJSON();
+      // The retry after the dropped connection is the very same import.
+      if (posts === 2) sent = body;
+      if (posts === 3) expect(body).toEqual(sent);
+      expect(body.items).toEqual([
+        { originProjectId: otherProjectId, itemId: originItem.id, version: 1 },
+      ]);
+      if (posts === 1) {
+        await route.fulfill({
+          status: 400,
+          json: {
+            error: {
+              code: "invalid_request",
+              message: "Fixture refusal",
+              retryable: false,
+            },
+          },
+        });
+        return;
+      }
+      if (posts === 2) {
+        await route.abort("failed");
+        return;
+      }
+      items.push(copy, decoy);
+      await route.fulfill({
+        json: {
+          kind: "dialog",
+          operationId: body.operationId,
+          targetProjectId: projectId,
+          importedBy: userId,
+          importedAt: now,
+          imported: 1,
+          already: 0,
+          deleted: 0,
+          unavailable: 0,
+          changed: 0,
+          items: [
+            {
+              status: "imported",
+              originProjectId: otherProjectId,
+              originItemId: originItem.id,
+              requestedVersion: 1,
+              originVersion: 1,
+              targetItemId: copy.id,
+              targetVersion: 1,
+            },
+          ],
+        },
+      });
+    });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await page.route(prefix + "/imports/*", (route) =>
+      route.fulfill({ json: { status: "unknown" } }),
+    );
+    const entry = library.getByRole("button", {
+      name: "Import from other projects…",
+      exact: true,
+    });
+    await entry.focus();
+    await entry.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Import from other projects",
+    });
+    await expect(
+      dialog.getByText("Cross-project exact quotation"),
+    ).toBeVisible();
+    const search = dialog.locator("[data-imp-q]");
+    const close = dialog.locator("[data-imp-close]");
+    const cancel = dialog.locator("[data-imp-cancel]");
+    // Real keyboard events: modal wrap in both directions and Escape restores entry focus.
+    await expect(search).toBeFocused();
+    await close.focus();
+    await close.press("Shift+Tab");
+    await expect(cancel).toBeFocused();
+    await cancel.press("Tab");
+    await expect(close).toBeFocused();
+    await close.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    await entry.press("Enter");
+    await expect(dialog.locator("[data-imp-shown]")).toHaveText(
+      "3 results in 1 project",
+    );
+    const go = dialog.locator("[data-imp-go]");
+    await expect(go).toBeDisabled();
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-size",
+      "11.5px",
+    );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "color",
+      "rgb(154, 161, 171)",
+    );
+    await expect(cancel).toHaveCSS("height", "30px");
+    await expect(cancel).toHaveCSS("font-size", "12.5px");
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "font-size",
+      "11px",
+    );
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "color",
+      "rgb(143, 184, 214)",
+    );
+    await expect(dialog.locator(".ri-row-source").first()).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(dialog.getByText("Tick all 3 results")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
+    await expect(go).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(
+      dialog.getByText(originItem.id, { exact: true }),
+    ).toBeVisible();
+    const ticks = dialog.locator("[data-tick]");
+    await search.fill("already imported");
+    const alreadyStatus = dialog.getByText("Already in this Library", {
+      exact: true,
+    });
+    await expect(alreadyStatus).toHaveCSS("font-weight", "600");
+    await expect(alreadyStatus).toHaveCSS("color", "rgb(231, 228, 221)");
+    await expect(ticks).toHaveCount(1);
+    await expect(ticks.first()).toBeDisabled();
+    await expect(ticks.first()).toHaveCSS("opacity", "1");
+    await expect(ticks.first()).toHaveCSS("width", "16px");
+    await expect(ticks.first()).toHaveCSS(
+      "border-top-color",
+      "rgb(107, 114, 124)",
+    );
+    await expect(ticks.first()).toHaveCSS(
+      "background-color",
+      "rgb(27, 30, 36)",
+    );
+    await expect(dialog.getByText(copy.id, { exact: true })).toHaveCount(0);
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(ticks).toHaveCount(3);
+    await ticks.first().press("Space");
+    await expect(dialog.getByRole("listitem").first()).toHaveCSS(
+      "background-color",
+      "rgb(22, 25, 28)",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await ticks.last().press("Shift+Space");
+    for (let index = 0; index < 3; index++)
+      await expect(ticks.nth(index)).toBeChecked();
+    await dialog
+      .getByRole("button", { name: "Show ticked (3)" })
+      .press("Enter");
+    await expect(search).toBeDisabled();
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(search).toBeEnabled();
+    await expect(search).toBeFocused();
+    await search.fill("unmatched");
+    await expect(dialog.locator("[data-imp-none]")).toContainText(
+      "No items match “unmatched” in your other projects",
+    );
+    await dialog.locator("[data-imp-none] button").press("Enter");
+    await expect(search).toBeFocused();
+    await expect(ticks).toHaveCount(3);
+    // Undo the range, then import just the exact receipt item.
+    await ticks.last().press("Space");
+    await ticks.nth(1).press("Space");
+    await expect(ticks.first()).toBeChecked();
+    await expect(ticks.last()).not.toBeChecked();
+    const previewClose = dialog.locator(
+      viewport.width === 1280 ? "[data-pv-close]" : "[data-pv-back]",
+    );
+    await dialog
+      .getByRole("button", { name: /Preview .*Cross-project timed clip/ })
+      .press("Enter");
+    await expect(dialog.locator(".ri-preview-head")).toHaveCSS(
+      "position",
+      "sticky",
+    );
+    await expect(dialog.getByText("12:40.0", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("12:52.5", { exact: true })).toBeVisible();
+    const preview = dialog.getByRole("complementary", {
+      name: "Preview from Other fixture",
+    });
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "font-size",
+      "15px",
+    );
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "line-height",
+      "23.25px",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-weight",
+      "400",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "color",
+      "rgb(217, 220, 226)",
+    );
+    await expect(preview.getByText("Topics", { exact: true })).toHaveCount(0);
+    await expect(preview.getByText("Note", { exact: true })).toHaveCount(0);
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
+    const row = dialog.locator("[data-res-open]").first();
+    await row.press("Enter");
+    await expect(dialog.locator("[data-pv-title]")).toBeFocused();
+    await expect(dialog.locator(".ri-kind-tag")).toHaveText("Quote");
+    await expect(preview.getByText("¶3", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Fixture topic")).toBeVisible();
+    await expect(preview.getByText("Keep this exact quotation.")).toBeVisible();
+    await expect(
+      preview.getByText("Quoted person", { exact: true }),
+    ).toHaveCount(0);
+    await expect(dialog.locator(".ri-source-box")).toBeVisible();
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
+    await expect(row).toBeFocused();
+    await go.press("Enter");
+    await expect(dialog.locator("[data-imp-banner]")).toContainText(
+      "Fixture refusal",
+    );
+    await expect(dialog.locator("[data-imp-banner] strong")).toHaveText(
+      "Nothing was imported.",
+    );
+    await expect(dialog.locator("[data-imp-banner]")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    // A dropped connection hides the whole page. Once the server confirms the
+    // same person, the import that was waiting comes back with it.
+    const reconnect = page.getByRole("button", { name: "Try now" });
+    await expect(reconnect).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Cross-project exact quotation")).toHaveCount(
+      0,
+    );
+    await reconnect.click();
+    await expect(go).toHaveText("Check again");
+    await expect(go).toBeFocused();
+    await expect(dialog.locator("[data-imp-banner]")).toContainText(
+      "The import may have finished",
+    );
+    await expect(ticks.first()).toBeChecked();
+    await expect(ticks.last()).not.toBeChecked();
+    expect(posts).toBe(2);
+    await go.press("Enter");
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      library.getByRole("button", { name: "Remove imported just now filter" }),
+    ).toContainText("Imported just now (1)");
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", copy.id);
+    await expect(rows.first()).toBeFocused();
+    await expect(
+      library.getByRole("status").filter({ hasText: "Imported 1 item" }),
+    ).toBeVisible();
+    expect(posts).toBe(3);
+    await library
+      .getByRole("button", { name: "Show all", exact: true })
+      .click();
+    await expect(rows).toHaveCount(5);
+  });
+}
+
+// The import held through a dropped connection belongs to one person. Signing
+// out, or someone else signing in, must leave nothing of it behind.
+for (const next of ["signed out", "another account"] as const) {
+  test(`RS#292 exact imported Library view keeps nothing for ${next}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires signed-in browser fixture",
+    );
+    const { sources } = await research(page, {
+      attribution: { browserSession: true, roster: async () => [] },
+    });
+    const origin = {
+      id: otherProjectId,
+      name: "Other fixture",
+      role: "owner" as const,
+    };
+    const source = { ...sources[0]!, projectId: otherProjectId };
+    const item = LibraryItemSchema.parse({
+      id: id(7001),
+      projectId: otherProjectId,
+      sourceId: source.id,
+      kind: "quote",
+      content: { text: "Cross-project exact quotation" },
+      notes: "",
+      topics: [],
+      version: 1,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const prefix = `**/cloud-api/api/projects/${projectId}/library`;
+    await page.route(prefix + "/import-search?**", (route) =>
+      route.fulfill({
+        json: {
+          targetProjectId: projectId,
+          targetRole: "owner",
+          projects: [origin],
+          loggers: [{ id: userId, name: "Fixture Owner" }],
+          hasMoreLoggers: false,
+          results: [
+            {
+              project: origin,
+              item,
+              source,
+              loggerName: "Fixture Owner",
+              canImport: true,
+              copyStatus: "new",
+            },
+          ],
+          hasMore: false,
+        },
+      }),
+    );
+    let posts = 0;
+    let checks = 0;
+    await page.route(prefix + "/imports", (route) => {
+      posts++;
+      return route.abort("failed");
+    });
+    await page.route(prefix + "/imports/*", (route) => {
+      checks++;
+      return route.fulfill({ json: { status: "unknown" } });
+    });
+    const libraryTab = page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB);
+    await libraryTab.click();
+    const entry = page.getByRole("button", {
+      name: "Import from other projects…",
+      exact: true,
+    });
+    await entry.click();
+    const dialog = page.getByRole("dialog", {
+      name: "Import from other projects",
+    });
+    await dialog.locator("[data-tick]").first().check();
+    await dialog.locator("[data-imp-go]").click();
+    const lost = page.getByRole("heading", { name: "VERA is unavailable" });
+    await expect(lost).toBeVisible();
+    let who: "first account" | typeof next = "first account";
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        json:
+          who === "signed out"
+            ? { authenticated: false, registered: false }
+            : {
+                authenticated: true,
+                registered: true,
+                canStartProjects: true,
+                csrfToken: "A".repeat(43),
+                user: {
+                  id: who === "another account" ? id(7999) : userId,
+                  displayName: who,
+                },
+              },
+      }),
+    );
+    const recheck = async () => {
+      const answered = page.waitForResponse("**/cloud-api/api/session");
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await answered;
+    };
+    if (next === "signed out") {
+      // Sign out while the import is held and open again. This tab loses the
+      // answer, so only the next check of the session confirms it.
+      await recheck();
+      await expect(dialog.locator("[data-imp-go]")).toHaveText("Check again");
+      await page.route("**/cloud-api/auth/logout", (route) =>
+        route.abort("failed"),
+      );
+      // The open dialog covers the menu, so press its controls directly.
+      await page.locator("[data-acct-btn]").dispatchEvent("click");
+      await page
+        .locator('[role="menuitem"]', { hasText: /^Sign out/ })
+        .dispatchEvent("click");
+      await expect(lost).toBeVisible();
+    }
+    who = next;
+    await recheck();
+    await expect(lost).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Cross-project exact quotation")).toHaveCount(
+      0,
+    );
+    // Nor does it come back when the first person returns to the same Library.
+    who = "first account";
+    await recheck();
+    await page
+      .getByRole("link", { name: /^Open Research fixture in Research/ })
+      .click();
+    await libraryTab.click();
+    await expect(entry).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect({ posts, checks }).toEqual({ posts: 1, checks: 0 });
+  });
+}

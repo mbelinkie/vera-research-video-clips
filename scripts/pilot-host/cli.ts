@@ -129,6 +129,7 @@ import {
 
 import {
   assertPasswordsAreChecked,
+  connectOperator,
   recoverShared,
   sharedDrill,
   sharedLiveBackup,
@@ -140,6 +141,7 @@ import {
 } from "./shared-host.ts";
 import {
   deletedSince,
+  lostChoiceProblems,
   restoreLost,
   type LostInput,
   type LostReport,
@@ -150,9 +152,14 @@ import type { ReleasePair } from "./shared-release.ts";
 import { addSharedStatus } from "./shared-status.ts";
 import {
   checkEnvironment,
+  checkPortsList,
   missingService,
   within,
+  type CheckScratch,
 } from "./testing/mac-check-safety.ts";
+import { readSnapshotRehearsal } from "./testing/mac-check-snapshot-root.ts";
+import { secondJournalPath } from "./testing/mac-check-device.ts";
+import { takeLostHost } from "./testing/mac-check-lost-host-transfer.ts";
 import {
   requireRehearsalResearch,
   verifyReleaseLinks,
@@ -186,7 +193,11 @@ async function loadEnv(options?: { closingAccess: boolean }) {
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
-  const shared = await resolveSharedMode(env.PILOT_HOME!, env, options);
+  const rehearsal = check && (await readSnapshotRehearsal(check));
+  const shared = await resolveSharedMode(env.PILOT_HOME!, env, {
+    ...options,
+    ...(rehearsal && { rehearsal }),
+  });
   return { envFile, env, settings: hostSettings(env), ...shared };
 }
 type Loaded = Awaited<ReturnType<typeof loadEnv>>;
@@ -1602,9 +1613,179 @@ async function stagedForActivation(loaded: SharedLoaded): Promise<StagedPair> {
   return { research, authoring };
 }
 
+async function restoreMacCheckHost(check: CheckScratch) {
+  const transfer = await takeLostHost(check);
+  const home = join(check.root, "pilot");
+  const sharedEnv = join(home, "shared.env");
+  if ((await realpath(sharedEnv)) !== sharedEnv)
+    throw new Error("Mac check refused: foreign recovery settings");
+  const loaded = await requireShared();
+  const { settings, shared, env } = loaded;
+  const snapshot = transfer.snapshot;
+  const cloud = shared.journalSnapshot?.rehearsal;
+  if (
+    Boolean(snapshot) !== Boolean(cloud) ||
+    settings.keyFile !== transfer.keyFile ||
+    settings.destination !== (cloud?.folder ?? join(check.root, "backups")) ||
+    settings.objectRoot !== join(check.root, "objects") ||
+    shared.journalPrimary !== join(check.root, "journal") ||
+    shared.journalSecond !==
+      (cloud ? join(check.root, "journal-second") : secondJournalPath(check)) ||
+    Boolean(shared.journalSnapshot) !== Boolean(cloud) ||
+    shared.secretsDir !== join(check.root, "secrets") ||
+    shared.assetsRoot !== join(check.root, "assets") ||
+    shared.countdownRoot !== join(check.root, "countdowns") ||
+    shared.operatorLogin !== "operator" ||
+    env.PILOT_PG_BIN !== join(check.root, "bin") ||
+    env.DATA_DIR !== join(check.root, "data") ||
+    env.PILOT_CLOUDFLARED !== "/bin/false" ||
+    [
+      settings.publicPort,
+      settings.operatorPort,
+      settings.metricsPort,
+      Number(env.PILOT_OWNER_PORT),
+      shared.authoringPort,
+      shared.pgPort,
+    ].some((port, index) => port !== checkPortsList[index])
+  )
+    throw new Error(
+      "Mac check refused: recovery settings differ from the synthetic lab",
+    );
+  for (const path of [
+    settings.destination,
+    settings.objectRoot,
+    shared.journalPrimary,
+    shared.journalSecond,
+    shared.secretsDir,
+    shared.assetsRoot,
+    shared.countdownRoot,
+    env.PILOT_PG_BIN,
+  ])
+    if ((await realpath(path)) !== path)
+      throw new Error("Mac check refused: recovery path resolves elsewhere");
+  const admin = await connectOperator(shared, "postgres");
+  try {
+    const { rows } = await admin.query<{ id: string }>(
+      "SELECT system_identifier::text AS id FROM pg_control_system()",
+    );
+    if (rows[0]?.id !== transfer.newSystem)
+      throw new Error(
+        "Mac check refused: recovery requires a different PostgreSQL system",
+      );
+  } finally {
+    admin.release();
+  }
+  const exactRelease = async (product: "research" | "authoring") => {
+    const commit = transfer.releases[product];
+    const root = join(home, "releases", `${commit.slice(0, 12)}-${product}`);
+    if (
+      (await realpath(root)) !== root ||
+      (await readReleaseCommit(root)) !== commit
+    )
+      throw new Error(
+        "Mac check refused: recovery release differs from the pinned pair",
+      );
+    await verifyReleaseLinks(root);
+    return { root, commit };
+  };
+  const pair = {
+    research: await exactRelease("research"),
+    authoring: await exactRelease("authoring"),
+  };
+  const context = await sharedContext(loaded);
+  const input: LostInput = {
+    file: transfer.file,
+    journal: snapshot ? "snapshot" : transfer.journal,
+    oldHostStopped: false,
+    owners: { [transfer.kept]: transfer.owner },
+    keep: [],
+    shutOut: [],
+    journalKey: randomBytes(32),
+    async releasesFor(requested) {
+      if (
+        requested.research !== pair.research.commit ||
+        requested.authoring !== pair.authoring.commit
+      )
+        throw new Error(
+          "Mac check refused: backup requested different releases",
+        );
+      return pair;
+    },
+  };
+  if (snapshot) {
+    const stale = await restoreLost(context, {
+      ...input,
+      file: snapshot.stale,
+    });
+    if (
+      stale.opened ||
+      stale.report.journal === "lost" ||
+      !stale.report.journal.snapshot ||
+      deletedSince(stale.report.journal.later).has(transfer.closed) ||
+      !lostChoiceProblems(stale.report, input).some(
+        (problem) =>
+          problem.includes(transfer.closed) &&
+          problem.includes("needs --owner"),
+      )
+    )
+      throw new Error(
+        "Mac check refused: stale snapshot did not require later decisions",
+      );
+  }
+  const preview = await restoreLost(context, input);
+  const { report } = preview;
+  if (
+    preview.opened ||
+    report.releases.research !== pair.research.commit ||
+    report.releases.authoring !== pair.authoring.commit ||
+    report.journal === "lost" ||
+    !deletedSince(report.journal.later).get(transfer.closed)?.confirmed ||
+    (snapshot &&
+      (!report.journal.snapshot ||
+        !report.journal.later.some(
+          ({ confirmed, actions }) =>
+            confirmed &&
+            actions.some(
+              ({ action }) =>
+                action.kind === "member-remove" &&
+                action.project === transfer.kept &&
+                action.user === snapshot.removed,
+            ),
+        ))) ||
+    report.projects.length !== 2 ||
+    !report.projects.some(({ id }) => id === transfer.kept) ||
+    !report.projects.some(({ id }) => id === transfer.closed)
+  )
+    throw new Error(
+      "Mac check refused: recovery preview differs from the synthetic fixture",
+    );
+  const restored = await restoreLost(context, {
+    ...input,
+    oldHostStopped: true,
+    confirm: report.fingerprint,
+    keep: snapshot ? [snapshot.removed] : [],
+  });
+  const warnings = restored.problems.filter(
+    (problem) => !/^The (backup|drill) schedule is not loaded\./u.test(problem),
+  );
+  if (!restored.opened || warnings.length)
+    throw new Error(
+      "Mac check recovery did not reopen both apps. " + warnings.join(" "),
+    );
+  return 0;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((arg) => arg.startsWith("--")));
+  if (command === "mac-check-restore-lost") {
+    const check = checkEnvironment();
+    if (!check || rest.length)
+      throw new Error(
+        "Mac check refused: recovery requires its own run and takes no arguments",
+      );
+    return restoreMacCheckHost(check);
+  }
   if (
     checkEnvironment() &&
     ![

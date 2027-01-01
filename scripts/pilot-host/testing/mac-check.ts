@@ -39,6 +39,12 @@ import {
   withCheckLock,
   type CheckScratch,
 } from "./mac-check-safety.ts";
+import {
+  captureLostHost,
+  downloadLostHost,
+  rehearseLostHost,
+} from "./mac-check-lost-host.ts";
+import { createSnapshotRehearsal } from "./mac-check-snapshot-root.ts";
 import { drainDelayMs } from "./mac-check-drain.ts";
 import { requireRehearsalResearch } from "./mac-check-release.ts";
 import {
@@ -67,11 +73,16 @@ const checks = [
   "restore",
   "update",
   "backup-time",
+  "lost-host",
+  "lost-host-snapshot",
   "before-restart",
   "after-restart",
 ] as const;
 type Check = (typeof checks)[number];
 const regular = checks.slice(0, -2);
+const defaults = regular.filter(
+  (check) => check !== "lost-host" && check !== "lost-host-snapshot",
+);
 const uid = userInfo().uid;
 const domain = `gui/${uid}`;
 const target = (scratch: CheckScratch, job: (typeof checkJobs)[number]) =>
@@ -149,12 +160,15 @@ function options(args: string[]) {
     "Supply both update release folders",
   );
   assert(
-    opts.only !== "update" || opts.research,
-    "Update requires both release folders",
+    !["update", "lost-host", "lost-host-snapshot"].includes(opts.only ?? "") ||
+      opts.research,
+    "Update and lost-host checks require both release folders",
   );
   assert(
-    !opts.only || opts.only === "update" || !opts.research,
-    "Release folders are only used by update",
+    !opts.only ||
+      ["update", "lost-host", "lost-host-snapshot"].includes(opts.only) ||
+      !opts.research,
+    "Release folders are only used by update or lost-host",
   );
   return opts;
 }
@@ -723,13 +737,27 @@ export async function prepareRestart(
   };
 }
 
+async function checkVacantLab(location: string, token: string) {
+  await requireVacant(location);
+  await checkSecondDevice(token);
+  for (const job of checkJobs)
+    await requireVacant(
+      join(
+        userInfo().homedir,
+        "Library/LaunchAgents",
+        `com.vera-research.mac-check.${token}.${job}.plist`,
+      ),
+    );
+  if (onMac) await vacantLabels(realLaunchctl, uid, token);
+}
+
 async function main(args: string[]) {
   if (args.length === 1 && args[0] === "--help") {
     console.log(
       "npm run pilot:mac-check -- [--only CHECK | --platform-only | --before-restart | --after-restart | --clean]",
     );
     console.log(
-      "Update takes --research-release DIR --authoring-release DIR. Checks: " +
+      "Update and lost-host checks take --research-release DIR --authoring-release DIR. Checks: " +
         checks.join(", "),
     );
     return;
@@ -756,7 +784,7 @@ async function main(args: string[]) {
     return;
   }
   const resume = opts.mode === "after-restart";
-  const selected = opts.mode ? [opts.mode] : opts.only ? [opts.only] : regular;
+  const selected = opts.mode ? [opts.mode] : opts.only ? [opts.only] : defaults;
   const statuses = new Map<Check, string>(
     checks.map((check) => [check, "NOT RUN | Not selected"]),
   );
@@ -776,19 +804,7 @@ async function main(args: string[]) {
     assert(bin, "Install PostgreSQL server programs before running the check");
     const prior = resume ? openScratch(location) : undefined;
     const token = prior?.token ?? randomBytes(8).toString("hex");
-    if (!resume) {
-      await requireVacant(location);
-      await checkSecondDevice(token);
-      for (const job of checkJobs)
-        await requireVacant(
-          join(
-            userInfo().homedir,
-            "Library/LaunchAgents",
-            `com.vera-research.mac-check.${token}.${job}.plist`,
-          ),
-        );
-      if (onMac) await vacantLabels(realLaunchctl, uid, token);
-    }
+    if (!resume) await checkVacantLab(location, token);
     const restart =
       prior &&
       (JSON.parse(await readFile(join(prior.root, "restart.json"), "utf8")) as
@@ -842,6 +858,78 @@ async function main(args: string[]) {
     );
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
     await withCheckLock(location, startTime, async () => {
+      if (opts.only === "lost-host" || opts.only === "lost-host-snapshot") {
+        const check = opts.only;
+        assert(
+          research && authoring,
+          "Lost-host requires both prepared releases",
+        );
+        const initialReleases = { research, authoring };
+        const cloud =
+          check === "lost-host-snapshot"
+            ? await createSnapshotRehearsal(token)
+            : undefined;
+        const withLab = async <T>(
+          labToken: string,
+          work: (mac: SyntheticMac, scratch: CheckScratch) => Promise<T>,
+        ) => {
+          const scratch = await createScratch(location, labToken);
+          try {
+            await writeFile(join(scratch.root, "pg-bin"), bin, {
+              flag: "wx",
+              mode: 0o600,
+            });
+            let second;
+            if (cloud) {
+              await cloud.bind(scratch);
+              second = join(scratch.root, "journal-second");
+              await mkdir(second, { mode: 0o700 });
+            } else {
+              second = await mountSecondDevice(scratch, false);
+            }
+            const mac = await startSyntheticMac({
+              check: {
+                scratch,
+                checkout: authoring.root,
+                second,
+                resume: false,
+                initialReleases,
+                ...(cloud && { snapshotDestination: cloud.folder }),
+              },
+            });
+            return await work(mac, scratch);
+          } finally {
+            await finishCheck(scratch, "remove");
+          }
+        };
+        try {
+          const evidence = await withLab(token, async (mac, scratch) => {
+            await succeeded(mac, "shared-activate", mac.live, mac.pictures);
+            await healthy(mac);
+            return captureLostHost(mac, scratch, cloud);
+          });
+          if (cloud) await downloadLostHost(evidence, cloud);
+          const fresh = randomBytes(8).toString("hex");
+          assert(fresh !== token, "Fresh lab token collided");
+          await checkVacantLab(location, fresh);
+          await checkPorts(checkPortsList);
+          const result = await withLab(fresh, (mac, scratch) =>
+            rehearseLostHost(mac, scratch, evidence, cloud),
+          );
+          if (cloud && onMac)
+            console.log(
+              "Encrypted synthetic iCloud artifacts retained in " +
+                cloud.folder,
+            );
+          record(check, "PASSED | " + result);
+        } catch (error) {
+          record(check, "FAILED | " + message(error));
+          throw error;
+        } finally {
+          await cloud?.clean();
+        }
+        return;
+      }
       const scratch = prior ?? (await createScratch(location, token));
       scratch.verify();
       const { root } = scratch;

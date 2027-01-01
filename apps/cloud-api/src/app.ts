@@ -79,7 +79,8 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
-  LibraryImportRequestSchema,
+  DialogImportSearchQuerySchema,
+  LibraryImportCommandSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -1787,6 +1788,20 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/projects/:projectId/library/import-search",
+    async (request, reply) => {
+      const actor = await authenticate(request);
+      const { projectId } = IdParamsSchema.parse(request.params);
+      reply.header("cache-control", "private, no-store");
+      return catalog.searchDialogImport(
+        actor,
+        projectId,
+        DialogImportSearchQuerySchema.parse(request.query),
+      );
+    },
+  );
+
   app.get("/api/projects", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const { state } = z
@@ -3386,11 +3401,22 @@ export function createCloudApi(
   app.post(libraryImportRoute, async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const input = LibraryImportRequestSchema.parse(request.body);
+    const input = LibraryImportCommandSchema.parse(request.body);
     reply.header("cache-control", "private, no-store");
-    return catalog.importLibrary(actor, projectId, input, (records) =>
-      usage?.chargeLibraryImport(request, records),
-    );
+    const charge = (records: number) =>
+      usage?.chargeLibraryImport(request, records, projectId);
+    return "kind" in input
+      ? catalog.importDialog(actor, projectId, input, charge)
+      : catalog.importLibrary(actor, projectId, input, charge);
+  });
+
+  app.get(libraryImportRoute + "/:operationId", async (request, reply) => {
+    const { projectId, operationId } = IdParamsSchema.extend({
+      operationId: z.uuid(),
+    }).parse(request.params);
+    const actor = await authenticate(request);
+    reply.header("cache-control", "private, no-store");
+    return catalog.dialogImportStatus(actor, projectId, operationId);
   });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {

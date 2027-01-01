@@ -76,8 +76,10 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type DialogImportSearchQuery,
   type SourceKeywordHitsQuery,
   type LibraryImportRequest,
+  type DialogImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -634,8 +636,16 @@ import {
   readEffectiveProjectRole,
   readVeraAdministrator,
 } from "./project-authority.ts";
-import { importLibraryRecords } from "./library-import.ts";
-import { importProvenanceOf, searchMemberResearch } from "./library-queries.ts";
+import {
+  importLibraryRecords,
+  importDialogRecords,
+  readDialogImportStatus,
+} from "./library-import.ts";
+import {
+  importProvenanceOf,
+  searchMemberResearch,
+  searchDialogImport,
+} from "./library-queries.ts";
 import {
   libraryClipBasis,
   lockLibraryClipForBuild,
@@ -4744,9 +4754,81 @@ export class SharedProjectCatalog {
     );
   }
 
+  async importDialog(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: DialogImportRequest,
+    chargeWrites?: (records: number) => void,
+  ) {
+    const now = this.now().toISOString();
+    return this.transaction(() =>
+      importDialogRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        now,
+        async (id) => {
+          await this.authorizeLocked(actor, id, "write");
+        },
+        (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+        chargeWrites,
+      ),
+    );
+  }
+
+  async dialogImportStatus(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    operationId: string,
+  ) {
+    return this.transaction(
+      () =>
+        readDialogImportStatus(
+          this.sql,
+          actor,
+          targetProjectId,
+          operationId,
+          (id) => this.authorize(actor, id, "write"),
+        ),
+      { repeatableRead: true },
+    );
+  }
+
   async searchResearch(actor: AuthenticatedActor, query: ResearchSearchQuery) {
     await this.requireRegistered(actor);
     return searchMemberResearch(this.sql, actor.userId, query);
+  }
+
+  async searchDialogImport(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    query: DialogImportSearchQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.requireRegistered(actor);
+        const {
+          rows: [membership],
+        } = await this.database.query<{ role: ProjectRole }>(
+          "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [targetProjectId, actor.userId],
+        );
+        const role = membership?.role;
+        requirePermission(role, "read");
+        await this.requireActiveProject(targetProjectId);
+        return searchDialogImport(
+          this.sql,
+          actor.userId,
+          targetProjectId,
+          role,
+          query,
+        );
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listProjects(

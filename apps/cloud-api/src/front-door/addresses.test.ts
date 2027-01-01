@@ -37,6 +37,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
   "/next/catalog-members.js": ["GET"],
+  "/next/gap-clip-preparation.js": ["GET"],
   "/next/music-warnings-model.js": ["GET"],
   "/next/music-warnings.js": ["GET"],
   "/next/open-research.js": ["GET"],
@@ -56,6 +57,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/youtube-comments.css": ["GET"],
   "/next/youtube-comments.js": ["GET"],
   "/next/youtube-logo.svg": ["GET"],
+  "/next/z32-still-credit.js": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
   "/next/z44-research-capture.js": ["GET"],
@@ -119,7 +121,7 @@ const patternCases: Record<
   "^/authoring/script-preview-media/bytes/([a-f0-9]{64})/(original|video|sound|photo)$":
     ["original", "video", "sound", "photo"].map((kind) => [
       `/authoring/script-preview-media/bytes/${"a".repeat(64)}/${kind}`,
-      [],
+      ["GET"],
     ]),
   [String.raw`^/front-door/last-changes\?person=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
     [[`/front-door/last-changes?person=${id}`, []]],

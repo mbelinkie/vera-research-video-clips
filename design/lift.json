@@ -390,10 +390,12 @@
       "component": "LiftedLibraryView",
       "fills": {
         "<option value=\"audio\">Audio</option></select>": "<option value=\"audio\">Audio</option><option value=\"page\">Pages</option></select>",
-        "<sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">": "<span data-arrivals-slot=\"1\"></span><sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">"
+        "<sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">": "<span data-arrivals-slot=\"1\"></span><sc-if value=\"{{ hasLibNote }}\" hint-placeholder-val=\"{{ false }}\">",
+        ">Show all</button></sc-if>\n</div>\n<div style=\"{{ bodyGrid }}\">": ">Show all</button></sc-if>\n<span data-import-entry-slot=\"1\"></span>\n</div>\n<div style=\"{{ bodyGrid }}\">"
       },
       "slots": {
         "arrivals": "<span data-arrivals-slot=\"1\">",
+        "importEntry": "<span data-import-entry-slot=\"1\">",
         "libraryBody": "<div style=\"{{ bodyGrid }}\">"
       },
       "code": [

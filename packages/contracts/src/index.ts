@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { ProjectRoleSchema } from "./project-role.js";
+export { ProjectRoleSchema } from "./project-role.js";
 import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
@@ -114,14 +116,6 @@ export const LanguageTagSchema = z
       return z.NEVER;
     }
   });
-
-export const ProjectRoleSchema = z.enum([
-  "owner",
-  "administrator",
-  "editor",
-  "researcher",
-  "viewer",
-]);
 
 export const AssignableProjectRoleSchema = ProjectRoleSchema.exclude(["owner"]);
 

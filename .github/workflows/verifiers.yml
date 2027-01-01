@@ -134,9 +134,11 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --prefix "$VERA_AUTHORING_CHECKOUT"
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:web
-          node node_modules/vitest/vitest.mjs run --maxWorkers=1 scripts/pilot-host/testing/mac-check-safety.test.ts scripts/pilot-host/testing/mac-check.test.ts scripts/pilot-host/shared-host.postgres.test.ts scripts/pilot-host/shared-host-faults.postgres.test.ts scripts/pilot-host/shared-host-update.postgres.test.ts
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 scripts/pilot-host/testing/mac-check-safety.test.ts scripts/pilot-host/testing/mac-check.test.ts scripts/pilot-host/testing/mac-check-lost-host-transfer.test.ts scripts/pilot-host/testing/mac-check-snapshot-root.test.ts scripts/pilot-host/shared-host.postgres.test.ts scripts/pilot-host/shared-host-faults.postgres.test.ts scripts/pilot-host/shared-host-update.postgres.test.ts
           trap 'npm run pilot:mac-check -- --clean' EXIT
           npm run pilot:mac-check -- --research-release "$PWD" --authoring-release "$VERA_AUTHORING_CHECKOUT"
+          npm run pilot:mac-check -- --only lost-host --research-release "$PWD" --authoring-release "$VERA_AUTHORING_CHECKOUT"
+          npm run pilot:mac-check -- --only lost-host-snapshot --research-release "$PWD" --authoring-release "$VERA_AUTHORING_CHECKOUT"
           npm run pilot:mac-check -- --before-restart
           npm run pilot:mac-check -- --after-restart
 

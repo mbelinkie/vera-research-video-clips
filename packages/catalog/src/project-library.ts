@@ -4418,6 +4418,9 @@ export class ProjectLibrary {
     } = {},
   ) {
     return this.write(actor, projectId, async (tx) => {
+      // A hide row may not exist yet. Serialize this visibility decision
+      // with dialog imports, which hold the same project identity lock.
+      await lockSourceIdentity(tx, projectId);
       await readLibraryEntry(tx, projectId, id);
       let hideId: string | null = null;
       let undoMissed = false;

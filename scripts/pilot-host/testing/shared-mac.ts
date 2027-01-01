@@ -124,6 +124,11 @@ export async function startSyntheticMac(
       checkout: string;
       second: string;
       resume: boolean;
+      snapshotDestination?: string;
+      initialReleases?: Record<
+        "research" | "authoring",
+        { root: string; commit: string }
+      >;
     };
   } = {},
 ) {
@@ -151,7 +156,10 @@ export async function startSyntheticMac(
     const secondRoot = await realpath(
       check?.second ?? options.secondRoot ?? "/dev/shm",
     );
-    if ((await stat(root)).dev === (await stat(secondRoot)).dev)
+    if (
+      !check?.snapshotDestination &&
+      (await stat(root)).dev === (await stat(secondRoot)).dev
+    )
       throw new Error("Synthetic journal requires a separate scratch device.");
     const second = check
       ? secondRoot
@@ -311,7 +319,7 @@ export async function startSyntheticMac(
       PILOT_TUNNEL_METRICS_PORT: String(metrics),
       PILOT_OWNER_PORT: String(owner),
       PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
-      PILOT_BACKUP_DESTINATION: at("backups"),
+      PILOT_BACKUP_DESTINATION: check?.snapshotDestination ?? at("backups"),
       PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
       PILOT_PG_BIN: bin,
       PILOT_CLOUDFLARED: "/bin/false",
@@ -328,6 +336,7 @@ export async function startSyntheticMac(
       SHARED_SECRETS_DIR: at("secrets"),
       SHARED_JOURNAL_PRIMARY: at("journal"),
       SHARED_JOURNAL_SECOND: second,
+      ...(check?.snapshotDestination && { SHARED_JOURNAL_SAME_DISK: "on" }),
       SHARED_ASSETS_ROOT: at("assets"),
       SHARED_COUNTDOWN_ROOT: at("countdowns"),
       SHARED_AUTHORING_PORT: String(authoringPort),
@@ -402,13 +411,14 @@ export async function startSyntheticMac(
       return { root: folder, commit };
     };
     const initial = (product: "research" | "authoring", digit: string) => {
-      const commit = digit.repeat(40);
+      const prepared = check?.initialReleases?.[product];
+      const commit = prepared?.commit ?? digit.repeat(40);
       return resume
         ? {
             root: join(home, "releases", `${commit.slice(0, 12)}-${product}`),
             commit,
           }
-        : release(product, commit);
+        : release(product, commit, undefined, prepared?.root);
     };
     const first = {
       research: await initial("research", "1"),
@@ -791,9 +801,8 @@ export async function startSyntheticMac(
           },
           body === undefined ? undefined : JSON.stringify(body),
         );
-      const project = `/authoring/projects/${projectId}`;
-      const document = async () => {
-        const answer = await call("GET", project + "/document");
+      const document = async (id = projectId) => {
+        const answer = await call("GET", `/authoring/projects/${id}/document`);
         if (answer.status !== 200)
           throw new Error(`${answer.status} ${answer.text}`);
         return JSON.parse(answer.text) as {
@@ -806,11 +815,12 @@ export async function startSyntheticMac(
         document,
         edit: () => edit(cookie, call),
         /** The narration of every saved version, oldest first, each read back. */
-        async history() {
-          const { revision } = await document();
+        async history(id = projectId) {
+          const historyProject = `/authoring/projects/${id}`;
+          const { revision } = await document(id);
           const texts: string[] = [];
           for (let n = 0; n <= revision; n++) {
-            const answer = await call("GET", `${project}/history/${n}`);
+            const answer = await call("GET", `${historyProject}/history/${n}`);
             if (answer.status !== 200)
               throw new Error(`${answer.status} ${answer.text}`);
             texts.push(
