@@ -26,7 +26,7 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
   {
     kind: "asset",
     methods: ["GET"],
-    path: /^\/(?:[a-z0-9][a-z0-9-]*\.(?:js|css)|contracts\/browser\/(?:authoring-v2-json|graphic-background-effect)\.js)$/u,
+    path: /^\/(?:[a-z0-9][a-z0-9-]*\.(?:js|css)|contracts\/browser\/[a-z0-9][a-z0-9-]*\.js)$/u,
   },
   { kind: "account", methods: ["GET"], path: /^\/authoring\/account$/u },
   {

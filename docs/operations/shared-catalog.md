@@ -90,6 +90,12 @@ Both services are closed while a backup runs. People stay signed in afterwards, 
 in the Mac-only launcher, which is opened again. A restore signs everyone out: it deletes
 `state/sign-ins.enc`.
 
+Authoring writes retained quote pictures into the folder the active shared release
+backs up. When the build agent or Prep Media runs on the same Mac and under the
+same login, set `VERA_SHARED_RELEASE_FILE` in that process's environment to the
+absolute path of `$PILOT_HOME/state/shared-release.json`. That file follows updates
+and restores. Without this setting the build uses the standalone home folder.
+
 Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
 same Mac finds them, because they never change. A new Mac would not have them, so
 people keep their own copies.

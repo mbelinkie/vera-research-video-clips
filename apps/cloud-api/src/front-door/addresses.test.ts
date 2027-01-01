@@ -87,8 +87,7 @@ function methodsAtFrontDoor(address: string): string[] {
   )
     return address.endsWith("/") ? [] : ["POST"];
   if (
-    address === "/contracts/browser/authoring-v2-json.js" ||
-    address === "/contracts/browser/graphic-background-effect.js" ||
+    /^\/contracts\/browser\/[a-z0-9-]+\.js$/u.test(address) ||
     (/^\/next\//u.test(address) && /\.(?:js|css|ttf)$/u.test(address)) ||
     (/\.(js|css)$/u.test(address) && !section)
   )
@@ -247,6 +246,25 @@ it("applies the front-door rules to Authoring's address inventory", () => {
   expect(mismatches).toEqual([]);
 });
 
+it("serves every script and stylesheet Authoring's pages load", () => {
+  // One refused file stops the whole Authoring page from opening.
+  const files = addresses.filter((path) => /^\/.*\.(?:js|css)$/u.test(path));
+  expect(files).toContain("/contracts/browser/graphic-background-effect.js");
+  expect(
+    files.filter(
+      (path) => matchAuthoringAddress("GET", path)?.kind !== "asset",
+    ),
+  ).toEqual([]);
+  for (const path of [
+    "/contracts/browser/graphic-background-effect.d.ts",
+    "/contracts/browser/other/file.js",
+    "/contracts/browser/../secret.js",
+    "/contracts/package.json",
+    "/contracts/src/authoring-v2-rows.js",
+  ])
+    expect(matchAuthoringAddress("GET", path), path).toBeUndefined();
+});
+
 it("serves the YouTube logo and no other picture from Authoring's files", () => {
   expect(matchAuthoringAddress("GET", "/next/youtube-logo.svg")).toEqual({
     kind: "asset",
@@ -287,16 +305,6 @@ it("admits only the named YouTube SVG as a page asset", () => {
   ]) {
     expect(methodMismatches(refused, [])).toEqual([]);
   }
-});
-
-it("serves only the two named contract files", () => {
-  for (const name of ["authoring-v2-json", "graphic-background-effect"])
-    expect(
-      matchAuthoringAddress("GET", `/contracts/browser/${name}.js`),
-    ).toMatchObject({ kind: "asset" });
-  expect(
-    matchAuthoringAddress("GET", "/contracts/browser/anything-else.js"),
-  ).toBeUndefined();
 });
 
 it("keeps cached preview plans and both narration audio paths project-scoped", () => {
