@@ -27,6 +27,7 @@ const dictionaryDeletion = "/authoring/projects/:id/dictionary/words/:id";
 const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/authoring/projects/:id/document/page-authoring/article-presentation":
     dataMethods,
+  "/authoring/projects/:id/document/page-authoring/article-raster": dataMethods,
   "/authoring/projects/:id/intro-outro": dataMethods,
   "/authoring/projects/:id/intro-picture": dataMethods,
   "/authoring/projects/:id/intro-picture/:id": dataMethods,
@@ -36,6 +37,8 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
   "/next/catalog-members.js": ["GET"],
+  "/next/music-warnings-model.js": ["GET"],
+  "/next/music-warnings.js": ["GET"],
   "/next/open-research.js": ["GET"],
   "/next/paid-requests.js": ["GET"],
   "/next/paid-work.js": ["GET"],
@@ -44,6 +47,9 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
   "/next/quote-passage.js": ["GET"],
+  "/next/saira-extra-condensed-semibold.ttf": ["GET"],
+  "/next/script-preview-font.css": ["GET"],
+  "/next/script-preview-quote.js": ["GET"],
   "/next/youtube-comments-client.js": ["GET"],
   "/next/youtube-comments-model.js": ["GET"],
   "/next/youtube-comments-settings.js": ["GET"],
@@ -59,6 +65,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/z83-intro-outro.js": ["GET"],
   "/plain-research-card.js": ["GET"],
   "/v1/projects/:id/document/page-authoring/article-presentation": [],
+  "/v1/projects/:id/document/page-authoring/article-raster": [],
 };
 
 function methodsAtFrontDoor(address: string): string[] {
@@ -349,6 +356,40 @@ it("keeps intro and outro data and pictures project-scoped", () => {
     ).toEqual([]);
     expect(methodMismatches(`/projects/${id}/${suffix}`, [])).toEqual([]);
     expect(methodMismatches(`/v1/projects/${id}/${suffix}`, [])).toEqual([]);
+  }
+});
+
+it("admits the bundled preview font by exact GET path", () => {
+  const font = "/next/saira-extra-condensed-semibold.ttf";
+  expect(matchAuthoringAddress("GET", font)).toEqual({
+    kind: "asset",
+    path: font,
+  });
+  expect(methodMismatches(font, ["GET"])).toEqual([]);
+  for (const other of [
+    "/next/saira-extra-condensed-bold.ttf",
+    "/next/saira-extra-condensed-semibold.woff2",
+    "/next/nested/saira-extra-condensed-semibold.ttf",
+  ]) {
+    expect(methodMismatches(other, [])).toEqual([]);
+  }
+});
+
+it("keeps article raster requests scoped to their Authoring project", () => {
+  const suffix = "document/page-authoring/article-raster";
+  const path = `/authoring/projects/${id}/${suffix}`;
+  expect(matchAuthoringAddress("POST", path)).toEqual({
+    kind: "data",
+    project: id,
+    path,
+  });
+  expect(methodMismatches(path, dataMethods)).toEqual([]);
+  for (const other of [
+    `/authoring/projects/not-a-project/${suffix}`,
+    `/projects/${id}/${suffix}`,
+    `/v1/projects/${id}/${suffix}`,
+  ]) {
+    expect(methodMismatches(other, [])).toEqual([]);
   }
 });
 

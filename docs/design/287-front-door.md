@@ -346,10 +346,12 @@ API and control routes. It asks Authoring's asset handler which files,
 generated assets and bundled fonts it serves. It expands finite alternatives
 into address templates. Every retained pattern has explicit front-door
 examples in `addresses.test.ts`. The snapshot was verified against Authoring main
-at `c27540cc1b77fdd222f472a6fe47e018206d3f39`. The paid requests, paid work,
-presenter cut dock and intro/outro scripts and styles use the existing GET-only
-page-file rule. Intro/outro versions and pictures use the existing project-scoped
-data rule, as do the cached preview plan and its audio. The raw `/projects/…`
+at `76960e30b54f150f83e35b322323a7530a4af04e`. The paid requests, paid work,
+presenter cut dock, intro/outro, music warnings and quote preview scripts and
+styles use the existing GET-only page-file rule. The quote preview’s bundled
+Saira Extra Condensed semibold font has a named GET-only asset path. Intro/outro
+versions and pictures, the cached preview plan and its audio, and article
+raster requests use the existing project-scoped data rule. The raw `/projects/…`
 and `/v1/projects/…` paths remain refused. The named YouTube logo is a page file; other
 SVG paths are not admitted. Review additions against the address table before
 updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
