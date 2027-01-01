@@ -9,7 +9,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import {
+  createCloudApi,
+  type CloudApiDependencies,
+} from "../../apps/cloud-api/src/app.ts";
+import type { CloudDatabase } from "@research-video/db-cloud";
 import { createAuthoringResearchApi } from "../../apps/cloud-api/src/authoring-research.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import { createOwnerEntry } from "../../apps/cloud-api/src/browser-auth/owner.ts";
@@ -72,8 +76,18 @@ export async function startStack(
   {
     namedEditor = false,
     research,
+    paidServices,
   }: {
     namedEditor?: boolean;
+    /** Synthetic adapters only: no live paid providers in this fixture. */
+    paidServices?: (
+      database: CloudDatabase,
+    ) => Promise<
+      Pick<
+        CloudApiDependencies,
+        "languageServices" | "videoMetadataProvider" | "translationProvider"
+      >
+    >;
     research?: Omit<AuthoringResearchSettings, "port">;
   } = {},
 ) {
@@ -214,7 +228,10 @@ export async function startStack(
           ]
         : [],
     );
+    const syntheticPaidServices =
+      paidServices && (await paidServices(database));
     const app = createCloudApi({
+      ...syntheticPaidServices,
       catalog,
       browserAuth: auth,
       authenticate: (request) => auth.authenticate(request),
@@ -322,6 +339,39 @@ export async function startStack(
       });
     await createScript(projectId, owner);
 
+    // Browser sessions cannot authorize worker routes. Use a separate, strictly
+    // synthetic loopback listener over the same catalog and provider adapters.
+    let workerHttp: { baseUrl: string; authorization: string } | undefined;
+    if (syntheticPaidServices) {
+      const authorization = "Bearer " + randomBytes(32).toString("base64url");
+      const authenticate: CloudApiDependencies["authenticate"] = async (
+        request,
+      ) => {
+        if (
+          request.headers.authorization !== authorization ||
+          request.method !== "POST" ||
+          !request.url.startsWith("/api/transcription-jobs/")
+        )
+          throw Object.assign(new Error("Synthetic worker only"), {
+            statusCode: 401,
+          });
+        return actor("owner", owner);
+      };
+      const worker = createCloudApi({
+        ...syntheticPaidServices,
+        catalog,
+        ingressGuard: async (request) => {
+          await authenticate(request);
+        },
+        authenticate,
+      });
+      closers.push(() => worker.close());
+      workerHttp = {
+        baseUrl: await worker.listen({ host: "127.0.0.1", port: 0 }),
+        authorization,
+      };
+    }
+
     const collaboration = await load("project-collaboration/src/index.ts");
     const { WebSocket: Socket } = createRequire(
       join(checkout, "packages/project-collaboration/package.json"),
@@ -423,6 +473,7 @@ export async function startStack(
     await invite("editor");
     return {
       origin,
+      workerHttp,
       researchOrigin: `http://127.0.0.1:${privatePort}`,
       startPrivateResearch,
       database,
