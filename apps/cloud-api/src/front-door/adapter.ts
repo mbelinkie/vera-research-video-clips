@@ -113,6 +113,9 @@ const responseHeaders = [
   "x-content-type-options",
   "x-vera-library-cut",
 ];
+const previewByteRequestHeaders = ["range", "sec-fetch-dest", "sec-fetch-mode"];
+const previewByteResponseHeaders = ["accept-ranges", "content-range"];
+const previewByteDestinations = new Set(["video", "audio", "image", "empty"]);
 
 const refusal = (statusCode: number, code: string, message: string) =>
   Object.assign(new Error(message), { statusCode, code });
@@ -554,6 +557,13 @@ export function registerAuthoringFrontDoor(
     }
     const session = named ?? (await sessions.find(request));
     if (!session) throw signedOut();
+    if (
+      address.kind === "preview-byte" &&
+      (request.headers["sec-fetch-site"] !== "same-origin" ||
+        !previewByteDestinations.has(request.headers["sec-fetch-dest"] ?? "") ||
+        request.headers["sec-fetch-mode"] === "navigate")
+    )
+      throw forbidden();
     if (method !== "GET" && !csrfMatches(request, session.csrf))
       throw forbidden();
     if (options.usage && address.path !== PROBLEM_REPORTS) {
@@ -697,7 +707,12 @@ export function registerAuthoringFrontDoor(
       connection: "close",
       [FRONT_DOOR_HEADER]: statement,
     };
-    for (const name of requestHeaders) {
+    // Authoring verifies this session against the prepared handle and project.
+    // Only this read needs the browser's media metadata and byte range.
+    const previewByte = allowed.kind === "preview-byte";
+    for (const name of previewByte
+      ? [...requestHeaders, ...previewByteRequestHeaders]
+      : requestHeaders) {
       if (method === "GET" && name === "content-length") continue;
       const value = request.headers[name];
       if (typeof value === "string") headers[name] = value;
@@ -733,7 +748,9 @@ export function registerAuthoringFrontDoor(
             return;
           }
           reply.code(response.statusCode ?? 502);
-          for (const name of responseHeaders) {
+          for (const name of previewByte
+            ? [...responseHeaders, ...previewByteResponseHeaders]
+            : responseHeaders) {
             const value = response.headers[name];
             if (typeof value === "string") reply.header(name, value);
           }

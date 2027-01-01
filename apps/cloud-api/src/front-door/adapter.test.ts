@@ -77,7 +77,11 @@ async function standIn(
     room?: boolean;
     /** Keeps a request unanswered until this settles, as a busy service does. */
     hold?: (incoming: IncomingMessage) => Promise<void> | undefined;
-    respond?: (request: Seen) => { status: number; body: string };
+    respond?: (request: Seen) => {
+      status: number;
+      body: string;
+      headers?: OutgoingHttpHeaders;
+    };
   } = {},
 ) {
   const running = { now: 0, most: 0 };
@@ -132,6 +136,7 @@ async function standIn(
           "x-vera-problem-reports-configured": options.reportReadiness,
         }),
         "content-type": "text/plain",
+        ...response?.headers,
         "content-security-policy": "default-src 'none'",
         "set-cookie": "__Host-vera_session=stolen",
         "x-inside": "detail",
@@ -732,7 +737,14 @@ describe("every Authoring address", () => {
       ["GET", "/next/other.svg"],
       ["POST", "/next/youtube-logo.svg"],
       ["GET", "/next/%79outube-logo.svg"],
-      ["GET", `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video`],
+      ["GET", "/authoring/script-preview-media/bytes/short/video"],
+      ["GET", `/authoring/script-preview-media/bytes/${"A".repeat(64)}/video`],
+      ["GET", `/authoring/script-preview-media/bytes/${"a".repeat(64)}/other`],
+      [
+        "GET",
+        `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video?v=1`,
+      ],
+      ["POST", `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video`],
       ["GET", `/authoring/projects/${project}/../../v1`],
       ["GET", `/authoring//projects/${project}`],
       ["GET", `/authoring/projects/${project}/document/`],
@@ -779,6 +791,83 @@ describe("every Authoring address", () => {
         path,
       ).toBe(404);
     expect(f.authoring.seen).toEqual([]);
+  });
+
+  it("passes byte ranges to Authoring only for signed-in same-origin Preview reads", async () => {
+    const path = `/authoring/script-preview-media/bytes/${"a".repeat(64)}/video`;
+    const authoring = await standIn({
+      respond: () => ({
+        status: 206,
+        body: "preview",
+        headers: { "accept-ranges": "bytes", "content-range": "bytes 1-7/8" },
+      }),
+    });
+    const f = await frontDoor({ authoring });
+    await f.start();
+    const who = f.signIn();
+    const mediaHeaders = {
+      origin: f.origin,
+      range: "bytes=1-7",
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-dest": "video",
+      "sec-fetch-mode": "no-cors",
+    };
+    const headers = {
+      ...mediaHeaders,
+      ...f.headers(who),
+      "x-browser-only": "private",
+    };
+    expect((await send(f.port, "GET", path, mediaHeaders)).status).toBe(401);
+    for (const invalid of [
+      { origin: "https://unrelated.example" },
+      { "sec-fetch-site": "same-site" },
+      { "sec-fetch-dest": "document" },
+      { "sec-fetch-mode": "navigate" },
+    ]) {
+      expect(
+        (await send(f.port, "GET", path, { ...headers, ...invalid })).status,
+      ).toBe(403);
+    }
+    expect(authoring.seen).toEqual([]);
+
+    const reply = await send(f.port, "GET", path, headers);
+    expect(reply.status).toBe(206);
+    expect(reply.body).toBe("preview");
+    expect(reply.headers).toMatchObject({
+      "accept-ranges": "bytes",
+      "content-range": "bytes 1-7/8",
+    });
+    expect(reply.headers["set-cookie"]).toBeUndefined();
+    const [read] = authoring.seen;
+    expect(read!.claims).toMatchObject({
+      method: "GET",
+      path,
+      sessionId: expect.any(String),
+    });
+    expect(read!.headers).toMatchObject({
+      range: "bytes=1-7",
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-dest": "video",
+      "sec-fetch-mode": "no-cors",
+    });
+    expect(read!.headers.cookie).toBeUndefined();
+    expect(read!.headers["x-browser-only"]).toBeUndefined();
+
+    const account = await send(f.port, "GET", "/authoring/account", headers);
+    expect(account.status).toBe(206);
+    expect(account.headers["content-range"]).toBeUndefined();
+    expect(account.headers["accept-ranges"]).toBeUndefined();
+    expect(authoring.seen[1]!.headers.range).toBeUndefined();
+    expect(authoring.seen[1]!.headers["sec-fetch-dest"]).toBeUndefined();
+    expect(authoring.seen[1]!.headers["sec-fetch-mode"]).toBeUndefined();
+
+    const { "content-type": _json, ...signOut } = f.headers(who, true);
+    expect(
+      (await send(f.port, "POST", "/authoring/account/sign-out", signOut))
+        .status,
+    ).toBe(200);
+    expect((await send(f.port, "GET", path, headers)).status).toBe(401);
+    expect(authoring.seen).toHaveLength(2);
   });
 
   it("sends a person who is not a member to Research, which explains", async () => {
