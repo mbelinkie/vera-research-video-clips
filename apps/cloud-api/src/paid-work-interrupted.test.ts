@@ -102,7 +102,7 @@ const app = createCloudApi({
   },
 });
 /** What happens while the paid translator works. */
-let reportedLanguage: "en" | "fr" = "fr";
+let reportedLanguage: "en" | "fr" | undefined = "fr";
 let duringTranslation: (() => unknown) | undefined;
 const services = ["transcription", "translation"] as const;
 type Service = (typeof services)[number];
@@ -111,7 +111,7 @@ let scratchRoot = "";
 let sources = 0;
 /** A video whose language someone has already confirmed. */
 const newSource = async (
-  language: "en" | "fr" = "fr",
+  language: "en" | "fr" | null = "fr",
   youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`,
 ) => {
   const video = await catalog.addVideo(owner, projectId, {
@@ -120,17 +120,18 @@ const newSource = async (
     title: "Waiting fixture",
     durationMs: 60_000,
   });
-  await catalog.confirmProjectVideoLanguageDecision(
-    owner,
-    projectId,
-    video.id,
-    {
-      idempotencyKey: randomUUID(),
-      expectedDecisionVersion: 0,
-      resolvedLanguage: language,
-      basis: "user_confirmation",
-    },
-  );
+  if (language)
+    await catalog.confirmProjectVideoLanguageDecision(
+      owner,
+      projectId,
+      video.id,
+      {
+        idempotencyKey: randomUUID(),
+        expectedDecisionVersion: 0,
+        resolvedLanguage: language,
+        basis: "user_confirmation",
+      },
+    );
   return youtubeVideoId;
 };
 
@@ -1003,6 +1004,68 @@ describe("paid job recovery by source and service (#1281)", () => {
     expect(fake.send).toHaveBeenCalledTimes(1);
     expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
   });
+  it("allows Start after canceling the worker's unpaid language question", async () => {
+    reportedLanguage = undefined;
+    const input = await newSource(null);
+    const payload = {
+      name: "Paid transcription needing language confirmation",
+      inputs: [input],
+      acceptedEstimateMicros: 1_000_000,
+      ...batchOptions(["transcription"]),
+      sourcePolicy: "prefer-existing",
+      submissionId: randomUUID(),
+    };
+    const first = await post("transcription-batches", payload);
+    expect(first.status).toBe(201);
+    const item = one(first.body);
+    const sourceId = item.catalogVideoId!;
+    expect(item.jobId).toBeDefined();
+    await expect(work()).resolves.toBe("actionable");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, state: "needs_language_confirmation" },
+    });
+    expect(paid.transcription).toBe(0);
+    const fresh = { ...payload, submissionId: randomUUID() };
+    expect((await post("transcription-batches", fresh)).status).toBe(409);
+    await cancel(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: false,
+      job: { id: item.id, state: "canceled" },
+    });
+    const second = await post("transcription-batches", fresh);
+    expect(second.status).toBe(201);
+    const next = one(second.body);
+    expect(next.id).not.toBe(item.id);
+    expect(next.state).toBe("needs_language_confirmation");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: next.id },
+    });
+    expect(paid.transcription).toBe(0);
+    await catalog.confirmProjectVideoLanguageDecision(
+      owner,
+      projectId,
+      sourceId,
+      {
+        idempotencyKey: randomUUID(),
+        expectedDecisionVersion:
+          next.languageGate?.decision?.decisionVersion ?? 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: next.id,
+        expectedBatchItemVersion: next.version,
+      },
+    );
+    const resumed = await read(next);
+    expect(resumed.jobId).toBeDefined();
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.transcription).toBe(1);
+    expect(await charged(resumed, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+  });
+
   it("allows a fresh Start after canceling paid work awaiting an answer", async () => {
     const input = await newSource("fr");
     const payload = {
