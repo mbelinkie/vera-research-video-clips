@@ -341,7 +341,11 @@ it("306 opens each project in each person's own last mode and keeps both modes' 
 });
 
 it("1244 reads saved active member opening modes without consulting optional Authoring activity", async () => {
-  const f = await setup({ authoring: "Mac only" });
+  // Mac-only Authoring requires a loopback host as well as a local peer.
+  const f = await setup({
+    authoring: "Mac only",
+    origin: "http://127.0.0.1:43999",
+  });
   const [alex, jonah, outsider] = [
     await f.person("alex"),
     await f.person("jonah"),
@@ -360,7 +364,11 @@ it("1244 reads saved active member opening modes without consulting optional Aut
     jonah.actor.userId,
     "editor",
   );
-  expect((await f.get(alex, `/p/${shared.id}/authoring`)).statusCode).toBe(200);
+  const page = await f.get(alex, `/p/${shared.id}/authoring`);
+  expect([page.statusCode, page.body]).toEqual([
+    200,
+    "<title>Authoring</title>",
+  ]);
   expect((await f.open(jonah, shared.id)).statusCode).toBe(204);
   const read = async (who: Person, extra: object = {}) => {
     const answer = await f.get(who, "/api/home/opening-modes", extra);
