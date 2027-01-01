@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { userInfo } from "node:os";
 import type { ReleasePair } from "../shared-release.ts";
 import type { CheckScratch } from "./mac-check-safety.ts";
+import { backupFile, snapshotFile } from "./mac-check-snapshot-files.ts";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const token = /^[a-f0-9]{16}$/u;
@@ -29,6 +30,12 @@ export type LostHostTransfer = {
   backup: Buffer;
   key: Buffer;
   journal: Record<string, Buffer>;
+  snapshots?: {
+    files: Record<string, Buffer>;
+    baseline: string[];
+    backupName: string;
+    removed: string;
+  };
   releases: ReleasePair;
   kept: string;
   closed: string;
@@ -65,17 +72,59 @@ export async function stageLostHost(
   const journal = join(root, "journal");
   await mkdir(root, { mode: 0o700 });
   await mkdir(journal, { mode: 0o700 });
-  const { backup, key, journal: files, ...identities } = transfer;
-  const digests: Record<string, string> = {};
-  for (const [name, contents] of Object.entries(files)) {
-    if (!journalName.test(name)) refuse("unexpected journal artifact");
-    await writeFile(join(journal, name), contents, { mode: 0o600, flag: "wx" });
-    digests[name] = hash(contents);
+  const { backup, key, journal: files, snapshots, ...identities } = transfer;
+  async function writeArtifacts(
+    folder: string,
+    entries: Record<string, Buffer>,
+    valid: (name: string) => boolean,
+  ) {
+    const digests: Record<string, string> = {};
+    for (const [name, contents] of Object.entries(entries)) {
+      if (!valid(name)) refuse("unexpected journal artifact");
+      await writeFile(join(folder, name), contents, {
+        mode: 0o600,
+        flag: "wx",
+      });
+      digests[name] = hash(contents);
+    }
+    return digests;
   }
-  await writeFile(join(root, "backup.verabk"), backup, {
-    mode: 0o600,
-    flag: "wx",
-  });
+  const digests = await writeArtifacts(journal, files, (name) =>
+    journalName.test(name),
+  );
+  let snapshotReceipt;
+  if (snapshots) {
+    const { files: copies, baseline, backupName, removed } = snapshots;
+    if (
+      !backupFile.test(backupName) ||
+      !copies[backupName]?.equals(backup) ||
+      !baseline.length ||
+      !baseline.every((name) => snapshotFile.test(name) && copies[name])
+    )
+      refuse("invalid downloaded snapshot inventory");
+    const latest = join(root, "downloaded");
+    const stale = join(root, "baseline");
+    for (const directory of [latest, stale])
+      await mkdir(directory, { mode: 0o700 });
+    const downloaded = await writeArtifacts(
+      latest,
+      copies,
+      (name) => name === backupName || snapshotFile.test(name),
+    );
+    await writeArtifacts(
+      stale,
+      Object.fromEntries(
+        [backupName, ...baseline].map((name) => [name, copies[name]!]),
+      ),
+      (name) => name === backupName || snapshotFile.test(name),
+    );
+    snapshotReceipt = { downloaded, baseline, backupName, removed };
+  } else {
+    await writeFile(join(root, "backup.verabk"), backup, {
+      mode: 0o600,
+      flag: "wx",
+    });
+  }
   await privatePath(keyFile(scratch), "file");
   await writeFile(keyFile(scratch), key);
   await writeFile(
@@ -88,6 +137,7 @@ export async function stageLostHost(
       backupDigest: hash(backup),
       keyDigest: hash(key),
       digests,
+      ...(snapshotReceipt && { snapshot: snapshotReceipt }),
     }),
     { mode: 0o600, flag: "wx" },
   );
@@ -133,15 +183,59 @@ export async function takeLostHost(scratch: CheckScratch) {
     if (hash(await readFile(file)) !== digest)
       refuse("lost-host artifact changed");
   };
-  const file = join(root, "backup.verabk");
+  let file = join(root, "backup.verabk");
+  let snapshot: { stale: string; removed: string } | undefined;
+  if (receipt.snapshot) {
+    const { downloaded, baseline, backupName, removed } = receipt.snapshot;
+    if (
+      typeof backupName !== "string" ||
+      !backupFile.test(backupName) ||
+      typeof removed !== "string" ||
+      !uuid.test(removed) ||
+      removed === receipt.owner ||
+      !Array.isArray(baseline) ||
+      baseline.length === 0 ||
+      !baseline.every(
+        (name) =>
+          typeof name === "string" &&
+          snapshotFile.test(name) &&
+          Object.hasOwn(downloaded, name),
+      ) ||
+      Object.keys(downloaded).length <= baseline.length + 1
+    )
+      refuse("invalid downloaded snapshot receipt");
+    const checkCopies = async (folder: string, expected: string[]) => {
+      await privatePath(folder, "directory");
+      const names = await readdir(folder);
+      if (
+        names.length !== expected.length ||
+        !names.every(
+          (name) =>
+            expected.includes(name) &&
+            (name === backupName || snapshotFile.test(name)),
+        )
+      )
+        refuse("downloaded snapshot inventory changed");
+      for (const name of names)
+        await verifyFile(join(folder, name), downloaded[name]);
+    };
+    const latest = join(root, "downloaded");
+    const stale = join(root, "baseline");
+    await checkCopies(latest, Object.keys(downloaded));
+    await checkCopies(stale, [backupName, ...baseline]);
+    file = join(latest, backupName);
+    snapshot = { stale: join(stale, backupName), removed };
+  }
   await verifyFile(file, receipt.backupDigest);
   await privatePath(join(scratch.root, "pilot"), "directory");
   await verifyFile(keyFile(scratch), receipt.keyDigest);
   const files = await readdir(journal);
   if (
-    !["key", "anchor.json", "journal.ndjson"].every((name) =>
-      files.includes(name),
-    ) ||
+    (!snapshot &&
+      !["key", "anchor.json", "journal.ndjson"].every((name) =>
+        files.includes(name),
+      )) ||
+    (snapshot && files.length !== 0) ||
     files.length !== Object.keys(receipt.digests ?? {}).length
   )
     refuse("lost-host journal inventory changed");
@@ -153,6 +247,7 @@ export async function takeLostHost(scratch: CheckScratch) {
   return {
     file,
     journal,
+    snapshot,
     keyFile: keyFile(scratch),
     newSystem: receipt.newSystem as string,
     releases: receipt.releases as ReleasePair,

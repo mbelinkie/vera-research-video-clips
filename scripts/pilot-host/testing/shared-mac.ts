@@ -124,6 +124,7 @@ export async function startSyntheticMac(
       checkout: string;
       second: string;
       resume: boolean;
+      snapshotDestination?: string;
       initialReleases?: Record<
         "research" | "authoring",
         { root: string; commit: string }
@@ -155,7 +156,10 @@ export async function startSyntheticMac(
     const secondRoot = await realpath(
       check?.second ?? options.secondRoot ?? "/dev/shm",
     );
-    if ((await stat(root)).dev === (await stat(secondRoot)).dev)
+    if (
+      !check?.snapshotDestination &&
+      (await stat(root)).dev === (await stat(secondRoot)).dev
+    )
       throw new Error("Synthetic journal requires a separate scratch device.");
     const second = check
       ? secondRoot
@@ -315,7 +319,7 @@ export async function startSyntheticMac(
       PILOT_TUNNEL_METRICS_PORT: String(metrics),
       PILOT_OWNER_PORT: String(owner),
       PILOT_PEOPLE_PRODUCER_SUBJECT: producerSubject,
-      PILOT_BACKUP_DESTINATION: at("backups"),
+      PILOT_BACKUP_DESTINATION: check?.snapshotDestination ?? at("backups"),
       PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
       PILOT_PG_BIN: bin,
       PILOT_CLOUDFLARED: "/bin/false",
@@ -332,6 +336,7 @@ export async function startSyntheticMac(
       SHARED_SECRETS_DIR: at("secrets"),
       SHARED_JOURNAL_PRIMARY: at("journal"),
       SHARED_JOURNAL_SECOND: second,
+      ...(check?.snapshotDestination && { SHARED_JOURNAL_SAME_DISK: "on" }),
       SHARED_ASSETS_ROOT: at("assets"),
       SHARED_COUNTDOWN_ROOT: at("countdowns"),
       SHARED_AUTHORING_PORT: String(authoringPort),

@@ -502,7 +502,18 @@ export class AuthorityJournal {
     const { snapshot, independent, deployment } = this.paths;
     if (!snapshot) return () => undefined;
     await this.captureIdle();
-    const publisher = start(independent, snapshot.folder, deployment);
+    const publisher = start(
+      independent,
+      snapshot.folder,
+      deployment,
+      snapshot.rehearsal &&
+        publishElsewhere(
+          independent,
+          snapshot.folder,
+          deployment,
+          snapshot.rehearsal,
+        ),
+    );
     this.publisher = publisher;
     const timer = setInterval(() => {
       if (this.uncaptured) void this.captureIdle();
@@ -527,9 +538,15 @@ export class AuthorityJournal {
     await this.captureIdle();
     if (this.uncaptured) return false;
     try {
-      await (run ?? publishElsewhere(independent, snapshot.folder, deployment))(
-        AbortSignal.timeout(limitMs),
-      );
+      await (
+        run ??
+        publishElsewhere(
+          independent,
+          snapshot.folder,
+          deployment,
+          snapshot.rehearsal,
+        )
+      )(AbortSignal.timeout(limitMs));
       return true;
     } catch (error) {
       snapshotFailed(error);

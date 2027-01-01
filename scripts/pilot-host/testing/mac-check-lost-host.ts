@@ -13,6 +13,11 @@ import {
   stageLostHost,
   type LostHostTransfer,
 } from "./mac-check-lost-host-transfer.ts";
+import {
+  awaitSnapshot,
+  receiveSnapshotFiles,
+} from "./mac-check-snapshot-files.ts";
+import type { SnapshotRehearsal } from "./mac-check-snapshot-root.ts";
 import type { CheckScratch } from "./mac-check-safety.ts";
 import type { SyntheticMac } from "./shared-mac.ts";
 
@@ -44,6 +49,7 @@ const passed = ({
 export async function captureLostHost(
   mac: SyntheticMac,
   scratch: CheckScratch,
+  cloud?: SnapshotRehearsal,
 ) {
   const record = await mac.state<SharedRecord>("shared-release");
   const oldSystem = await systemIdentifier(mac);
@@ -73,6 +79,14 @@ export async function captureLostHost(
   );
   let closed: string;
   let operation: string;
+  let remote:
+    | {
+        backupName: string;
+        baseline: string[];
+        latest: string[];
+        removed: string;
+      }
+    | undefined;
   try {
     const catalog = new SharedProjectCatalog(
       database,
@@ -86,6 +100,34 @@ export async function captureLostHost(
       name: "Synthetic project to close after backup",
     });
     closed = project.id;
+    const member = cloud && {
+      userId: randomUUID(),
+      externalSubject: "cognito:synthetic#lost-host-member",
+    };
+    if (member) {
+      await catalog.registerUser(member, "Synthetic removed member");
+      const [account] = await mac.query<{ handle: string }>(
+        record.identity.database.databaseName,
+        "SELECT handle FROM users WHERE id=$1",
+        [member.userId],
+      );
+      assert(account);
+      const invitation = await catalog.createProjectInvitation(
+        mac.producer,
+        mac.projectId,
+        {
+          handle: account.handle,
+          role: "editor",
+          idempotencyKey: randomUUID(),
+          expiresInDays: 7,
+        },
+      );
+      await catalog.decideProjectInvitation(member, invitation.id, {
+        idempotencyKey: randomUUID(),
+        expectedVersion: invitation.version,
+        decision: "accept",
+      });
+    }
     passed(await mac.pilot("backup"));
     const [entry] = await mac.state<{ operation: string }[]>("shared-backups");
     assert(
@@ -93,24 +135,56 @@ export async function captureLostHost(
       "Missing synthetic backup",
     );
     operation = entry.operation;
+    const backupName = `vera-shared-${operation}.verabk`;
+    if (cloud && member) {
+      const baseline = await awaitSnapshot(
+        mac,
+        cloud,
+        record.identity.deployment,
+        backupName,
+      );
+      const [membership] = await mac.query<{ version: number }>(
+        record.identity.database.databaseName,
+        "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [mac.projectId, member.userId],
+      );
+      assert(membership);
+      await catalog.removeMember(
+        mac.producer,
+        mac.projectId,
+        member.userId,
+        membership.version,
+      );
+      remote = { backupName, baseline, latest: [], removed: member.userId };
+    }
     await catalog.changeProjectState(mac.producer, closed, "delete", {
       expectedVersion: project.version,
       idempotencyKey: randomUUID(),
     });
+    if (remote && cloud)
+      remote.latest = await awaitSnapshot(
+        mac,
+        cloud,
+        record.identity.deployment,
+        remote.backupName,
+      );
   } finally {
     await database.close();
   }
   passed(await mac.pilot("stop"));
-  const journal = await captureJournal(mac.second);
+  const journal = !cloud && (await captureJournal(mac.second));
   const transfer: LostHostTransfer = {
     oldToken: scratch.token,
     oldSystem,
     backup: await backupBytes(
-      mac.at("backups", `vera-shared-${operation}.verabk`),
+      join(
+        cloud?.folder ?? mac.at("backups"),
+        `vera-shared-${operation}.verabk`,
+      ),
     ),
     key: await readFile(join(mac.home, "backup.key")),
     journal: Object.fromEntries(
-      Object.entries(journal.files).map(([name, contents]) => [
+      Object.entries(journal ? journal.files : {}).map(([name, contents]) => [
         name,
         Buffer.from(contents, name === "key" ? "base64" : "utf8"),
       ]),
@@ -120,13 +194,30 @@ export async function captureLostHost(
     closed,
     owner: mac.producer.userId,
   };
-  return { transfer, history };
+  return { transfer, history, remote };
+}
+
+export async function downloadLostHost(
+  evidence: Awaited<ReturnType<typeof captureLostHost>>,
+  cloud: SnapshotRehearsal,
+) {
+  const remote = evidence.remote;
+  assert(
+    remote && remote.latest.length > remote.baseline.length,
+    "The latest synthetic snapshot did not advance after removal and closure",
+  );
+  const { backupName, baseline, latest, removed } = remote;
+  assert(baseline.every((name) => latest.includes(name)));
+  const files = await receiveSnapshotFiles(cloud, [backupName, ...latest]);
+  assert.deepEqual(files[backupName], evidence.transfer.backup);
+  evidence.transfer.snapshots = { files, baseline, backupName, removed };
 }
 
 export async function rehearseLostHost(
   mac: SyntheticMac,
   scratch: CheckScratch,
   { transfer, history }: Awaited<ReturnType<typeof captureLostHost>>,
+  cloud?: SnapshotRehearsal,
 ) {
   const newSystem = await systemIdentifier(mac);
   assert.notEqual(newSystem, transfer.oldSystem);
@@ -141,10 +232,33 @@ export async function rehearseLostHost(
     [transfer.closed],
   );
   assert.deepEqual(project, { state: "closed", members: 0 });
+  if (transfer.snapshots && cloud) {
+    const [removed] = await mac.query<{ present: boolean }>(
+      record.identity.database.databaseName,
+      "SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2) AS present",
+      [transfer.kept, transfer.snapshots.removed],
+    );
+    assert.equal(
+      removed?.present,
+      false,
+      "Removed member regained project access",
+    );
+    await awaitSnapshot(
+      mac,
+      cloud,
+      record.identity.deployment,
+      transfer.snapshots.backupName,
+    );
+  }
   const session = await mac.signIn();
   const research = await session.call("GET", `/p/${transfer.kept}/research`);
   assert.equal(research.status, 200);
   assert.deepEqual(await session.history(transfer.kept), history);
   await assert.rejects(mac.state("shared-operation"), { code: "ENOENT" });
-  return "Restored the pinned pair and saved script in a fresh database. The later permanent closure remained closed with no members.";
+  return (
+    "Restored the pinned pair and saved script in a fresh database. The later permanent closure remained closed with no members." +
+    (transfer.snapshots
+      ? " The removed member stayed out, stale inputs required operator decisions, and the successor snapshot reached its destination."
+      : "")
+  );
 }
