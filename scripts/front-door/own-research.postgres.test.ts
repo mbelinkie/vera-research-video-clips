@@ -34,7 +34,7 @@ const fs = require("node:fs");
 const lines = require("node:readline").createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const next = async () => JSON.parse((await lines.next()).value);
 (async () => {
-  const { action, pin, projectId, privateResearchOrigin } = await next();
+  const { action, pin, rowId, payloadId, privateResearchOrigin } = await next();
   const note = { action, argv: process.argv.slice(2), bearer: process.env.VERA_RESEARCH_BEARER ?? null };
   const rate = { numerator: 24, denominator: 1 };
   if (action === "prepare_clip_audio") {
@@ -47,11 +47,44 @@ const next = async () => JSON.parse((await lines.next()).value);
   }
   fs.appendFileSync(__dirname + "/calls.jsonl", JSON.stringify(note) + "\\n");
   if (action !== "resolve") process.exit(4);
+  // Match the real resolver's evidence for this synthetic 48-frame silent cut.
+  // An empty audio map proves silence. An absent map cannot verify audio policy.
+  const { createHash } = require("node:crypto");
+  const fingerprint = (part) => "sha256:" + createHash("sha256")
+    .update(JSON.stringify([part, pin.researchProjectId, pin.clipId, pin.clipVersion])).digest("hex");
+  const contentHash = fingerprint("synthetic cut");
+  const probeHash = fingerprint("synthetic probe");
+  const frameCount = 48;
+  const zero = { numerator: 0, denominator: 1 };
+  const sourceFrameMap = {
+    packageFrameZeroLogicalFrame: 0,
+    packageVideoPtsOrigin: zero,
+    loggedTimeAtPackageFrameZero: zero,
+    decodedPackageFrameRate: rate,
+    decodedPackageFrameCount: frameCount,
+    packageVideoTimeBase: { numerator: 1, denominator: 24 },
+    sourceAudioStreamMappings: [],
+    descriptorHash: probeHash,
+    probeHash,
+  };
   console.log(JSON.stringify({
     binding: { clipId: pin.clipId, clipVersion: pin.clipVersion, mediaReferenceId: pin.clipId,
-      loggedStartFrame: 0, loggedEndFrame: 48 },
-    sourceFrameMap: { decodedPackageFrameRate: rate },
-    descriptor: { logicalSourceBounds: { frameRate: rate } },
+      loggedStartFrame: 0, loggedEndFrame: frameCount },
+    sourceFrameMap,
+    descriptor: {
+      owner: { kind: "visual_only_block", blockId: rowId },
+      payloadId,
+      mediaReferenceId: pin.clipId,
+      sourceSnapshot: {
+        system: "research", snapshotId: pin.clipId, version: pin.clipVersion,
+        packageId: pin.clipId, contentHash, probeHash,
+      },
+      logicalSourceBounds: { startFrame: 0, endFrame: frameCount, frameRate: rate },
+      sourceFrameMap,
+      occurrenceSourceInFrame: 0,
+      selectedSourceRange: { startFrame: 0, endFrame: frameCount },
+      preparedMediaRequirementKey: null,
+    },
   }));
   process.exit(0);
 })();
@@ -321,7 +354,27 @@ describe.skipIf(!canRunStack)(
       b.on("framenavigated", () => loads++);
       const slow = { timeout: 20_000 };
 
-      // Place the clip. The other page draws it.
+      // The first row was inserted without a browser, so no automatic
+      // preparation started. Keep exercising the explicit Bind control there.
+      const firstFootageCard = `[data-z31-footage][data-z31-row="${firstRow}"]`;
+      for (const page of [b, a]) {
+        await page.locator(firstFootageCard).click();
+        await panel(page).waitFor();
+      }
+      await a.locator("[data-occurrence-bind]").click(slow);
+      await expect.poll(() => range(b), slow).toContain("Frames 0–48");
+      await expect
+        .poll(
+          async () =>
+            (await footage(project, clip.id)).find(({ id }) => id === firstRow)
+              ?.frameBinding,
+          slow,
+        )
+        .toMatchObject({ clipId: clip.id });
+      await a.locator("[data-occurrence-preview-close]").click();
+      await b.locator("[data-occurrence-preview-close]").click();
+
+      // Place the clip in the browser. The other page draws it.
       const card = a.locator(`[data-z41-card="${clip.id}"]`);
       await card.waitFor(slow);
       await card.locator("[data-fplace]").focus();
@@ -337,16 +390,18 @@ describe.skipIf(!canRunStack)(
       await expect.poll(async () => !!(await placed()), slow).toBe(true);
       const footageCard = `[data-z31-footage][data-z31-row="${(await placed())!.id}"]`;
 
-      // Bind it to verified footage.
+      // A browser gap placement prepares verified footage automatically.
       for (const page of [b, a]) {
         await page.locator(footageCard).click();
         await panel(page).waitFor();
       }
-      await a.locator("[data-occurrence-bind]").click(slow);
       await expect.poll(() => range(b), slow).toContain("Frames 0–48");
       await expect
         .poll(async () => (await placed())!.frameBinding, slow)
         .toMatchObject({ clipId: clip.id });
+      await expect
+        .poll(() => a.locator("[data-occurrence-bind]").isHidden(), slow)
+        .toBe(true);
 
       // Trim one frame off its end.
       await a.locator("[data-occurrence-toggle]").click();
