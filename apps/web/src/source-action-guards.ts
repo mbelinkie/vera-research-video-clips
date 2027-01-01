@@ -1,4 +1,8 @@
-import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
+import type {
+  LibraryEntry,
+  LibraryItem,
+  LibrarySource,
+} from "@research-video/contracts";
 
 /** Person edits require the selected source and a current write grant. */
 export function canEditLibraryQuote(
@@ -12,6 +16,28 @@ export function canEditLibraryQuote(
     source !== undefined &&
     source.id === item.sourceId &&
     source.projectId === item.projectId
+  );
+}
+
+type Quote = Extract<LibraryItem, { kind: "quote" }>;
+
+/** Do not edit a stale, absent or differently scoped card from a retained list. */
+export function currentArticlePersonQuote(
+  canWrite: boolean,
+  source: LibrarySource,
+  quotes: readonly Quote[],
+  clicked: Quote,
+): Quote | undefined {
+  if (
+    source.kind !== "web_page" ||
+    !canEditLibraryQuote(canWrite, clicked, source)
+  )
+    return undefined;
+  return quotes.find(
+    (quote) =>
+      quote.id === clicked.id &&
+      quote.version === clicked.version &&
+      canEditLibraryQuote(canWrite, quote, source),
   );
 }
 

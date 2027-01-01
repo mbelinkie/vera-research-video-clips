@@ -170,11 +170,13 @@ async function research(
     articleUrl?: string | null;
     articleTitle?: string;
     articleBody?: string;
+    articleAuthor?: string;
     keywordFixture?: boolean;
     keywordAudio?: boolean;
     keywordStaleOnMount?: boolean;
-    /** Opt in to editing one synthetic web article quote by id. */
+    /** Opt in to editing exact synthetic web article quotes by id. */
     editableArticleQuoteId?: string;
+    editableArticleQuoteIds?: string[];
     markReadFailures?: number;
     markReadWrongScope?: boolean;
     discussionCanReply?: boolean;
@@ -243,6 +245,11 @@ async function research(
         value: options.articleTitle ?? "A fixture article",
         state: "automatic",
       },
+      ...(options.articleAuthor
+        ? {
+            authors: { value: [options.articleAuthor], state: "confirmed" },
+          }
+        : {}),
       ...(options.articleUrl === null
         ? {}
         : {
@@ -1071,7 +1078,8 @@ async function research(
         return route.fulfill({ json: item });
       const editableArticleQuote =
         item?.kind === "quote" &&
-        item.id === options.editableArticleQuoteId &&
+        (item.id === options.editableArticleQuoteId ||
+          options.editableArticleQuoteIds?.includes(item.id)) &&
         item.projectId === projectId &&
         item.sourceId === articleId &&
         url.pathname ===
@@ -7767,7 +7775,7 @@ test("article selection and note survive a citation revision while away", async 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
 }) => {
-  const { sent } = await research(page);
+  const { sent } = await research(page, { articleAuthor: "Article Author" });
   const title = page.getByRole("button", {
     name: "A fixture article",
     exact: true,
@@ -7922,6 +7930,212 @@ test("RS-1039 editing a selected web quote uses the refreshed words and version"
   ).toEqual([{ ...current, version: 3, notes: "My added context" }]);
   expect(sent).toEqual([]);
 });
+
+for (const role of ["researcher", "viewer"] as const) {
+  test(`#1291 article card person edit targets its own quote (${role})`, async ({
+    page,
+  }) => {
+    const firstId = id(129101);
+    const secondId = id(129102);
+    const firstText = "First selected passage";
+    const secondText = "Second distinct passage";
+    const { items, sent, articleQuotePatches } = await research(page, {
+      role,
+      articleAuthor: "Article Author",
+      articleBody: `${firstText}. ${secondText}.`,
+      editableArticleQuoteIds: [firstId, secondId],
+    });
+    const first = LibraryItemSchema.parse({
+      id: firstId,
+      projectId,
+      sourceId: articleId,
+      kind: "quote",
+      content: { text: firstText, speaker: "First Witness" },
+      topics: ["Evidence"],
+      notes: "First note",
+      createdBy: secondMemberId,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+    });
+    const second = LibraryItemSchema.parse({
+      ...first,
+      id: secondId,
+      content: {
+        text: secondText,
+        surroundingWords: { before: firstText + ". ", after: "." },
+      },
+      notes: "Second note",
+    });
+    items.push(first, second);
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    const list = page.locator('[data-f="list"]');
+    const firstCard = list.locator(`[data-open="${firstId}"]`);
+    const secondCard = list.locator(`[data-open="${secondId}"]`);
+    await expect(firstCard).toContainText("First Witness");
+    await expect(secondCard).toContainText(secondText);
+    await firstCard.click();
+    const add = secondCard
+      .locator("..")
+      .getByRole("button", { name: "Add quoted person" });
+    const edit = secondCard
+      .locator("..")
+      .getByRole("button", { name: "Edit quoted person" });
+    if (role === "viewer") {
+      await expect(
+        list.getByRole("button", { name: /(?:Add|Edit) quoted person/ }),
+      ).toHaveCount(0);
+      await secondCard.click();
+      await expect(
+        page.getByRole("region", { name: "Typed quotes" }),
+      ).toHaveCount(0);
+      expect(articleQuotePatches).toEqual([]);
+      return;
+    }
+    await add.focus();
+    await page.keyboard.press("Space");
+    const editor = page.getByRole("region", { name: "Typed quotes" });
+    const speaker = editor.getByLabel("Speaker name");
+    const title = editor.getByLabel("Speaker title / role");
+    const save = editor.getByRole("button", {
+      name: "Save changes",
+      exact: true,
+    });
+    await expect(speaker).toBeFocused();
+    await expect(speaker).toHaveValue("");
+    await expect(title).toHaveValue("");
+    await expect(editor.getByLabel("Quote text")).toHaveValue(secondText);
+    await expect(editor.getByLabel("Quote text")).toHaveAttribute(
+      "readonly",
+      "",
+    );
+    await expect(editor.getByLabel("Quote note")).toHaveAttribute(
+      "readonly",
+      "",
+    );
+    await speaker.fill("Second Witness");
+    await title.fill("Historian");
+    await save.click();
+    await expect(editor).toHaveCount(0);
+    await expect(secondCard).toContainText("Second Witness, Historian");
+    await expect(edit).toBeFocused();
+    expect(articleQuotePatches).toEqual([
+      {
+        projectId,
+        itemId: secondId,
+        body: {
+          expectedVersion: 1,
+          content: {
+            ...second.content,
+            speaker: "Second Witness",
+            speakerTitle: "Historian",
+          },
+        },
+      },
+    ]);
+    expect(items.find((item) => item.id === firstId)).toEqual(first);
+    expect(sent).toEqual([]);
+    // Person-only saving must not switch the selected quote to the edited card.
+    await page
+      .getByRole("button", { name: "Edit selected quote", exact: true })
+      .click();
+    await expect(editor.getByLabel("Quote text")).toHaveValue(firstText);
+    await expect(editor.getByLabel("Quote note")).not.toHaveAttribute(
+      "readonly",
+      "",
+    );
+    await editor.getByRole("button", { name: "Close", exact: true }).click();
+
+    // The clicked version stays pinned; a conflicting writer must not lose
+    // their change, nor should the person's draft be cleared by polling.
+    await edit.press("Enter");
+    await speaker.fill("My pending correction");
+    const current = items.find((item) => item.id === secondId)!;
+    items[items.indexOf(current)] = LibraryItemSchema.parse({
+      ...current,
+      version: 3,
+      content: { ...current.content, speaker: "Another Witness" },
+    });
+    await save.click();
+    await expect(editor.getByRole("alert")).toBeVisible();
+    await expect(speaker).toHaveValue("My pending correction");
+    await expect(save).toBeDisabled();
+    await editor.getByRole("button", { name: "Reload latest quote" }).click();
+    await expect(
+      editor.getByText("Another Witness", { exact: true }),
+    ).toBeVisible();
+    await editor
+      .getByRole("button", { name: "Keep my draft and edit reviewed version" })
+      .click();
+    await expect(speaker).toHaveValue("My pending correction");
+    await save.click();
+    await expect(editor).toHaveCount(0);
+    await expect(secondCard).toContainText("My pending correction");
+    await expect(edit).toBeFocused();
+    expect(articleQuotePatches).toHaveLength(3);
+    expect(articleQuotePatches[1]).toMatchObject({
+      itemId: secondId,
+      body: { expectedVersion: 2 },
+    });
+    expect(articleQuotePatches[2]).toMatchObject({
+      itemId: secondId,
+      body: { expectedVersion: 3 },
+    });
+    expect(items.find((item) => item.id === secondId)?.version).toBe(4);
+
+    // A retained draft reopens the exact person-only mode after navigation.
+    await edit.click();
+    await speaker.fill("Unsaved person");
+    await page.locator('[data-f="back"]').click();
+    await expect(editor).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "A fixture article", exact: true })
+      .click();
+    await expect(speaker).toHaveValue("Unsaved person");
+    await expect(editor.getByLabel("Quote text")).toHaveValue(secondText);
+    await expect(editor.getByLabel("Quote note")).toHaveAttribute(
+      "readonly",
+      "",
+    );
+    await editor.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(editor).toHaveCount(0);
+    expect(articleQuotePatches).toHaveLength(3);
+
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await library
+      .getByRole("combobox", { name: "Kind", exact: true })
+      .selectOption("quote");
+    await library.locator(`[data-row="${secondId}"]`).click();
+    const detail = library.getByRole("region", { name: "Library item detail" });
+    await expect(detail).toContainText("My pending correction");
+    await expect(detail).toContainText("Historian");
+    await detail.getByRole("button", { name: "Open source" }).click();
+    // Library can open the article on its picture; switch back to its text.
+    const textTab = page.getByRole("button", { name: "Text", exact: true });
+    if (await textTab.isVisible()) await textTab.click();
+    await expect(secondCard).toContainText("My pending correction");
+    await edit.click();
+    await speaker.fill("");
+    await title.fill("");
+    await save.click();
+    await expect(editor).toHaveCount(0);
+    await expect(add).toBeFocused();
+    await expect(secondCard).not.toContainText("My pending correction");
+    expect(articleQuotePatches).toHaveLength(4);
+    expect(articleQuotePatches[3]).toEqual({
+      projectId,
+      itemId: secondId,
+      body: { expectedVersion: 4, content: second.content },
+    });
+    expect(sent).toEqual([]);
+  });
+}
 
 for (const [name, viewport, zoom] of [
   ["760x768", { width: 760, height: 768 }, "1"],

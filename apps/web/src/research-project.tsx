@@ -61,6 +61,7 @@ import type {
   LibraryNavigationTarget,
 } from "./library-quote-navigation.ts";
 import type { LibraryAddress } from "./project-address.ts";
+import { canEditLibraryQuote } from "./source-action-guards.ts";
 import { TypedQuotesWorkspace } from "./typed-quotes-workspace.tsx";
 import { TypeQuotePanel } from "./type-quote-panel.tsx";
 import { addAnotherReceipt } from "./lifted/type-quote-panel-values.ts";
@@ -161,6 +162,9 @@ const AddSourceDialog = deferredScreen(async (attempt) => {
 }, "Add source");
 
 type Quote = Extract<LibraryItem, { kind: "quote" }>;
+type ManualQuoteIntent =
+  | { sourceId: string; quote?: Quote; personOnly?: false }
+  | { sourceId: string; quote: Quote; personOnly: true };
 
 export type ResearchTab = "sources" | "library";
 
@@ -413,10 +417,20 @@ export function ResearchProject({
     },
     [request],
   );
-  const [manualQuote, setManualQuote] = useState<{
-    sourceId: string;
-    quote?: Quote;
+  // A retained callback or editor must not regain authority after navigation,
+  // even if the next source has the same ID.
+  const manualScope = useMemo(
+    () => ({ request, projectId, sourceId, tab, canWrite }),
+    [request, projectId, sourceId, tab, canWrite],
+  );
+  const [manualState, setManualState] = useState<{
+    scope: typeof manualScope;
+    intent: ManualQuoteIntent;
   }>();
+  const manualQuote =
+    manualState?.scope === manualScope ? manualState.intent : undefined;
+  const setManualQuote = (intent?: ManualQuoteIntent) =>
+    setManualState(intent ? { scope: manualScope, intent } : undefined);
   // r14's Type a quote panel on an offline source (RS-DF-16).
   const [typeQuote, setTypeQuote] = useState<{
     request: ResearchRequest;
@@ -512,8 +526,8 @@ export function ResearchProject({
     if (sourceId && !activeOfflineReceipt) setOfflineReceipt(undefined);
   }, [activeOfflineReceipt, projectId, request, sourceId, tab]);
   useEffect(() => {
-    setManualQuote(undefined);
-  }, [projectId, request, sourceId, tab, canWrite]);
+    setManualState(undefined);
+  }, [manualScope]);
   const typeQuoteOpen =
     canWrite &&
     tab === "sources" &&
@@ -668,6 +682,7 @@ export function ResearchProject({
   type EditorIntent = {
     kind: "typed" | "manual";
     quote?: { id: string; version: number };
+    personOnly?: boolean;
   };
   // Restore an editor only once its source and, for an existing quote, the
   // item have been freshly read in this generation.
@@ -677,6 +692,8 @@ export function ResearchProject({
       !editorKey ||
       !source ||
       !canWrite ||
+      sourceState.refused ||
+      tab !== "sources" ||
       manualQuote ||
       typeQuote
     )
@@ -684,7 +701,12 @@ export function ResearchProject({
     const intent = draftRegistry.peek<EditorIntent>(editorKey)?.value;
     if (!intent) return;
     const controller = new AbortController();
+    const recoveryCurrent = () =>
+      !controller.signal.aborted &&
+      !!currentManualSource(source.id) &&
+      !liveManual.current?.intent;
     const restore = async () => {
+      if (!recoveryCurrent()) return;
       setEditorRecoveryError(undefined);
       let quote: Quote | undefined;
       if (intent.quote) {
@@ -695,6 +717,7 @@ export function ResearchProject({
             LibraryItemSchema,
             { signal: controller.signal, cache: "no-store" },
           );
+          if (!recoveryCurrent()) return;
           if (
             item.kind !== "quote" ||
             item.projectId !== projectId ||
@@ -708,7 +731,7 @@ export function ResearchProject({
           // and requires conflict review before it will allow a write.
           quote = item;
         } catch (error) {
-          if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+          if (!recoveryCurrent()) return;
           if (
             error instanceof ResearchRequestError &&
             [403, 404].includes(error.status)
@@ -718,12 +741,28 @@ export function ResearchProject({
           return;
         }
       }
-      if (controller.signal.aborted || (isCurrent && !isCurrent())) return;
+      if (!recoveryCurrent()) return;
       draftRegistry.consume(editorKey);
       if (intent.kind === "typed" && source.kind === "offline")
         setTypeQuote({ request, projectId, sourceId: source.id, receipt: "" });
-      else if (intent.kind === "manual")
-        setManualQuote({ sourceId: source.id, ...(quote ? { quote } : {}) });
+      else if (intent.kind === "manual") {
+        if (intent.personOnly) {
+          if (
+            quote &&
+            source.kind === "web_page" &&
+            canEditLibraryQuote(canWrite, quote, source)
+          )
+            setManualState({
+              scope: manualScope,
+              intent: { sourceId: source.id, quote, personOnly: true },
+            });
+        } else {
+          setManualState({
+            scope: manualScope,
+            intent: { sourceId: source.id, ...(quote ? { quote } : {}) },
+          });
+        }
+      }
     };
     void restore();
     return () => controller.abort();
@@ -738,14 +777,25 @@ export function ResearchProject({
     request,
     projectId,
     isCurrent,
+    manualScope,
+    sourceState.refused,
+    tab,
   ]);
   useLayoutEffect(() => {
-    if (!draftRegistry || !editorKey || !source || !canWrite) return;
+    if (
+      !draftRegistry ||
+      !editorKey ||
+      !source ||
+      !canWrite ||
+      sourceState.refused
+    )
+      return;
     if (typeQuoteOpen && typeQuote?.sourceId === source.id)
       return draftRegistry.bind(editorKey, { kind: "typed" });
     if (manualQuote?.sourceId === source.id)
       return draftRegistry.bind(editorKey, {
         kind: "manual",
+        ...(manualQuote.personOnly ? { personOnly: true } : {}),
         ...(manualQuote.quote
           ? {
               quote: {
@@ -763,6 +813,7 @@ export function ResearchProject({
     manualQuote,
     typeQuoteOpen,
     typeQuote,
+    sourceState.refused,
   ]);
   const video = source?.kind === "youtube" ? source : undefined;
   useHelpScreen(
@@ -787,9 +838,9 @@ export function ResearchProject({
     ) {
       if (sourceTarget) handledSourceTarget.current = sourceTarget.intentId;
       captureRecovery?.discard();
+      setManualState(undefined);
       if (offlineCache) {
         setCaptureCrop(undefined);
-        setManualQuote(undefined);
       }
     } else if (source && !video) captureRecovery?.discard();
   }, [
@@ -908,18 +959,93 @@ export function ResearchProject({
 
   // The quote editor closes back to the button that opened it (#914).
   const manualQuoteOpener = useRef<Element | null>(null);
-  function openManualQuote(value: NonNullable<typeof manualQuote>) {
-    manualQuoteOpener.current = document.activeElement;
-    if (manualQuote && manualQuote.quote?.id !== value.quote?.id)
+  useLayoutEffect(() => {
+    manualQuoteOpener.current = null;
+  }, [manualScope]);
+  const liveManual = useRef<
+    | {
+        scope: typeof manualScope;
+        source: LibrarySource | undefined;
+        intent: ManualQuoteIntent | undefined;
+        refused: boolean;
+      }
+    | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    liveManual.current = {
+      scope: manualScope,
+      source,
+      intent: manualQuote,
+      refused: Boolean(sourceState.refused || refusedDetails),
+    };
+    return () => {
+      liveManual.current = undefined;
+    };
+  });
+  function currentManualSource(id: string) {
+    const live = liveManual.current;
+    return live?.scope === manualScope &&
+      !live.refused &&
+      canWrite &&
+      tab === "sources" &&
+      sourceId === id &&
+      live.source?.id === id &&
+      live.source.projectId === projectId &&
+      (!isCurrent || isCurrent())
+      ? live.source
+      : undefined;
+  }
+  const isManualPersonCurrent = useCallback(() => {
+    const live = liveManual.current;
+    return (
+      live?.scope === manualScope &&
+      !live.refused &&
+      live.intent === manualQuote &&
+      manualQuote?.personOnly === true &&
+      canEditLibraryQuote(
+        manualScope.canWrite,
+        manualQuote.quote,
+        live.source,
+      ) &&
+      (!isCurrent || isCurrent())
+    );
+  }, [manualScope, manualQuote, isCurrent]);
+  function openManualQuote(value: ManualQuoteIntent) {
+    const current = currentManualSource(value.sourceId);
+    if (
+      !current ||
+      (value.quote && !canEditLibraryQuote(canWrite, value.quote, current)) ||
+      (value.personOnly && current.kind !== "web_page")
+    )
+      return;
+    if (manualQuote) {
+      if (
+        manualQuote.quote?.id === value.quote?.id &&
+        Boolean(manualQuote.personOnly) === Boolean(value.personOnly)
+      )
+        return;
       draftRegistry?.retainForNavigation("typed-quote:");
+    }
+    manualQuoteOpener.current = document.activeElement;
     setManualQuote(value);
   }
   function closeManualQuote() {
+    if (
+      !manualQuote ||
+      liveManual.current?.intent !== manualQuote ||
+      !currentManualSource(manualQuote.sourceId)
+    )
+      return;
     const opener = manualQuoteOpener.current;
     manualQuoteOpener.current = null;
     setManualQuote(undefined);
     queueMicrotask(() => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (
+        currentManualSource(manualQuote.sourceId) &&
+        opener instanceof HTMLElement &&
+        opener.isConnected
+      )
+        opener.focus();
     });
   }
   function closeTypedQuotes() {
@@ -1013,27 +1139,54 @@ export function ResearchProject({
             onSaved={bump}
           />
         )}
-      {canWrite && source && manualQuote?.sourceId === source.id && (
-        <TypedQuotesWorkspace
-          key={`manual-quote:${manualQuote.quote?.id ?? source.id}`}
-          {...sharedIntake}
-          initialOpen
-          initialSource={source}
-          initialQuote={manualQuote.quote}
-          onSaved={(item, continueAdding) => {
-            bump();
-            if (!continueAdding) {
-              if (item.projectId === projectId && item.sourceId === source.id) {
-                if (source.kind === "offline")
-                  setOfflineReceipt({ item, request });
-                else setRecentQuote(item);
-              }
-              setManualQuote(undefined);
+      {canWrite &&
+        tab === "sources" &&
+        !sourceState.refused &&
+        source &&
+        manualQuote?.sourceId === source.id && (
+          <TypedQuotesWorkspace
+            key={`manual-quote:${manualQuote.quote?.id ?? source.id}:${Boolean(manualQuote.personOnly)}`}
+            {...sharedIntake}
+            initialOpen
+            initialSource={source}
+            initialQuote={manualQuote.quote}
+            personOnly={manualQuote.personOnly === true}
+            isCurrent={
+              manualQuote.personOnly ? isManualPersonCurrent : isCurrent
             }
-          }}
-          onClose={closeManualQuote}
-        />
-      )}
+            onSaved={(item, continueAdding) => {
+              if (
+                !currentManualSource(source.id) ||
+                liveManual.current?.intent !== manualQuote
+              )
+                return;
+              if (manualQuote.personOnly) {
+                if (
+                  item.id !== manualQuote.quote.id ||
+                  item.projectId !== projectId ||
+                  item.sourceId !== source.id
+                )
+                  return;
+                bump();
+                closeManualQuote();
+                return;
+              }
+              bump();
+              if (!continueAdding) {
+                if (
+                  item.projectId === projectId &&
+                  item.sourceId === source.id
+                ) {
+                  if (source.kind === "offline")
+                    setOfflineReceipt({ item, request });
+                  else setRecentQuote(item);
+                }
+                setManualQuote(undefined);
+              }
+            }}
+            onClose={closeManualQuote}
+          />
+        )}
     </>
   );
 
@@ -1472,6 +1625,13 @@ export function ResearchProject({
                   ...(quote ? { quote } : {}),
                 });
               }}
+              onEditQuotedPerson={(quote) =>
+                openManualQuote({
+                  sourceId: source.id,
+                  quote,
+                  personOnly: true,
+                })
+              }
               recentQuote={
                 recentQuote?.projectId === projectId &&
                 recentQuote.sourceId === source.id

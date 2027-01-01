@@ -6,6 +6,7 @@ import {
 import {
   canChangeHidden,
   canEditLibraryQuote,
+  currentArticlePersonQuote,
   verifyDiscussionReceipt,
   verifyHiddenReceipt,
 } from "./source-action-guards.ts";
@@ -76,6 +77,52 @@ describe("source action admission and receipts", () => {
       updatedAt: "2026-11-19T12:00:00.000Z",
     });
     expect(canEditLibraryQuote(true, quote, original)).toBe(true);
+    if (quote.kind !== "quote") throw new Error("Expected quote");
+    const second = { ...quote, id: id(7), version: 2 };
+    expect(
+      currentArticlePersonQuote(true, original, [second, quote], quote),
+    ).toBe(quote);
+    expect(
+      currentArticlePersonQuote(true, original, [second, quote], second),
+    ).toBe(second);
+    expect(
+      currentArticlePersonQuote(false, original, [quote], quote),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(true, original, [second], quote),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
+        [{ ...quote, version: 2 }],
+        quote,
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
+        [{ ...quote, sourceId: id(8) }],
+        quote,
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
+        [{ ...quote, projectId: id(8) }],
+        quote,
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        { ...original, id: id(8) },
+        [quote],
+        quote,
+      ),
+    ).toBeUndefined();
     expect(canEditLibraryQuote(false, quote, original)).toBe(false);
     expect(canEditLibraryQuote(true, quote, undefined)).toBe(false);
     expect(canEditLibraryQuote(true, quote, { ...original, id: id(5) })).toBe(
