@@ -261,6 +261,32 @@ describe("Library web export", () => {
       "did not match this project",
     );
   });
+  it("shows the replacement export instead of an older failed request", () => {
+    const failed = {
+      ...leaf,
+      requestId: id(9),
+      jobId: id(10),
+      state: "failed" as const,
+    };
+    expect(
+      webExportLeaf({
+        ...entry,
+        clip: { ...clip, exportStatus: "failed" },
+        currentLeaves: [failed],
+      }),
+    ).toBe(failed);
+
+    for (const state of ["queued", "complete"] as const) {
+      const replacement = { ...leaf, state };
+      expect(
+        webExportLeaf({
+          ...entry,
+          clip: { ...clip, exportStatus: state },
+          currentLeaves: [failed, replacement],
+        }),
+      ).toBe(replacement);
+    }
+  });
   it("keeps a fresh queued leaf through a preset outage and recovers the catalog", async () => {
     const waiting = {
       ...entry,

@@ -206,10 +206,11 @@ export async function readWebExportPanelData(
 
 /** Select only an unambiguous current request; never cancel an arbitrary leaf. */
 export function webExportLeaf(entry: ClipLibraryEntry) {
+  // A failed request can remain in the history after a newer export starts.
   const candidates = entry.currentLeaves.filter(
     (leaf) =>
       leaf.state !== "complete" &&
-      (entry.clip.exportStatus !== "canceled" || leaf.state !== "failed"),
+      (leaf.state !== "failed" || entry.clip.exportStatus === "failed"),
   );
   // The catalog lists completed leaves last. A visible completed leaf means
   // the full set of actionable leaves is already present.
