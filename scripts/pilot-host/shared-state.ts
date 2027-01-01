@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { ensurePrivateDir, syncDirectory, writeState } from "./files.ts";
+import { withAccessLock } from "./access-intent.ts";
 import {
   bootTimeMs,
   ownerStillRunning,
@@ -205,17 +206,13 @@ export async function readCutOffBackup(home: string) {
   const note = await readNote(path(home, "operation"));
   return (await cutOff(note)) ? note : undefined;
 }
-/** Moved away first and looked at again: another process may have replaced it. */
+/** Recheck under the existing access lock so only one command can clear a
+ * dead backup's note. A fresh owner can publish only after that note is gone. */
 async function dropCutOffBackup(home: string) {
   if (!(await readCutOffBackup(home))) return;
-  const file = path(home, "operation");
-  const aside = join(home, "state", `.${randomUUID()}.tmp`);
-  await rename(file, aside).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
+  await withAccessLock(home, async () => {
+    if (await readCutOffBackup(home)) await clearOperation(home);
   });
-  const moved = await readNote(aside);
-  if (moved && !(await cutOff(moved))) await link(aside, file);
-  await rm(aside, { force: true });
 }
 /** Only the owner of the operation may replace or clear its record. */
 export const writeOperation = (home: string, operation: SharedOperation) =>

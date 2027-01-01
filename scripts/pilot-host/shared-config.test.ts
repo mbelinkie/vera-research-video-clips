@@ -5,9 +5,11 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -32,11 +34,17 @@ import { addSharedStatus } from "./shared-status.ts";
 import {
   beginOperation,
   leaseholderIsGone,
+  operationPath,
   processStartedAt,
   readOperation,
   readRecord,
   type SharedBackupEntry,
 } from "./shared-state.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const files = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...files, open: vi.fn(files.open), rename: vi.fn(files.rename) };
+});
 
 let root: string;
 let home: string;
@@ -417,6 +425,74 @@ describe("the host's notes", () => {
     await writeFile(path, "{torn");
     await expect(readOperation(home)).rejects.toThrow("cannot be trusted");
     expect(await readRecord(home)).toBeUndefined();
+  });
+
+  it("never removes the new operation when two commands reclaim one interrupted backup", async () => {
+    const path = operationPath(home);
+    const old = await beginOperation(home, {
+      operation: randomUUID(),
+      kind: "backup",
+      live: true,
+    });
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...old,
+        owner: { ...old.owner, pid: 2 ** 22 + 1 },
+      }),
+    );
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    let signalCaptured!: () => void;
+    const captured = new Promise<void>((resolve) => {
+      signalCaptured = resolve;
+    });
+    let resumeRead!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      resumeRead = resolve;
+    });
+    const read = vi.mocked(open);
+    const move = vi.mocked(rename);
+    let reads = 0;
+    read.mockImplementation(async (...args) => {
+      const file = await actual.open(...args);
+      if (args[0] === path && ++reads === 2) {
+        // Keep reading the old inode while another command takes ownership.
+        signalCaptured();
+        await resume;
+      }
+      return file;
+    });
+    const delayed = Promise.allSettled([
+      beginOperation(home, { operation: randomUUID(), kind: "restore" }),
+    ]);
+    let visibleDuringReclaim = true;
+    try {
+      await captured;
+      const active = await beginOperation(home, {
+        operation: randomUUID(),
+        kind: "update",
+      });
+      move.mockImplementation(async (from, to) => {
+        await actual.rename(from, to);
+        if (from === path)
+          visibleDuringReclaim =
+            (await readOperation(home))?.operation === active.operation;
+      });
+      resumeRead();
+      expect(await delayed).toEqual([
+        expect.objectContaining({ status: "rejected" }),
+      ]);
+      expect(visibleDuringReclaim).toBe(true);
+      expect(await readOperation(home)).toEqual(active);
+    } finally {
+      resumeRead();
+      await delayed;
+      read.mockImplementation(actual.open);
+      move.mockImplementation(actual.rename);
+    }
   });
 
   it("know when a process is gone, or its number belongs to a later one", async () => {
