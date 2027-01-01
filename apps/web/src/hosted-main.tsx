@@ -4397,6 +4397,9 @@ function App() {
         {projectLoading}
       </main>
     );
+  // A signed-in project has its own screens for all of this. Only the
+  // development and fixture pages still load one video by its address (#1316).
+  const hideVideoLoader = hideResearchTools || (hosted && Boolean(frameHeader));
   return (
     <main className="shell" ref={projectView}>
       {youtubeComments.overlay}
@@ -4712,7 +4715,7 @@ function App() {
       )}
       <form
         className="loader"
-        hidden={hideResearchTools}
+        hidden={hideVideoLoader}
         onSubmit={(event) => {
           event.preventDefault();
           loadVideo();
@@ -4752,7 +4755,7 @@ function App() {
 
       <section
         className="workspace"
-        hidden={hideResearchTools}
+        hidden={hideVideoLoader}
         aria-label="Research workspace"
       >
         <article className="panel transcript-panel">
