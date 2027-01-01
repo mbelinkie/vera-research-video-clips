@@ -11,6 +11,7 @@ import {
   createCognitoSessionProvider,
   PlatformAuthorizationError,
   requirePermission,
+  hasProjectPermission,
   requirePlatformCapability,
   requireProjectRoleAssignment,
   requireProjectDecision,
@@ -47,6 +48,9 @@ describe("project authorization", () => {
         const assertion = expect(() =>
           requirePermission(role as keyof typeof allowed, permission),
         );
+        expect(
+          hasProjectPermission(role as keyof typeof allowed, permission),
+        ).toBe((rolePermissions as ProjectPermission[]).includes(permission));
         if ((rolePermissions as ProjectPermission[]).includes(permission))
           assertion.not.toThrow();
         else assertion.toThrow(AuthorizationError);

@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import {
   canonicalImportSelection,
+  canonicalDialogSelection,
+  DialogImportSelectionListSchema,
+  DialogImportRequestSchema,
+  DialogImportReceiptSchema,
+  DialogImportStatusSchema,
+  LibraryImportCommandSchema,
   LibraryImportRequestSchema,
   LibraryImportProvenanceSchema,
   LibraryImportOriginSchema,
@@ -92,6 +98,149 @@ it("round trips historical provenance and a durable receipt", () => {
     ],
   };
   expect(LibraryImportReceiptSchema.parse(receipt)).toEqual(receipt);
+});
+
+it("canonicalizes dialog selections by composite origin and item without loosening the old request", () => {
+  const a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const itemId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const first = { originProjectId: a, itemId, version: 1 };
+  const second = { originProjectId: b, itemId, version: 2 };
+  expect(DialogImportSelectionListSchema.parse([first, second])).toEqual([
+    first,
+    second,
+  ]);
+  expect(
+    canonicalDialogSelection([
+      second,
+      first,
+      {
+        ...first,
+        originProjectId: a.toUpperCase(),
+        itemId: itemId.toUpperCase(),
+      },
+    ]),
+  ).toEqual({ ok: true, items: [first, second] });
+  expect(canonicalDialogSelection([first, { ...first, version: 2 }])).toEqual({
+    ok: false,
+  });
+  for (const input of [
+    [],
+    Array(501).fill(first),
+    [{ ...first, version: 0 }],
+    [{ ...first, targetProjectId: b }],
+    [{ itemId, version: 1 }],
+  ])
+    expect(DialogImportSelectionListSchema.safeParse(input).success).toBe(
+      false,
+    );
+  expect(
+    LibraryImportRequestSchema.safeParse({
+      originProjectId: a,
+      operationId: b,
+      items: [first],
+    }).success,
+  ).toBe(false);
+});
+
+it("RS#292 dialog commands and receipts are strict and account for every outcome", () => {
+  const originProjectId = randomUUID();
+  const targetProjectId = randomUUID();
+  const operationId = randomUUID();
+  const items = Array.from({ length: 4 }, () => ({
+    originProjectId,
+    itemId: randomUUID(),
+    version: 1,
+  }));
+  const request = { kind: "dialog", operationId, items };
+  expect(LibraryImportCommandSchema.parse(request)).toEqual(request);
+  expect(LibraryImportRequestSchema.safeParse(request).success).toBe(false);
+  expect(
+    DialogImportRequestSchema.safeParse({ ...request, originProjectId })
+      .success,
+  ).toBe(false);
+  expect(
+    DialogImportRequestSchema.safeParse({
+      ...request,
+      items: Array(501).fill(items[0]),
+    }).success,
+  ).toBe(false);
+  const identities = items.map(({ itemId }) => ({
+    originProjectId,
+    originItemId: itemId,
+    requestedVersion: 1,
+  }));
+  const firstTargetId = randomUUID();
+  const receipt = {
+    kind: "dialog",
+    operationId,
+    targetProjectId,
+    importedBy: randomUUID(),
+    importedAt: "2026-12-29T10:00:00Z",
+    imported: 1,
+    already: 1,
+    deleted: 1,
+    unavailable: 1,
+    changed: 1,
+    items: [
+      {
+        ...identities[0]!,
+        status: "imported",
+        originVersion: 2,
+        targetItemId: firstTargetId,
+        targetVersion: 1,
+      },
+      {
+        ...identities[1]!,
+        status: "already",
+        originVersion: 3,
+        targetItemId: randomUUID(),
+        targetVersion: 5,
+      },
+      { ...identities[2]!, status: "deleted" },
+      { ...identities[3]!, status: "unavailable" },
+    ],
+  };
+  expect(DialogImportReceiptSchema.parse(receipt)).toEqual(receipt);
+  expect(
+    DialogImportStatusSchema.parse({ status: "committed", receipt }),
+  ).toEqual({ status: "committed", receipt });
+  expect(DialogImportStatusSchema.parse({ status: "unknown" })).toEqual({
+    status: "unknown",
+  });
+  for (const invalid of [
+    { ...receipt, changed: 2 },
+    { ...receipt, deleted: 0 },
+    { ...receipt, targetProjectId: originProjectId },
+    {
+      ...receipt,
+      items: [receipt.items[0], receipt.items[0], ...receipt.items.slice(2)],
+    },
+    {
+      ...receipt,
+      items: [
+        receipt.items[0],
+        { ...receipt.items[1], targetItemId: firstTargetId },
+        ...receipt.items.slice(2),
+      ],
+    },
+    {
+      ...receipt,
+      items: [
+        ...receipt.items.slice(0, 2),
+        { ...receipt.items[2], targetItemId: randomUUID() },
+        receipt.items[3],
+      ],
+    },
+    {
+      ...receipt,
+      items: [
+        { ...receipt.items[0], requestedVersion: 3 },
+        ...receipt.items.slice(1),
+      ],
+    },
+  ])
+    expect(DialogImportReceiptSchema.safeParse(invalid).success).toBe(false);
 });
 
 it("keeps live resolution separate and rejects live metadata on unavailable responses", () => {

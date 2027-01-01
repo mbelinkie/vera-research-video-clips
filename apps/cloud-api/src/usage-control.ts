@@ -358,13 +358,25 @@ export class UsageControl {
     charge.credit += bytes;
   }
 
-  /** Charges new copies after receipt lookup, then any dependent capture rows. */
-  chargeLibraryImport(request: FastifyRequest, records: number) {
+  /** Both import variants charge one canonical batch after receipt lookup, then any dependent capture rows. */
+  chargeLibraryImport(
+    request: FastifyRequest,
+    records: number,
+    targetProjectId: string,
+  ) {
     const charge = this.charges.get(request);
     if (!charge) return;
     const bytes = charge.deferredImport ? charge.bodyBytes : 0;
+    const project = targetProjectId.toLowerCase();
+    // Membership may have been granted after ingress checked it. This callback
+    // only runs after the transaction has authorized the destination, so the
+    // batch must pay that project's allowance even in that race.
     this.check("person", charge.person, records, bytes);
-    if (charge.project) this.check("project", charge.project, records, bytes);
+    this.check("project", project, records, bytes);
+    if (!charge.project) {
+      this.enter(request, [["project", project]]);
+      charge.project = project;
+    }
     this.counts.person.add(charge.person, records);
     this.bytes.person.add(charge.person, bytes);
     if (charge.project) {

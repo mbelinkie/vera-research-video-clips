@@ -75,6 +75,11 @@ try {
         file: "packages/catalog/src/library-import.postgres.integration.test.ts",
         title: "imports a clip while someone else attaches the same video",
       },
+      {
+        file: "packages/catalog/src/library-import.postgres.integration.test.ts",
+        title:
+          "RS#292 serializes concurrent multi-origin imports with reversed selection order and one durable receipt",
+      },
     ],
   );
 } finally {

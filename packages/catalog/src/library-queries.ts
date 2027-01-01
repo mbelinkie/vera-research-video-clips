@@ -11,6 +11,10 @@ import {
   type CatalogKnownRows,
   type ItemListQuery,
   ResearchSearchPageSchema,
+  DialogImportSearchPageSchema,
+  type DialogImportSearchQuery,
+  type ProjectRole,
+  ProjectRoleSchema,
   type ResearchSearchQuery,
   type ItemSnapshotQuery,
   type LibraryEntryQuery,
@@ -18,6 +22,7 @@ import {
   ItemSnapshotRowSchema,
   type SourceListQuery,
 } from "@research-video/contracts";
+import { hasProjectPermission } from "@research-video/auth";
 import type { SqlDatabase } from "@research-video/db-cloud";
 
 import {
@@ -615,6 +620,143 @@ export async function searchMemberResearch(
         added_by: row.source_added_by,
         hidden: row.source_hidden,
       }),
+    })),
+    hasMore: rows.length > query.limit,
+  });
+}
+
+/** Only current active other memberships; hide state is applied before paging.
+ * The caller verifies the destination's active read membership in the same
+ * repeatable-read transaction before entering this function.
+ */
+export async function searchDialogImport(
+  db: LibraryQueryDatabase,
+  userId: string,
+  targetProjectId: string,
+  targetRole: ProjectRole,
+  query: DialogImportSearchQuery,
+) {
+  const members = `FROM project_members pm JOIN projects p ON p.id = pm.project_id
+    WHERE pm.user_id = $1 AND p.state = 'active' AND p.id <> $2`;
+  const { rows: projects } = await db.query(
+    `SELECT p.id, p.name, pm.role ${members}
+      ORDER BY lower(p.name) COLLATE "C", p.id`,
+    [userId, targetProjectId],
+  );
+  // All filter choices are from visible records, never a global people lookup.
+  // Independent bounded logger pages ignore the item search filters.
+  const visible = `FROM project_members pm
+      JOIN projects p ON p.id = pm.project_id
+      JOIN project_library_items i ON i.project_id = p.id
+      JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+      JOIN library_sources record ON record.project_id = s.project_id AND record.id = s.id
+      JOIN users u ON u.id = i.created_by`;
+  const eligible = `pm.user_id = $1 AND p.state = 'active'
+    AND i.kind IN ('clip', 'quote', 'still', 'audio')
+    AND NOT ${itemIsHidden} AND record.hidden_at IS NULL`;
+  const { rows: loggers } = await db.query(
+    `SELECT id, name FROM (
+       SELECT DISTINCT u.id, COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS name
+       ${visible} WHERE ${eligible} AND p.id <> $2
+     ) choices ORDER BY lower(name) COLLATE "C", id LIMIT 101 OFFSET $3`,
+    [userId, targetProjectId, query.loggerOffset],
+  );
+
+  const order = (projectName: string) => {
+    const tie = "i.project_id, i.id";
+    switch (query.sort) {
+      case "old":
+        return `i.created_at ASC, ${tie}`;
+      case "src":
+        return `${itemSourceTitle}, i.created_at DESC, ${tie}`;
+      case "proj":
+        return `lower(${projectName}) COLLATE "C", i.created_at DESC, ${tie}`;
+      default:
+        return `i.created_at DESC, ${tie}`;
+    }
+  };
+  // Preserve the $4 text binding used by the shared text predicates.
+  // Historical provenance on an origin item can name an unrelated project:
+  // omit that projection here. Copy status only checks live target records.
+  const { rows } = await db.query(
+    `WITH page AS MATERIALIZED (
+       SELECT i.*, p.name AS project_name, pm.role AS project_role,
+         COALESCE(NULLIF(BTRIM(u.display_name), ''), 'Registered member') AS logger_name
+       ${visible} WHERE ${eligible} AND p.id <> $5
+         AND ($2::uuid IS NULL OR p.id = $2)
+         AND ($3::text IS NULL OR i.kind = $3)
+         AND ($6::uuid IS NULL OR i.created_by = $6)
+         AND ($4::text IS NULL OR ${itemTextMatches} OR ${sourceTextMatches}
+           OR strpos(lower(i.id::text), lower($4)) > 0
+           OR strpos(lower(p.name), lower($4)) > 0
+           OR EXISTS (
+             SELECT 1 FROM project_library_item_topics it
+             JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id
+             WHERE it.item_id = i.id AND strpos(lower(t.name), lower($4)) > 0
+           ))
+       ORDER BY ${order("p.name")} LIMIT $7 OFFSET $8
+     )
+     SELECT i.*, ${itemTopics} AS topics, false AS hidden,
+       NULL::timestamptz AS hidden_at,
+       to_jsonb(s) AS source_row, record.recent_sort_at AS source_added_at,
+       record.added_by AS source_added_by, false AS source_hidden,
+       CASE
+         WHEN copied.latest = i.version THEN 'already'
+         WHEN copied.latest IS NOT NULL THEN 'earlier'
+         ELSE 'new'
+       END AS copy_status
+     FROM page i
+     JOIN project_library_sources s ON s.project_id = i.project_id AND s.id = i.source_id
+     JOIN library_sources record ON record.project_id = s.project_id AND record.id = s.id
+     LEFT JOIN LATERAL (
+       SELECT max(prov.origin_version) AS latest
+       FROM library_import_provenance prov
+       JOIN project_library_items target
+         ON target.project_id = prov.project_id AND target.id = prov.target_item_id
+         AND target.kind <> 'page'
+       WHERE prov.project_id = $5 AND prov.origin_project_id = i.project_id
+         AND prov.origin_item_id = i.id AND prov.origin_version <= i.version
+     ) copied ON true
+     ORDER BY ${order("i.project_name")}`,
+    [
+      userId,
+      query.originProjectId ?? null,
+      query.kind ?? null,
+      query.q ?? null,
+      targetProjectId,
+      query.logger ?? null,
+      query.limit + 1,
+      query.offset,
+    ],
+  );
+  return DialogImportSearchPageSchema.parse({
+    targetProjectId: targetProjectId.toLowerCase(),
+    targetRole,
+    projects,
+    loggers: loggers.slice(0, 100),
+    hasMoreLoggers: loggers.length > 100,
+    results: rows.slice(0, query.limit).map((row) => ({
+      project: {
+        id: row.project_id,
+        name: row.project_name,
+        role: row.project_role,
+      },
+      item: mapItem(row),
+      source: mapSource({
+        ...(row.source_row as DbRow),
+        added_at: row.source_added_at,
+        added_by: row.source_added_by,
+        hidden: row.source_hidden,
+      }),
+      loggerName: row.logger_name,
+      copyStatus: row.copy_status,
+      canImport:
+        hasProjectPermission(targetRole, "write") &&
+        hasProjectPermission(
+          ProjectRoleSchema.parse(row.project_role),
+          "write",
+        ) &&
+        row.copy_status !== "already",
     })),
     hasMore: rows.length > query.limit,
   });

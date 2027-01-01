@@ -133,6 +133,10 @@ const contracts = [
     project: "chromium-attribution",
     file: "research-catalog.spec.ts",
     names: [
+      ["RS#292 exact imported Library view at 1280x800"],
+      ["RS#292 exact imported Library view at 1024x768"],
+      ["RS#292 exact imported Library view keeps nothing for signed out"],
+      ["RS#292 exact imported Library view keeps nothing for another account"],
       [
         "#1217 project drafts follow verified membership and stay private across accounts",
       ],
@@ -228,7 +232,7 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the five immutable descriptors retain exactly 1/4/18/2/33 identities", () => {
+test("the five immutable descriptors retain exactly 1/4/18/2/37 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
     [
@@ -241,7 +245,7 @@ test("the five immutable descriptors retain exactly 1/4/18/2/33 identities", () 
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 2, 33],
+    [1, 4, 18, 2, 37],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

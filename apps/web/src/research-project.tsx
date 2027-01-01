@@ -1207,6 +1207,9 @@ export function ResearchProject({
             request={request}
             projectId={projectId}
             tab="library"
+            projectName={project.name}
+            onLibraryImported={bump}
+            viewer={viewer}
             personalMarkers={personalMarkers}
             onOpenSources={onOpenSources}
             textSizeControl={textSizeControl}

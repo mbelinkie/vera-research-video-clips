@@ -223,3 +223,145 @@ it.skipIf(!adminUrl || !pgBin)(
   },
   60_000,
 );
+
+it.skipIf(!adminUrl || !pgBin)(
+  "RS#292 serializes concurrent multi-origin imports with reversed selection order and one durable receipt",
+  async () => {
+    const url = new URL(adminUrl!);
+    if (
+      !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+      url.pathname !== "/postgres" ||
+      url.username !== "vera_import_test"
+    )
+      throw new Error("Disposable loopback import fixture cluster required");
+    const admin = new Pool({ connectionString: url.toString() });
+    const name = "vera50_test_292_" + randomUUID().replaceAll("-", "");
+    const root = await mkdtemp(join(tmpdir(), "vera292-race-"));
+    let db: ReturnType<typeof createPostgresDatabase> | undefined;
+    try {
+      await admin.query('CREATE DATABASE "' + name + '"');
+      url.pathname = "/" + name;
+      db = createPostgresDatabase(url.toString());
+      await runCloudMigrations(db);
+      const catalog = new SharedProjectCatalog(
+        db,
+        new LocalTranscriptObjectStore(root),
+      );
+      const actor: AuthenticatedActor = {
+        userId: randomUUID(),
+        externalSubject: "fixture:292-race",
+      };
+      await catalog.registerUser(actor, "Importer");
+      const target = (await catalog.createProject(actor, { name: "Target" }))
+        .id;
+      const items = [];
+      for (const name of ["First", "Second"]) {
+        const originProjectId = (await catalog.createProject(actor, { name }))
+          .id;
+        const source = await catalog.library.createSource(
+          actor,
+          originProjectId,
+          {
+            kind: "offline",
+            bibliography: { title: { value: name, state: "confirmed" } },
+            details: { subtype: "book" },
+          },
+        );
+        const { id, version } = await catalog.library.createItem(
+          actor,
+          originProjectId,
+          {
+            kind: "quote",
+            sourceId: source.id,
+            content: { text: name },
+            notes: "",
+            topics: [],
+          },
+        );
+        items.push({ originProjectId, itemId: id, version });
+        const clip = await catalog.createClipCandidate(
+          actor,
+          originProjectId,
+          CreateClipCandidateRequestSchema.parse({
+            idempotencyKey: "dialog-native",
+            notes: "Transcript-unavailable clip for concurrent import",
+            video: {
+              youtubeVideoId: "M7lc1UVf-VE",
+              canonicalUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+              title: "Shared video",
+            },
+            selection: {
+              selectionType: "player_time_range",
+              sourceStartMs: 1000,
+              sourceEndMs: 2000,
+              exportStartMs: 1000,
+              exportEndMs: 2000,
+              origin: "manual_player",
+              speechStatus: "transcript_unavailable",
+            },
+          }),
+        );
+        items.push({ originProjectId, itemId: clip.id, version: clip.version });
+      }
+      const request = {
+        kind: "dialog" as const,
+        operationId: randomUUID(),
+        items,
+      };
+      let charged = 0;
+      const charge = (n: number) => {
+        charged += n;
+      };
+      const [first, retry] = await Promise.all([
+        catalog.importDialog(actor, target, request, charge),
+        catalog.importDialog(
+          actor,
+          target,
+          { ...request, items: [...items].reverse() },
+          charge,
+        ),
+      ]);
+      expect(first).toEqual(retry);
+      expect(first).toMatchObject({ imported: 4, already: 0 });
+      expect(charged).toBe(4);
+      expect(
+        await catalog.dialogImportStatus(actor, target, request.operationId),
+      ).toEqual({ status: "committed", receipt: first });
+      const different = await catalog.importDialog(actor, target, {
+        ...request,
+        operationId: randomUUID(),
+      });
+      expect(different).toMatchObject({ imported: 0, already: 4 });
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM library_import_provenance WHERE project_id=$1",
+            [target],
+          )
+        ).rows,
+      ).toHaveLength(4);
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM project_library_items WHERE project_id=$1",
+            [target],
+          )
+        ).rows,
+      ).toHaveLength(4);
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM library_import_receipts WHERE project_id=$1",
+            [target],
+          )
+        ).rows,
+      ).toHaveLength(2);
+    } finally {
+      await db?.close();
+      await admin.query('DROP DATABASE IF EXISTS "' + name + '"');
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);

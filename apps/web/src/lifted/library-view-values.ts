@@ -50,6 +50,8 @@ export type LibraryViewState = {
    * counted. While Show hidden is on, `matched` counts the hidden items
    * the filters match.
    */
+  importedCount?: number | undefined;
+  onClearImported?(): void;
   total?: number | undefined;
   matched?: number | undefined;
   /** Hidden items in the Library, once counted (r14 Show hidden (N)). */
@@ -112,11 +114,12 @@ export function notAvailableControls(state: Pick<LibraryViewState, "userId">) {
 
 export function liftedLibraryViewValues(
   state: LibraryViewState,
-): Omit<LiftedLibraryViewProps, "libraryBody" | "arrivals"> {
+): Omit<LiftedLibraryViewProps, "libraryBody" | "arrivals" | "importEntry"> {
   const { filters, userId } = state;
   const mine = !!userId && filters.logger === userId;
   const fresh = filters.updatedSince !== undefined;
   const filtered =
+    state.importedCount !== undefined ||
     fresh ||
     !!(
       filters.query ||
@@ -128,6 +131,12 @@ export function liftedLibraryViewValues(
   const showHidden = !!state.showHidden;
   const anyFilter = filtered || showHidden;
   const chips: LiftedLibraryViewProps["chips"][number][] = [];
+  if (state.importedCount !== undefined)
+    chips.push({
+      label: `Imported just now (${state.importedCount})`,
+      aria: "Remove imported just now filter",
+      clear: () => state.onClearImported?.(),
+    });
   if (showHidden)
     chips.push({
       label: "Hidden items",

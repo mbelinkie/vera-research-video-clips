@@ -80,6 +80,10 @@ export const namedChecks = Object.freeze([
     // The config's grep remains the selection authority.
     expected: [
       ...expected(attributionProject, catalogFile, [
+        "RS#292 exact imported Library view at 1280x800",
+        "RS#292 exact imported Library view at 1024x768",
+        "RS#292 exact imported Library view keeps nothing for signed out",
+        "RS#292 exact imported Library view keeps nothing for another account",
         "#1217 project drafts follow verified membership and stay private across accounts",
         "#1217 downtime notice warns for either changed field until cancelled",
         "#1217 warns on reload and keeps the note when I stay",
