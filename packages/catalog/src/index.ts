@@ -4754,10 +4754,13 @@ export class SharedProjectCatalog {
     state: "active" | "archived" = "active",
     /** Account-personal views are not widened by project authority. */
     membersOnly = false,
+    /** A private credential only lists memberships it was issued under. */
+    issuedMemberships?: ReadonlyMap<string, number>,
   ): Promise<ProjectSummary[]> {
     await this.requireRegistered(actor);
     const administrator =
       !membersOnly &&
+      issuedMemberships === undefined &&
       (await isVeraAdministrator(this.sql, actor, this.hostedProjectCreation));
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
@@ -4773,6 +4776,8 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
        WHERE (pm.user_id IS NOT NULL OR $5::boolean) AND p.state = $3
+         AND ($7::uuid[] IS NULL OR (pm.project_id, pm.version) IN
+           (SELECT * FROM unnest($7::uuid[], $8::integer[])))
          AND (NOT $2::boolean
               OR $5::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
@@ -4784,6 +4789,8 @@ export class SharedProjectCatalog {
         this.now().toISOString(),
         administrator,
         actor.externalSubject,
+        issuedMemberships ? [...issuedMemberships.keys()] : null,
+        issuedMemberships ? [...issuedMemberships.values()] : null,
       ],
     );
     const veraAdministrator =

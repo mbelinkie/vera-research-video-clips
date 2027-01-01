@@ -192,6 +192,8 @@ export function createAuthoringResearchApi({
   const app = createCloudApi({
     ...dependencies,
     authoringPassagePictures: true,
+    issuedProjectMemberships: (request) =>
+      bearer(request.headers.authorization).memberships,
     authenticate: (request) =>
       checkAdmission(
         bearer(request.headers.authorization),

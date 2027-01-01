@@ -384,6 +384,10 @@ export interface CloudApiDependencies {
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
   authoringPassagePictures?: true;
+  /** Private Authoring credentials enumerate only their issued memberships. */
+  issuedProjectMemberships?: (
+    request: FastifyRequest,
+  ) => ReadonlyMap<string, number>;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -1787,7 +1791,11 @@ export function createCloudApi(
     const { state } = z
       .object({ state: z.enum(["active", "archived"]).default("active") })
       .parse(request.query);
-    return catalog.listProjects(await authenticate(request), false, state);
+    const actor = await authenticate(request);
+    const issuedMemberships = dependencies.issuedProjectMemberships?.(request);
+    return issuedMemberships
+      ? catalog.listProjects(actor, false, state, true, issuedMemberships)
+      : catalog.listProjects(actor, false, state);
   });
 
   /** Each person's own view of their projects, never anyone else's (#306). */

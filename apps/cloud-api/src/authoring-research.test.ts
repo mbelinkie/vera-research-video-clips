@@ -573,6 +573,63 @@ describe("private Research access for Authoring", () => {
     expect((await get("/api/projects")).status).toBe(401);
   });
 
+  it("lists only issued project memberships for a configured VERA Administrator", async () => {
+    const administratorCatalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ownerSubject: alice.externalSubject },
+    );
+    const listener = createAuthoringResearchApi({
+      database,
+      catalog: administratorCatalog,
+      secret,
+      now: () => now,
+    });
+    try {
+      expect(await administratorCatalog.listProjects(alice)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: bobProject })]),
+      );
+      const body = JSON.stringify(claims());
+      const exchanged = await listener.inject({
+        method: "POST",
+        url: credentialPath,
+        headers: {
+          host: "127.0.0.1",
+          "content-type": "application/json",
+          "x-vera-authoring-proof": sign(body),
+        },
+        payload: body,
+      });
+      expect(exchanged.statusCode, exchanged.body).toBe(204);
+      const headers = {
+        host: "127.0.0.1",
+        authorization: `Bearer ${String(exchanged.headers[credentialHeader])}`,
+      };
+      const list = () => listener.inject({ url: "/api/projects", headers });
+      const ownProjects = await list();
+      expect(ownProjects.statusCode, ownProjects.body).toBe(200);
+      expect(ownProjects.json()).toMatchObject([{ id: aliceProject }]);
+
+      await database.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'viewer')",
+        [bobProject, alice.userId],
+      );
+      const afterJoin = await list();
+      expect(afterJoin.statusCode, afterJoin.body).toBe(200);
+      expect(afterJoin.json()).toMatchObject([{ id: aliceProject }]);
+    } finally {
+      await listener.close();
+      await database.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [bobProject, alice.userId],
+      );
+    }
+  });
+
   it("refuses a private bearer even when presented with a valid signed-in cookie on the public API", async () => {
     const authorization = await mint();
     const headers = { host: "research.example", cookie: browserCookie };
