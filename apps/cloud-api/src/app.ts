@@ -3591,7 +3591,7 @@ export function createCloudApi(
       projectId,
       clipId,
     );
-    const clip = await catalog.getClipCandidate(actor, projectId, clipId);
+    const clip = await catalog.getClipCandidate(actor, projectId, clipId, true);
     return wordTiming ? { ...clip, wordTiming } : clip;
   });
 
