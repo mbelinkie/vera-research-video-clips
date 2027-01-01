@@ -573,6 +573,63 @@ describe("private Research access for Authoring", () => {
     expect((await get("/api/projects")).status).toBe(401);
   });
 
+  it("lists only issued project memberships for a configured VERA Administrator", async () => {
+    const administratorCatalog = new SharedProjectCatalog(
+      database,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ownerSubject: alice.externalSubject },
+    );
+    const listener = createAuthoringResearchApi({
+      database,
+      catalog: administratorCatalog,
+      secret,
+      now: () => now,
+    });
+    try {
+      expect(await administratorCatalog.listProjects(alice)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: bobProject })]),
+      );
+      const body = JSON.stringify(claims());
+      const exchanged = await listener.inject({
+        method: "POST",
+        url: credentialPath,
+        headers: {
+          host: "127.0.0.1",
+          "content-type": "application/json",
+          "x-vera-authoring-proof": sign(body),
+        },
+        payload: body,
+      });
+      expect(exchanged.statusCode, exchanged.body).toBe(204);
+      const headers = {
+        host: "127.0.0.1",
+        authorization: `Bearer ${String(exchanged.headers[credentialHeader])}`,
+      };
+      const list = () => listener.inject({ url: "/api/projects", headers });
+      const ownProjects = await list();
+      expect(ownProjects.statusCode, ownProjects.body).toBe(200);
+      expect(ownProjects.json()).toMatchObject([{ id: aliceProject }]);
+
+      await database.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'viewer')",
+        [bobProject, alice.userId],
+      );
+      const afterJoin = await list();
+      expect(afterJoin.statusCode, afterJoin.body).toBe(200);
+      expect(afterJoin.json()).toMatchObject([{ id: aliceProject }]);
+    } finally {
+      await listener.close();
+      await database.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [bobProject, alice.userId],
+      );
+    }
+  });
+
   it("refuses a private bearer even when presented with a valid signed-in cookie on the public API", async () => {
     const authorization = await mint();
     const headers = { host: "research.example", cookie: browserCookie };
@@ -789,6 +846,42 @@ describe("private Research access for Authoring", () => {
         [alice.userId],
       );
     }
+  });
+
+  it("keeps an old bearer refused after its person is removed from one project and invited back", async () => {
+    const { id: shared } = await catalog.createProject(bob, { name: "Shared" });
+    const join = () =>
+      database.query(
+        "INSERT INTO project_members(project_id,user_id,role) VALUES($1,$2,'editor')",
+        [shared, alice.userId],
+      );
+    await join();
+    const authorization = await mint();
+    const get = (path: string, bearer = authorization) =>
+      fetch(origin + path, { headers: { authorization: bearer } }).then(
+        ({ status }) => status,
+      );
+    const members = `/api/projects/${shared}/members`;
+    expect(await get(members)).toBe(200);
+    await database.query(
+      "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [shared, alice.userId],
+    );
+    expect(await get(members)).toBe(403);
+    await join();
+    expect(await get(members)).toBe(403);
+    expect(await get("/api/projects")).toBe(403);
+    // Another project of theirs did not change, and a new bearer reads both.
+    expect(await get(`/api/projects/${aliceProject}/members`)).toBe(200);
+    const renewed = await mint();
+    expect(await get(members, renewed)).toBe(200);
+    // A project joined later is not one the bearer was given for.
+    const { id: later } = await catalog.createProject(alice, { name: "Later" });
+    expect(await get(`/api/projects/${later}/members`, renewed)).toBe(403);
+    expect(await get("/api/projects", renewed)).toBe(200);
+    await database.query("DELETE FROM projects WHERE id=ANY($1::uuid[])", [
+      [shared, later],
+    ]);
   });
 
   it("limits the listener to the client's reads and one exact-clip POST", async () => {

@@ -397,6 +397,9 @@ It holds places, never secrets:
 | `SHARED_AUTHORING_PORT`                           | Authoring's loopback port                                   |
 | `SHARED_AUTHORING_REPO`                           | The Script to Timeline checkout that updates are built from |
 
+Three more, `SHARED_RESEARCH_*`, matter only while `AUTHORING_RESEARCH_PORT` is set in
+`pilot.env`: see [the operations page](../operations/shared-catalog.md).
+
 Secrets are six files (0600, owned by this user, no links) with fixed names:
 `research.password`, `authoring.password`, `broker.password`,
 `maintenance.password`, `operator.password`, `front-door.secret`. Each process reads

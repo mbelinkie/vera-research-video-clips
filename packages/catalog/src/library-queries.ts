@@ -347,7 +347,8 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemImportProvenance = `(
+/** Where one project's own copy came from. `row` has that copy's id and project_id. */
+export const importProvenanceOf = (row: string) => `(
   SELECT jsonb_strip_nulls(jsonb_build_object(
     'originProjectId', p.origin_project_id,
     'originProjectName', p.origin_project_name,
@@ -360,8 +361,9 @@ const itemImportProvenance = `(
     'originalLoggerDisplayName', p.original_logger_display_name,
     'originalLoggedAt', p.original_logged_at
   )) FROM library_import_provenance p
-  WHERE p.project_id = i.project_id AND p.target_item_id = i.id
+  WHERE p.project_id = ${row}.project_id AND p.target_item_id = ${row}.id
 )`;
+const itemImportProvenance = importProvenanceOf("i");
 
 const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
   ${itemImportProvenance} AS import_provenance,

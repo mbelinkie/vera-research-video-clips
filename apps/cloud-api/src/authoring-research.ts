@@ -103,7 +103,12 @@ type Admission = Pick<
   z.infer<typeof ProofClaims>,
   "personId" | "admissionGeneration"
 >;
-type Credential = Admission & { expiresAt: number };
+type Credential = Admission & {
+  expiresAt: number;
+  /** Each project's membership number when it was issued. The catalog never
+   * uses a number twice, so leaving and coming back is a different one. */
+  memberships: ReadonlyMap<string, number>;
+};
 type RunningCut = {
   clips: ReturnType<typeof cutClipFootage>;
   stop: AbortController;
@@ -139,21 +144,41 @@ export function createAuthoringResearchApi({
   const refused = () =>
     new AuthenticationError("Research credential was refused.");
 
-  const checkAdmission = async (
-    { personId, admissionGeneration }: Admission,
-    projectId?: string,
-  ) => {
-    const { rows } = await database.query<{ external_subject: string }>(
-      `SELECT u.external_subject FROM public.users u
+  const accessRefused = () =>
+    new AuthorizationError("Research access was refused.");
+  const currentAccess = async ({
+    personId,
+    admissionGeneration,
+  }: Admission) => {
+    const { rows } = await database.query<{
+      external_subject: string;
+      project_id: string;
+      version: number;
+    }>(
+      `SELECT u.external_subject, m.project_id, m.version FROM public.users u
+       JOIN public.project_members m ON m.user_id = u.id
        WHERE u.id = $1 AND u.admission_generation::text = $2
-         AND NOT u.admission_disabled AND NOT u.profile_pending
-         AND EXISTS (SELECT 1 FROM public.project_members m WHERE m.user_id = u.id
-                     AND ($3::uuid IS NULL OR m.project_id = $3))`,
-      [personId, admissionGeneration, projectId ?? null],
+         AND NOT u.admission_disabled AND NOT u.profile_pending`,
+      [personId, admissionGeneration],
     );
-    const person = rows[0];
-    if (!person) throw new AuthorizationError("Research access was refused.");
-    return { userId: personId, externalSubject: person.external_subject };
+    if (!rows[0]) throw accessRefused();
+    return {
+      externalSubject: rows[0].external_subject,
+      memberships: new Map(rows.map((row) => [row.project_id, row.version])),
+    };
+  };
+  /** Every membership this answers for must still be the one it was issued under. */
+  const checkAdmission = async (credential: Credential, projectId?: string) => {
+    const { externalSubject, memberships } = await currentAccess(credential);
+    const answersFor = projectId
+      ? [projectId.toLowerCase()]
+      : [...credential.memberships.keys()];
+    for (const id of answersFor) {
+      const issued = credential.memberships.get(id);
+      if (issued === undefined || memberships.get(id) !== issued)
+        throw accessRefused();
+    }
+    return { userId: credential.personId, externalSubject };
   };
 
   const bearer = (authorization: string | undefined) => {
@@ -167,6 +192,8 @@ export function createAuthoringResearchApi({
   const app = createCloudApi({
     ...dependencies,
     authoringPassagePictures: true,
+    issuedProjectMemberships: (request) =>
+      bearer(request.headers.authorization).memberships,
     authenticate: (request) =>
       checkAdmission(
         bearer(request.headers.authorization),
@@ -283,7 +310,7 @@ export function createAuthoringResearchApi({
         if (usedProofs.has(proof)) throw refused();
         // Reserve synchronously before the admission query, including concurrent replays.
         usedProofs.set(proof, issuedAt + proofWindowMs);
-        await checkAdmission(admission);
+        const { memberships } = await currentAccess(admission);
         const issued = now();
         if (issued > issuedAt + proofWindowMs) throw refused();
         for (const [key, { expiresAt }] of credentials)
@@ -291,6 +318,7 @@ export function createAuthoringResearchApi({
         const token = randomBytes(32).toString("base64url");
         credentials.set(token, {
           ...admission,
+          memberships,
           expiresAt: issued + credentialLifetimeMs,
         });
         return reply

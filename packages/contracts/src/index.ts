@@ -7,6 +7,7 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "./library.js";
+import { LibraryImportProvenanceSchema } from "./library-import.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
@@ -4734,7 +4735,12 @@ export const ClipCandidateSchema = z.object({
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
   wordTiming: true,
-}).strict();
+})
+  .extend({
+    /** Present only on a copy: the project and clip it was imported from. */
+    importProvenance: LibraryImportProvenanceSchema.optional(),
+  })
+  .strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{10,1024}$/);
