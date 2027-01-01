@@ -9,7 +9,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import {
+  createCloudApi,
+  type CloudApiDependencies,
+} from "../../apps/cloud-api/src/app.ts";
+import type { CloudDatabase } from "@research-video/db-cloud";
 import { createAuthoringResearchApi } from "../../apps/cloud-api/src/authoring-research.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
 import { createOwnerEntry } from "../../apps/cloud-api/src/browser-auth/owner.ts";
@@ -72,8 +76,18 @@ export async function startStack(
   {
     namedEditor = false,
     research,
+    paidServices,
   }: {
     namedEditor?: boolean;
+    /** Synthetic adapters only: no live paid providers in this fixture. */
+    paidServices?: (
+      database: CloudDatabase,
+    ) => Promise<
+      Pick<
+        CloudApiDependencies,
+        "languageServices" | "videoMetadataProvider" | "translationProvider"
+      >
+    >;
     research?: Omit<AuthoringResearchSettings, "port">;
   } = {},
 ) {
@@ -215,6 +229,7 @@ export async function startStack(
         : [],
     );
     const app = createCloudApi({
+      ...(paidServices && (await paidServices(database))),
       catalog,
       browserAuth: auth,
       authenticate: (request) => auth.authenticate(request),
