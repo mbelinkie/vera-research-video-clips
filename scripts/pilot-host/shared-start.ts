@@ -98,7 +98,9 @@ export async function gateProblem(
   if (!fence) return "the shared catalog has never been opened";
   const operation = await readOperation(settings.home).catch(() => undefined);
   if (fence.mode === "closed")
-    return operation && (await ownerStillRunning(operation.owner))
+    return operation &&
+      !operation.live &&
+      (await ownerStillRunning(operation.owner))
       ? `the shared catalog is closed for a ${operation.kind} that is running`
       : "the shared catalog is closed and nothing is working on it; run `npm run pilot -- shared-recover`";
   if (!sameOpening(fence, record.identity))

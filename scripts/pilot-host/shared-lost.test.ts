@@ -3,6 +3,7 @@ import { formatLostReport, parseLostArgs } from "./cli.ts";
 import type { ExactAuthorityAction } from "./authority-receipts.ts";
 import {
   floorWithoutJournal,
+  isNewerStage,
   lostChoiceProblems,
   type LostReport,
 } from "./shared-lost.ts";
@@ -346,4 +347,28 @@ describe("the restore-lost command line", () => {
     expect(text).not.toContain("\u001b");
     expect(text.match(/^Fingerprint:/gmu)).toHaveLength(1);
   });
+});
+
+it("orders backups taken under one opening by their own time (#1239)", () => {
+  const stage = (epoch: number, takenAt?: string) => ({
+    fence: {
+      format: 1 as const,
+      deployment: id(1),
+      database: { systemIdentifier: "1", databaseName: "a", databaseOid: "2" },
+      epoch,
+      operation: id(3),
+      mode: "closed" as const,
+    },
+    ...(takenAt && { takenAt }),
+  });
+  const nine = stage(4, "2026-12-30 09:15:02 UTC");
+  const ten = stage(4, "2026-12-30 10:15:02 UTC");
+  expect(isNewerStage(ten, nine)).toBe(true);
+  expect(isNewerStage(nine, ten)).toBe(false);
+  expect(isNewerStage(nine, nine)).toBe(false);
+  // The drill that led to this opening is older than every hourly one after it,
+  // and the drill that ended it is newer.
+  expect(isNewerStage(stage(4), nine)).toBe(false);
+  expect(isNewerStage(nine, stage(4))).toBe(true);
+  expect(isNewerStage(stage(5), ten)).toBe(true);
 });

@@ -28,6 +28,7 @@ import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 import {
   assertCanonicalBaseline,
   readCanonicalAuthority,
+  type CanonicalAuthority,
 } from "./shared-canonical-baseline.ts";
 
 const maintenanceLogin = "vera_authority_maintenance";
@@ -533,6 +534,24 @@ async function verifyCanonicalOriginal(
     throw sharedMaintenanceRefusal();
 }
 
+async function verifyReceiptsAndRows(
+  db: MaintenanceConnection,
+  snapshot: JournalCheckpoint,
+  latest: VerifiedJournal,
+) {
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT p.op::text,p.deployment::text,p.anchored_sequence::text AS sequence,
+       p.anchored_hash AS hash,p.epoch::text,p.actions,p.state,p.writer_xid::text AS "writerXid",
+       (SELECT count(*)::integer FROM public.authority_journal_receipts r WHERE r.op=p.op) AS "receiptCount",
+       public.read_committed_authority_receipts(p.op,p.deployment,p.anchored_sequence,p.anchored_hash,p.epoch,p.actions) AS proof
+     FROM public.authority_journal_permits p
+     WHERE p.anchored_sequence>$1::bigint OR p.deployment<>$2::uuid OR p.state='pending'`,
+    [snapshot.sequence, latest.deployment],
+  );
+  assertOriginalReceiptInventory(snapshot, latest, rows);
+  await verifyCanonicalOriginal(db, snapshot, latest);
+}
+
 /** Original physical DB only, under the same terminal drain mutex as the
  * coordinator. This is the receipt-inventory portion of the pre-restore
  * cross-check, including affected canonical rows and global clock bounds.
@@ -558,17 +577,7 @@ export async function verifyOriginalReceiptInventoryWithinDrain(
       deployment: closed.deployment,
       epoch: closed.epoch - 1,
     });
-    const { rows } = await db.query<Record<string, unknown>>(
-      `SELECT p.op::text,p.deployment::text,p.anchored_sequence::text AS sequence,
-         p.anchored_hash AS hash,p.epoch::text,p.actions,p.state,p.writer_xid::text AS "writerXid",
-         (SELECT count(*)::integer FROM public.authority_journal_receipts r WHERE r.op=p.op) AS "receiptCount",
-         public.read_committed_authority_receipts(p.op,p.deployment,p.anchored_sequence,p.anchored_hash,p.epoch,p.actions) AS proof
-       FROM public.authority_journal_permits p
-       WHERE p.anchored_sequence>$1::bigint OR p.deployment<>$2::uuid OR p.state='pending'`,
-      [snapshot.sequence, latest.deployment],
-    );
-    assertOriginalReceiptInventory(snapshot, latest, rows);
-    await verifyCanonicalOriginal(db, snapshot, latest);
+    await verifyReceiptsAndRows(db, snapshot, latest);
     if (historical) {
       const baseline = await journal.verifyBaseline(
         historical.signed,
@@ -642,6 +651,48 @@ export async function captureCanonicalBaselineWithinDrain(
       manifestDigest,
       authority,
     });
+  } finally {
+    db.release(!committed);
+  }
+}
+
+/** #1239: the same projection while both services run, read from exactly the
+ * exported snapshot that is being dumped. `latest` is the journal as it was
+ * before that snapshot was taken; the caller proves that it is still the same
+ * afterwards. Every removal is written there first, so then the snapshot holds
+ * all of them and no other. */
+export async function readAuthorityAtSnapshot(
+  input: {
+    /** Its epoch is the open one: nothing was closed for this copy. */
+    fence: AdmissionFence;
+    latest: VerifiedJournal;
+    connectMaintenance: ReconciliationInput["connectMaintenance"];
+  },
+  snapshotId: string,
+): Promise<CanonicalAuthority> {
+  const { fence, latest, connectMaintenance } = input;
+  if (
+    !/^[0-9A-F]+(?:-[0-9A-F]+)*$/u.test(snapshotId) ||
+    latest.pending.size ||
+    latest.deployment !== fence.deployment
+  )
+    throw sharedMaintenanceRefusal();
+  const { deployment, sequence, head, ceiling } = latest;
+  const db = await connectMaintenance();
+  let committed = false;
+  try {
+    await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await db.query(`SET TRANSACTION SNAPSHOT '${snapshotId}'`);
+    await attestMaintenance(db, fence, { deployment, epoch: fence.epoch });
+    await verifyReceiptsAndRows(
+      db,
+      { deployment, sequence, head, ceiling },
+      latest,
+    );
+    const authority = await readCanonicalAuthority(db);
+    await db.query("COMMIT");
+    committed = true;
+    return authority;
   } finally {
     db.release(!committed);
   }

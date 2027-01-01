@@ -6,8 +6,10 @@ import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { ensurePrivateDir, syncDirectory, writeState } from "./files.ts";
+import { withAccessLock } from "./access-intent.ts";
 import {
   bootTimeMs,
   ownerStillRunning,
@@ -58,6 +60,9 @@ export type SharedOperation = {
   kind: SharedOperationKind;
   owner: GateOwner;
   startedAt: string;
+  /** #1239: a backup taken while both services run. It closes nothing, so if it
+   * is cut off there is nothing to recover, and its note stops counting. */
+  live?: true;
   from?: SharedRecord;
   /** What opens if this operation succeeds with another database. */
   to?: Pick<SharedRecord, "releases" | "roots" | "approved"> & {
@@ -183,11 +188,32 @@ export async function resolveSharedMode(
   return { shared, ...(record && { record }) };
 }
 
-export const readOperation = (home: string) =>
+const readNote = (file: string) =>
   readPrivate<SharedOperation>(
-    path(home, "operation"),
+    file,
     (o) => o?.format === 1 && uuid.test(o.operation) && !!o.owner,
   );
+const cutOff = async (note: SharedOperation | undefined) =>
+  note?.live === true && !(await ownerStillRunning(note.owner));
+export async function readOperation(
+  home: string,
+): Promise<SharedOperation | undefined> {
+  const note = await readNote(path(home, "operation"));
+  return (await cutOff(note)) ? undefined : note;
+}
+/** The backup that was cut off here, if nothing has run since. */
+export async function readCutOffBackup(home: string) {
+  const note = await readNote(path(home, "operation"));
+  return (await cutOff(note)) ? note : undefined;
+}
+/** Recheck under the existing access lock so only one command can clear a
+ * dead backup's note. A fresh owner can publish only after that note is gone. */
+async function dropCutOffBackup(home: string) {
+  if (!(await readCutOffBackup(home))) return;
+  await withAccessLock(home, async () => {
+    if (await readCutOffBackup(home)) await clearOperation(home);
+  });
+}
 /** Only the owner of the operation may replace or clear its record. */
 export const writeOperation = (home: string, operation: SharedOperation) =>
   writeState(path(home, "operation"), operation);
@@ -205,8 +231,17 @@ export const ownedByUs = (operation: SharedOperation) =>
   operation.owner.pid === process.pid &&
   Math.abs(operation.owner.startedAtMs - thisProcess().startedAtMs) < 5_000;
 
+/** A backup beside the running services takes seconds, every hour. */
+const LIVE_WAIT_MS = 2 * 60_000;
 export async function assertNoSharedOperation(home: string) {
-  const found = await readOperation(home);
+  let found = await readOperation(home);
+  for (
+    const until = Date.now() + LIVE_WAIT_MS;
+    found?.live && Date.now() < until;
+  ) {
+    await sleep(500);
+    found = await readOperation(home);
+  }
   if (!found) return;
   if (!ownedByUs(found) && (await ownerStillRunning(found.owner)))
     throw new Error(
@@ -228,6 +263,7 @@ export async function beginOperation(
 ): Promise<SharedOperation> {
   await ensurePrivateDir(join(home, "state"));
   await assertNoSharedOperation(home);
+  await dropCutOffBackup(home);
   const value: SharedOperation = {
     format: 1,
     owner: thisProcess(),

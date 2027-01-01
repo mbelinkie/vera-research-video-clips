@@ -584,15 +584,17 @@ async function timedBackup(mac: SyntheticMac) {
     }
   })();
   try {
-    const evidence = await succeeded(mac, "backup");
+    const backup = await succeeded(mac, "backup");
+    assert(!closed, "A listener closed during the hourly backup");
+    const evidence = await succeeded(mac, "drill");
     await healthy(mac);
     finished = true;
     await polling;
     assert(
       closed && firstOpen,
-      "Could not observe both listeners closed during backup",
+      "Could not observe both listeners closed during the drill",
     );
-    return `Both listeners were closed for about ${((firstOpen - closed) / 1_000).toFixed(2)} s with synthetic data. ${evidence}`;
+    return `Both listeners stayed open during the backup, and were closed for about ${((firstOpen - closed) / 1_000).toFixed(2)} s during the drill, with synthetic data. ${backup} ${evidence}`;
   } finally {
     finished = true;
     await polling;
@@ -674,16 +676,17 @@ export async function prepareRestart(
   realRestart: boolean,
 ) {
   await writeFile(mac.at("pause-dump"), "", { flag: "wx", mode: 0o600 });
-  await mac.launchctl("bootstrap", domain, mac.plistPath("backup"));
-  await mac.launchctl("kickstart", mac.target("backup"));
+  // The drill still closes both services for its copy; a backup does not (#1239).
+  await mac.launchctl("bootstrap", domain, mac.plistPath("drill"));
+  await mac.launchctl("kickstart", mac.target("drill"));
   await until(
     async () => ((await present(mac.at("dump-paused"))) ? true : undefined),
-    "Backup did not reach its PostgreSQL dump",
+    "The drill did not reach its PostgreSQL dump",
   );
   const closed = await fence(mac);
   assert(
     closed.mode === "closed",
-    "Backup started copying before both services were closed",
+    "The drill started copying before both services were closed",
   );
   const dump = Number(await readFile(mac.at("dump-paused"), "utf8"));
   const started = await startTime(dump);
@@ -706,7 +709,7 @@ export async function prepareRestart(
     return {
       disposition: "await-reboot" as const,
       evidence:
-        "Backup is paused inside its dump with both services closed. Restart the Mac, then run --after-restart.",
+        "The drill is paused inside its dump with both services closed. Restart the Mac, then run --after-restart.",
     };
   await mac.powerCut();
   await until(
@@ -716,7 +719,7 @@ export async function prepareRestart(
   return {
     disposition: "preserve" as const,
     evidence:
-      "The stand-in interrupted the paused backup with both services closed. Run --after-restart.",
+      "The stand-in interrupted the paused drill with both services closed. Run --after-restart.",
   };
 }
 
@@ -879,7 +882,7 @@ async function main(args: string[]) {
               interrupted.mode === "closed" &&
                 interrupted.epoch === restart!.epoch &&
                 interrupted.operation === restart!.operation,
-              "The interrupted backup's gate did not stay at its recorded fence",
+              "The interrupted drill's gate did not stay at its recorded fence",
             );
             await rm(mac.at("pause-dump"), { force: true });
             for (const job of ["api", "worker", "authoring", "broker"] as const)
@@ -892,7 +895,7 @@ async function main(args: string[]) {
               recovered.mode === "open" &&
                 recovered.epoch === interrupted.epoch &&
                 recovered.operation === interrupted.operation,
-              "Recovery did not reopen from the interrupted backup",
+              "Recovery did not reopen from the interrupted drill",
             );
             await healthy(mac);
             return (
