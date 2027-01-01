@@ -77,6 +77,7 @@ export type LiftedStillDetailProps = {
   nextStyle: string;
   docked: unknown;
   detailAria: ComponentProps<"section">["aria-label"];
+  importMark: ReactNode;
   itemMenu: ReactNode;
   pvFrame: ReactNode;
   qpEditor: ReactNode;
@@ -101,6 +102,7 @@ export function LiftedStillDetail({
   nextStyle,
   docked,
   detailAria,
+  importMark,
   itemMenu,
   pvFrame,
   qpEditor,
@@ -491,6 +493,7 @@ export function LiftedStillDetail({
             </>
           ) : null}
         </div>
+        {importMark}
         <dl
           style={css(
             "margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 14px;font:400 13px/1.4 Inter,sans-serif",

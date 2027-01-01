@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { createAuthoringResearchApi } from "../../apps/cloud-api/src/authoring-research.ts";
 import { createBrowserAuth } from "../../apps/cloud-api/src/browser-auth/routes.ts";
+import { createOwnerEntry } from "../../apps/cloud-api/src/browser-auth/owner.ts";
 import { loginCookieName } from "../../apps/cloud-api/src/browser-auth/sessions.ts";
 import { registerWebApp } from "../../apps/cloud-api/src/front-door/web-app.ts";
 import type { UsageControl } from "../../apps/cloud-api/src/usage-control.ts";
@@ -19,6 +21,10 @@ import {
   canRehearse,
   startRehearsal,
 } from "../pilot-host/shared-rehearsal-fixture.ts";
+import type { AuthoringResearchSettings } from "../pilot-host/shared-authoring-research.ts";
+import type { SharedSettings } from "../pilot-host/shared-config.ts";
+import { authoringCommand } from "../pilot-host/shared-start.ts";
+import type { SharedRecord } from "../pilot-host/shared-state.ts";
 
 export const people = ["owner", "editor"] as const;
 export type Person = (typeof people)[number];
@@ -57,11 +63,19 @@ export const personTransport = (
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
 /** `web` is a built Research app; without one only the services are served.
- * `usage` replaces the ordinary usage limits, to compare with none. */
+ * `usage` replaces the ordinary usage limits, to compare with none.
+ * `research` switches on Research's private listener for Authoring (#2055), told
+ * to Authoring exactly as the host tells it. */
 export async function startStack(
   web?: string,
   usage?: UsageControl,
-  { namedEditor = false }: { namedEditor?: boolean } = {},
+  {
+    namedEditor = false,
+    research,
+  }: {
+    namedEditor?: boolean;
+    research?: Omit<AuthoringResearchSettings, "port">;
+  } = {},
 ) {
   const checkout = authoringCheckout;
   if (!checkout || !canRehearse)
@@ -101,6 +115,39 @@ export async function startStack(
     const { startSharedCatalogServer } = await load(
       "project-service-host/src/serve.ts",
     );
+    let privateResearch: ReturnType<typeof createAuthoringResearchApi>;
+    const privatePort = research ? await freePort() : 0;
+    /** Again, as after a Research restart: every credential from before is gone. */
+    const startPrivateResearch = async () => {
+      await privateResearch?.close();
+      privateResearch = createAuthoringResearchApi({
+        database,
+        catalog,
+        secret,
+      });
+      await privateResearch.listen({ host: "127.0.0.1", port: privatePort });
+    };
+    let researchInfrastructure = {};
+    if (research) {
+      await startPrivateResearch();
+      closers.push(() => privateResearch.close());
+      const { env } = await authoringCommand(
+        {
+          secretsDir: root,
+          authoringResearch: { ...research, port: privatePort },
+        } as SharedSettings,
+        {
+          roots: { research: process.cwd(), authoring: checkout },
+          releases: release.releases,
+          identity: release.identity,
+        } as SharedRecord,
+        1,
+      );
+      const { sharedResearchSettings } = await load(
+        "project-service-host/src/serve-shared.ts",
+      );
+      researchInfrastructure = sharedResearchSettings(env, checkout);
+    }
     const countdownRoot = join(root, "countdowns");
     await mkdir(countdownRoot, { mode: 0o700 });
     const authoringPort = await freePort();
@@ -121,6 +168,7 @@ export async function startStack(
         countdownRoot,
         admission: { root: gate.root, identity: release.identity },
         frontDoorSecretFile: secretFile,
+        ...researchInfrastructure,
       },
     )) as { stop(): Promise<void> };
     closers.push(() => authoring.stop());
@@ -222,6 +270,7 @@ export async function startStack(
       method: string,
       path: string,
       body?: unknown,
+      headers: Record<string, string> = {},
     ) =>
       fetch(origin + path, {
         method,
@@ -234,6 +283,7 @@ export async function startStack(
           "x-vera-csrf": who.csrf,
           ...(method === "GET" ? {} : { origin }),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...headers,
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -261,12 +311,6 @@ export async function startStack(
       userId,
       externalSubject: subjects[who],
     });
-    await rehearsal.invite(
-      actor("owner", owner),
-      projectId,
-      actor("editor", editor),
-      "editor",
-    );
     // First open of a script belongs to #286; this is the fixture's own.
     const createScript = (project: string, who: SignedIn) =>
       scripts.createScript(project, who.userId, {
@@ -352,6 +396,13 @@ export async function startStack(
           });
           await client.whenSynced();
         },
+        /** Any change a page makes to the script it holds, sent and accepted. */
+        async change(work: (document: NarrationDocument) => void) {
+          client.change((value: { document: NarrationDocument }) =>
+            work(value.document),
+          );
+          await client.whenSynced();
+        },
         type(text: string) {
           client.change((value: { document: NarrationDocument }) => {
             narration(value.document).text += text;
@@ -362,8 +413,21 @@ export async function startStack(
             .text,
       };
     }
+    const invite = (role: "editor" | "viewer", project = projectId) =>
+      rehearsal.invite(
+        actor("owner", owner),
+        project,
+        actor("editor", editor),
+        role,
+      );
+    await invite("editor");
     return {
       origin,
+      researchOrigin: `http://127.0.0.1:${privatePort}`,
+      startPrivateResearch,
+      database,
+      invite,
+      actor,
       authoringPort,
       authoringPeople,
       projectId,
@@ -373,6 +437,40 @@ export async function startStack(
       call,
       edit,
       stop,
+      /** Real Producer launcher admission on a separate synthetic loopback listener. */
+      async openOwnerEntry() {
+        const ownerPort = await freePort();
+        const entry = createOwnerEntry({
+          catalog,
+          issuer: "synthetic",
+          subject: subjects.owner,
+          port: ownerPort,
+          publicPort: port,
+          operatorPort: 1,
+          authoringAvailable: true,
+          sessionAbsoluteMs: 3_600_000,
+          sessionIdleMs: 3_600_000,
+        });
+        const listener = createCloudApi({
+          catalog,
+          ...entry.auth,
+          authoring: {
+            port: authoringPort,
+            secret,
+            throughTunnel: false,
+            sessions: entry.frontDoor,
+          },
+        });
+        closers.push(() => listener.close());
+        if (web) await registerWebApp(listener, web);
+        await listener.listen({ host: "127.0.0.1", port: ownerPort });
+        const home = await mkdtemp(join(root, "producer-"));
+        await entry.writeLauncher(home);
+        return {
+          origin: `http://127.0.0.1:${ownerPort}`,
+          launcher: pathToFileURL(join(home, "VERA Research.html")).href,
+        };
+      },
       /** A project of this person's own, with a script, that nobody else is in. */
       async addProject(who: SignedIn) {
         const { id } = await expectOk(
@@ -389,16 +487,16 @@ export async function startStack(
         );
         return narration(saved.document as NarrationDocument).text;
       },
-      async removeEditor() {
+      async removeEditor(project = projectId) {
         const { rows: found } = await database.query<{ version: number }>(
           "SELECT version FROM project_members WHERE project_id=$1 AND user_id=$2",
-          [projectId, editor.userId],
+          [project, editor.userId],
         );
         await expectOkOrEmpty(
           await call(
             await signIn("owner"),
             "DELETE",
-            `/api/projects/${projectId}/members/${editor.userId}`,
+            `/api/projects/${project}/members/${editor.userId}`,
             {
               expectedVersion: found[0]!.version,
               idempotencyKey: randomUUID(),

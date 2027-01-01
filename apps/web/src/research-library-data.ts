@@ -5,6 +5,7 @@ import {
   DeleteQuoteRequestSchema,
   LibraryEntrySchema,
   LibraryItemSchema,
+  LibraryImportOriginSchema,
   SetItemHiddenReceiptSchema,
   libraryPageSize,
   LibrarySeenResponseSchema,
@@ -24,7 +25,11 @@ import {
   type LibrarySource,
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch, requireCurrentResponse } from "./browser-api.ts";
+import {
+  cloudFetch,
+  openingBodyFailure,
+  requireCurrentResponse,
+} from "./browser-api.ts";
 import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
@@ -67,9 +72,20 @@ export class ResearchRequestError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
+}
+
+function retryAfterMs(header: string | null) {
+  if (!header) return undefined;
+  const wait = /^\d+$/u.test(header)
+    ? Number(header) * 1000
+    : Date.parse(header) - Date.now();
+  return Number.isFinite(wait) && wait > 0
+    ? Math.min(wait, 2_147_483_647)
+    : undefined;
 }
 
 export class ResearchScopeError extends Error {}
@@ -88,7 +104,10 @@ export async function readResearch<T>(
   const response = await request(path, init, target);
   if (read) init?.signal?.throwIfAborted();
   requireCurrentResponse(response);
-  const payload: unknown = await response.json().catch(() => undefined);
+  const payload: unknown = await response.json().catch((error: unknown) => {
+    if (response.ok && init?.signal) openingBodyFailure(init.signal, error);
+    return undefined;
+  });
   requireCurrentResponse(response);
   if (read) init?.signal?.throwIfAborted();
   if (!response.ok) {
@@ -99,6 +118,7 @@ export async function readResearch<T>(
         ? error.data.error.message
         : "Research could not complete this request.",
       error.success ? error.data.error.code : undefined,
+      retryAfterMs(response.headers.get("retry-after")),
     );
   }
   return schema.parse(payload);
@@ -135,6 +155,36 @@ export const includePages: [string, string] = ["includePages", "true"];
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
+}
+
+/** Resolve only the selected copy, never an arbitrary origin supplied by the caller.
+ * Callers must discard the reader on request/admission or selection change. */
+export async function readImportOrigin(
+  request: ResearchRequest,
+  projectId: string,
+  item: LibraryItem,
+  signal: AbortSignal,
+) {
+  const provenance = item.importProvenance;
+  if (item.projectId !== projectId || !provenance)
+    throw new ResearchScopeError("No imported item in this project.");
+  const origin = await readResearch(
+    request,
+    `${projectPath(projectId)}/items/${encodeURIComponent(item.id)}/import-origin`,
+    LibraryImportOriginSchema,
+    { signal },
+  );
+  if (
+    origin.projectId !== projectId ||
+    origin.itemId !== item.id ||
+    origin.originProjectId !== provenance.originProjectId ||
+    origin.originItemId !== provenance.originItemId ||
+    origin.originVersion !== provenance.originVersion
+  )
+    throw new ResearchScopeError(
+      "Import origin did not match this Library item.",
+    );
+  return origin;
 }
 
 /** One write per Library visit; do not poll or retry an ambiguous receipt. */
@@ -676,6 +726,7 @@ export async function getResearchSource(
 
 export const CaptureReceiptSchema = z.object({
   captureId: z.uuid(),
+  notes: z.string().optional(),
   itemId: z.uuid().optional(),
   sourceId: z.uuid(),
   assets: z.array(

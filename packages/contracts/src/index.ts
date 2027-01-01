@@ -7,6 +7,7 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "./library.js";
+import { LibraryImportProvenanceSchema } from "./library-import.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
@@ -3853,18 +3854,28 @@ export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
   const published = PublishedClipEvidenceTracksSchema.parse(
     shared ? withoutOriginal : input,
   );
+  return encodeVerifiedCompactClipEvidence(
+    shared ? { ...published, original: published.english } : published,
+  );
+}
+
+/** Packs a publication whose tracks have already passed schema validation. */
+export function encodeVerifiedCompactClipEvidence({
+  english,
+  original,
+  preferred,
+  ...publication
+}: PublishedClipEvidenceTracks) {
   return {
-    ...published,
+    ...publication,
     form: "compact" as const,
-    english: compactTrack(published.english),
-    ...(shared
+    english: compactTrack(english),
+    ...(original === english
       ? { original: "english" as const }
-      : published.original
-        ? { original: compactTrack(published.original) }
+      : original
+        ? { original: compactTrack(original) }
         : {}),
-    ...(published.preferred
-      ? { preferred: compactTrack(published.preferred) }
-      : {}),
+    ...(preferred ? { preferred: compactTrack(preferred) } : {}),
   };
 }
 
@@ -4724,7 +4735,12 @@ export const ClipCandidateSchema = z.object({
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
   wordTiming: true,
-}).strict();
+})
+  .extend({
+    /** Present only on a copy: the project and clip it was imported from. */
+    importProvenance: LibraryImportProvenanceSchema.optional(),
+  })
+  .strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{10,1024}$/);
@@ -5564,6 +5580,7 @@ export const CreateClipExportRequestSchema = createExportRequestBaseSchema
   .safeExtend({
     sourceRights: ExportSourceRightsSnapshotSchema,
     targetWorkerId: IdSchema.optional(),
+    confirmedCanceledRequestId: IdSchema.optional(),
   })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
@@ -6589,6 +6606,11 @@ export const PaidServiceSchema = z.enum([
   "translation",
   "narration",
 ]);
+/** Research owns paid video processing, not Authoring narration. */
+export const PaidServiceJobQuerySchema = z.strictObject({
+  sourceId: IdSchema,
+  service: z.enum(["transcription", "translation"]),
+});
 export const PaidServicePolicySchema = z.enum([
   "off",
   "approval_required",
@@ -8095,6 +8117,15 @@ export const TranscriptionBatchItemSchema = BatchPreflightItemSchema.extend({
     })
     .optional(),
 });
+
+/** A durable, source-scoped receipt, independent of the batch list and its cap.
+ * blocksStart describes duplicate-work protection, not permission to spend. */
+export const PaidServiceJobLookupSchema = z.strictObject({
+  job: TranscriptionBatchItemSchema.nullable(),
+  blocksStart: z.boolean(),
+});
+export type PaidServiceJobLookup = z.infer<typeof PaidServiceJobLookupSchema>;
+export type PaidServiceJobQuery = z.infer<typeof PaidServiceJobQuerySchema>;
 
 export const TranscriptionBatchProgressSchema = z.object({
   total: z.number().int().nonnegative(),

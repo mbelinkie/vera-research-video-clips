@@ -65,11 +65,30 @@ export const namedChecks = Object.freeze([
     ]),
   }),
   descriptor({
+    id: "research-293",
+    config: auth,
+    grep: "Research #293 imported provenance and exact origin navigation",
+    workers: 1,
+    expected: expected(authProject, authFile, [
+      "Research #293 imported provenance and exact origin navigation at 1280x800",
+      "Research #293 imported provenance and exact origin navigation at 1024x768",
+    ]),
+  }),
+  descriptor({
     id: "attribution",
     config: "playwright.attribution.config.ts",
     // The config's grep remains the selection authority.
     expected: [
       ...expected(attributionProject, catalogFile, [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+        "#1217 downtime notice warns for either changed field until cancelled",
+        "#1217 warns on reload and keeps the note when I stay",
+        "#1217 warns on tab close and keeps the note when I stay",
+        "#1217 Back to Sources keeps a note until saved, then reload is quiet",
+        "#1217 switching quote editors keeps both drafts",
+        "#1217 saving a citation preserves the new quote draft",
+        "#1217 saving a citation preserves the existing quote draft",
+        "#1217 a newer quote requires review before saving a returning draft",
         "Sources creator attribution and scoped roster at 1280x800",
         "Sources creator attribution and scoped roster at 1024x768",
         "notices a newly arrived source and dates it today for a signed-in member",

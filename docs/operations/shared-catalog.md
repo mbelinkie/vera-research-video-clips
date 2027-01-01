@@ -6,12 +6,23 @@ been run on the Producer's Mac, and nothing here turns it on. One setting will:
 `PILOT_SHARED_CATALOG=on`.
 
 Research's credential listener for Authoring (#2055) is off when
-`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
-`127.0.0.1` on its own port and uses the existing `front-door.secret`.
-Authoring's private Research origin is configured separately. Leave this off until
-Authoring sends a distinct `issuedAt` for each credential exchange
-(script-to-timeline #2055): Research refuses a repeated proof, so two reads
-started in the same millisecond would otherwise lose one.
+`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. That one setting turns on both
+sides: Research binds the listener to `127.0.0.1` on its own port, using the existing
+`front-door.secret`, and the host tells Authoring where it is. Authoring then also
+needs its media places in `shared.env`, or shared mode refuses to start and names
+what is missing:
+
+| Setting                         | Meaning                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `SHARED_RESEARCH_PYTHON`        | The Python program with Authoring's locked packages                         |
+| `SHARED_RESEARCH_MEDIA_ROOT`    | The folder that holds Authoring's verified copies of clips                  |
+| `SHARED_RESEARCH_PREPARED_ROOT` | Optional. Prepared build inputs, in one folder per project, named by its ID |
+
+Finished cuts are read from the folder Research writes them to (`CLIP_EXPORT_DIR`).
+Without `AUTHORING_RESEARCH_PORT` these three are ignored. None of them is a
+credential: Authoring proves which person is asking, for each read. A credential
+lasts 30 seconds, and stops at once when the person leaves a project it was given
+for, even if they are invited back.
 
 Through this listener, any member can read, but only someone who can edit the
 project can start a clip cut. Two cuts run at once; a third is told to try again
@@ -114,6 +125,12 @@ Both services are closed while a drill, an update or a restore runs, not while a
 does. People stay signed in after a drill or an update, except in the Mac-only launcher,
 which is opened again. A restore signs everyone out: it deletes
 `state/sign-ins.enc`.
+
+Authoring writes retained quote pictures into the folder the active shared release
+backs up. When the build agent or Prep Media runs on the same Mac and under the
+same login, set `VERA_SHARED_RELEASE_FILE` in that process's environment to the
+absolute path of `$PILOT_HOME/state/shared-release.json`. That file follows updates
+and restores. Without this setting the build uses the standalone home folder.
 
 Countdown clips (`SHARED_COUNTDOWN_ROOT`) are **not** in the backup. A restore on the
 same Mac finds them, because they never change. A new Mac would not have them, so
@@ -256,7 +273,7 @@ the cutover (#287, #288), with the Producer present.
 
 ### Settings for the switch
 
-`shared.env` beside `pilot.env` (0600) holds the nine places listed in
+`shared.env` beside `pilot.env` (0600) holds the nine required places listed in
 [section 13.1 of the design](../design/287-front-door.md). Also make, each 0700:
 `shared/gate` and `shared/run` in the pilot home, the secrets folder, both journal
 folders, the assets folder and the countdown folder. The secrets folder holds
@@ -266,8 +283,9 @@ folders, the assets folder and the countdown folder. The secrets folder holds
 one on a command line.
 
 - For "Report a problem" also save the intake token Authoring uses today as
-  `intake.token` (0600) in the secrets folder. Without it people are told that reports
-  are not set up; everything else works. `check` names a file that is not usable.
+  `intake.token` (0600) in the secrets folder. The `Report a problem` line in
+  `status` says whether the running Authoring service can read the GitHub intake repository.
+  Restart both services after changing it. `check` names a file that is unusable.
 - PostgreSQL must check passwords on 127.0.0.1 (`scram-sha-256`). Postgres.app trusts
   local connections until `pg_hba.conf` is changed.
 - `PILOT_PG_BIN` must hold `initdb` and `pg_ctl` of the server's own version, and Node
@@ -286,8 +304,10 @@ test data, its own PostgreSQL server, backup key and iCloud Drive folder. Nothin
 
 1. Set the setting, open the shared catalog, and add a second person and a second project.
    Save the backup key where you would really keep it.
-2. Run `backup`. Then remove the person and delete the project. Wait until `status` says the
-   journal copy is uploaded.
+2. Run `backup`. Wait until `status` shows that verified backup as uploaded and the latest
+   journal copy, which vouches for it, as uploaded with no changes still to copy. Then remove
+   the person and delete the project. Wait for `status` to show that the new journal copy is
+   uploaded with no changes still to copy.
 3. Pretend the Mac is gone: stop everything, and use none of its folders again. Best is another
    Mac. Otherwise make a new pilot home, new empty folders and a new, empty PostgreSQL server.
 4. Download the backup and every `vera-journal-…` file from iCloud.com into a new folder. Take
@@ -297,9 +317,10 @@ test data, its own PostgreSQL server, backup key and iCloud Drive folder. Nothin
    cannot get in; the deleted project is closed; `status` shows a new journal copy.
 7. Check that it refuses, and names the file: with the newest copy cut short, with a file
    called `… 2.verabk`, and with no `vera-journal-…` file at all.
-8. Do steps 1 to 5 again, but turn Wi-Fi off after the backup is uploaded and before removing
-   the person and deleting the project. The look must say that later decisions are unknown and
-   ask about the person. It cannot know about the deletion: answer `nobody` for that project.
+8. Do steps 1 to 5 again, but turn Wi-Fi off only after `status` confirms both baseline files
+   are uploaded, as in step 2. Remove the person and delete the project while offline, then
+   continue to step 3. The look must say that later decisions are unknown and ask about the
+   person. It cannot know about the deletion: answer `nobody` for that project.
 9. Write down how long uploads took and what step 8 lost. Matthew accepts that, or the switch
    waits.
 
@@ -343,20 +364,21 @@ in Research and in a separate Script to Timeline checkout first.
 
    The install check runs `install --dry-run` then `plutil -lint` on all
    seven plists. The launchd check reads `print` and `print-disabled`. The
-   stop check waits for the original Research child to record completion of
-   a three-second drain. The kill check observes that child's exit and the
+   stop check adds three seconds inside the Research drain and waits for the
+   original child to record successful shutdown on exit. The kill check observes that child's exit and the
    front door's return. The restore check saves a synthetic edit after the
    backup, reads it back, then verifies that restore recovers the backed-up
    history. The timing check requires both synthetic listeners to stay
    up during a backup, and measures when they are down during a drill.
 
 3. For the update, prepare two release folders. Use a Research release that
-   supports rehearsal launchctl protocol 1, with dependencies and built
+   supports rehearsal launchctl protocol 2, with dependencies and built
    `dist/web`. Use Authoring with dependencies installed. Each folder needs a
    release manifest or Git HEAD. The command refuses older Research releases
    and stages independent copies without Git metadata or local Python
    environments. Links in each copy must resolve inside that release. The
-   rehearsal launcher guards launchctl calls across the update.
+   rehearsal launcher checks the identity and contents of each generated plist
+   before forwarding it to launchctl, including across the update.
 
    ```sh
    npm run pilot:mac-check -- --only update \
@@ -379,7 +401,9 @@ in Research and in a separate Script to Timeline checkout first.
    ```
 
 5. To discard a paused rehearsal or clean up after an interrupted run, use
-   the cleanup command from the same checkout and login.
+   the cleanup command from the same checkout and login. The ownership record
+   stays in place until scratch deletion finishes, so cleanup can be retried
+   if interrupted.
 
    ```sh
    npm run pilot:mac-check -- --clean

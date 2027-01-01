@@ -1,5 +1,6 @@
 import {
   LibraryEntrySchema,
+  LibraryImportOriginSchema,
   ProjectKeywordScannerSchemaVersion,
   LibraryItemSchema,
   LibraryQuoteLocationSchema,
@@ -168,7 +169,7 @@ export async function listLibrarySources(
   projectId: string,
   query: SourceListQuery,
 ) {
-  const pageSql = sourcePageSql("s.*");
+  const pageSql = sourcePageSql("s.*", query);
   const { rows } = await db.query(
     query.includeLoggedCounts ? countedSourcePage(pageSql) : pageSql,
     sourceListParams(projectId, query),
@@ -208,11 +209,12 @@ export function sourceListPredicates(
        AND (${subtypeParam}::text IS NULL OR s.details ->> 'subtype' = ${subtypeParam})`;
 }
 
-function sourcePageSql(fields: string) {
+function sourcePageSql(fields: string, query: SourceListQuery) {
   return `SELECT ${fields}, ${sourceTopics} AS source_topics, record.recent_sort_at AS added_at, record.added_by,
        record.hidden_at IS NOT NULL AS hidden FROM project_library_sources s
      JOIN library_sources record ON (record.project_id, record.id)=(s.project_id, s.id)
      WHERE ${sourceListPredicates("$8", "$11")}
+       ${query.ids ? "AND s.id = ANY($12::uuid[])" : ""}
        AND ($9::uuid IS NULL OR EXISTS (
          SELECT 1
          FROM project_keyword_selected_scans($1, $10) latest
@@ -261,6 +263,7 @@ function sourceListParams(projectId: string, query: SourceListQuery) {
     query.keywordId ?? null,
     ProjectKeywordScannerSchemaVersion,
     query.subtype ?? null,
+    ...(query.ids ? [query.ids] : []),
   ];
 }
 
@@ -279,19 +282,20 @@ export async function readLibrarySourceChanges(
   query: SourceListQuery,
   known: CatalogKnownRows,
 ) {
-  const page = sourcePageSql("s.id, s.project_id, s.version");
+  const page = sourcePageSql("s.id, s.project_id, s.version", query);
+  const params = sourceListParams(projectId, query);
   const scoped = query.includeLoggedCounts ? countedSourcePage(page) : page;
   const { rows } = await db.query(
     `WITH scoped AS (${scoped}), revisions AS (
        SELECT scoped.*, md5(to_jsonb(scoped)::text) AS revision FROM scoped
      )
-     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($12::text[])) THEN (
+     SELECT revisions.*, CASE WHEN NOT (revisions.revision = ANY($${params.length + 1}::text[])) THEN (
          SELECT to_jsonb(s) FROM project_library_sources s
          WHERE s.project_id = revisions.project_id AND s.id = revisions.id
        ) END AS body
      FROM revisions
      ORDER BY CASE WHEN $7::boolean THEN added_at END DESC NULLS LAST, id`,
-    [...sourceListParams(projectId, query), known],
+    [...params, known],
   );
   return changedRows(rows, mapSource);
 }
@@ -343,18 +347,23 @@ const itemIsHidden = `EXISTS (
   WHERE h.project_id = i.project_id AND h.item_id = i.id
 )`;
 
-const itemImportProvenance = `(
-  SELECT jsonb_build_object(
+/** Where one project's own copy came from. `row` has that copy's id and project_id. */
+export const importProvenanceOf = (row: string) => `(
+  SELECT jsonb_strip_nulls(jsonb_build_object(
     'originProjectId', p.origin_project_id,
     'originProjectName', p.origin_project_name,
     'originItemId', p.origin_item_id,
     'originVersion', p.origin_version,
     'importedBy', p.imported_by,
     'importedAt', p.imported_at,
-    'operationId', p.operation_id
-  ) FROM library_import_provenance p
-  WHERE p.project_id = i.project_id AND p.target_item_id = i.id
+    'operationId', p.operation_id,
+    'importerDisplayName', p.importer_display_name,
+    'originalLoggerDisplayName', p.original_logger_display_name,
+    'originalLoggedAt', p.original_logged_at
+  )) FROM library_import_provenance p
+  WHERE p.project_id = ${row}.project_id AND p.target_item_id = ${row}.id
 )`;
+const itemImportProvenance = importProvenanceOf("i");
 
 const itemProjection = `SELECT i.*, ${itemTopics} AS topics,
   ${itemImportProvenance} AS import_provenance,
@@ -374,6 +383,42 @@ export async function readLibraryItemRow(
   );
   if (!row) throw new CatalogNotFoundError("Library item not found.");
   return { item: mapItem(row), legacy: row.legacy === true };
+}
+
+/** Resolve only a live target copy; distinguish archived membership from lost access. */
+export async function readLibraryImportOrigin(
+  db: LibraryQueryDatabase,
+  userId: string,
+  projectId: string,
+  itemId: string,
+) {
+  const {
+    rows: [row],
+  } = await db.query(
+    `SELECT h.project_id, h.target_item_id, h.origin_project_id,
+      h.origin_item_id, h.origin_version, current_origin.name AS current_project_name,
+      current_origin.state AS current_project_state
+      FROM library_import_provenance h
+      JOIN project_library_items i ON i.project_id=h.project_id AND i.id=h.target_item_id AND i.kind<>'page'
+      JOIN project_members target_member ON target_member.project_id=h.project_id AND target_member.user_id=$3
+      LEFT JOIN project_members origin_member ON origin_member.project_id=h.origin_project_id AND origin_member.user_id=$3
+      LEFT JOIN projects current_origin ON current_origin.id=origin_member.project_id AND current_origin.state IN ('active', 'archived')
+      WHERE h.project_id=$1 AND h.target_item_id=$2`,
+    [projectId, itemId, userId],
+  );
+  if (!row) throw new CatalogNotFoundError("Library item import not found.");
+  return LibraryImportOriginSchema.parse({
+    projectId: row.project_id,
+    itemId: row.target_item_id,
+    originProjectId: row.origin_project_id,
+    originItemId: row.origin_item_id,
+    originVersion: row.origin_version,
+    ...(row.current_project_state === "archived"
+      ? { access: "archived" }
+      : row.current_project_name == null
+        ? { access: "unavailable" }
+        : { access: "member", currentProjectName: row.current_project_name }),
+  });
 }
 
 /** As readLibraryItemRow, for the actions a saved Page shares with items. */

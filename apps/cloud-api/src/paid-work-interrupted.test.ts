@@ -96,22 +96,22 @@ const app = createCloudApi({
       videoId,
       title: "Waiting fixture",
       channel: "Fixture channel",
-      sourceLanguage: reportedLanguage,
+      ...(reportedLanguage ? { sourceLanguage: reportedLanguage } : {}),
       durationMs: 60_000,
     }),
   },
 });
 /** What happens while the paid translator works. */
-let reportedLanguage: "en" | "fr" = "fr";
+let reportedLanguage: "en" | "fr" | undefined = "fr";
 let duringTranslation: (() => unknown) | undefined;
 const services = ["transcription", "translation"] as const;
 type Service = (typeof services)[number];
 let projectId = "";
 let scratchRoot = "";
 let sources = 0;
-/** A video whose language someone has already confirmed. */
+/** A video, optionally with its language already confirmed. */
 const newSource = async (
-  language: "en" | "fr" = "fr",
+  language: "en" | "fr" | null = "fr",
   youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`,
 ) => {
   const video = await catalog.addVideo(owner, projectId, {
@@ -120,17 +120,18 @@ const newSource = async (
     title: "Waiting fixture",
     durationMs: 60_000,
   });
-  await catalog.confirmProjectVideoLanguageDecision(
-    owner,
-    projectId,
-    video.id,
-    {
-      idempotencyKey: randomUUID(),
-      expectedDecisionVersion: 0,
-      resolvedLanguage: language,
-      basis: "user_confirmation",
-    },
-  );
+  if (language)
+    await catalog.confirmProjectVideoLanguageDecision(
+      owner,
+      projectId,
+      video.id,
+      {
+        idempotencyKey: randomUUID(),
+        expectedDecisionVersion: 0,
+        resolvedLanguage: language,
+        basis: "user_confirmation",
+      },
+    );
   return youtubeVideoId;
 };
 
@@ -963,6 +964,218 @@ describe("accepting a direct translation estimate", () => {
       });
       await expect(work()).resolves.toBe("idle");
       expect(paid.translation).toBe(0);
+    },
+  );
+});
+
+describe("paid job recovery by source and service (#1281)", () => {
+  const lookup = async (sourceId: string, service: Service) => {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/projects/${projectId}/paid-service-jobs?sourceId=${sourceId}&service=${service}`,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  };
+  it("recovers a failed paid job and preserves its legitimate Retry", async () => {
+    const input = await newSource("en");
+    const item = await start(input, ["transcription"]);
+    const sourceId = item.catalogVideoId!;
+    const fake = fakeTranscribe();
+    fake.send.mockRejectedValueOnce(
+      new Error("Connection reset after acceptance"),
+    );
+    await expect(work(fake)).resolves.toBe("failed");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: {
+        id: item.id,
+        jobId: item.jobId,
+        state: "failed",
+        error: { retryable: true },
+      },
+    });
+    await retry(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, jobId: item.jobId, state: "queued" },
+    });
+    await expect(work(fake)).resolves.toBe("processed");
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  });
+  it("allows Start after canceling the worker's unpaid language question", async () => {
+    reportedLanguage = undefined;
+    const input = await newSource(null);
+    const payload = {
+      name: "Paid transcription needing language confirmation",
+      inputs: [input],
+      acceptedEstimateMicros: 1_000_000,
+      ...batchOptions(["transcription"]),
+      sourcePolicy: "prefer-existing",
+      submissionId: randomUUID(),
+    };
+    const first = await post("transcription-batches", payload);
+    expect(first.status).toBe(201);
+    const item = one(first.body);
+    const sourceId = item.catalogVideoId!;
+    expect(item.jobId).toBeDefined();
+    await expect(work()).resolves.toBe("actionable");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, state: "needs_language_confirmation" },
+    });
+    expect(paid.transcription).toBe(0);
+    const fresh = { ...payload, submissionId: randomUUID() };
+    expect((await post("transcription-batches", fresh)).status).toBe(409);
+    await cancel(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: false,
+      job: { id: item.id, state: "canceled" },
+    });
+    const second = await post("transcription-batches", fresh);
+    expect(second.status).toBe(201);
+    const next = one(second.body);
+    expect(next.id).not.toBe(item.id);
+    expect(next.state).toBe("needs_language_confirmation");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: next.id },
+    });
+    expect(paid.transcription).toBe(0);
+    await catalog.confirmProjectVideoLanguageDecision(
+      owner,
+      projectId,
+      sourceId,
+      {
+        idempotencyKey: randomUUID(),
+        expectedDecisionVersion:
+          next.languageGate?.decision?.decisionVersion ?? 0,
+        resolvedLanguage: "en",
+        basis: "user_confirmation",
+        batchItemId: next.id,
+        expectedBatchItemVersion: next.version,
+      },
+    );
+    const resumed = await read(next);
+    expect(resumed.jobId).toBeDefined();
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.transcription).toBe(1);
+    expect(await charged(resumed, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+  });
+
+  it("allows a fresh Start after canceling paid work awaiting an answer", async () => {
+    const input = await newSource("fr");
+    const payload = {
+      name: "Paid transcription awaiting an answer",
+      inputs: [input],
+      acceptedEstimateMicros: 1_000_000,
+      ...batchOptions(["transcription"]),
+      submissionId: randomUUID(),
+    };
+    const first = await post("transcription-batches", payload);
+    expect(first.status).toBe(201);
+    const item = one(first.body);
+    const sourceId = item.catalogVideoId!;
+    await expect(work()).resolves.toBe("actionable");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, state: "blocked" },
+    });
+    const fresh = { ...payload, submissionId: randomUUID() };
+    expect((await post("transcription-batches", fresh)).status).toBe(409);
+    await cancel(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: false,
+      job: { id: item.id, state: "canceled" },
+    });
+    const next = await post("transcription-batches", fresh);
+    expect(next.status).toBe(201);
+    const resumed = one(next.body);
+    expect(resumed.id).not.toBe(item.id);
+    expect((await lookup(sourceId, "transcription")).blocksStart).toBe(true);
+    const replay = await post("transcription-batches", fresh);
+    expect(replay.status).toBe(201);
+    expect(one(replay.body).id).toBe(resumed.id);
+    // The already paid original can be reused; admission never buys it again.
+    expect(paid.transcription).toBe(1);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+    expect(await work()).toBe("idle");
+    expect(paid.transcription).toBe(1);
+  });
+  it.each(["received", "dropped"] as const)(
+    "recovers the same paid job after a %s Start response without paying twice",
+    async (reply) => {
+      const input = await newSource();
+      const sourceId = (
+        await db.query<{ id: string }>(
+          "SELECT id FROM videos WHERE youtube_video_id=$1",
+          [input],
+        )
+      ).rows[0]!.id;
+      expect(await lookup(sourceId, "translation")).toEqual({
+        job: null,
+        blocksStart: false,
+      });
+      const payload = {
+        name: "Paid translation",
+        inputs: [input],
+        acceptedEstimateMicros: 1_000_000,
+        ...batchOptions(["translation"]),
+        submissionId: randomUUID(),
+      };
+      const response = await post("transcription-batches", payload);
+      expect(response.status).toBe(201);
+      // A dropped response supplies no receipt to the next page. It recovers
+      // by source and service alone, exactly as the successful-response reload.
+      const prior = await lookup(sourceId, "translation");
+      expect(prior).toMatchObject({
+        blocksStart: true,
+        job: { catalogVideoId: sourceId, state: "queued" },
+      });
+      const item: Item = prior.job;
+      if (reply === "received")
+        expect(item.jobId).toBe(one(response.body).jobId);
+      const replay = await post("transcription-batches", payload);
+      expect(replay.status).toBe(201);
+      expect(one(replay.body).jobId).toBe(item.jobId);
+      const stale = () =>
+        post("transcription-batches", {
+          ...payload,
+          submissionId: randomUUID(),
+        });
+      expect((await stale()).status).toBe(409);
+      await expect(work()).resolves.toBe("processed");
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        blocksStart: true,
+        job: { id: item.id, jobId: item.jobId, state: "ready_for_review" },
+      });
+      wait(1);
+      const other = await start(input, ["transcription"]);
+      expect(other.jobId).not.toBe(item.jobId);
+      expect(await lookup(sourceId, "transcription")).toMatchObject({
+        job: { jobId: other.jobId },
+      });
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        job: { jobId: item.jobId },
+      });
+      expect((await stale()).status).toBe(409);
+      // The new job paid for French speech, but did not authorize English
+      // translation. The worker keeps its original and asks for a decision.
+      await expect(work()).resolves.toBe("actionable");
+      await expect(work()).resolves.toBe("idle");
+      expect(await lookup(sourceId, "translation")).toMatchObject({
+        blocksStart: true,
+        job: { id: item.id, jobId: item.jobId, state: "ready_for_review" },
+      });
+      expect(paid.translation).toBe(1);
+      expect(await charged(item, "translation")).toEqual([translationMicros]);
+      expect(paid.transcription).toBe(1);
+      expect(await charged(other, "transcription")).toEqual([
+        transcriptionMicros,
+      ]);
     },
   );
 });

@@ -158,7 +158,7 @@ function LocalVideoWorkspace({
 }) {
   const player = useRef<HTMLVideoElement>(null);
   const anchor = useRef<TranscriptSelectionBoundary>(undefined);
-  const clipKey = `local-clip:${source.id}:${source.version}`;
+  const clipKey = `local-clip:${source.id}`;
   const [intent, setIntent] = useExpiryField(
     clipKey + ":intent",
     () => crypto.randomUUID(),
@@ -173,17 +173,21 @@ function LocalVideoWorkspace({
   const [busy, setBusy] = useState<"save" | "speech">();
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [savedBounds, setSavedBounds] = useState<{
+    start: string;
+    end: string;
+  }>();
   const [start, setStart] = useExpiryField(
     clipKey + ":start",
     "0",
     canWrite,
-    "Local clip bounds",
+    (value) => (value === savedBounds?.start ? undefined : "Local clip bounds"),
   );
   const [end, setEnd] = useExpiryField(
     clipKey + ":end",
     String(durationMs / 1000),
     canWrite,
-    "Local clip bounds",
+    (value) => (value === savedBounds?.end ? undefined : "Local clip bounds"),
   );
   const [title, setTitle] = useExpiryField(
     clipKey + ":title",
@@ -232,6 +236,10 @@ function LocalVideoWorkspace({
       return;
     }
     setRange({ sourcePath: path, id: clipId, startMs, endMs });
+    setSavedBounds({
+      start: String(startMs / 1000),
+      end: String(endMs / 1000),
+    });
     setStart(String(startMs / 1000));
     setEnd(String(endMs / 1000));
     setOpenNotice("Opened at the saved clip range.");
@@ -456,6 +464,7 @@ function LocalVideoWorkspace({
         source.id,
       );
       if (signal.aborted) return;
+      setSavedBounds({ start, end });
       form.reset();
       setTitle("");
       setTopics("");

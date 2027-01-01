@@ -638,6 +638,7 @@ in the cache for debugging/reprocessing, but do not make UI code depend on them.
 - A foreign video with no translator that runs by itself keeps its original transcript (`kept_original_transcripts`) and its job waits for a person; it does not fail. Translating to English starts only when someone asks, on the same job. whisper.cpp translates from the audio, so the English track has its own cue times and links to the original by `sourceTrackId` and source-video time. A published transcript version still always includes English.
 - A foreign video with uploaded English subtitles publishes both: its own captions as the original and the uploaded English beside them, each on its own cue times, linked by `sourceTrackId` and sharing a schema version. YouTube's automatic captions say what is spoken; if its other signals disagree, a person is asked. Nothing is translated on this path. If the English can't be read, the original is kept and English offered as above.
 - English transcripts are published as soon as their text is ready and are never timed as a whole. At 4 am local time the opt-in local worker measures the words of each logged clip (`word_timing` jobs, one per video, in their own lane) and trims the clip to them. The result is a new immutable version of the same lineage that only those clips name: the video's active version, its keywords and its translations stay as they were. Timing never changes text or cue bounds, never moves an edge set by hand, and leaves a clip as it was when its words cannot be measured. Clips whose evidence is translated, or carries a third language, are not timed.
+- When a clip's footage is made, by a Library export or an Authoring cut, Research records who confirmed the source, when, and for which saved range (`clip_footage_confirmations`). That confirmation also covers making the footage once more after the clip's words are timed. The same worker lane does it after the night's timing, as the person who confirmed, into a new Authoring cut; nothing already made or exported is replaced. It makes nothing when anything else changed since: the range, the source, the project's rights basis, or that person's right to export there. A clip with no record is never made by itself.
 - Keep segment sizes readable; re-segment long cues without pretending the new text chunks have independent timing unless alignment supports it.
 
 ### 6.5 Cache identity
@@ -1062,6 +1063,16 @@ authority.
   instead while that one may still be charged. A saved transcript that an
   unfinished job paid for is reused, never bought again. When the free
   translator replaces a paid one, the item says so (#963).
+- A project member can look up a paid video job by source UUID and service
+  (`GET /api/projects/:projectId/paid-service-jobs?sourceId=...&service=...`).
+  The response is `{ job: TranscriptionBatchItem | null, blocksStart: boolean }`.
+  It includes archived batches and work begun through either direct Start or
+  approval, independently of the latest worklist item. Recover the returned
+  batch/item/job identity before offering a new Start; `blocksStart` is duplicate
+  protection, not spending permission. A single-source, single-service paid
+  submission with a new submission ID rechecks the same rule under the project
+  lock and refuses a duplicate with 409. Retry the existing item where eligible;
+  an explicit new Start after a settled unsuccessful attempt remains possible.
 - A paid translation is one provider call per operation, ever. A second attempt
   waits for it and uses the result stored with its settlement. Work cut off with
   an unknown outcome is settled as spent, never as free and never bought again
@@ -1141,6 +1152,7 @@ GET    /api/projects/:id/videos
 POST   /api/projects/:id/videos/preflight
 POST   /api/projects/:id/transcription-batches
 GET    /api/projects/:id/transcription-batches/:batchId
+GET    /api/projects/:id/paid-service-jobs?sourceId=:sourceId&service=transcription|translation
 POST   /api/transcription-batches/:id/pause
 POST   /api/transcription-batches/:id/resume
 POST   /api/transcription-batches/:id/retry-failed

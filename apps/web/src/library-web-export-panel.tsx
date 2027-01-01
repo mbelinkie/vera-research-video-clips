@@ -10,8 +10,8 @@ import { researchError, researchRefreshMs } from "./research-refresh.ts";
 import { LiftedLibraryWebExport } from "./lifted/library-web-export.generated.tsx";
 import { clipTimeLabel } from "./lifted/library-detail-values.ts";
 import {
-  readWebExportEntry,
-  readWebExportPresets,
+  canStartWebExport,
+  readWebExportPanelData,
   startWebExport,
   updateWebExport,
   webExportEvidence,
@@ -63,13 +63,14 @@ export function WebLibraryDetailExport({
     scope: typeof scope;
     entry: ClipLibraryEntry | null;
     presets: ClipLibraryPresetOption[];
+    presetReadFailed: boolean;
   };
   const [data, setData] = useState<Data>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [rights, setRights] = useState(false);
+  const [confirmedFor, setConfirmedFor] = useState<string>();
   const [retryRequestId, setRetryRequestId] = useState<string>();
   const retrying = retryRequestId !== undefined;
   const [presetKey, setPresetKey] = useState("application_default");
@@ -82,23 +83,15 @@ export function WebLibraryDetailExport({
     const abort = new AbortController();
     reading.current = abort;
     try {
-      const [entry, presets] = await Promise.all([
-        readWebExportEntry(
-          scope.request,
-          scope.item,
-          scope.source,
-          abort.signal,
-        ),
-        scope.canWrite
-          ? readWebExportPresets(
-              scope.request,
-              scope.item.projectId,
-              abort.signal,
-            )
-          : Promise.resolve([]),
-      ]);
+      const result = await readWebExportPanelData(
+        scope.request,
+        scope.item,
+        scope.source,
+        scope.canWrite,
+        abort.signal,
+      );
       if (active.current !== scope || abort.signal.aborted) return;
-      setData({ scope, entry, presets });
+      setData({ scope, ...result });
       setError("");
     } catch (caught) {
       if (active.current === scope && !abort.signal.aborted) {
@@ -114,7 +107,7 @@ export function WebLibraryDetailExport({
     setData(undefined);
     setError("");
     setBusy(false);
-    setRights(false);
+    setConfirmedFor(undefined);
     setOpen(false);
     setPicking(false);
     setRetryRequestId(undefined);
@@ -143,12 +136,9 @@ export function WebLibraryDetailExport({
     leaf?.resolvedSettingsSnapshot?.legacyPreset?.name ??
     leaf?.resolvedSettingsSnapshot?.contextDefault?.name ??
     "Original export preset";
-  const available =
-    !!entry &&
-    canWrite &&
-    !entry.hasMoreLeaves &&
-    entry.currentLeaves.length === 0 &&
-    entry.clip.exportStatus === "not_requested";
+  const rightsTarget = retryRequestId ?? leaf?.requestId ?? "not_requested";
+  const rights = confirmedFor === rightsTarget;
+  const available = !!entry && canWrite && canStartWebExport(entry);
   let evidenceError = "";
   if (available && entry) {
     try {
@@ -159,8 +149,10 @@ export function WebLibraryDetailExport({
     }
   }
   const eligible = available && !evidenceError;
+  const canChoosePreset = eligible && presets.length > 0;
   const canRetry = !!leaf && leaf.state === "failed" && canWrite;
   const retryTarget = canRetry && leaf?.requestId === retryRequestId;
+  const canConfirmRights = canChoosePreset || (retrying && retryTarget);
   const canCancel = !!leaf && leaf.state === "queued" && canWrite;
   const canStart = !!(
     current &&
@@ -171,6 +163,8 @@ export function WebLibraryDetailExport({
     (retrying ? retryTarget : eligible && preset)
   );
   const status = webExportStatus(leaf?.state);
+  const presetUnavailableMessage =
+    "Unable to load export presets. Checking again…";
   const message =
     error ||
     (busy
@@ -185,11 +179,13 @@ export function WebLibraryDetailExport({
                 ? "Checking export availability…"
                 : !canWrite
                   ? "Read-only access cannot export clips."
-                  : "")));
+                  : current.presetReadFailed && eligible
+                    ? presetUnavailableMessage
+                    : "")));
   const close = () => {
     setOpen(false);
     setPicking(false);
-    setRights(false);
+    setConfirmedFor(undefined);
     setRetryRequestId(undefined);
     root.current?.querySelector<HTMLElement>('[data-f="export"]')?.focus();
   };
@@ -222,6 +218,9 @@ export function WebLibraryDetailExport({
           source,
           selection: preset.selection,
           confirmed: rights,
+          ...(leaf?.state === "canceled" && confirmedFor
+            ? { confirmedCanceledRequestId: confirmedFor }
+            : {}),
           key: crypto.randomUUID(),
           signal: abort.signal,
           stillCurrent,
@@ -250,7 +249,7 @@ export function WebLibraryDetailExport({
         // Discard the old status before allowing another action. A response can
         // be lost after the backend committed; refresh the authoritative leaf.
         setData(undefined);
-        setRights(false);
+        setConfirmedFor(undefined);
         action.current = undefined;
         setBusy(false);
         await refresh();
@@ -287,21 +286,21 @@ export function WebLibraryDetailExport({
           exDestPicking: false,
           exDests: [],
           exPreset: retrying ? retryPreset : (preset?.label ?? "Unavailable"),
-          exPresetDisabled: busy || retrying || !eligible,
+          exPresetDisabled: busy || retrying || !canChoosePreset,
           exPickPreset: () => {
-            if (!busy && !retrying && eligible) setPicking(!picking);
+            if (!busy && !retrying && canChoosePreset) setPicking(!picking);
           },
           exPresetAttr: picking,
-          exPresetPicking: picking && !busy && eligible && !retrying,
+          exPresetPicking: picking && !busy && canChoosePreset && !retrying,
           exPresets: presets.map((option) => ({
             label: option.label,
             sub: "",
             on: option.key === presetKey,
             style: optionStyle(option.key === presetKey),
             pick: () => {
-              if (!busy && eligible && !retrying) {
+              if (!busy && canChoosePreset && !retrying) {
                 setPresetKey(option.key);
-                setRights(false);
+                setConfirmedFor(undefined);
                 setPicking(false);
                 root.current
                   ?.querySelector<HTMLElement>('[data-f="ex-preset"]')
@@ -310,12 +309,11 @@ export function WebLibraryDetailExport({
             },
           })),
           requestBusy: busy || !canWrite,
-          rightsDisabled:
-            busy || !canWrite || !(eligible || (retrying && retryTarget)),
+          rightsDisabled: busy || !canWrite || !canConfirmRights,
           webRights: rights,
           setWebRights: (event) => {
-            if (!action.current && (eligible || (retrying && retryTarget)))
-              setRights(event.target.checked);
+            if (!action.current && canConfirmRights)
+              setConfirmedFor(event.target.checked ? rightsTarget : undefined);
           },
           exportStart: () => {
             void perform(retrying ? "retry" : "start");
@@ -328,7 +326,7 @@ export function WebLibraryDetailExport({
           hasDesktopStatus: false,
           hasWebStatus: !!message,
           mediaStatus: message,
-          mediaStatusStyle: `font:500 12.5px/1.45 Inter,sans-serif;color:${error ? "#efb0ad" : status.color};text-wrap:pretty`,
+          mediaStatusStyle: `font:500 12.5px/1.45 Inter,sans-serif;color:${error || message === presetUnavailableMessage ? "#efb0ad" : status.color};text-wrap:pretty`,
           canCancelRequest: canCancel,
           cancelRequest: () => {
             void perform("cancel");
@@ -339,7 +337,7 @@ export function WebLibraryDetailExport({
               setRetryRequestId(leaf.requestId);
               setOpen(true);
               setPicking(false);
-              setRights(false);
+              setConfirmedFor(undefined);
             }
           },
         }}

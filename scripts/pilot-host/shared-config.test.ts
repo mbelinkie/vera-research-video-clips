@@ -13,19 +13,22 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthorityJournal,
   initializeAuthorityJournal,
 } from "./authority-journal.ts";
 import { hasEnabledOverride, PILOT_JOBS, renderPlist } from "./launchd.ts";
+import { collectStatus, formatStatus, hostSettings } from "./operations.ts";
 import {
   readSharedSecret,
   readSharedSettings,
   sharedModeIsOn,
+  type SharedSettings,
 } from "./shared-config.ts";
 import { SharedAdmissionGate } from "./shared-admission-fence.ts";
 import { isPairOf, sharedBackupsToPrune } from "./shared-host.ts";
+import { addSharedStatus } from "./shared-status.ts";
 import {
   beginOperation,
   leaseholderIsGone,
@@ -78,6 +81,69 @@ const write = (values: Record<string, string | undefined>) =>
   );
 const pilot = () => ({ PILOT_BACKUP_DESTINATION: join(root, "backups") });
 
+it("shows the report setup in pilot status without disclosing the intake token", async () => {
+  const env = settings();
+  const shared: SharedSettings = {
+    home,
+    pgPort: Number(env.SHARED_PG_PORT),
+    operatorLogin: env.SHARED_OPERATOR_LOGIN,
+    secretsDir: env.SHARED_SECRETS_DIR,
+    journalPrimary: env.SHARED_JOURNAL_PRIMARY,
+    journalSecond: env.SHARED_JOURNAL_SECOND,
+    assetsRoot: env.SHARED_ASSETS_ROOT,
+    countdownRoot: env.SHARED_COUNTDOWN_ROOT,
+    authoringPort: Number(env.SHARED_AUTHORING_PORT),
+    authoringRepo: env.SHARED_AUTHORING_REPO,
+    gateRoot: join(home, "shared/gate"),
+    brokerSocket: join(home, "shared/run/broker.sock"),
+  };
+  const host = hostSettings({
+    ...pilot(),
+    PILOT_HOME: home,
+    PILOT_PG_URL: "postgresql://unused@127.0.0.1:1/unused",
+    PILOT_OBJECT_ROOT: join(root, "objects"),
+    PILOT_BACKUP_KEY_FILE: join(root, "backup.key"),
+    OPERATOR_PORT: "1",
+    PILOT_TUNNEL_METRICS_PORT: "1",
+  });
+  const stopped = async () => ({ running: false, loaded: false });
+  const status = {
+    ...(await collectStatus(host, new Date(), stopped, async () => undefined)),
+    lines: [] as string[],
+  };
+  const config = { shared, settings: host };
+  await addSharedStatus(status, config, stopped);
+  expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  status.api.running = true;
+
+  const token = "synthetic_" + randomBytes(24).toString("hex");
+  const file = join(root, "secrets/intake.token");
+  let configured: boolean | undefined = false;
+  const probe = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ authoring: "ok", problemReportsConfigured: configured }),
+    );
+  try {
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+    await writeFile(file, token + "\n", { mode: 0o600 });
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: needs setup");
+
+    configured = true;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: set up");
+    expect(JSON.stringify(status).includes(token)).toBe(false);
+
+    configured = undefined;
+    await addSharedStatus(status, config, stopped);
+    expect(formatStatus(status)).toContain("Report a problem: setup unknown");
+  } finally {
+    probe.mockRestore();
+  }
+});
+
 describe("the one switch", () => {
   it("is off unless it says on, and accepts no other word", async () => {
     expect(await sharedModeIsOn(home, {})).toBe(false);
@@ -103,6 +169,29 @@ describe("the one switch", () => {
 });
 
 describe("shared.env", () => {
+  it("names missing Authoring media settings unless the operator is closing access", async () => {
+    await write({ ...settings(), SHARED_JOURNAL_SAME_DISK: "on" });
+    const env = {
+      AUTHORING_RESEARCH_PORT: "43216",
+      PILOT_BACKUP_DESTINATION: join(
+        root,
+        "Library/Mobile Documents/com~apple~CloudDocs/backups",
+      ),
+      PILOT_BACKUP_KEY_FILE: join(home, "backup.key"),
+    };
+    vi.stubEnv("HOME", root);
+    try {
+      await expect(readSharedSettings(home, env)).rejects.toThrow(
+        "SHARED_RESEARCH_MEDIA_ROOT is missing in shared.env",
+      );
+      await expect(
+        readSharedSettings(home, env, { closingAccess: true }),
+      ).resolves.toMatchObject({ authoringPort: 43215 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   const problems = async (
     change: Record<string, string | undefined>,
     env: Record<string, string> = {},

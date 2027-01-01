@@ -15,13 +15,17 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 import { LiftedSourceStatus } from "./lifted/source-status.generated.tsx";
 import { liftedCode as statusCode } from "./lifted/source-status-code.generated.ts";
 import type { RailClip } from "./lifted/video-rail-list-values.ts";
-import { LiftedVideoTranscript } from "./lifted/video-transcript.generated.tsx";
+import {
+  LiftedVideoTranscript,
+  type LiftedVideoTranscriptProps,
+} from "./lifted/video-transcript.generated.tsx";
 import {
   caretAfter,
   shiftSelection,
@@ -46,6 +50,7 @@ import {
 import type { CaptureMarks } from "./lifted/capture-frame-values.ts";
 import { selectionFromCaptureWords } from "./lifted/video-transcript-values.ts";
 import type { TranscriptSelection } from "@research-video/contracts";
+import { momentTranscriptRange } from "./transcript-moment-target.ts";
 import { isTranscriptFindKey } from "./transcript-find-key.ts";
 import { playingLine, usePlayingLine } from "./transcript-playback-line.ts";
 import {
@@ -87,9 +92,11 @@ export function VideoTranscript({
   onSeek,
   capture,
   keywordTarget,
+  momentCueRef,
   translation,
 }: {
   load: TranscriptLoad;
+  momentCueRef?: RefObject<((ms: number) => void) | undefined> | undefined;
   /** What can be done about a video that isn't in English. */
   translation?: TranslationOffer | undefined;
   keywordTarget?:
@@ -216,6 +223,7 @@ export function VideoTranscript({
         ) : undefined
       }
       keywordTarget={keywordTarget}
+      momentCueRef={momentCueRef}
       transcript={shown ?? load.transcript}
       capture={
         load.foreign || (alternate && !capture?.logging?.track)
@@ -255,6 +263,45 @@ function canRestoreFocus(element: HTMLElement | null): element is HTMLElement {
   );
 }
 
+// Selection blue takes precedence in the lifted design. Retain that background
+// and give the overlapping portion an amber edge, not a replacement selection.
+function withSelectedMomentFlash(
+  chunks: LiftedVideoTranscriptProps["chunks"],
+  text: TranscriptText,
+  flash: NonNullable<TranscriptState["flash"]>,
+): LiftedVideoTranscriptProps["chunks"] {
+  const from = text.WC[flash.a];
+  const last = text.W[flash.b];
+  const lastOffset = text.WC[flash.b];
+  if (from === undefined || lastOffset === undefined || !last) return chunks;
+  const to = lastOffset + last.t.length;
+  return chunks.map((chunk) => ({
+    ...chunk,
+    runs: chunk.runs.flatMap((run) => {
+      if (
+        typeof run.t !== "string" ||
+        typeof run.c !== "number" ||
+        !run.st.includes("background:#b9d3f5")
+      )
+        return [run];
+      const start = Math.max(from - run.c, 0);
+      const end = Math.min(to - run.c, run.t.length);
+      if (start >= end) return [run];
+      const pieces = [];
+      if (start) pieces.push({ ...run, t: run.t.slice(0, start) });
+      pieces.push({
+        ...run,
+        c: run.c + start,
+        t: run.t.slice(start, end),
+        st: run.st + ";box-shadow:inset 0 -2px #f4e1b9",
+      });
+      if (end < run.t.length)
+        pieces.push({ ...run, c: run.c + end, t: run.t.slice(end) });
+      return pieces;
+    }),
+  }));
+}
+
 function TranscriptColumn({
   text,
   transcript,
@@ -267,9 +314,11 @@ function TranscriptColumn({
   onSeek,
   capture,
   keywordTarget,
+  momentCueRef,
   strip,
 }: {
   text: TranscriptText;
+  momentCueRef?: RefObject<((ms: number) => void) | undefined> | undefined;
   strip?: ReactNode;
   keywordTarget?:
     | {
@@ -382,6 +431,9 @@ function TranscriptColumn({
   const previousFocus = useRef<HTMLElement | null>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
+  const pendingMoment = useRef<
+    { text: TranscriptText; range: [number, number] } | undefined
+  >(undefined);
   const follow = useRef({
     text,
     ph,
@@ -439,6 +491,45 @@ function TranscriptColumn({
   const timers = useRef<number[]>([]);
   const patch = (next: Partial<TranscriptState>) =>
     setS((current) => ({ ...current, ...next }));
+  const [momentFlash, setMomentFlash] = useState(false);
+  const fadeFlash = (a: number, b: number) => {
+    timers.current = [
+      window.setTimeout(() => patch({ flash: { a, b, ph: 2 } }), 650),
+      window.setTimeout(() => patch({ flash: null }), 1900),
+    ];
+  };
+  const startFlash = (a: number, b: number, moment = false) => {
+    setMomentFlash(moment);
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    patch({ flash: { a, b, ph: 1 } });
+    if (!moment) fadeFlash(a, b);
+  };
+  // Only the currently mounted ready column can receive a moment click.
+  // No retained intent crosses a loading state or track change.
+  useLayoutEffect(() => {
+    if (!momentCueRef) return;
+    const reveal = (ms: number) => {
+      const range = momentTranscriptRange(text, ms);
+      if (!range) return;
+      pendingMatch.current = undefined;
+      pendingMoment.current = { text, range };
+      setDrawn(Infinity);
+      startFlash(...range, true);
+    };
+    momentCueRef.current = reveal;
+    return () => {
+      if (momentCueRef.current === reveal) momentCueRef.current = undefined;
+    };
+  });
+  // A replacement word map must not inherit flash indices or timers.
+  const flashText = useRef(text);
+  useLayoutEffect(() => {
+    if (flashText.current === text) return;
+    flashText.current = text;
+    pendingMoment.current = undefined;
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    patch({ flash: null });
+  }, [text]);
   const say = (message: string) => {
     setSaid("");
     window.setTimeout(() => setSaid(message), 20);
@@ -624,9 +715,22 @@ function TranscriptColumn({
   // Explicit Find navigation wins over any previous playhead in this commit.
   useLayoutEffect(() => {
     const i = pendingMatch.current;
-    if (i === undefined) return;
-    pendingMatch.current = undefined;
-    scrollMatch(i);
+    if (i !== undefined) {
+      pendingMatch.current = undefined;
+      if (pendingMoment.current) patch({ flash: null });
+      pendingMoment.current = undefined;
+      scrollMatch(i);
+      return;
+    }
+    const moment = pendingMoment.current;
+    if (!moment || !whole) return;
+    pendingMoment.current = undefined;
+    if (moment.text === text) {
+      scrollTo(moment.range[0]);
+      // Drawing and measuring a long transcript can take longer than the
+      // amber interval. Start its lifetime only after the committed reveal.
+      fadeFlash(...moment.range);
+    }
   });
 
   useEffect(() => {
@@ -775,13 +879,9 @@ function TranscriptColumn({
         patch(next);
         drawWhole();
         scrollTo(a);
+        pendingMoment.current = undefined;
         // The design's flash (line 280): amber, then fading out.
-        timers.current.forEach((timer) => window.clearTimeout(timer));
-        patch({ flash: { a, b, ph: 1 } });
-        timers.current = [
-          window.setTimeout(() => patch({ flash: { a, b, ph: 2 } }), 650),
-          window.setTimeout(() => patch({ flash: null }), 1900),
-        ];
+        startFlash(a, b);
         say(message);
       },
     },
@@ -798,7 +898,14 @@ function TranscriptColumn({
         if (event.target.matches(SEARCH_FIELD)) previousFocus.current = null;
       }}
     >
-      <LiftedVideoTranscript {...values} />
+      <LiftedVideoTranscript
+        {...values}
+        chunks={
+          momentFlash && s.flash?.ph === 1
+            ? withSelectedMomentFlash(values.chunks, text, s.flash)
+            : values.chunks
+        }
+      />
       {strip && tools && createPortal(strip, tools)}
       <p role="status" className="visually-hidden">
         {said}

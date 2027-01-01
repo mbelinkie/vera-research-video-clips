@@ -7,6 +7,7 @@ import {
   failLocalAttempt,
   initialAttempt,
   localAttemptUrl,
+  originalPlayingWithoutPicture,
   playLocalRange,
   rangePlayable,
   rangePastPreview,
@@ -20,6 +21,29 @@ import {
 const path = "/api/projects/project/local-files/source";
 const original = path + "/original";
 const range = { startMs: 31000, endMs: 34000 };
+
+it("falls back only for a playing original video with no picture", () => {
+  const playing = {
+    readyState: 2,
+    paused: false,
+    seeking: false,
+    videoWidth: 0,
+  };
+  expect(originalPlayingWithoutPicture("original", playing)).toBe(true);
+  for (const change of [
+    { readyState: 0 },
+    { readyState: 1 },
+    { paused: true },
+    { seeking: true },
+    { videoWidth: 640 },
+  ]) {
+    expect(
+      originalPlayingWithoutPicture("original", { ...playing, ...change }),
+    ).toBe(false);
+  }
+  expect(originalPlayingWithoutPicture("converted", playing)).toBe(false);
+  expect(originalPlayingWithoutPicture("preview", playing)).toBe(false);
+});
 
 function clock(duration: number, ranges: [number, number][] = []) {
   let time = 0;

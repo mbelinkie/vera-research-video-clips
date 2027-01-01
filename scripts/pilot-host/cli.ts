@@ -167,7 +167,7 @@ const defaultEnvFile = join(
 const agentsDir = join(homedir(), "Library/LaunchAgents");
 const DEV_API_PORT = 43_111;
 
-async function loadEnv() {
+async function loadEnv(options?: { closingAccess: boolean }) {
   const check = checkEnvironment();
   const envFile = process.env.PILOT_ENV_FILE ?? defaultEnvFile;
   if (check && (await realpath(envFile)) !== envFile)
@@ -186,7 +186,7 @@ async function loadEnv() {
   // pg_dump/pg_restore are invoked by name; put the configured tools first.
   if (env.PILOT_PG_BIN)
     process.env.PATH = `${env.PILOT_PG_BIN}:${process.env.PATH ?? ""}`;
-  const shared = await resolveSharedMode(env.PILOT_HOME!, env);
+  const shared = await resolveSharedMode(env.PILOT_HOME!, env, options);
   return { envFile, env, settings: hostSettings(env), ...shared };
 }
 type Loaded = Awaited<ReturnType<typeof loadEnv>>;
@@ -503,6 +503,11 @@ async function runApi(): Promise<number> {
   if (!(await mayStart("Research API", permitted))) return 1;
   const childEnv = childEnvFrom(env);
   childEnv.PILOT_ENV_FILE = loaded.envFile;
+  const check = checkEnvironment();
+  if (check) {
+    childEnv.HOME = check.root;
+    childEnv.VERA_MAC_CHECK_TOKEN = check.token;
+  }
   const release = await readReleaseCommit(repoRoot);
   // Monitoring credentials belong only to this private supervisor, not the API.
   for (const key of Object.keys(childEnv))
@@ -938,24 +943,18 @@ async function writeSharedPlists(
   launchd: Omit<LaunchdSettings, "repoRoot" | "liveBackup">,
   record: SharedRecord,
 ) {
-  if (checkEnvironment()) {
-    const library = dirname(agentsDir);
-    if ((await realpath(library)) !== library)
-      throw new Error("Mac check refused: Library resolves outside scratch");
-    await ensurePrivateDir(agentsDir);
-    if ((await realpath(agentsDir)) !== agentsDir)
-      throw new Error(
-        "Mac check refused: LaunchAgents directory resolves outside scratch",
-      );
-  }
+  const check = checkEnvironment();
   const repoRoot = record.roots.research;
   const liveBackup = await backsUpLive(repoRoot, true);
-  for (const job of [...PILOT_JOBS, ...SHARED_JOBS])
-    await writeAtomicFile(
-      plistPath(job),
-      renderPlist(job, { ...launchd, repoRoot, liveBackup }),
-      0o644,
-    );
+  for (const job of [...PILOT_JOBS, ...SHARED_JOBS]) {
+    const contents = renderPlist(job, {
+      ...launchd,
+      repoRoot,
+      liveBackup,
+    });
+    if (check) await check.writePlist(job, contents);
+    else await writeAtomicFile(plistPath(job), contents, 0o644);
+  }
 }
 
 /** Build both `main` branches; Authoring's from its own checkout. */
@@ -1975,7 +1974,9 @@ export async function main(argv: string[]): Promise<number> {
     case "disconnect":
     case "start":
     case "stop": {
-      const loaded = await loadEnv();
+      const loaded = await loadEnv({
+        closingAccess: command === "stop" || command === "disconnect",
+      });
       const { env, settings } = loaded;
       const operation = isShared(loaded)
         ? await readOperation(settings.home)

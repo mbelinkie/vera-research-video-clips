@@ -11,13 +11,13 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { checkEnvironment } from "./testing/mac-check-safety.ts";
+import { checkEnvironment, within } from "./testing/mac-check-safety.ts";
 
 const exec = promisify(execFile);
 // The rehearsal checks this declaration before running a staged Research host.
-// Protocol 1 uses scoped labels and sends every launchctl call through the
-// rehearsal's own executable, including calls from jobs started by launchd.
-export const macCheckLaunchctlProtocol = 1;
+// Protocol 2 records generated plists and routes every launchctl call for the
+// scoped labels through the rehearsal's own executable.
+export const macCheckLaunchctlProtocol = 2;
 /** #1237: this code's `backup` copies while people keep saving. Releases
  * without this line pause saves for every backup, so they stay nightly. */
 export const liveBackupProtocol = 1;
@@ -165,6 +165,13 @@ const array = (values: string[]) =>
 export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   assertSafe(settings);
   const check = checkEnvironment();
+  if (
+    check &&
+    (settings.envFile !== join(check.root, "pilot/pilot.env") ||
+      settings.logDir !== join(check.root, "pilot/logs") ||
+      !within(join(check.root, "pilot/releases"), settings.repoRoot))
+  )
+    throw new Error("Mac check refused: LaunchAgent paths are outside scratch");
   if (!settings.shared && (job === "broker" || job === "authoring"))
     throw new Error(`${job} runs only with the shared catalog`);
   // A shared drain may use 90 seconds; its supervisor gives up after 120. A

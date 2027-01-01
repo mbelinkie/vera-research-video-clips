@@ -15,8 +15,13 @@ import { moveMenuFocus } from "../dialog-focus.ts";
 import type { KeyboardEvent } from "react";
 import type { LibraryEntry, LibrarySource } from "@research-video/contracts";
 
+import {
+  libraryImportMark,
+  type LibraryImportMark,
+} from "../library-import-mark.ts";
 import { pdfQuotePage } from "../source-route.ts";
 import { shownLocation } from "../quote-location.ts";
+import { sourceCitationParts } from "../source-citation.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
 import {
@@ -59,6 +64,7 @@ export type LibraryDetailState = {
   sourceTitle: string;
   /** Who logged it: "you", a member's name, or "" while members load. */
   loggedBy: string;
+  mark?: LibraryImportMark | undefined;
   /** The item's place in the whole list, across its pages. */
   index: number;
   /** Unknown for a moment, until the whole list's order has been read. */
@@ -158,6 +164,7 @@ export function liftedLibraryDetailValues(
   state: LibraryDetailState,
 ): Omit<
   LiftedLibraryDetailProps,
+  | "importMark"
   | "itemMenu"
   | "pvFrame"
   | "qpEditor"
@@ -225,12 +232,14 @@ export function liftedLibraryDetailValues(
   const logged = addedDay(item.createdAt);
   fields.push({
     k: "Logged by",
-    v: [
-      state.loggedBy,
-      logged && `${logged} ${new Date(item.createdAt).getFullYear()}`,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    v:
+      (state.mark ?? libraryImportMark(item))?.loggedBy ??
+      [
+        state.loggedBy,
+        logged && `${logged} ${new Date(item.createdAt).getFullYear()}`,
+      ]
+        .filter(Boolean)
+        .join(" · "),
     vStyle: VS,
   });
 
@@ -245,12 +254,27 @@ export function liftedLibraryDetailValues(
     playback.state === "playing" || playback.state === "paused"
       ? playback.ms
       : undefined;
+  const still = item.kind === "still" ? item.content : undefined;
+  const credit = still
+    ? still.credit?.trim() || source?.bibliography.credit?.value.trim()
+    : undefined;
+  const citationOverride = quote?.citationOverride;
+  const sourceParts = source
+    ? sourceCitationParts(source, { includeAllFields: true })
+    : [];
+  const sourceCitation = citationOverride?.trim()
+    ? citationOverride
+    : sourceParts.join(", ") || link;
   const citation = [
-    quote?.citationOverride ?? state.sourceTitle,
+    sourceCitation,
     timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : location,
+    credit && `Photo: ${credit}`,
   ]
     .filter(Boolean)
     .join(", ");
+  const stillTitle = still?.title?.trim();
+  const sameStillTitle =
+    stillTitle && source?.bibliography.title?.value.trim() === stillTitle;
   const noPrev = !(state.hasPrevious ?? index > 0);
   const noNext = !(state.hasNext ?? (index >= 0 && index < (count ?? 0) - 1));
 
@@ -363,12 +387,7 @@ export function liftedLibraryDetailValues(
           source.id !== item.sourceId ||
           source.projectId !== item.projectId ||
           !textShown.trim() ||
-          !(
-            quote?.citationOverride?.trim() ||
-            source.bibliography.title?.value?.trim() ||
-            source.bibliography.url?.value?.trim() ||
-            source.sourceIdentity?.canonicalUrl?.trim()
-          ) ||
+          !sourceCitation?.trim() ||
           !citation.trim()
         ) {
           state.onCopyRefused?.(
@@ -376,7 +395,9 @@ export function liftedLibraryDetailValues(
           );
           return;
         }
-        state.onCopy(page ? citation : `${textShown}\n${citation}`);
+        state.onCopy(
+          page || sameStillTitle ? citation : `${textShown}\n${citation}`,
+        );
       },
     },
   };

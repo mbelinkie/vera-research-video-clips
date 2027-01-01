@@ -219,6 +219,7 @@ export async function activateShared(
             journalPathsOf(shared, opening.deployment),
             input.journalKey,
             ceiling,
+            { queueInitialSnapshot: true },
           );
           return journalOf(shared, opening.deployment);
         },

@@ -161,8 +161,9 @@ export function stopOwnedPostgres(bin: string, root: string, owner?: Owner) {
     realpathSync(join(bin, "postgres")),
   ].map((program) => `${program} -D ${data} `);
   const date = processInfo.slice(0, 24);
+  const commandLine = processInfo.slice(24).trimStart();
   if (
-    !commands.some((command) => processInfo.slice(25).startsWith(command)) ||
+    !commands.some((command) => commandLine.startsWith(command)) ||
     Math.abs(Date.parse(date + " GMT") / 1000 - Number(started)) > 2 ||
     !Number.isFinite(Date.parse(date + " GMT"))
   )

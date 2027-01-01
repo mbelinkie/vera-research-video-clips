@@ -47,20 +47,21 @@ later "No bypass" rule. The ten-minute run is `npm run front-door:live-edit`.
 The adapter matches the **raw, undecoded** path against this closed list. A path
 that is not listed is 404 and never reaches Authoring.
 
-| #   | Address                                                                    | Methods               | Origin              | CSRF                | Notes                                                               |
-| --- | -------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
-| 1   | `/p/<project>/authoring`                                                   | GET                   | not required        | –                   | The page. Also needs membership                                     |
-| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`                        | GET                   | if sent, must match | –                   | Page files                                                          |
-| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/authoring-v2-json.js`     | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
-| 4   | `/authoring/account`                                                       | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
-| 5   | `/authoring/account/sign-out`                                              | POST                  | required            | required            | Answered by the front door itself                                   |
-| 6   | `/authoring/projects/<project>[/…]`                                        | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
-| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>` | DELETE                | required            | required            | Revoke a pairing offer or a paired agent. Nothing else is deleted   |
-| 7   | `/authoring/projects/<project>/collaboration-ticket`                       | POST                  | required            | required            | One-use ticket                                                      |
-| 8   | `/authoring/research/<project>/…`                                          | GET                   | if sent, must match | –                   | Library reads                                                       |
-| 9   | `/authoring/<command>`                                                     | POST                  | required            | required            | Editing commands                                                    |
-| 10  | `/api/problem-reports`                                                     | POST                  | required            | required            | Report a problem                                                    |
-| 11  | `/authoring/projects/<project>/collaboration`                              | upgrade               | required            | ticket              | Live editing                                                        |
+| #   | Address                                                                       | Methods               | Origin              | CSRF                | Notes                                                               |
+| --- | ----------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
+| 1   | `/p/<project>/authoring`                                                      | GET                   | not required        | –                   | The page. Also needs membership                                     |
+| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`, `/next/youtube-logo.svg` | GET                   | if sent, must match | –                   | Page files                                                          |
+| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/<name>.js`                   | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
+| 4   | `/authoring/account`                                                          | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
+| 5   | `/authoring/account/sign-out`                                                 | POST                  | required            | required            | Answered by the front door itself                                   |
+| 6   | `/authoring/projects/<project>[/…]`                                           | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
+| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>`    | DELETE                | required            | required            | Revoke a pairing offer or a paired agent                            |
+| 6b  | `/authoring/projects/<project>/dictionary/words/<word>`                       | DELETE                | required            | required            | Remove a dictionary word                                            |
+| 7   | `/authoring/projects/<project>/collaboration-ticket`                          | POST                  | required            | required            | One-use ticket                                                      |
+| 8   | `/authoring/research/<project>/…`                                             | GET                   | if sent, must match | –                   | Library reads                                                       |
+| 9   | `/authoring/<command>`                                                        | POST                  | required            | required            | Editing commands                                                    |
+| 10  | `/api/problem-reports`                                                        | POST                  | required            | required            | Report a problem                                                    |
+| 11  | `/authoring/projects/<project>/collaboration`                                 | upgrade               | required            | ticket              | Live editing                                                        |
 
 Every row needs a live session. Page files (rows 2 and 3) are the same public
 source for everybody. For local or globally enabled access their session is checked
@@ -332,6 +333,34 @@ browser had not sent yet, as with any unsaved page.
 | `/p/<project>/research` and the redirect | `front-door/web-app.ts`, `apps/web/src/project-address.ts`                   |
 | Whole path over both real services       | `scripts/front-door/`                                                        |
 
+From Research, regenerate the snapshot using a current Script to Timeline
+checkout with its npm dependencies installed:
+
+```sh
+node scripts/front-door/authoring-routes.mjs /path/to/vera-script-to-timeline \
+  > apps/cloud-api/src/front-door/authoring-routes.json
+```
+
+The script reads the service's path literals and patterns, including its raw
+API and control routes. It asks Authoring's asset handler which files,
+generated assets and bundled fonts it serves. It expands finite alternatives
+into address templates. Every retained pattern has explicit front-door
+examples in `addresses.test.ts`. The snapshot was verified against Authoring main
+at `c27540cc1b77fdd222f472a6fe47e018206d3f39`. The paid requests, paid work,
+presenter cut dock and intro/outro scripts and styles use the existing GET-only
+page-file rule. Intro/outro versions and pictures use the existing project-scoped
+data rule, as do the cached preview plan and its audio. The raw `/projects/…`
+and `/v1/projects/…` paths remain refused. The named YouTube logo is a page file; other
+SVG paths are not admitted. Review additions against the address table before
+updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
+and removal against that checkout. GitHub's Research and Authoring together
+workflow runs this comparison before merging.
+`shared-host.postgres.test.ts` exercises a lost GitHub reply and checks report
+readiness before and after restarting Authoring. Run it with an Authoring
+checkout that includes Script to Timeline #2521 for retry deduplication and
+the token-free readiness flag. An older running Authoring process reports
+`setup unknown` in Research's status.
+
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both
 screens and in the saved script, no connection closed, and the slowest measured
@@ -367,6 +396,9 @@ It holds places, never secrets:
 | `SHARED_COUNTDOWN_ROOT`                           | Authoring's countdown clips                                 |
 | `SHARED_AUTHORING_PORT`                           | Authoring's loopback port                                   |
 | `SHARED_AUTHORING_REPO`                           | The Script to Timeline checkout that updates are built from |
+
+Three more, `SHARED_RESEARCH_*`, matter only while `AUTHORING_RESEARCH_PORT` is set in
+`pilot.env`: see [the operations page](../operations/shared-catalog.md).
 
 Secrets are six files (0600, owned by this user, no links) with fixed names:
 `research.password`, `authoring.password`, `broker.password`,

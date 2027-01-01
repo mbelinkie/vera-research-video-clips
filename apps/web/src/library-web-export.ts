@@ -17,12 +17,16 @@ import {
   type ExportRequest,
   type LibrarySource,
 } from "@research-video/contracts";
-import { clipLibraryPresetOptions } from "./clip-library-export.ts";
+import {
+  clipLibraryPresetOptions,
+  type ClipLibraryPresetOption,
+} from "./clip-library-export.ts";
 import type { LibraryClip } from "./library-clip-metadata.ts";
 import {
   jsonWrite,
   projectPath,
   readResearch,
+  ResearchRequestError,
   ResearchScopeError,
   type ResearchRequest,
 } from "./research-library-data.ts";
@@ -162,10 +166,70 @@ export async function readWebExportPresets(
   );
 }
 
+/** Preset availability must not hide a fresh, authorized export status. */
+export async function readWebExportPanelData(
+  request: ResearchRequest,
+  item: LibraryClip,
+  source: LibrarySource,
+  canWrite: boolean,
+  signal: AbortSignal,
+): Promise<{
+  entry: ClipLibraryEntry | null;
+  presets: ClipLibraryPresetOption[];
+  presetReadFailed: boolean;
+}> {
+  const [entry, presets] = await Promise.allSettled([
+    readWebExportEntry(request, item, source, signal),
+    canWrite
+      ? readWebExportPresets(request, item.projectId, signal)
+      : Promise.resolve([]),
+  ]);
+  signal.throwIfAborted();
+  if (entry.status === "rejected") throw entry.reason;
+  if (presets.status === "rejected") {
+    const reason: unknown = presets.reason;
+    // Match Research's fail-closed scope/access refusal semantics.
+    if (
+      reason instanceof ResearchScopeError ||
+      (reason instanceof ResearchRequestError &&
+        [401, 403, 404].includes(reason.status))
+    )
+      throw reason;
+    return { entry: entry.value, presets: [], presetReadFailed: true };
+  }
+  return {
+    entry: entry.value,
+    presets: presets.value,
+    presetReadFailed: false,
+  };
+}
+
 /** Select only an unambiguous current request; never cancel an arbitrary leaf. */
 export function webExportLeaf(entry: ClipLibraryEntry) {
-  if (entry.hasMoreLeaves || entry.currentLeaves.length !== 1) return undefined;
-  return entry.currentLeaves[0];
+  // A failed request can remain in the history after a newer export starts.
+  const candidates = entry.currentLeaves.filter(
+    (leaf) =>
+      leaf.state !== "complete" &&
+      (leaf.state !== "failed" || entry.clip.exportStatus === "failed"),
+  );
+  // The catalog lists completed leaves last. A visible completed leaf means
+  // the full set of actionable leaves is already present.
+  const completed = entry.currentLeaves.find(
+    (leaf) => leaf.state === "complete",
+  );
+  if ((entry.hasMoreLeaves && !completed) || candidates.length > 1)
+    return undefined;
+  return candidates[0] ?? completed;
+}
+
+export function canStartWebExport(entry: ClipLibraryEntry) {
+  return (
+    (entry.clip.exportStatus === "not_requested" &&
+      !entry.hasMoreLeaves &&
+      entry.currentLeaves.length === 0) ||
+    (entry.clip.exportStatus === "canceled" &&
+      webExportLeaf(entry)?.state === "canceled")
+  );
 }
 
 export function webExportBody(
@@ -211,6 +275,7 @@ export async function startWebExport(input: {
   source: LibrarySource;
   selection: ExportSettingsSelection;
   confirmed: boolean;
+  confirmedCanceledRequestId?: string;
   key: string;
   signal: AbortSignal;
   stillCurrent(): boolean;
@@ -221,6 +286,7 @@ export async function startWebExport(input: {
     source,
     selection,
     confirmed,
+    confirmedCanceledRequestId,
     key,
     signal,
     stillCurrent,
@@ -230,9 +296,8 @@ export async function startWebExport(input: {
   const entry = await readWebExportEntry(request, item, source, signal);
   if (
     !entry ||
-    entry.clip.exportStatus !== "not_requested" ||
-    entry.currentLeaves.length ||
-    entry.hasMoreLeaves
+    !canStartWebExport(entry) ||
+    webExportLeaf(entry)?.requestId !== confirmedCanceledRequestId
   )
     throw new Error("Refresh the current export before starting another.");
   const evidence = webExportEvidence(entry.clip);
@@ -267,7 +332,7 @@ export async function startWebExport(input: {
       request,
       `${projectPath(item.projectId)}/clips/${encodeURIComponent(item.id)}/exports`,
       ExportRequestSchema,
-      jsonWrite("POST", body),
+      jsonWrite("POST", { ...body, confirmedCanceledRequestId }),
     ),
     item,
     entry.clip,

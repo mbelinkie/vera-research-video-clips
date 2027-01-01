@@ -955,6 +955,7 @@ export async function initializeAuthorityJournal(
   paths: JournalPaths,
   key: Uint8Array,
   ceiling: number,
+  { queueInitialSnapshot = false } = {},
 ) {
   await validatePaths(paths);
   if (key.length !== 32 || !stamp(ceiling) || !uuid.test(paths.deployment))
@@ -993,6 +994,25 @@ export async function initializeAuthorityJournal(
       await handle.close();
     }
     await syncDirectory(dirname(path));
+  }
+  if (queueInitialSnapshot && paths.snapshot) {
+    // The first opening can finish while the broker is still stopped. Make the
+    // first copy durable under the same lock as an append, before opening.
+    const lock = join(paths.primary, "writer.lock");
+    await mkdir(lock, { mode: 0o700 });
+    await syncDirectory(paths.primary);
+    try {
+      await queueSnapshot(
+        paths.snapshot.keyFile,
+        paths.independent,
+        paths.deployment,
+        await captureJournal(paths.independent),
+      );
+      await syncDirectory(paths.independent);
+    } finally {
+      await rmdir(lock);
+      await syncDirectory(paths.primary);
+    }
   }
   return checkpoint;
 }

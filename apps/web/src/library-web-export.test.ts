@@ -11,6 +11,7 @@ import { resolveExportSettings } from "@research-video/export-settings";
 import {
   exactWebExportClip,
   readWebExportEntry,
+  readWebExportPanelData,
   startWebExport,
   updateWebExport,
   webExportBody,
@@ -260,6 +261,148 @@ describe("Library web export", () => {
       "did not match this project",
     );
   });
+  it("shows the replacement export instead of an older failed request", () => {
+    const failed = {
+      ...leaf,
+      requestId: id(9),
+      jobId: id(10),
+      state: "failed" as const,
+    };
+    expect(
+      webExportLeaf({
+        ...entry,
+        clip: { ...clip, exportStatus: "failed" },
+        currentLeaves: [failed],
+      }),
+    ).toBe(failed);
+
+    for (const state of ["queued", "complete"] as const) {
+      const replacement = { ...leaf, state };
+      expect(
+        webExportLeaf({
+          ...entry,
+          clip: { ...clip, exportStatus: state },
+          currentLeaves: [failed, replacement],
+        }),
+      ).toBe(replacement);
+    }
+  });
+  it("keeps a fresh queued leaf through a preset outage and recovers the catalog", async () => {
+    const waiting = {
+      ...entry,
+      clip: { ...clip, exportStatus: "queued", version: 2 },
+      currentLeaves: [leaf],
+    };
+    let failPresets = true;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith("/export-presets"))
+        return failPresets
+          ? new Response("Unavailable", { status: 503 })
+          : json({ projectPresets: [], personalPresets: [] });
+      if (path.includes("/clip-library?")) return json(page([waiting]));
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const signal = new AbortController().signal;
+    const partial = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      true,
+      signal,
+    );
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/api/projects/${item.projectId}/clip-library?limit=1&clipId=${item.id}`,
+      `/api/projects/${item.projectId}/export-presets`,
+    ]);
+    expect(partial.entry?.clip.id).toBe(item.id);
+    expect(partial.entry && webExportLeaf(partial.entry)).toMatchObject(leaf);
+    expect(partial.presets).toEqual([]);
+    expect(partial.presetReadFailed).toBe(true);
+    failPresets = false;
+    const recovered = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      true,
+      signal,
+    );
+    expect(recovered.entry && webExportLeaf(recovered.entry)).toMatchObject(
+      leaf,
+    );
+    expect(recovered.presetReadFailed).toBe(false);
+    expect(recovered.presets.map((option) => option.key)).toContain(
+      "application_default",
+    );
+  });
+  it("does not treat successful presets as successful status", async () => {
+    const request = vi.fn(async (path: string) =>
+      path.endsWith("/export-presets")
+        ? json({ projectPresets: [], personalPresets: [] })
+        : new Response("Unavailable", { status: 503 }),
+    );
+    await expect(
+      readWebExportPanelData(
+        request,
+        item,
+        source,
+        true,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+  });
+  it.each([401, 403, 404])(
+    "discards queued status on preset access refusal %s",
+    async (status) => {
+      const request = vi.fn(async (path: string) =>
+        path.endsWith("/export-presets")
+          ? new Response("Refused", { status })
+          : json(
+              page([
+                {
+                  ...entry,
+                  clip: { ...clip, exportStatus: "queued" },
+                  currentLeaves: [leaf],
+                },
+              ]),
+            ),
+      );
+      await expect(
+        readWebExportPanelData(
+          request,
+          item,
+          source,
+          true,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ status });
+    },
+  );
+  it("loads read-only status without requesting presets", async () => {
+    const request = vi.fn(async (path: string) => {
+      if (!path.includes("/clip-library?"))
+        throw new Error(`Unexpected path: ${path}`);
+      return json(
+        page([
+          {
+            ...entry,
+            clip: { ...clip, exportStatus: "queued" },
+            currentLeaves: [leaf],
+          },
+        ]),
+      );
+    });
+    const result = await readWebExportPanelData(
+      request,
+      item,
+      source,
+      false,
+      new AbortController().signal,
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(result.entry && webExportLeaf(result.entry)).toMatchObject(leaf);
+    expect(result.presets).toEqual([]);
+    expect(result.presetReadFailed).toBe(false);
+  });
   it("previews named settings, creates one cloud request, and never requires a local Desktop", async () => {
     const request = vi.fn(async () => json(page([entry])));
     request
@@ -307,6 +450,34 @@ describe("Library web export", () => {
       json(page([{ ...entry, clip: { ...clip, exportStatus: "queued" } }])),
     );
     await expect(startWebExport(input)).rejects.toThrow("Refresh");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("rechecks the exact canceled request that the user confirmed", async () => {
+    const canceled = { ...leaf, state: "canceled" };
+    const request = vi.fn(async () =>
+      json(
+        page([
+          {
+            ...entry,
+            clip: { ...clip, exportStatus: "canceled" },
+            currentLeaves: [canceled],
+          },
+        ]),
+      ),
+    );
+    const input = {
+      request,
+      item,
+      source,
+      selection,
+      confirmed: true,
+      key: "test",
+      signal: new AbortController().signal,
+      stillCurrent: () => true,
+    };
+    await expect(
+      startWebExport({ ...input, confirmedCanceledRequestId: id(99) }),
+    ).rejects.toThrow("Refresh");
     expect(request).toHaveBeenCalledTimes(1);
   });
   it("refuses a create receipt for a different clip or project", async () => {
@@ -358,7 +529,11 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
   it("cancels only the exact queued leaf and requires renewed rights for retry", async () => {
-    const waiting = { ...entry, currentLeaves: [leaf] };
+    const waiting = {
+      ...entry,
+      clip: { ...clip, exportStatus: "queued" },
+      currentLeaves: [leaf],
+    };
     const request = vi.fn(async () => json(page([waiting])));
     request.mockResolvedValueOnce(json(page([waiting]))).mockResolvedValueOnce(
       json({
@@ -386,9 +561,12 @@ describe("Library web export", () => {
     );
     request.mockClear();
     const failed = { ...leaf, state: "failed" as const };
-    request.mockResolvedValueOnce(
-      json(page([{ ...entry, currentLeaves: [failed] }])),
-    );
+    const failedEntry = {
+      ...entry,
+      clip: { ...clip, exportStatus: "failed" },
+      currentLeaves: [failed],
+    };
+    request.mockResolvedValueOnce(json(page([failedEntry])));
     await expect(
       updateWebExport({
         ...input,
@@ -399,10 +577,9 @@ describe("Library web export", () => {
     ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
+    const otherFailure = { ...failed, requestId: id(99) };
     request.mockResolvedValueOnce(
-      json(
-        page([{ ...entry, currentLeaves: [{ ...failed, requestId: id(99) }] }]),
-      ),
+      json(page([{ ...failedEntry, currentLeaves: [otherFailure] }])),
     );
     await expect(
       updateWebExport({
@@ -415,9 +592,7 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
     request
-      .mockResolvedValueOnce(
-        json(page([{ ...entry, currentLeaves: [failed] }])),
-      )
+      .mockResolvedValueOnce(json(page([failedEntry])))
       .mockResolvedValueOnce(
         json({
           request: {

@@ -118,8 +118,11 @@ jobs:
         run: |
           tests=(
             apps/cloud-api/src/authoring-research.test.ts
+            apps/cloud-api/src/front-door/addresses.test.ts
             scripts/front-door/front-door.postgres.test.ts
+            scripts/front-door/own-research.postgres.test.ts
             scripts/pilot-host/shared-account-removal.postgres.test.ts
+            scripts/pilot-host/shared-authoring-research.postgres.test.ts
             scripts/pilot-host/shared-closure.postgres.test.ts
             scripts/pilot-host/shared-host-faults.postgres.test.ts
             scripts/pilot-host/shared-host-update.postgres.test.ts

@@ -311,12 +311,12 @@ export function WebPageWorkspace({
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
   const [storedView, setView] = useExpiryField<"text" | "picture" | "details">(
-    `page:${sourceId}:${source.version}:view`,
+    `page:${sourceId}:view`,
     startOnPicture ? "picture" : "text",
   );
   const view = readingViewOf(storedView);
   const [detailsOpen, setDetailsOpen] = useExpiryField(
-    `page:${sourceId}:${source.version}:details-open`,
+    `page:${sourceId}:details-open`,
     false,
   );
   // Older expiry drafts can contain the third, citation-only view. Migrate
@@ -351,7 +351,7 @@ export function WebPageWorkspace({
     "extraction" in source.details ? source.details.extraction : undefined;
   const text = extraction?.status === "ready" ? extraction.text : "";
   const registry = useContext(ProjectDraftContext);
-  const anchorKey = `page:${sourceId}:${source.version}:anchor`;
+  const anchorKey = `page:${sourceId}:anchor`;
   type SavedAnchor = {
     span: { start: number; end: number };
     text: string;
@@ -416,25 +416,25 @@ export function WebPageWorkspace({
     }
   }, [registry, canWrite, anchorKey, pending, text]);
   const [speaker, setSpeaker] = useExpiryField(
-    `page:${sourceId}:${source.version}:speaker`,
+    `page:${sourceId}:speaker`,
     "",
     canWrite && Boolean(pending),
     "Page quote speaker",
   );
   const [speakerTitle, setSpeakerTitle] = useExpiryField(
-    `page:${sourceId}:${source.version}:speaker-title`,
+    `page:${sourceId}:speaker-title`,
     "",
     canWrite && Boolean(pending),
     "Page quote speaker",
   );
   const [topics, setTopics] = useExpiryField(
-    `page:${sourceId}:${source.version}:topics`,
+    `page:${sourceId}:topics`,
     "",
     canWrite && Boolean(pending),
     "Page quote Topics",
   );
   const [notes, setNotes] = useExpiryField(
-    `page:${sourceId}:${source.version}:notes`,
+    `page:${sourceId}:notes`,
     "",
     canWrite && Boolean(pending),
     "Page quote note",
@@ -1135,6 +1135,7 @@ export function WebPageWorkspace({
     ? { ...reasonHead, state: { ...reasonHead.state, open: false } }
     : reasonHead;
   const changeDetails = (open: boolean) => {
+    if (!open) registry?.retainForNavigation("citation:");
     setDetailsOpen(open);
     // A note read or saved in the panel doesn't open again in the header.
     // Escape keeps an unsaved draft, which the header then shows.
@@ -1172,6 +1173,12 @@ export function WebPageWorkspace({
           // destroying the currently valid pin or the pending word draft.
           if (next === "picture" && pictureEnabled)
             setPictureRefresh((n) => n + 1);
+          if (next !== view)
+            registry?.retainForNavigation(
+              "groups:",
+              "saved-page:",
+              "saved-page-quote:",
+            );
           setView(next);
         }}
         detailsOpen={detailsOpen}
@@ -1438,6 +1445,9 @@ export function WebPageWorkspace({
                         ? "Crop saved Chrome top picture"
                         : "Crop picture"}
                     </button>
+                  )}
+                  {capture?.notes && (
+                    <p style={{ whiteSpace: "pre-wrap" }}>{capture.notes}</p>
                   )}
                   {!showPageWorkspace && asset && capture && (
                     <>

@@ -58,6 +58,8 @@ export function PdfPage({
   onFitZoom,
   navigationBlocked,
   embedded = false,
+  caption,
+  saved,
   boxTool,
   scanActions,
 }: {
@@ -75,6 +77,10 @@ export function PdfPage({
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
   navigationBlocked: boolean;
   embedded?: boolean;
+  /** Which page this is, above it. The page's own label says it aloud. */
+  caption?: string;
+  /** Quotes already logged on this page. */
+  saved?: readonly Highlight[] | undefined;
   boxTool?: ReactNode;
   scanActions?: ReactNode;
   highlight: Highlight | undefined;
@@ -538,6 +544,15 @@ export function PdfPage({
 
   return (
     <>
+      {caption && (
+        <span
+          className="pdf-page-caption"
+          data-caption={
+            caption + (current && status === "image" ? " · image-only" : "")
+          }
+          aria-hidden="true"
+        />
+      )}
       {keywordNotice && <p role="status">{keywordNotice}</p>}
       {!current && !currentError && <p role="status">Rendering page…</p>}
       {current && status === "image" && (
@@ -686,6 +701,14 @@ export function PdfPage({
           onPointerDown={() => onSelection?.({ kind: "empty" })}
         >
           <canvas ref={canvas} aria-hidden="true" />
+          {current &&
+            saved?.map((quote, index) => (
+              <PdfHighlights
+                key={index}
+                highlight={quote}
+                className="pdf-saved-mark"
+              />
+            ))}
           <div className="pdf-text-layer" ref={text} />
           <div className="pdf-search-ink" ref={overlay} aria-hidden="true" />
           <div

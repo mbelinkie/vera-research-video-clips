@@ -161,6 +161,7 @@ export const writeRecord = (home: string, record: SharedRecord) =>
 export async function resolveSharedMode(
   home: string,
   env: Record<string, string>,
+  options?: { closingAccess: boolean },
 ): Promise<{ shared?: SharedSettings; record?: SharedRecord }> {
   if (!(await sharedModeIsOn(home, env))) return {};
   // A rebuild (#1256) that was cut off between two renames left no gate folder,
@@ -170,7 +171,7 @@ export async function resolveSharedMode(
     (await readOperation(home))?.kind === "rebuild"
   )
     await mkdir(gateRootOf(home), { mode: 0o700 });
-  const shared = await readSharedSettings(home, env);
+  const shared = await readSharedSettings(home, env, options);
   const record = await readRecord(home);
   if (record) env.PILOT_OBJECT_ROOT = record.objects;
   env.PILOT_PG_URL = await sharedDatabaseUrl(
@@ -410,5 +411,6 @@ export type SharedOnlyStatus = {
   database: string | null;
   jobs: Record<"broker" | "authoring", JobState>;
   authoringAnswers: string;
+  problemReportsConfigured: boolean | null;
   backups: { operation: string; at: string; kind: string }[];
 };

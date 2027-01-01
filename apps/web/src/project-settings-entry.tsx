@@ -8,6 +8,7 @@ import type { ProjectSettingsSource } from "./research-project-settings.tsx";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import "./lifted/vera-project-members.generated.css";
 import "./research-settings-r7.css";
+import "./project-countdown-card.css";
 import "./archived-projects.css";
 import "./project-release.css";
 

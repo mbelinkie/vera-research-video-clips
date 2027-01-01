@@ -11,7 +11,7 @@ import {
   requireNamedCases,
 } from "./named-browser-discovery-report.mjs";
 
-// Independent literal inventory from the four required Check lanes.
+// Independent literal inventory from the required Check lanes.
 const contracts = [
   {
     id: "source-dedup",
@@ -108,11 +108,42 @@ const contracts = [
     ],
   },
   {
+    id: "research-293",
+    argv: [
+      "--config",
+      "playwright.auth.config.ts",
+      "--grep",
+      "Research #293 imported provenance and exact origin navigation",
+      "--workers=1",
+    ],
+    project: "chromium-auth",
+    file: "browser-auth.spec.ts",
+    names: [
+      [
+        "Research #293 imported provenance and exact origin navigation at 1280x800",
+      ],
+      [
+        "Research #293 imported provenance and exact origin navigation at 1024x768",
+      ],
+    ],
+  },
+  {
     id: "attribution",
     argv: ["--config", "playwright.attribution.config.ts"],
     project: "chromium-attribution",
     file: "research-catalog.spec.ts",
     names: [
+      [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+      ],
+      ["#1217 downtime notice warns for either changed field until cancelled"],
+      ["#1217 warns on reload and keeps the note when I stay"],
+      ["#1217 warns on tab close and keeps the note when I stay"],
+      ["#1217 Back to Sources keeps a note until saved, then reload is quiet"],
+      ["#1217 switching quote editors keeps both drafts"],
+      ["#1217 saving a citation preserves the new quote draft"],
+      ["#1217 saving a citation preserves the existing quote draft"],
+      ["#1217 a newer quote requires review before saving a returning draft"],
       ["Sources creator attribution and scoped roster at 1280x800"],
       ["Sources creator attribution and scoped roster at 1024x768"],
       [
@@ -197,14 +228,20 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/18/24 identities", () => {
+test("the five immutable descriptors retain exactly 1/4/18/2/33 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
-    ["source-dedup", "research-276", "session-expiry", "attribution"],
+    [
+      "source-dedup",
+      "research-276",
+      "session-expiry",
+      "research-293",
+      "attribution",
+    ],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 18, 24],
+    [1, 4, 18, 2, 33],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {

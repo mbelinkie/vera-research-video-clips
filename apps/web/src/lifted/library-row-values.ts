@@ -6,6 +6,7 @@
 import type { ComponentProps } from "react";
 import type { LibraryEntry, LibraryPageEntry } from "@research-video/contracts";
 
+import { libraryImportMark } from "../library-import-mark.ts";
 import { addedDay } from "../source-row-data.ts";
 import { liftedCode as liftedPageCode } from "./library-page-thumb-code.generated.ts";
 import { liftedCode } from "./library-row-code.generated.ts";
@@ -119,6 +120,7 @@ export function liftedLibraryRowValues(
     sourceTitle: string;
     /** Who logged it, as the row says it: "you" for the signed-in member. */
     loggedBy: string;
+    importerName?: string | undefined;
     /** The still's picture or the clip's poster, once loaded. */
     picture?: string | undefined;
     /** Preserve hover/focus intent while a viewport-gated picture loads. */
@@ -133,6 +135,7 @@ export function liftedLibraryRowValues(
     onPeek: (on: boolean) => void;
   },
 ): LiftedLibraryRowValues {
+  const mark = libraryImportMark(item, options.importerName);
   const kindName = libraryKindName[item.kind];
   const text = libraryRowText(item);
   const quote = item.kind === "quote" ? item.content : undefined;
@@ -147,7 +150,7 @@ export function liftedLibraryRowValues(
     displayId: "",
     tab: options.focusable ? 0 : -1,
     open: options.open ? "true" : "false",
-    aria: `${kindName}. ${text}. From ${options.sourceTitle}.`,
+    aria: `${kindName}. ${text}. From ${options.sourceTitle}.${mark ? " " + mark.aria : ""}`,
     click: options.onOpen,
     enter: () => {
       if (
@@ -181,9 +184,9 @@ export function liftedLibraryRowValues(
     isHid: item.hidden === true,
     used: false,
     usedLabel: "",
-    meta: [options.loggedBy, addedDay(item.createdAt)]
-      .filter(Boolean)
-      .join(" · "),
+    meta:
+      mark?.card ??
+      [options.loggedBy, addedDay(item.createdAt)].filter(Boolean).join(" · "),
     hasCm: false,
     cmLabel: "",
     unread: false,

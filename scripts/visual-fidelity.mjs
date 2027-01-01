@@ -155,15 +155,41 @@ export function acceptedSize(sizes, design, app) {
   );
 }
 
+const isAbsent = (element, { path, tag, text, label }) =>
+  element.path === path &&
+  element.tag === tag &&
+  element.text === text &&
+  element.aria?.["aria-label"] === label;
+
 /**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
  */
 export function compareStructure(
-  design,
+  wholeDesign,
   app,
-  { ignoreProperties = [], ignore = [], elementCounts = [], limit = 40 } = {},
+  {
+    ignoreProperties = [],
+    ignore = [],
+    elementCounts = [],
+    absent = [],
+    limit = 40,
+  } = {},
 ) {
+  // An exception's `structure.absent` names one control the design has and the
+  // app leaves out on purpose. It must be exactly that control, once, and gone
+  // from the app; everything else is still compared.
+  const omitted = absent.filter(
+    (gone) =>
+      !app.some((element) => element.path === gone.path) &&
+      wholeDesign.filter((element) => isAbsent(element, gone)).length === 1 &&
+      !wholeDesign.some((element) =>
+        String(element.path).startsWith(`${gone.path}>`),
+      ),
+  );
+  const design = wholeDesign.filter(
+    (element) => !omitted.some((gone) => isAbsent(element, gone)),
+  );
   const everywhere = new Set(ignoreProperties);
   // An exception's `structure.ignore` names one element (its path), or that
   // element and everything inside it (`subtree`), and only those properties.
@@ -222,7 +248,7 @@ export function compareStructure(
   for (let index = 0; index < length; index += 1) {
     const left = design[index];
     const right = app[index];
-    if (acceptedCount && left.path !== right.path)
+    if ((acceptedCount || omitted.length > 0) && left.path !== right.path)
       note({
         index,
         path: left.path,
@@ -269,7 +295,7 @@ export function compareStructure(
   }
   return {
     match: count === 0,
-    elements: { design: design.length, app: app.length },
+    elements: { design: wholeDesign.length, app: app.length },
     differenceCount: count,
     differences,
   };
@@ -756,16 +782,20 @@ export function validateRegionMap(map, references) {
     }
     // A floating panel's rounded corners show the page behind it, which is not
     // part of the panel. This blanks that page on both sides; it masks nothing
-    // of the panel. Only the Members panels locked
-    // against r7 (#735) may use it.
+    // of the panel. Only the r7 Members panels (#735) and the explicitly
+    // approved session-expired notice (#1077) may use it.
     if (region.plainBackdrop !== undefined)
       invariant(
         region.plainBackdrop === true &&
-          region.authority === "tl1106-settings-r7" &&
-          region.id.startsWith("research.account.members-") &&
-          region.design.selector === '[data-pop="settings"]' &&
-          region.app?.selector === '[data-pop="settings"]',
-        `${label}: plainBackdrop requires an r7 Members settings panel`,
+          ((region.authority === "tl1106-settings-r7" &&
+            region.id.startsWith("research.account.members-") &&
+            region.design.selector === '[data-pop="settings"]' &&
+            region.app?.selector === '[data-pop="settings"]') ||
+            (region.id === "research.account.signin-session-expired" &&
+              region.authority === "tl1104-shell-r2" &&
+              region.design.selector === '[data-notice="expired"]' &&
+              region.app?.selector === '[data-notice="expired"]')),
+        `${label}: plainBackdrop requires an r7 Members settings panel or the approved expiry notice`,
       );
     // The four full-page sign-in comparisons represent browser content, not TL1104's
     // simulated desktop chrome. Do not allow this layout mode to silently
@@ -1051,6 +1081,13 @@ function validateExceptionPart(exceptionLabel, part, regions) {
       `${label}: structure.elements needs both sides' exact, different element counts`,
     );
   }
+  for (const gone of part.structure?.absent ?? [])
+    invariant(
+      ["path", "tag", "text", "label"].every(
+        (key) => typeof gone?.[key] === "string" && gone[key].length > 0,
+      ),
+      `${label}: structure.absent needs one control's exact path, tag, text and label`,
+    );
 }
 
 export function exceptionsFor(list, regionId, viewport) {
@@ -1082,6 +1119,7 @@ export function exceptionsFor(list, regionId, viewport) {
     elementCounts: matching.flatMap((exception) =>
       exception.structure?.elements ? [exception.structure.elements] : [],
     ),
+    absent: matching.flatMap((exception) => exception.structure?.absent ?? []),
     ids: applying.map((exception) => exception.id),
   };
 }

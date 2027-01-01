@@ -261,6 +261,9 @@ it("queries real scoped library rows, including hidden, legacy, and page records
     visible: 2,
     hidden: 0,
   });
+  expect(
+    ids(await sources({ ids: [old.id, recent.id, foreign.id].join(",") })),
+  ).toEqual(sorted(old.id, recent.id));
   expect(ids(await sources())).toEqual(sourceIds);
   expect(ids(await sources({ sort: "recent" }))).toEqual(recentIds);
   expect(ids(await sources({ sort: "recent", limit: 2, offset: 1 }))).toEqual(
@@ -469,6 +472,15 @@ it("queries real scoped library rows, including hidden, legacy, and page records
   );
   expect(ids(unchangedSources)).toEqual(ids(sourcePage));
   expect(unchangedSources.every((entry) => !entry.row)).toBe(true);
+
+  expect(
+    await lib.sourceChanges(
+      owner,
+      a.id,
+      { ...sourceQuery, ids: [recent.id] },
+      known(sourcePage),
+    ),
+  ).toEqual(unchangedSources.filter((entry) => entry.id === recent.id));
 
   const itemQuery = ItemListQuerySchema.parse({});
   const itemPage = await lib.itemChanges(owner, a.id, itemQuery, []);

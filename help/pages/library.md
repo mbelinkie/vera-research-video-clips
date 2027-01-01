@@ -14,6 +14,17 @@ To choose where Desktop saves exports, open a clip in the Library and select
 **Change…** beside the destination in the export sheet. Desktop checks the
 folder before you can start the export.
 
+For a saved clip from a local video, open **Export** to check the original.
+If Desktop says **Relink required on this Mac**, choose **Relink** and select
+the original file. Relinking restores access to the original; it does not
+enable export for a source that has no supported export candidate.
+
+On the web, you can open **Export** again after canceling a request. Confirm
+that you’re authorized to process the source before selecting **Start export**.
+
 ### PDF evidence
 
 A saved PDF quote shows the retained page picture with the selected words marked (typed quotes have no marks). Choose **View larger** to see the full page; Escape closes the larger view. **Open source at p. N** returns to the saved item and its physical PDF page. If the retained picture is missing, Library says so instead of inventing a replacement.
+
+Imported items show **From** followed by the original project name, the importer
+and the date of import. Open the item for more information about its origin.

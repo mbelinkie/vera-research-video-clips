@@ -7,6 +7,11 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPrivateEnvFile } from "./files.ts";
 import { isInICloudDrive } from "./journal-snapshot.ts";
+import {
+  AUTHORING_RESEARCH_NAMES,
+  authoringResearchSettings,
+  type AuthoringResearchSettings,
+} from "./shared-authoring-research.ts";
 
 export type SharedLogin = "research" | "authoring" | "broker" | "maintenance";
 export type SharedSecret =
@@ -26,6 +31,8 @@ export type SharedSettings = Readonly<{
   authoringRepo: string;
   gateRoot: string;
   brokerSocket: string;
+  /** script-to-timeline #2055: absent unless AUTHORING_RESEARCH_PORT is set. */
+  authoringResearch?: AuthoringResearchSettings;
 }>;
 
 /** Every missing or unsafe piece at once. Names files and settings, never values. */
@@ -124,6 +131,7 @@ async function privateFolderProblem(path: string): Promise<string | undefined> {
 export async function readSharedSettings(
   home: string,
   pilotEnv: Readonly<Record<string, string | undefined>>,
+  { closingAccess = false }: { closingAccess?: boolean } = {},
 ): Promise<SharedSettings> {
   const file = join(home, "shared.env");
   let env: Record<string, string>;
@@ -140,7 +148,12 @@ export async function readSharedSettings(
   for (const name of NAMES)
     if (!env[name]) problems.push(`${name} is missing in shared.env`);
   for (const name of Object.keys(env))
-    if (name !== SAME_DISK && !(NAMES as readonly string[]).includes(name))
+    if (
+      name !== SAME_DISK &&
+      !([...NAMES, ...AUTHORING_RESEARCH_NAMES] as readonly string[]).includes(
+        name,
+      )
+    )
       problems.push(`${name} does not belong in shared.env`);
   for (const name of ["AUTHORING_PORT", "AUTHORING_FRONT_DOOR_SECRET_FILE"])
     if (pilotEnv[name] !== undefined)
@@ -213,6 +226,10 @@ export async function readSharedSettings(
   for (const [name, value] of ports.slice(1))
     if (value === settings.authoringPort)
       problems.push(`SHARED_AUTHORING_PORT must differ from ${name}`);
+  // Missing Authoring media tools must never prevent closing access.
+  const authoringResearch = closingAccess
+    ? undefined
+    : await authoringResearchSettings(env, pilotEnv, ports, problems);
   const destination = pilotEnv.PILOT_BACKUP_DESTINATION;
   const folders: [string, string][] = [
     ["SHARED_SECRETS_DIR", settings.secretsDir],
@@ -261,7 +278,7 @@ export async function readSharedSettings(
       );
   }
   if (problems.length) throw new SharedRefusal(problems);
-  return settings;
+  return { ...settings, ...(authoringResearch && { authoringResearch }) };
 }
 
 const PASSWORD = /^[\x21-\x7e]{16,256}$/u;

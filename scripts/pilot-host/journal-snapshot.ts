@@ -196,13 +196,18 @@ export async function publishQueued(
   const there = new Set(await readdir(folder));
   for (const { file } of queued) {
     if (!there.has(file)) {
+      const source = join(queue, file);
       const partial = join(folder, `${file}.${randomUUID()}.partial`);
       try {
-        await writeFile(partial, await readFile(join(queue, file)), {
-          flag: "wx",
-          mode: 0o600,
-          flush: true,
-        });
+        const capturedAt = (await lstat(source)).mtime;
+        const handle = await open(partial, "wx", 0o600);
+        try {
+          await handle.writeFile(await readFile(source));
+          await handle.utimes(capturedAt, capturedAt);
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
         await publishNoReplace(partial, join(folder, file));
       } catch (error) {
         await rm(partial, { force: true });

@@ -2,6 +2,7 @@ import {
   connection,
   DEFAULT_VERA_ORIGIN,
   gateway,
+  OTHER_SERVERS_ALLOWED,
   veraOrigin,
   verifiedConnection,
   captureProjects,
@@ -22,6 +23,7 @@ function refresh() {
   byId("disconnect").hidden = !saved;
 }
 refresh();
+byId("different-address").hidden = !OTHER_SERVERS_ALLOWED;
 byId("different-address").onclick = () => {
   byId("address-field").hidden = false;
   origin.focus();
@@ -186,6 +188,7 @@ function showWaiting() {
       while (showAgain) {
         showAgain = false;
         await refreshWaiting();
+        await refreshRecoverable();
       }
     } finally {
       showing = undefined;
@@ -406,6 +409,73 @@ function words(parts) {
   const text = document.createElement("p");
   text.textContent = parts.filter(Boolean).join(" · ");
   return text;
+}
+
+async function refreshRecoverable() {
+  const response = await chrome.runtime.sendMessage({
+    type: "vera.capture.recoverable",
+  });
+  if (!response?.ok || !Array.isArray(response.saves)) return;
+  const entries = response.saves.filter((job) => job.state !== "queued");
+  const list = byId("recoverable-list");
+  list.replaceChildren();
+  for (const job of entries) {
+    const li = document.createElement("li");
+    li.textContent = [
+      job.kind === "quote" ? "Quote" : "Page",
+      job.projectName,
+      job.message,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (job.sourceUrl) li.append(fileLink(job.sourceUrl));
+    li.append(words([job.selection, job.notes, ...(job.topics ?? [])]));
+    if (job.state === "failed") {
+      if (job.needsSource)
+        li.append(
+          "Open the original page, reselect the original words for a quote, and try again from the VERA toolbar.",
+        );
+      else li.append(action("Try again", () => retryRecoverable(job.id)));
+      if (job.canKeepPart)
+        li.append(
+          action("Keep this part", () => retryRecoverable(job.id, true)),
+        );
+      if (job.canRemove)
+        li.append(
+          " ",
+          action("Remove", async () => {
+            if (
+              !window.confirm(
+                job.quickSaved
+                  ? "Remove this from the list? What is already in VERA stays there."
+                  : "Remove this save? It has not reached VERA, and it can’t be brought back.",
+              )
+            )
+              return;
+            const result = await chrome.runtime.sendMessage({
+              type: "vera.capture.remove",
+              saveId: job.id,
+            });
+            if (!result?.ok)
+              throw new Error(result?.error || "Could not remove this save.");
+            await showWaiting();
+          }),
+        );
+    }
+    list.append(li);
+  }
+  byId("recoverable-saves").hidden = !entries.length;
+}
+async function retryRecoverable(saveId, keepPart = false) {
+  const result = await chrome.runtime.sendMessage({
+    type: "vera.capture.retry",
+    saveId,
+    detached: true,
+    keepPart,
+  });
+  if (!result?.ok)
+    throw new Error(result?.error || "Could not retry this save.");
+  await showWaiting();
 }
 
 void showWaiting().catch(() => {});

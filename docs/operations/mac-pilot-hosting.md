@@ -67,10 +67,12 @@ Keep the existing production Cognito and outbound tunnel configuration. The API
 still protects the public website when the tunnel reconnects. Local sign-in
 uses the existing catalog account without contacting either provider.
 
-1. After registering the Producer once through hosted sign-in, set
-   `PILOT_PEOPLE_PRODUCER_SUBJECT` in the private `pilot.env` to that account’s
-   exact `cognito:<configured issuer>#<immutable sub>`. No People operator
-   token or management permissions are needed for local sign-in.
+1. Set `PILOT_PEOPLE_PRODUCER_SUBJECT` in the private `pilot.env` before the
+   Producer’s first hosted sign-in. Use the exact
+   `cognito:<configured issuer>#<immutable sub>` from the Producer’s Cognito
+   account. Sign in through the hosted site and save the Producer’s profile
+   once before using the local launcher. No People operator token or
+   management permissions are needed for local sign-in.
 2. Set `PILOT_OWNER_PORT=43212` in the same file and restart the pilot API.
    Use a dedicated unused port distinct from the public and operator ports.
    **Never add this port to the tunnel.** Leave this setting absent to disable
@@ -124,7 +126,7 @@ descriptions, not credentials.
 
 | Private setting                 | Meaning                                                                                                                                                                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact existing Producer subject, `cognito:<configured issuer>#<immutable sub>`, owning the selected shared project.                                                                                                          |
+| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact Producer subject, `cognito:<configured issuer>#<immutable sub>`. Set it before the first hosted sign-in. People operations require the Producer to own the selected shared project.                                    |
 | `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
 | `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
 | `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
@@ -781,14 +783,18 @@ None of these were done by #53. Each needs your explicit go-ahead.
 6. **Cognito** (#51): admin-create-only user pool and a web client whose
    callback is exactly `https://research.<your-domain>/cloud-api/auth/callback`
    and logout `https://research.<your-domain>/`. Never a desktop custom scheme.
-7. Fill in `pilot.env`, then `npm run build:web`, `npm run pilot -- backup-key create`,
-   `backup-key show` (save it), `check`, `tunnel-config`, `install --load`.
+   Create the Producer’s account and copy its immutable `sub` from Cognito.
+7. Fill in `pilot.env`, including `PILOT_PEOPLE_PRODUCER_SUBJECT` set to
+   `cognito:<configured issuer>#<immutable sub>`. Run `npm run build:web`,
+   `npm run pilot -- backup-key create`, `backup-key show` (save it), `check`,
+   `tunnel-config`, then `install --load`.
 8. Take a first `backup` and `drill`. While paused, Check again verifies
    local configuration and Cognito URLs, not public availability. Only
    with explicit Producer approval, run `connect`. It checks the actual
    anonymous public session response and pauses again if that fails.
 9. **Acceptance test with two friends** on their own networks and devices:
-   each signs in and sees only their projects; an anonymous visitor can reach
+   first sign in as the Producer and save the profile. Once admitted, each
+   friend signs in and sees only their projects. An anonymous visitor can reach
    sign-in but cannot read protected data, and an unapproved account cannot
    sign in; pair Chrome and save a synthetic quote; you close the lid and they see the unavailable message; on wake it
    recovers. Then `disconnect` and confirm they're cut off.

@@ -195,10 +195,12 @@ export function sourcePage(fixture: LargeProject, query: URLSearchParams) {
     hidden,
     keywordId,
     includeLoggedCounts,
+    ids,
   } = SourceListQuerySchema.parse(uniqueQuery(query));
   return fixture.sources
     .filter(
       (s) =>
+        (!ids || ids.includes(s.id)) &&
         hidden !== "only" &&
         !keywordId &&
         (!kind || kind === s.kind) &&

@@ -6,6 +6,7 @@ import {
   TitleSchema,
 } from "./library.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
+import { LibraryImportProvenanceSchema } from "./library-import.js";
 
 const IdSchema = z.uuid();
 const VersionSchema = z.number().int().positive();
@@ -46,6 +47,7 @@ export const AuthoringLibraryClipSchema = z
     createdBy: IdSchema,
     createdAt: TimestampSchema,
     updatedAt: TimestampSchema,
+    importProvenance: LibraryImportProvenanceSchema.optional(),
   })
   .refine(({ startMs, endMs }) => startMs < endMs, {
     path: ["endMs"],

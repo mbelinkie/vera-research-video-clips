@@ -26,12 +26,21 @@ import {
 } from "react";
 import type { QuoteItem } from "./typed-quote-model.ts";
 import {
-  locateLibraryItem,
+  locateLibraryNavigation,
+  libraryTargetProject,
   matchesLibraryQuote,
   matchesLocatedQuoteDetail,
-  type LibraryItemTarget,
+  type LibraryNavigationTarget,
   type LibraryTargetItem,
 } from "./library-quote-navigation.ts";
+import {
+  importProvenance,
+  libraryImportMark,
+  type LibraryImportMark,
+} from "./library-import-mark.ts";
+import { useLibraryImportOrigin } from "./library-import-origin-read.ts";
+import { LibraryImportMarkView } from "./library-import-mark-view.tsx";
+import type { LibraryAddress } from "./project-address.ts";
 import { libraryPlace } from "./library-place.ts";
 import { verifyMemberRoster } from "./video-rail-records.ts";
 import {
@@ -289,6 +298,7 @@ export function ResearchCatalog({
   personalMarkers = true,
   libraryTarget,
   onLibraryTargetHandled,
+  onOpenLibraryAddress,
   notificationTarget,
   onNotificationHandled,
   renderQuotePersonEditor,
@@ -306,8 +316,11 @@ export function ResearchCatalog({
   onClearKeywordSources?: (() => void) | undefined;
   onEditKeywords?: (() => void) | undefined;
   desktopExportAuthorization?: string | undefined;
-  libraryTarget?: LibraryItemTarget | undefined;
+  libraryTarget?: LibraryNavigationTarget | undefined;
   onLibraryTargetHandled?: () => void;
+  onOpenLibraryAddress?:
+    | ((address: import("./project-address.ts").LibraryAddress) => void)
+    | undefined;
   notificationTarget?: ClipNotificationTarget | undefined;
   onNotificationHandled?: (() => void) | undefined;
   renderQuotePersonEditor?: QuotePersonEditor | undefined;
@@ -695,7 +708,7 @@ export function ResearchCatalog({
     !sources &&
     !clipNotification &&
     libraryTarget?.request === request &&
-    libraryTarget.item.projectId === projectId
+    libraryTargetProject(libraryTarget) === projectId
       ? libraryTarget
       : undefined;
   const loadTarget = useCallback(
@@ -705,7 +718,7 @@ export function ResearchCatalog({
       // Let that cancellation settle before dispatching the one-shot locator.
       await Promise.resolve();
       signal.throwIfAborted();
-      return locateLibraryItem(target, signal);
+      return locateLibraryNavigation(target, signal);
     },
     [target],
   );
@@ -796,6 +809,7 @@ export function ResearchCatalog({
     active && visible && sources,
     refresh + retry,
     true,
+    "sources",
   );
   // Never display previous records after a scope or query change, or a refusal.
   // The reader drops them itself then, and keeps them through a lost connection.
@@ -1675,6 +1689,13 @@ export function ResearchCatalog({
       fail(targetRead.error ?? "Library access is unavailable.");
       return;
     }
+    if (foundTarget === null) {
+      // Deleted originals intentionally fall back to the ordinary Library.
+      setSelectedItemId("");
+      setTargetError("");
+      onLibraryTargetHandled?.();
+      return;
+    }
     if (!foundTarget) return;
     // The locator authorizes the exact detail identity. Start its read
     // alongside the destination page, but do not publish selection until
@@ -1693,7 +1714,9 @@ export function ResearchCatalog({
     if (!itemRows) return;
     if (!targetRow) {
       fail(
-        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
+        "address" in target
+          ? ""
+          : `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
       );
       return;
     }
@@ -1784,7 +1807,7 @@ export function ResearchCatalog({
     ) {
       setTargetError(
         selectedRead.error ??
-          `This ${target.item.kind} moved or changed. Try again from the source.`,
+          `This ${"item" in target ? target.item.kind : "item"} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1796,7 +1819,7 @@ export function ResearchCatalog({
     // Never retire the intent using a body older than that verified row.
     if (!matchesLocatedQuoteDetail(targetRow, detail)) {
       setTargetError(
-        `This ${target.item.kind} moved or changed. Try again from the source.`,
+        `This ${"item" in target ? target.item.kind : "item"} moved or changed. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1809,7 +1832,7 @@ export function ResearchCatalog({
       )
     ) {
       setTargetError(
-        `This ${target.item.kind} moved or is no longer in this Library view. Try again from the source.`,
+        `This ${"item" in target ? target.item.kind : "item"} moved or is no longer in this Library view. Try again from the source.`,
       );
       setSelectedItemId("");
       onLibraryTargetHandled?.();
@@ -1865,6 +1888,22 @@ export function ResearchCatalog({
       selectedCandidate.projectId !== projectId)
       ? undefined
       : selectedCandidate;
+
+  const importScope = useMemo(
+    () => ({}),
+    [visitScope, canWrite, canHide, viewer],
+  );
+  const importOrigin = useLibraryImportOrigin(
+    request,
+    projectId,
+    selectedItem,
+    importScope,
+    active && visible && !sources,
+    refresh + retry,
+  );
+  const selectedMark =
+    selectedItem &&
+    libraryImportMark(selectedItem, importerName(selectedItem), importOrigin);
 
   useHelpScreen(
     !sources && active && visible && selectedItem ? "library-item" : undefined,
@@ -2182,6 +2221,17 @@ export function ResearchCatalog({
     if (id === userId) return "you";
     // Until the member list has loaded (or when it cannot), this names nobody.
     return resolveMemberName(memberList, id, administrator);
+  }
+
+  function importerName(item: LibraryEntry) {
+    const p = importProvenance(item);
+    if (!p) return "";
+    return (
+      p.importerDisplayName ??
+      memberList?.find(({ user }) => user.id === p.importedBy)?.user
+        .displayName ??
+      ""
+    );
   }
 
   // Nothing has been added at all, which is not the same as nothing matching.
@@ -2717,6 +2767,7 @@ export function ResearchCatalog({
                             item={item}
                             sourceRead={librarySources?.get(item.sourceId)}
                             loggedBy={memberName(item.createdBy)}
+                            importerName={importerName(item)}
                             fresh={
                               (arrivalIds?.has(item.id) ?? false) ||
                               (!!previousSeenAt &&
@@ -2760,6 +2811,8 @@ export function ResearchCatalog({
                             selectedItem.sourceId,
                           )}
                           loggedBy={memberName(selectedItem.createdBy)}
+                          mark={selectedMark}
+                          onOpenLibraryAddress={onOpenLibraryAddress}
                           index={selectedPlace.index}
                           count={selectedPlace.count}
                           hasPrevious={!!selectedPlace.previous}
@@ -3008,6 +3061,8 @@ function LibraryDetail({
   desktopExportAuthorization,
   clipTargets,
   webClipExports,
+  mark,
+  onOpenLibraryAddress,
   onOpenSource,
   ...options
 }: {
@@ -3019,6 +3074,8 @@ function LibraryDetail({
   item: LibraryEntry;
   sourceRead?: ResearchReadState<LibrarySource> | undefined;
   loggedBy: string;
+  mark?: LibraryImportMark | undefined;
+  onOpenLibraryAddress?: ((address: LibraryAddress) => void) | undefined;
   index: number;
   count: number | undefined;
   hasPrevious: boolean;
@@ -3211,7 +3268,18 @@ function LibraryDetail({
       panel.scrollIntoView({ block: "start" });
   }, [docked]);
   const expiryRegistry = useContext(ProjectDraftContext);
-  const personEditorKey = `person-editor:${item.id}:${item.version}:${source?.id}:${source?.version}`;
+  // A detail is keyed by item. Keep its editor before the child unmounts
+  // when the next row opens, including keyboard navigation.
+  useLayoutEffect(
+    () => () =>
+      expiryRegistry?.retainForNavigation(
+        "clip-metadata:",
+        "person-editor:",
+        "typed-quote:",
+      ),
+    [expiryRegistry],
+  );
+  const personEditorKey = `person-editor:${item.id}:${source?.id}`;
   const [personEdit, setPersonEdit] = useState<{
     item: QuoteItem;
     source: LibrarySource;
@@ -3237,18 +3305,11 @@ function LibraryDetail({
     if (
       !expiryRegistry ||
       !editingPerson ||
-      editingPerson.item.version !== item.version ||
-      editingPerson.source.version !== source?.version
+      editingPerson.item.version !== item.version
     )
       return;
     return expiryRegistry.bind(personEditorKey, true);
-  }, [
-    expiryRegistry,
-    editingPerson,
-    personEditorKey,
-    item.version,
-    source?.version,
-  ]);
+  }, [expiryRegistry, editingPerson, personEditorKey, item.version]);
   const restoreEditFocus = useRef(false);
   function closePersonEdit() {
     restoreEditFocus.current = true;
@@ -3385,6 +3446,7 @@ function LibraryDetail({
   }, [menuOpen]);
   const detailState = {
     ...options,
+    mark,
     onOpenSource: () => void openSource(),
     menu: {
       open: menuOpen,
@@ -3486,6 +3548,13 @@ function LibraryDetail({
     >
       <Detail
         {...values}
+        importMark={
+          <LibraryImportMarkView
+            key={mark?.href ?? mark?.name}
+            mark={mark}
+            onOpen={onOpenLibraryAddress}
+          />
+        }
         itemMenu={
           <LiftedLibraryItemMenu {...libraryItemMenuValues(detailState)} />
         }
@@ -3543,6 +3612,7 @@ function LibraryDetail({
                   source={source}
                   canWrite={canWrite}
                   authorization={desktopExportAuthorization}
+                  original={original}
                 />
               )}
               {webClipExports && source?.kind === "youtube" && (
@@ -3879,6 +3949,7 @@ function LibraryRow({
   sourceRead?: ResearchReadState<LibrarySource> | undefined;
   thumbnailVisible: boolean;
   loggedBy: string;
+  importerName?: string | undefined;
   fresh: boolean;
   open: boolean;
   focusable: boolean;
