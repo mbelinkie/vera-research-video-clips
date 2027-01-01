@@ -261,6 +261,20 @@ describe("Library web export", () => {
       "did not match this project",
     );
   });
+  it.each(["queued", "complete", "failed"] as const)(
+    "selects the %s request when a failed request is also in the history",
+    (state) => {
+      const failed = { ...leaf, state: "failed" as const };
+      const current = { ...leaf, requestId: id(10), jobId: id(11), state };
+      expect(
+        webExportLeaf({
+          ...entry,
+          clip: { ...clip, exportStatus: state },
+          currentLeaves: state === "failed" ? [failed] : [failed, current],
+        }),
+      ).toEqual(state === "failed" ? failed : current);
+    },
+  );
   it("keeps a fresh queued leaf through a preset outage and recovers the catalog", async () => {
     const waiting = {
       ...entry,
@@ -503,7 +517,11 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
   it("cancels only the exact queued leaf and requires renewed rights for retry", async () => {
-    const waiting = { ...entry, currentLeaves: [leaf] };
+    const waiting = {
+      ...entry,
+      clip: { ...clip, exportStatus: "queued" },
+      currentLeaves: [leaf],
+    };
     const request = vi.fn(async () => json(page([waiting])));
     request.mockResolvedValueOnce(json(page([waiting]))).mockResolvedValueOnce(
       json({
@@ -531,9 +549,12 @@ describe("Library web export", () => {
     );
     request.mockClear();
     const failed = { ...leaf, state: "failed" as const };
-    request.mockResolvedValueOnce(
-      json(page([{ ...entry, currentLeaves: [failed] }])),
-    );
+    const failedEntry = {
+      ...entry,
+      clip: { ...clip, exportStatus: "failed" },
+      currentLeaves: [failed],
+    };
+    request.mockResolvedValueOnce(json(page([failedEntry])));
     await expect(
       updateWebExport({
         ...input,
@@ -546,7 +567,9 @@ describe("Library web export", () => {
     request.mockClear();
     request.mockResolvedValueOnce(
       json(
-        page([{ ...entry, currentLeaves: [{ ...failed, requestId: id(99) }] }]),
+        page([
+          { ...failedEntry, currentLeaves: [{ ...failed, requestId: id(99) }] },
+        ]),
       ),
     );
     await expect(
@@ -560,9 +583,7 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
     request
-      .mockResolvedValueOnce(
-        json(page([{ ...entry, currentLeaves: [failed] }])),
-      )
+      .mockResolvedValueOnce(json(page([failedEntry])))
       .mockResolvedValueOnce(
         json({
           request: {

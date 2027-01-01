@@ -209,7 +209,7 @@ export function webExportLeaf(entry: ClipLibraryEntry) {
   const candidates = entry.currentLeaves.filter(
     (leaf) =>
       leaf.state !== "complete" &&
-      (entry.clip.exportStatus !== "canceled" || leaf.state !== "failed"),
+      (entry.clip.exportStatus === "failed" || leaf.state !== "failed"),
   );
   // The catalog lists completed leaves last. A visible completed leaf means
   // the full set of actionable leaves is already present.
