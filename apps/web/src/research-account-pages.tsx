@@ -148,6 +148,7 @@ export function FirstProjectPage({
   rosters,
   own,
   activityPending,
+  authoringGated,
   openingMode,
   ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
@@ -175,6 +176,7 @@ export function FirstProjectPage({
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
   activityPending?: boolean | undefined;
+  authoringGated?: boolean | undefined;
   openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
@@ -587,6 +589,7 @@ export function FirstProjectPage({
     own,
     sortActivity,
     activityPending,
+    authoringGated,
     openingMode,
     userId,
     tooltip,

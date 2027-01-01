@@ -91,6 +91,7 @@ import {
 } from "./lifted/vera-new-project-values.ts";
 import {
   homeOpeningMode,
+  homeAuthoringGate,
   type HomeProject,
 } from "./lifted/vera-home-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
@@ -4191,6 +4192,10 @@ function App() {
         status={homeStatus}
         activityPending={currentHome?.activitySettled?.projects !== projects}
         openingMode={openingMode}
+        authoringGated={homeAuthoringGate(
+          homeModeScope,
+          currentHome?.confirmed,
+        )}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}

@@ -40,6 +40,24 @@ export type HomeModeSnapshot = HomeModeScope & { own: OwnHomeOpeningModes };
 export type HomeModeReadiness =
   { status: "ready"; mode: ShellMode } | { status: "pending" | "unavailable" };
 
+function currentHomeModeSnapshot(
+  current: HomeModeScope,
+  confirmed?: HomeModeSnapshot,
+) {
+  return confirmed?.generation === current.generation &&
+    confirmed.projects === current.projects
+    ? confirmed
+    : undefined;
+}
+
+/** The restriction is authoritative only for the current account/list. */
+export function homeAuthoringGate(
+  current: HomeModeScope,
+  confirmed?: HomeModeSnapshot,
+): boolean | undefined {
+  return currentHomeModeSnapshot(current, confirmed)?.own.authoringGated;
+}
+
 /** Keep the last successful mode read separate from the settled activity
  * read. An error is not an authoritative unset mode. Never carry a successful
  * read across an account or list replacement, even if the same ID reappears.
@@ -59,14 +77,15 @@ export function homeOpeningMode(
   // The nonmember administrator's explicit Research access is independent
   // of personal member mode. The existing admission check still applies.
   if (isOtherProject(project)) return { status: "ready", mode: "research" };
-  if (confirmed && matches(confirmed)) {
-    const row = confirmed.own.projects.find(
+  const snapshot = currentHomeModeSnapshot(current, confirmed);
+  if (snapshot) {
+    const row = snapshot.own.projects.find(
       ({ projectId }) => projectId === project.id,
     );
     if (row)
       return {
         status: "ready",
-        mode: confirmed.own.authoringGated ? "research" : row.opensIn,
+        mode: snapshot.own.authoringGated ? "research" : row.opensIn,
       };
     // Even a successful current read missing a member is not an unset mode.
     return { status: "unavailable" };
@@ -99,6 +118,8 @@ type HomeInput = {
   /** Previous activity to use for ordering while someone is interacting with a row. */
   sortActivity?: OwnHomeState | null;
   activityPending?: boolean | undefined;
+  /** Current authoritative gate; fixtures without a receipt use own activity. */
+  authoringGated?: boolean | undefined;
   /** Hosted Home only: without a receipt, no actionable card may be rendered. */
   openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   /** Tests only: the moment that "Today" is measured from. */
@@ -181,7 +202,8 @@ export function veraHomeValues(
     "position:relative;" +
     grid +
     "padding:13px 14px;border-top:1px solid #262b33";
-  const gated = input.own?.authoringGated === true;
+  const authoringGate = input.authoringGated ?? input.own?.authoringGated;
+  const gated = authoringGate === true;
   const activity = new Map(
     input.own?.projects.map((row) => [row.projectId, row]),
   );
@@ -193,7 +215,7 @@ export function veraHomeValues(
       : new Map(applied?.projects.map((row) => [row.projectId, row]));
   // Apply the activity together, but honor an access restriction immediately.
   const sortByAuthoring =
-    input.own?.authoringGated === false && applied?.authoringGated === false;
+    authoringGate === false && applied?.authoringGated === false;
   const matching = input.projects.filter(
     (p) =>
       !query || (p.name + " " + p.description).toLowerCase().includes(query),

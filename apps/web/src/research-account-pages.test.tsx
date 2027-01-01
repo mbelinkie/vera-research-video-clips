@@ -2,6 +2,7 @@ import { act, useCallback, useMemo, useState } from "react";
 import type { OwnHomeState } from "@research-video/contracts";
 import {
   homeOpeningMode,
+  homeAuthoringGate,
   type HomeProject,
 } from "./lifted/vera-home-values.ts";
 import { useHomeRead, type HomeReadState } from "./research-home-access.ts";
@@ -407,8 +408,11 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
   };
   const initial = [project];
   const restored = [{ ...project }];
-  const payload = (mode: "research" | "authoring"): OwnHomeState => ({
-    authoringGated: false,
+  const payload = (
+    mode: "research" | "authoring",
+    authoringGated = false,
+  ): OwnHomeState => ({
+    authoringGated,
     ownProjectNames: [project.name],
     projects: [
       {
@@ -417,13 +421,24 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
         opensIn: mode,
         researchUpdated: false,
         researchLastChange: null,
-        authoringUpdated: false,
-        authoringLastChange: null,
+        authoringUpdated: authoringGated ? null : true,
+        ...(authoringGated
+          ? {}
+          : {
+              authoringLastChange: {
+                who: "member" as const,
+                name: "Stale author",
+                at: "2026-12-18T00:00:00Z",
+              },
+            }),
       },
     ],
   });
-  const modePayload = (mode: "research" | "authoring") => ({
-    authoringGated: false,
+  const modePayload = (
+    mode: "research" | "authoring",
+    authoringGated = false,
+  ) => ({
+    authoringGated,
     projects: [{ projectId: project.id, opensIn: mode }],
   });
   const reads: {
@@ -486,6 +501,8 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
         request={otherRequest}
         onRefresh={async () => setRetryList([...projects])}
         own={state?.own ?? undefined}
+        activityPending={state?.activitySettled?.projects !== projects}
+        authoringGated={homeAuthoringGate(scope, state?.confirmed)}
         openingMode={openingMode}
         onOpen={(id) => {
           const mode = openingMode(projects.find((p) => p.id === id)!);
@@ -543,13 +560,32 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
     await panel.rerender(<Home listed={restored} />);
     expect(reads).toHaveLength(4);
     expect(panel.host.querySelector(selector)).toBeNull();
-    await act(async () => reads[3]!.resolve(modePayload("research")));
+    await act(async () => reads[3]!.resolve(modePayload("research", true)));
+    const gatedLabel = () => panel.find(selector).getAttribute("aria-label");
+    expect(gatedLabel()).toContain("Authoring: not available yet");
+    expect(gatedLabel()).not.toContain("Stale author");
+    expect(panel.host.textContent).toContain("Not available yet");
     await act(async () =>
       activityReads[3]!.reject(new Error("activity unavailable")),
     );
     expect(panel.find(selector).getAttribute("href")).toBe(
       `/p/${project.id}/research`,
     );
+    expect(gatedLabel()).toContain("Authoring: not available yet");
+    expect(gatedLabel()).not.toContain("Stale author");
+    await panel.rerender(<Home listed={restored} visible={false} />);
+    await panel.rerender(<Home listed={restored} />);
+    await act(async () => reads[4]!.resolve(modePayload("research", true)));
+    await act(async () => activityReads[4]!.resolve(payload("research", true)));
+    await panel.rerender(<Home listed={restored} visible={false} />);
+    await panel.rerender(<Home listed={restored} />);
+    await act(async () => reads[5]!.resolve(modePayload("authoring")));
+    expect(gatedLabel()).toContain("in Authoring");
+    expect(gatedLabel()).not.toContain("not available yet");
+    await act(async () =>
+      activityReads[5]!.reject(new Error("activity unavailable")),
+    );
+    expect(gatedLabel()).not.toContain("not available yet");
   } finally {
     await panel.unmount();
   }
