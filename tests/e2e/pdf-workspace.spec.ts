@@ -2487,11 +2487,12 @@ test("#1027 replays a cancelled committed PDF link across Add entry paths, but n
 }) => {
   test.setTimeout(120_000);
   const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
   const cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-    ),
+    catalog,
     authenticate: authenticateDevBearer,
     publicPdfReader: async () => pdfFixture(firstPdfLine),
   });
@@ -2639,6 +2640,9 @@ test("#1027 replays a cancelled committed PDF link across Add entry paths, but n
       await expect.poll(() => writes.length).toBe(count);
       await expect(dialog).toHaveCount(0);
       await expect(workspace).toHaveCount(0);
+      // Injected requests have no runtime worker. Prepare the retained PDF
+      // pages through the same durable path as the other reader fixtures.
+      while (await catalog.library.runPdfPreparationOnce(preparePdfPage)) {}
       // Adding stays on Sources. Open the confirmed row by ID because a
       // deliberate repeat can have the same title as the original.
       const { sourceId } = writes[count - 1]!;
