@@ -18677,7 +18677,9 @@ async function createLoggedExportFromClip(
     idempotencyKey,
     requestOrigin,
     targetWorkerId,
-    confirmedCanceledRequestId,
+    ...(confirmedCanceledRequestId === undefined
+      ? {}
+      : { confirmedCanceledRequestId }),
     sourceLanguageClass,
     ...(subtitleTracks ? { subtitleTracks } : {}),
     sourceRights: sourceRightsForVideo(clip.video.youtubeVideoId),
