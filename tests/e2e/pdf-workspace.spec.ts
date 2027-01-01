@@ -2637,6 +2637,15 @@ test("#1027 replays a cancelled committed PDF link across Add entry paths, but n
     async function confirmed(entry: "Link" | "PDF", count: number) {
       await submit(entry);
       await expect.poll(() => writes.length).toBe(count);
+      await expect(dialog).toHaveCount(0);
+      await expect(workspace).toHaveCount(0);
+      // Adding stays on Sources. Open the confirmed row by ID because a
+      // deliberate repeat can have the same title as the original.
+      const { sourceId } = writes[count - 1]!;
+      await page
+        .locator(`[data-srow="${sourceId}"]`)
+        .getByRole("button", { name: link, exact: true })
+        .click();
       await expect(workspace).toBeVisible();
       await expect(
         workspace
@@ -2645,7 +2654,7 @@ test("#1027 replays a cancelled committed PDF link across Add entry paths, but n
           .first(),
       ).toHaveText(firstPdfLine, { timeout: 30_000 });
       await page
-        .getByRole("button", { name: "Back to Sources", exact: true })
+        .getByRole("button", { name: "← Sources", exact: true })
         .click();
       await expect(workspace).toHaveCount(0);
     }
