@@ -196,7 +196,7 @@ async function loadEnv(options?: { closingAccess: boolean }) {
   const rehearsal = check && (await readSnapshotRehearsal(check));
   const shared = await resolveSharedMode(env.PILOT_HOME!, env, {
     ...options,
-    rehearsal,
+    ...(rehearsal && { rehearsal }),
   });
   return { envFile, env, settings: hostSettings(env), ...shared };
 }

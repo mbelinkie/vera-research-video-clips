@@ -894,7 +894,7 @@ async function main(args: string[]) {
                 second,
                 resume: false,
                 initialReleases,
-                snapshotDestination: cloud?.folder,
+                ...(cloud && { snapshotDestination: cloud.folder }),
               },
             });
             return await work(mac, scratch);
