@@ -123,8 +123,14 @@ describe.skipIf(!canRunStack)(
             })),
           );
           await database.query(
-            "UPDATE language_service_providers SET state='enabled'",
+            "UPDATE language_service_providers SET state='enabled' WHERE id IN ($1,$2)",
+            services.map(provider),
           );
+          expect(
+            (await control.listEnabledProviders())
+              .map((entry) => entry.id)
+              .sort(),
+          ).toEqual(services.map(provider).sort());
           return {
             languageServices: control,
             videoMetadataProvider: {
