@@ -1295,17 +1295,26 @@ function ImportDialog({
                       <dd>{preview.item.content.location}</dd>
                     </>
                   )}
-                {preview.item.kind !== "still" &&
+                {(preview.item.kind === "clip" ||
+                  preview.item.kind === "audio") &&
                   preview.item.content.speaker && (
                     <>
                       <dt>Quoted person</dt>
                       <dd>{preview.item.content.speaker}</dd>
                     </>
                   )}
-                <dt>Topics</dt>
-                <dd>{preview.item.topics.join(", ") || "None"}</dd>
-                <dt>Note</dt>
-                <dd>{preview.item.notes || "None"}</dd>
+                {preview.item.topics.length > 0 && (
+                  <>
+                    <dt>Topics</dt>
+                    <dd>{preview.item.topics.join(", ")}</dd>
+                  </>
+                )}
+                {preview.item.notes && (
+                  <>
+                    <dt>Note</dt>
+                    <dd>{preview.item.notes}</dd>
+                  </>
+                )}
                 <dt>Logged by</dt>
                 <dd>
                   {preview.loggerName} · {addedDay(preview.item.createdAt)}{" "}

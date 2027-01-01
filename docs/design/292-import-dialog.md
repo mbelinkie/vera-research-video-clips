@@ -129,6 +129,27 @@ the same account and admission after a fresh server check, and drops it on a
 confirmed sign-out, another account, a lost or changed admission, or Close.
 The dialog then reopens at **Check again** with the same operation.
 
+## r3 comparison scope
+
+The approved r3 governs the Research import dialog. Authoring placement and
+Research arrivals and provenance outside the dialog have their own acceptance.
+
+- The search result and preview show the real **origin** item UUID. The catalog
+  does not have r3's short display codes. The UUID can wrap within the preview
+  heading while the controls stay alongside it.
+- An already-imported result says “Already in this Library”. The search
+  contract exposes that status without the **target** item ID or target counts.
+- Preview images use existing authorized still and reference-picture reads.
+  The mockup supplies clip posters that the import search contract does not
+  provide. Clip previews show the available text, source, and timecode.
+- Recovery after a connection break follows the account and admission checks
+  above. A sent import can resume after the same account reconnects.
+
+These entries describe product scope and remaining visual differences. They do
+not record Producer-approved exceptions. Compare with the locked r3 at
+1280×800 and 1024×768. Synthetic browser checks exercise the dialog independently
+of the remaining native pointer, keyboard and VoiceOver checks.
+
 ## Independent pre-code design review
 
 Read-only Opus review on base `b37760ce8a22ae1809c919f84ea53123fda9552b`

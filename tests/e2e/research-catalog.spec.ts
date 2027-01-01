@@ -23305,9 +23305,13 @@ for (const viewport of [
       projectId: otherProjectId,
       sourceId: source.id,
       kind: "quote",
-      content: { text: "Cross-project exact quotation" },
-      notes: "",
-      topics: [],
+      content: {
+        text: "Cross-project exact quotation",
+        speaker: "Fixture speaker",
+        location: "¶3",
+      },
+      notes: "Keep this exact quotation.",
+      topics: ["Fixture topic"],
       version: 1,
       createdBy: userId,
       createdAt: now,
@@ -23317,6 +23321,8 @@ for (const viewport of [
       LibraryItemSchema.parse({
         ...originItem,
         id: itemId,
+        notes: "",
+        topics: [],
         ...(index === 0
           ? {
               kind: "clip",
@@ -23459,6 +23465,14 @@ for (const viewport of [
     );
     const go = dialog.locator("[data-imp-go]");
     await expect(go).toBeDisabled();
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-size",
+      "11.5px",
+    );
+    await expect(dialog.getByText("Tick all 3 results")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
     await expect(go).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(
       dialog.getByText(originItem.id, { exact: true }),
@@ -23472,6 +23486,10 @@ for (const viewport of [
     await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
       "font-weight",
       "600",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-size",
+      "12.5px",
     );
     await ticks.last().press("Shift+Space");
     for (let index = 0; index < 3; index++)
@@ -23507,12 +23525,31 @@ for (const viewport of [
     );
     await expect(dialog.getByText("12:40.0", { exact: true })).toBeVisible();
     await expect(dialog.getByText("12:52.5", { exact: true })).toBeVisible();
+    const preview = dialog.getByRole("complementary", {
+      name: "Preview from Other fixture",
+    });
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "font-size",
+      "15px",
+    );
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "line-height",
+      "23.25px",
+    );
+    await expect(preview.getByText("Topics", { exact: true })).toHaveCount(0);
+    await expect(preview.getByText("Note", { exact: true })).toHaveCount(0);
     await expect(previewClose).toBeVisible();
     await previewClose.press("Enter");
     const row = dialog.locator("[data-res-open]").first();
     await row.press("Enter");
     await expect(dialog.locator("[data-pv-title]")).toBeFocused();
     await expect(dialog.locator(".ri-kind-tag")).toHaveText("Quote");
+    await expect(preview.getByText("¶3", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Fixture topic")).toBeVisible();
+    await expect(preview.getByText("Keep this exact quotation.")).toBeVisible();
+    await expect(
+      preview.getByText("Quoted person", { exact: true }),
+    ).toHaveCount(0);
     await expect(dialog.locator(".ri-source-box")).toBeVisible();
     await expect(previewClose).toBeVisible();
     await previewClose.press("Enter");
