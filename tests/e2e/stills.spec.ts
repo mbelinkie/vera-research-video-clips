@@ -476,6 +476,59 @@ async function expectCrop(page: Page, expected: Crop, tolerance = 0.015) {
     .toBe(true);
 }
 
+test("Tab reaches all four crop handles and arrows resize around the opposite corner", async ({
+  page,
+}) => {
+  await connectSavedStill(page);
+  await page.getByRole("button", { name: "Crop this still" }).click();
+  await expect(page.locator(".stills-crop-surface")).toBeVisible();
+  await expectCrop(page, { x: 0, y: 0, width: 1, height: 1 });
+  await page.getByLabel("Usage note (optional)").focus();
+  const cases = [
+    {
+      name: "top left",
+      xKey: "ArrowRight",
+      yKey: "ArrowDown",
+      horizontal: { x: 0.01, y: 0, width: 0.99, height: 1 },
+      vertical: { x: 0.01, y: 0.01, width: 0.99, height: 0.99 },
+    },
+    {
+      name: "top right",
+      xKey: "ArrowLeft",
+      yKey: "ArrowDown",
+      horizontal: { x: 0.01, y: 0.01, width: 0.98, height: 0.99 },
+      vertical: { x: 0.01, y: 0.02, width: 0.98, height: 0.98 },
+    },
+    {
+      name: "bottom left",
+      xKey: "ArrowRight",
+      yKey: "ArrowUp",
+      horizontal: { x: 0.02, y: 0.02, width: 0.97, height: 0.98 },
+      vertical: { x: 0.02, y: 0.02, width: 0.97, height: 0.97 },
+    },
+    {
+      name: "bottom right",
+      xKey: "ArrowLeft",
+      yKey: "ArrowUp",
+      horizontal: { x: 0.02, y: 0.02, width: 0.96, height: 0.97 },
+      vertical: { x: 0.02, y: 0.02, width: 0.96, height: 0.96 },
+    },
+  ];
+  for (const { name, xKey, yKey, horizontal, vertical } of cases) {
+    await page.keyboard.press("Tab");
+    const handle = page.getByRole("group", {
+      name: `Resize ${name} crop corner with arrow keys`,
+    });
+    await expect(handle).toBeFocused();
+    await page.keyboard.press(xKey);
+    await expectCrop(page, horizontal, 0.000001);
+    await page.keyboard.press(yKey);
+    await expectCrop(page, vertical, 0.000001);
+  }
+  await page.keyboard.press("Tab");
+  await expect(coordinates(page).left).toBeFocused();
+});
+
 async function drag(
   page: Page,
   a: [number, number],

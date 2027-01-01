@@ -8316,10 +8316,13 @@ test("discards cancelled quote metadata but retains the next draft on failed sav
 });
 
 const savedOriginalUrl = "https://example.org/article?q=1#section";
+const viewerBlockedMessage =
+  /^This address or page could not be accessed publicly\.( Nothing was logged from it\.)?$/;
 
 async function expectSavedOriginalTab(
   page: Page,
   activate: () => Promise<void>,
+  expectedGuidance: string | RegExp,
 ) {
   const context = page.context();
   // Context routing also covers the initial request of a newly opened tab.
@@ -8342,9 +8345,7 @@ async function expectSavedOriginalTab(
     await expect(originalTab).toHaveTitle("Saved original fixture");
     expect(await originalTab.evaluate(() => window.opener === null)).toBe(true);
     await expect(page).toHaveURL(previousUrl);
-    await expect(
-      page.getByText(webPageExtractionMessages.blocked),
-    ).toBeVisible();
+    await expect(page.getByText(expectedGuidance)).toBeVisible();
   } finally {
     await originalTab.close();
   }
@@ -8552,8 +8553,16 @@ for (const viewport of [
       await expect(original).toBeEnabled();
       await original.focus();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
-      await expectSavedOriginalTab(page, () => original.click());
-      await expectSavedOriginalTab(page, () => original.press("Enter"));
+      await expectSavedOriginalTab(
+        page,
+        () => original.click(),
+        webPageExtractionMessages.blocked,
+      );
+      await expectSavedOriginalTab(
+        page,
+        () => original.press("Enter"),
+        webPageExtractionMessages.blocked,
+      );
       await expect(retry).toBeVisible();
       await expect(original).toBeVisible();
       expect(writes).toEqual([]);
@@ -8691,9 +8700,10 @@ for (const viewport of [
       await page
         .getByRole("button", { name: "A fixture article", exact: true })
         .click();
+      await expect(page.getByText(viewerBlockedMessage)).toBeVisible();
       await expect(
         page.getByText(webPageExtractionMessages.blocked),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Type a quote instead" }),
       ).toHaveCount(0);
@@ -8702,8 +8712,16 @@ for (const viewport of [
       ).toHaveCount(0);
       const original = page.getByRole("button", { name: "Open original" });
       await expect(original).toBeEnabled();
-      await expectSavedOriginalTab(page, () => original.click());
-      await expectSavedOriginalTab(page, () => original.press("Space"));
+      await expectSavedOriginalTab(
+        page,
+        () => original.click(),
+        viewerBlockedMessage,
+      );
+      await expectSavedOriginalTab(
+        page,
+        () => original.press("Space"),
+        viewerBlockedMessage,
+      );
       await page.getByRole("button", { name: "Page picture" }).click();
       await expect(page.getByRole("button", { name: "New quote" })).toHaveCount(
         0,
@@ -8763,8 +8781,15 @@ for (const viewport of [
             ),
           ).toBe(false);
           await expect(
-            page.getByText(webPageExtractionMessages.blocked),
+            reader
+              ? page.getByText(viewerBlockedMessage)
+              : page.getByText(webPageExtractionMessages.blocked),
           ).toBeVisible();
+          if (reader) {
+            await expect(
+              page.getByText(webPageExtractionMessages.blocked),
+            ).toHaveCount(0);
+          }
           expect(pageErrors).toEqual([]);
           expect(sent).toEqual([]);
           expect(writes).toEqual([]);
