@@ -379,6 +379,77 @@ it("samples a frozen time once and sends a separate moment note", async () => {
 });
 
 it.each([
+  ["author-reason", "Close"],
+  ["moment", "Escape"],
+  ["author-reason", "link"],
+  ["moment", "link"],
+] as const)("keeps an acknowledged %s until %s", async (kind, action) => {
+  const fixture = await runConfirmation({ sourceReason: null });
+  if (kind === "moment") {
+    fixture.byId("time").checked = true;
+    await fixture.byId("time").onchange!();
+    await vi.waitFor(() =>
+      expect(fixture.byId("time-text").textContent).toBe("Moment at 3:13"),
+    );
+    fixture.byId("note").value = "A saved note";
+    fixture.byId("note").oninput!();
+  }
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toHaveLength(1);
+  expect(fixture.captures[0]).toMatchObject({ youtubeDetails: { kind } });
+  expect(fixture.byId("status").textContent).toContain(
+    kind === "moment" ? "Moment saved" : "Video saved",
+  );
+  const link = fixture.byId("open-source");
+  expect(link.hidden).toBe(false);
+  expect(link.href).toBe(
+    "https://vera.example/?projectId=11111111-1111-4111-8111-111111111111&sourceId=22222222-2222-4222-8222-222222222222",
+  );
+  expect(fixture.byId("cancel").textContent).toBe("Close");
+  expect(fixture.byId("cancel").disabled).toBe(false);
+  expect(fixture.byId("submit").disabled).toBe(true);
+  expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+  expect(fixture.close).not.toHaveBeenCalled();
+  expect(fixture.sendMessage).toHaveBeenCalledWith({
+    type: "vera.capture.discard",
+    requestId: fixture.requestId,
+  });
+  await fixture.byId("save").onsubmit!({ preventDefault() {} });
+  expect(fixture.captures).toHaveLength(1);
+  if (action === "link") {
+    const before = fixture.wait.mock.calls.length;
+    link.onclick!();
+    expect(fixture.close).not.toHaveBeenCalled();
+    expect(fixture.wait.mock.calls.slice(before)).toEqual([
+      [expect.any(Function), 0],
+    ]);
+    fixture.wait.mock.calls[before]![0]();
+  } else if (action === "Escape") fixture.press("Escape");
+  else await fixture.byId("cancel").onclick!();
+  await vi.waitFor(() => expect(fixture.close).toHaveBeenCalledOnce());
+  expect(fixture.confirm).not.toHaveBeenCalled();
+});
+
+it.each(["ready_for_review", "blocked", "canceled", "transcribing"])(
+  "retains the acknowledged YouTube receipt with status %s",
+  async (status) => {
+    const fixture = await runConfirmation({
+      captureResponses: [
+        {
+          status,
+          sourceId: "22222222-2222-4222-8222-222222222222",
+        },
+      ],
+    });
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.byId("status").textContent).toContain("Video saved");
+    expect(fixture.byId("open-source").hidden).toBe(false);
+    expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+    expect(fixture.close).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
   ["author-reason", "Video"],
   ["moment", "Moment"],
 ] as const)(
@@ -408,6 +479,8 @@ it.each([
     expect(fixture.byId("status").textContent).toBe(
       `${label} saved in Editorial. Open Research and confirm the spoken language before transcription can continue.`,
     );
+    expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+    expect(fixture.close).not.toHaveBeenCalled();
   },
 );
 
@@ -640,9 +713,15 @@ it.each([
   });
   await fixture.byId("save").onsubmit!({ preventDefault() {} });
   expect(fixture.byId("open-source").hidden).toBe(true);
+  expect(fixture.byId("open-source").onclick).toBeUndefined();
+  expect(fixture.byId("open-source").href).toBeUndefined();
+  expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+  expect(fixture.close).not.toHaveBeenCalled();
   expect(fixture.byId("status").textContent).not.toContain(
     "Already in this project",
   );
+  await fixture.byId("cancel").onclick!();
+  expect(fixture.close).toHaveBeenCalledOnce();
 });
 
 it("retains quote draft and offers automatic repair on reuse, with a verified source link", async () => {
@@ -680,6 +759,7 @@ it("retains quote draft and offers automatic repair on reuse, with a verified so
   expect(fixture.byId("status").textContent).not.toContain(requestId);
   expect(fixture.byId("repair-pictures").hidden).toBe(false);
   expect(fixture.byId("open-source").href).toContain(sourceId);
+  expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
 });
 
 it("ignores a late lookup from another project and retains the active own-note draft and version", async () => {
@@ -1331,6 +1411,86 @@ it.each(["quote", "page", "still", "audio", "youtube", "pdf"])(
       type: "vera.capture.discard",
       requestId: draft.requestId,
     });
+    if (kind === "youtube") {
+      expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+      expect(fixture.byId("open-source").hidden).toBe(true);
+      expect(fixture.byId("open-source").onclick).toBeUndefined();
+      expect(fixture.byId("submit").disabled).toBe(true);
+      expect(fixture.close).not.toHaveBeenCalled();
+      await fixture.byId("cancel").onclick!();
+      expect(fixture.close).toHaveBeenCalledOnce();
+    } else {
+      expect(fixture.wait).toHaveBeenCalledWith(expect.any(Function), 900);
+    }
+  },
+);
+
+it.each([
+  ["moment", undefined],
+  ["moment", "connection"],
+  ["author-reason", "connection"],
+] as const)(
+  "keeps the locally queued %s (problem: %s) until Escape",
+  async (kind, problem) => {
+    const fixture = await runConfirmation({
+      sourceReason: null,
+      captureResponses: [{ queued: true, problem }],
+    });
+    if (kind === "moment") {
+      fixture.byId("time").checked = true;
+      await fixture.byId("time").onchange!();
+      await vi.waitFor(() =>
+        expect(fixture.byId("time-text").textContent).toBe("Moment at 3:13"),
+      );
+      fixture.byId("note").value = "Saved locally";
+      fixture.byId("note").oninput!();
+    }
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures[0]).toMatchObject({ youtubeDetails: { kind } });
+    expect(fixture.byId("status").textContent).toBe(
+      problem
+        ? "Connect to VERA to send your saved capture."
+        : "Moment saved in Editorial.",
+    );
+    expect(fixture.byId("settings").hidden).toBe(!problem);
+    expect(fixture.byId("open-source").hidden).toBe(true);
+    expect(fixture.byId("open-source").onclick).toBeUndefined();
+    expect(fixture.byId("open-source").href).toBeUndefined();
+    expect(fixture.byId("cancel").textContent).toBe("Close");
+    expect(fixture.byId("cancel").disabled).toBe(false);
+    expect(fixture.byId("submit").disabled).toBe(true);
+    expect(fixture.wait).not.toHaveBeenCalledWith(expect.any(Function), 900);
+    expect(fixture.close).not.toHaveBeenCalled();
+    expect(fixture.sendMessage).toHaveBeenCalledWith({
+      type: "vera.capture.discard",
+      requestId: fixture.requestId,
+    });
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures).toHaveLength(1);
+    fixture.press("Escape");
+    await vi.waitFor(() => expect(fixture.close).toHaveBeenCalledOnce());
+    expect(fixture.confirm).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["quote", "page", "still", "audio", "pdf"])(
+  "retains the normal acknowledged %s auto-close",
+  async (kind) => {
+    const fixture = await runConfirmation({
+      draft: {
+        kind,
+        requestId: "3874ec11-5ba7-4249-8985-e16bbe14dbde",
+        url: "https://example.test/item",
+        metadata: {},
+        quote: { text: "Selected words" },
+      },
+    });
+    await fixture.byId("save").onsubmit!({ preventDefault() {} });
+    expect(fixture.captures).toHaveLength(1);
+    expect(fixture.byId("status").textContent).toContain("Saved to Editorial.");
+    expect(fixture.byId("open-source").hidden).toBe(false);
+    expect(fixture.byId("open-source").onclick).toBeUndefined();
     expect(fixture.wait).toHaveBeenCalledWith(expect.any(Function), 900);
+    expect(fixture.close).not.toHaveBeenCalled();
   },
 );

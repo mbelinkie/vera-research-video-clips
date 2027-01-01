@@ -1062,7 +1062,7 @@ byId("save").onsubmit = async (event) => {
           captureId: body.requestId,
           parentIntent: receipt.parentIntent,
         });
-      if (!needsAction) {
+      if (!needsAction && body.kind !== "youtube") {
         if (wholePage) wholePage.whenSaved(() => window.close());
         else setTimeout(() => window.close(), 900);
       }
@@ -1077,6 +1077,12 @@ byId("save").onsubmit = async (event) => {
     if (href) {
       link.href = href;
       link.hidden = false;
+      if (body.kind === "youtube") {
+        // Let the verified target=_blank navigation happen before closing.
+        link.onclick = () => {
+          setTimeout(() => window.close(), 0);
+        };
+      }
     }
     if (draft.kind === "youtube") {
       const action =
@@ -1139,15 +1145,7 @@ byId("save").onsubmit = async (event) => {
     byId("cancel").textContent = "Close";
     byId("settings").hidden = true;
     byId("cancel").focus();
-    if (
-      !receipt.missingPictures?.length &&
-      !(
-        body.kind === "youtube" &&
-        ["needs_language_confirmation", "blocked", "canceled"].includes(
-          receipt.status,
-        )
-      )
-    ) {
+    if (!receipt.missingPictures?.length && body.kind !== "youtube") {
       // Closing now would lose the rest of the page.
       if (wholePage) wholePage.whenSaved(() => window.close());
       else setTimeout(() => window.close(), 900);
