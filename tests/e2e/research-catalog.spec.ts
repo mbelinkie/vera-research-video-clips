@@ -16490,6 +16490,20 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
               await route.fulfill({ json: longPublication(timed) });
             },
           );
+          // This immutable publication is still current on a refresh. Without
+          // its version receipt the reader must rebuild the word map, which
+          // legitimately invalidates an in-flight flash.
+          await page.route(
+            "**/transcripts/clip-evidence-version/M7lc1UVf-VE",
+            (route) =>
+              route.fulfill({
+                json: {
+                  transcriptVersionId: id(timed ? 0x9102 : 0x9101),
+                  preferredLanguage: "en",
+                  translationVersionIds: [],
+                },
+              }),
+          );
         },
       );
       const text = column.getByRole("document", { name: /^Transcript\./ });

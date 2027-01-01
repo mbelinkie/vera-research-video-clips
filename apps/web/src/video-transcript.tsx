@@ -432,7 +432,7 @@ function TranscriptColumn({
   const textRef = useRef<HTMLDivElement>(null);
   const pendingMatch = useRef<number | undefined>(undefined);
   const pendingMoment = useRef<
-    { text: TranscriptText; word: number } | undefined
+    { text: TranscriptText; range: [number, number] } | undefined
   >(undefined);
   const follow = useRef({
     text,
@@ -492,14 +492,17 @@ function TranscriptColumn({
   const patch = (next: Partial<TranscriptState>) =>
     setS((current) => ({ ...current, ...next }));
   const [momentFlash, setMomentFlash] = useState(false);
-  const startFlash = (a: number, b: number, moment = false) => {
-    setMomentFlash(moment);
-    timers.current.forEach((timer) => window.clearTimeout(timer));
-    patch({ flash: { a, b, ph: 1 } });
+  const fadeFlash = (a: number, b: number) => {
     timers.current = [
       window.setTimeout(() => patch({ flash: { a, b, ph: 2 } }), 650),
       window.setTimeout(() => patch({ flash: null }), 1900),
     ];
+  };
+  const startFlash = (a: number, b: number, moment = false) => {
+    setMomentFlash(moment);
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    patch({ flash: { a, b, ph: 1 } });
+    if (!moment) fadeFlash(a, b);
   };
   // Only the currently mounted ready column can receive a moment click.
   // No retained intent crosses a loading state or track change.
@@ -509,7 +512,7 @@ function TranscriptColumn({
       const range = momentTranscriptRange(text, ms);
       if (!range) return;
       pendingMatch.current = undefined;
-      pendingMoment.current = { text, word: range[0] };
+      pendingMoment.current = { text, range };
       setDrawn(Infinity);
       startFlash(...range, true);
     };
@@ -714,6 +717,7 @@ function TranscriptColumn({
     const i = pendingMatch.current;
     if (i !== undefined) {
       pendingMatch.current = undefined;
+      if (pendingMoment.current) patch({ flash: null });
       pendingMoment.current = undefined;
       scrollMatch(i);
       return;
@@ -721,7 +725,12 @@ function TranscriptColumn({
     const moment = pendingMoment.current;
     if (!moment || !whole) return;
     pendingMoment.current = undefined;
-    if (moment.text === text) scrollTo(moment.word);
+    if (moment.text === text) {
+      scrollTo(moment.range[0]);
+      // Drawing and measuring a long transcript can take longer than the
+      // amber interval. Start its lifetime only after the committed reveal.
+      fadeFlash(...moment.range);
+    }
   });
 
   useEffect(() => {

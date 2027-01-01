@@ -339,12 +339,22 @@ it("draws a late moment before measuring it once, not again on a paused tick or 
         getBoundingClientRect: measure,
       }) as unknown as Range,
   );
-  await act(async () => cue.current?.(390 * 4000 + 1000));
+  await act(async () => {
+    cue.current?.(390 * 4000 + 1000);
+    // The event may precede a slow full-draw commit by more than the amber
+    // interval. None of that time should consume the visible flash.
+    vi.advanceTimersByTime(700);
+  });
   expect(panel.host.textContent).toContain("caption390");
+  expect(panel.host.querySelector('[data-c][style*="#f4e1b9"]')).not.toBeNull();
   expect(measure).toHaveBeenCalledTimes(1);
   expect(measuredNode.mock.calls[0]![0].textContent).toContain("caption390");
   await panel.rerender(view(1561));
-  await act(async () => vi.advanceTimersByTime(1900));
+  await act(async () => vi.advanceTimersByTime(649));
+  expect(panel.host.querySelector('[data-c][style*="#f4e1b9"]')).not.toBeNull();
+  await act(async () => vi.advanceTimersByTime(1));
+  expect(panel.host.querySelector('[data-c][style*="#f4e1b9"]')).toBeNull();
+  await act(async () => vi.advanceTimersByTime(1250));
   expect(measure).toHaveBeenCalledTimes(1);
   expect(seek).not.toHaveBeenCalled();
 });
