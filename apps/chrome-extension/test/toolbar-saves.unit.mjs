@@ -83,6 +83,74 @@ test("accepts durable intent and uploads without a window; retains only receipt"
     null,
   );
 });
+test("opt-in timings separate the quick save, restored tab, and whole-page receipt", async () => {
+  const samples = [];
+  const f = fixture({
+    captureTimingSink: (sample) => samples.push(sample),
+    capture: async () => ({
+      payload,
+      navigationKey: "nav",
+      longTarget: { quote: true },
+    }),
+    longPage: async (_job, _tab, _progress, { timings, onRestored }) => {
+      timings.screenCount = 2;
+      onRestored();
+      return { page: { strips: [1] }, complete: true };
+    },
+    uploadLong: async () => ({}),
+  });
+
+  const id = await f.start();
+  await finish(f.worker, id);
+
+  assert.equal(f.jobs.get(id).state, "saved");
+  assert.equal(samples.length, 1);
+  const [sample] = samples;
+  assert.deepEqual(Object.keys(sample), ["milestones", "wholePage"]);
+  assert.deepEqual(Object.keys(sample.milestones), [
+    "quickReady",
+    "quickSend",
+    "quickReceipt",
+    "longStart",
+    "tabRestored",
+    "longReady",
+    "longSend",
+    "longReceipt",
+    "finished",
+  ]);
+  const times = Object.values(sample.milestones);
+  assert.ok(times.every((ms) => Number.isInteger(ms) && ms >= 0));
+  assert.deepEqual(
+    times,
+    times.toSorted((a, b) => a - b),
+  );
+  assert.deepEqual(sample.wholePage, { screenCount: 2 });
+  assert.equal(f.jobs.get(id).milestones, undefined);
+});
+
+test("quick-only timings distinguish an offline queue and cannot fail the save", async () => {
+  let sample;
+  const f = fixture({
+    captureTimingSink: (value) => {
+      sample = value;
+      throw new Error("The test listener failed");
+    },
+    upload: async () => ({ queued: true }),
+  });
+
+  const id = await f.start();
+  await finish(f.worker, id);
+
+  assert.equal(f.jobs.get(id).state, "queued");
+  assert.deepEqual(Object.keys(sample), ["milestones"]);
+  assert.deepEqual(Object.keys(sample.milestones), [
+    "quickReady",
+    "quickSend",
+    "quickQueued",
+    "finished",
+  ]);
+});
+
 test("lost upload response is retried with same request and pixels after worker restart", async () => {
   const bodies = [];
   const f = fixture({
