@@ -52,6 +52,7 @@ import {
   pendingImportKey,
   type PendingImport,
 } from "./research-import-data.ts";
+import { clipTimeLabel } from "./lifted/library-detail-values.ts";
 import "./research-import-dialog.css";
 
 export type ImportFilters = Pick<
@@ -1140,7 +1141,7 @@ function ImportDialog({
                   data-res={key}
                   data-row={key}
                   key={key}
-                  className={`ri-row${writable(currentRole) ? " ri-writable" : ""}${previewKey === key ? " ri-selected" : ""}`}
+                  className={`ri-row${writable(currentRole) ? " ri-writable" : ""}${previewKey === key ? " ri-selected" : ticked && canTick ? " ri-ticked" : ""}`}
                 >
                   {writable(currentRole) && (
                     <input
@@ -1204,8 +1205,11 @@ function ImportDialog({
                       <span>{sourceTitle(row)}</span>
                     </button>
                     <span className="ri-meta">
-                      {row.project.name} · {row.loggerName} ·{" "}
-                      {addedDay(row.item.createdAt)}
+                      <span className="ri-item-id">{row.item.id}</span>
+                      <strong>{row.project.name}</strong>
+                      <span>
+                        {row.loggerName} · {addedDay(row.item.createdAt)}
+                      </span>
                     </span>
                     {rowStatus(row) && <span>{rowStatus(row)}</span>}
                   </div>
@@ -1244,79 +1248,86 @@ function ImportDialog({
                 Close ✕
               </button>
             </div>
-            <p>In {preview.project.name}</p>
-            <PreviewPicture
-              key={rowKey(preview)}
-              row={preview}
-              request={request}
-            />
-            <p className={`ri-preview-text ri-text-${preview.item.kind}`}>
-              {libraryRowText(preview.item)}
-            </p>
-            {previewSource && (
-              <div className="ri-source-box">
-                <strong>
-                  {previewSource.title} <span>· {previewSource.kindLabel}</span>
-                </strong>
-                {previewSource.sub && <span>{previewSource.sub}</span>}
-              </div>
-            )}
-            <dl>
-              {(preview.item.kind === "clip" ||
-                preview.item.kind === "audio") && (
-                <>
-                  <dt>In</dt>
-                  <dd>{preview.item.content.startMs / 1000}s</dd>
-                  <dt>Out</dt>
-                  <dd>{preview.item.content.endMs / 1000}s</dd>
-                  <dt>Duration</dt>
-                  <dd>
-                    {(preview.item.content.endMs -
-                      preview.item.content.startMs) /
-                      1000}
-                    s
-                  </dd>
-                </>
+            <div className="ri-preview-content">
+              <p>In {preview.project.name}</p>
+              <PreviewPicture
+                key={rowKey(preview)}
+                row={preview}
+                request={request}
+              />
+              <p className={`ri-preview-text ri-text-${preview.item.kind}`}>
+                {libraryRowText(preview.item)}
+              </p>
+              {previewSource && (
+                <div className="ri-source-box">
+                  <strong>
+                    {previewSource.title}{" "}
+                    <span>· {previewSource.kindLabel}</span>
+                  </strong>
+                  {previewSource.sub && <span>{previewSource.sub}</span>}
+                </div>
               )}
-              {preview.item.kind === "quote" &&
-                preview.item.content.location && (
+              <dl>
+                {(preview.item.kind === "clip" ||
+                  preview.item.kind === "audio") && (
                   <>
-                    <dt>Location</dt>
-                    <dd>{preview.item.content.location}</dd>
+                    <dt>In</dt>
+                    <dd className="ri-preview-time">
+                      {clipTimeLabel(preview.item.content.startMs)}
+                    </dd>
+                    <dt>Out</dt>
+                    <dd className="ri-preview-time">
+                      {clipTimeLabel(preview.item.content.endMs)}
+                    </dd>
+                    <dt>Duration</dt>
+                    <dd className="ri-preview-time">
+                      {(preview.item.content.endMs -
+                        preview.item.content.startMs) /
+                        1000}
+                      {" s"}
+                    </dd>
                   </>
                 )}
-              {preview.item.kind !== "still" &&
-                preview.item.content.speaker && (
-                  <>
-                    <dt>Quoted person</dt>
-                    <dd>{preview.item.content.speaker}</dd>
-                  </>
-                )}
-              <dt>Topics</dt>
-              <dd>{preview.item.topics.join(", ") || "None"}</dd>
-              <dt>Note</dt>
-              <dd>{preview.item.notes || "None"}</dd>
-              <dt>Logged by</dt>
-              <dd>
-                {preview.loggerName} · {addedDay(preview.item.createdAt)}{" "}
-                {new Date(preview.item.createdAt).getFullYear()}
-              </dd>
-            </dl>
-            {rowStatus(preview) && <p>{rowStatus(preview)}</p>}
-            {writable(currentRole) && (
-              <button
-                data-pv-tick="1"
-                aria-pressed={ticks.has(rowKey(preview))}
-                disabled={locked || !eligible(preview, currentRole)}
-                onClick={() => toggle(preview)}
-              >
-                {preview.copyStatus === "already"
-                  ? "Already in this Library"
-                  : ticks.has(rowKey(preview))
-                    ? "Ticked · untick"
-                    : "Tick for import"}
-              </button>
-            )}
+                {preview.item.kind === "quote" &&
+                  preview.item.content.location && (
+                    <>
+                      <dt>Location</dt>
+                      <dd>{preview.item.content.location}</dd>
+                    </>
+                  )}
+                {preview.item.kind !== "still" &&
+                  preview.item.content.speaker && (
+                    <>
+                      <dt>Quoted person</dt>
+                      <dd>{preview.item.content.speaker}</dd>
+                    </>
+                  )}
+                <dt>Topics</dt>
+                <dd>{preview.item.topics.join(", ") || "None"}</dd>
+                <dt>Note</dt>
+                <dd>{preview.item.notes || "None"}</dd>
+                <dt>Logged by</dt>
+                <dd>
+                  {preview.loggerName} · {addedDay(preview.item.createdAt)}{" "}
+                  {new Date(preview.item.createdAt).getFullYear()}
+                </dd>
+              </dl>
+              {rowStatus(preview) && <p>{rowStatus(preview)}</p>}
+              {writable(currentRole) && (
+                <button
+                  data-pv-tick="1"
+                  aria-pressed={ticks.has(rowKey(preview))}
+                  disabled={locked || !eligible(preview, currentRole)}
+                  onClick={() => toggle(preview)}
+                >
+                  {preview.copyStatus === "already"
+                    ? "Already in this Library"
+                    : ticks.has(rowKey(preview))
+                      ? "Ticked · untick"
+                      : "Tick for import"}
+                </button>
+              )}
+            </div>
           </aside>
         )}
       </div>

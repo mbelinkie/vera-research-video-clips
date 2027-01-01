@@ -23317,7 +23317,16 @@ for (const viewport of [
       LibraryItemSchema.parse({
         ...originItem,
         id: itemId,
-        content: { text: `Cross-project range item ${index + 1}` },
+        ...(index === 0
+          ? {
+              kind: "clip",
+              content: {
+                text: "Cross-project timed clip",
+                startMs: 760_000,
+                endMs: 772_500,
+              },
+            }
+          : { content: { text: "Cross-project range item 2" } }),
       }),
     );
     const copy = LibraryItemSchema.parse({
@@ -23448,8 +23457,22 @@ for (const viewport of [
     await expect(dialog.locator("[data-imp-shown]")).toHaveText(
       "3 results in 1 project",
     );
+    const go = dialog.locator("[data-imp-go]");
+    await expect(go).toBeDisabled();
+    await expect(go).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(
+      dialog.getByText(originItem.id, { exact: true }),
+    ).toBeVisible();
     const ticks = dialog.locator("[data-tick]");
     await ticks.first().press("Space");
+    await expect(dialog.getByRole("listitem").first()).toHaveCSS(
+      "background-color",
+      "rgb(22, 25, 28)",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
     await ticks.last().press("Shift+Space");
     for (let index = 0; index < 3; index++)
       await expect(ticks.nth(index)).toBeChecked();
@@ -23472,18 +23495,28 @@ for (const viewport of [
     await ticks.nth(1).press("Space");
     await expect(ticks.first()).toBeChecked();
     await expect(ticks.last()).not.toBeChecked();
+    const previewClose = dialog.locator(
+      viewport.width === 1280 ? "[data-pv-close]" : "[data-pv-back]",
+    );
+    await dialog
+      .getByRole("button", { name: /Preview .*Cross-project timed clip/ })
+      .press("Enter");
+    await expect(dialog.locator(".ri-preview-head")).toHaveCSS(
+      "position",
+      "sticky",
+    );
+    await expect(dialog.getByText("12:40.0", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("12:52.5", { exact: true })).toBeVisible();
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
     const row = dialog.locator("[data-res-open]").first();
     await row.press("Enter");
     await expect(dialog.locator("[data-pv-title]")).toBeFocused();
     await expect(dialog.locator(".ri-kind-tag")).toHaveText("Quote");
     await expect(dialog.locator(".ri-source-box")).toBeVisible();
-    const previewClose = dialog.locator(
-      viewport.width === 1280 ? "[data-pv-close]" : "[data-pv-back]",
-    );
     await expect(previewClose).toBeVisible();
     await previewClose.press("Enter");
     await expect(row).toBeFocused();
-    const go = dialog.locator("[data-imp-go]");
     await go.press("Enter");
     await expect(dialog.locator("[data-imp-banner]")).toContainText(
       "Fixture refusal",
