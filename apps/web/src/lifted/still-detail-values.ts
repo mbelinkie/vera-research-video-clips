@@ -56,7 +56,13 @@ export function stillDetailValues(
   state: StillDetailState,
 ): Omit<
   LiftedStillDetailProps,
-  "itemMenu" | "pvFrame" | "qpEditor" | "platformActions" | "media" | "comments"
+  | "importMark"
+  | "itemMenu"
+  | "pvFrame"
+  | "qpEditor"
+  | "platformActions"
+  | "media"
+  | "comments"
 > &
   Pick<ReturnType<typeof liftedLibraryDetailValues>, "d"> {
   const values = liftedLibraryDetailValues({

@@ -16386,3 +16386,196 @@ for (const viewport of [
     }
   });
 }
+
+// Real signed-in API and Library route, not a mocked provenance receipt.
+for (const [width, height] of [
+  [1280, 800],
+  [1024, 768],
+] as const) {
+  test(`Research #293 imported provenance and exact origin navigation at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const a = p.actors[0]!;
+      await a.page.setViewportSize({ width, height });
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Original bibliography",
+      );
+      const original = accepted<SharedItem>(
+        await browserWrite(
+          a,
+          p.root + "/items",
+          "POST",
+          itemIntent("quote", source.id, "RS293 exact original", randomUUID()),
+        ),
+        201,
+      );
+      const target = accepted<{ id: string }>(
+        await browserWrite(a, "/cloud-api/api/projects", "POST", {
+          name: "RS293 target " + randomUUID(),
+        }),
+        201,
+      );
+      const targetRoot = "/cloud-api/api/projects/" + target.id;
+      const receipt = accepted<{ items: { targetItemId: string }[] }>(
+        await browserWrite(a, targetRoot + "/library/imports", "POST", {
+          originProjectId: p.id,
+          operationId: randomUUID(),
+          items: [{ itemId: original.id, version: original.version }],
+        }),
+        200,
+      );
+      const copy = receipt.items[0]!.targetItemId;
+      const fullName = (await session(a.context)).user!.displayName;
+      const address = (project: string, item: string) =>
+        `/p/${project}/research?libraryItemId=${item}`;
+      const membership = async () =>
+        json<{ project: { version: number } }>(
+          await api(a.context, p.root + "/my-membership"),
+        );
+      const renamed = "RS293 renamed " + randomUUID();
+      accepted(
+        await browserWrite(a, p.root, "PATCH", {
+          name: renamed,
+          expectedVersion: (await membership()).project.version,
+          idempotencyKey: randomUUID(),
+        }),
+        200,
+      );
+      await a.page.goto(address(target.id, copy));
+      const library = a.page.getByRole("region", { name: "Research library" });
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const row = library.locator(`[data-row="${copy}"]`);
+      await expect(row).toContainText("From " + p.name);
+      await expect(row).toContainText(fullName);
+      await expect(detail).toContainText("Original bibliography");
+      const block = detail.locator('[data-f="from-block"]');
+      const link = block.getByRole("link", { name: p.name, exact: true });
+      await expect(link).toHaveAttribute("href", address(p.id, original.id));
+      await expect(link).toHaveAttribute("target", "_blank");
+      await expect(link).toHaveAttribute("rel", "noopener");
+      await link.focus();
+      const tip = block.getByRole("tooltip");
+      await expect(tip).toContainText("now called " + renamed);
+      await link.press("Escape");
+      await expect(tip).toBeHidden();
+      const open = async () => {
+        const popup = a.context.waitForEvent("page");
+        await link.click();
+        return popup;
+      };
+      const originPage = await open();
+      try {
+        await expect(originPage.getByLabel("Target project")).toHaveValue(p.id);
+        const originalLibrary = originPage.getByRole("region", {
+          name: "Research library",
+        });
+        await expect(
+          originalLibrary.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("RS293 exact original");
+        await expect(
+          originalLibrary.locator(`[data-row="${original.id}"]`),
+        ).toBeVisible();
+        await expect(
+          originalLibrary.locator('[data-f="from-block"]'),
+        ).toHaveCount(0);
+      } finally {
+        await originPage.close();
+      }
+
+      // Emulate the owner Electron renderer, whose front door denies new
+      // windows. The canonical link must open the exact original in this page.
+      const ownerPage = await a.context.newPage();
+      try {
+        await ownerPage.addInitScript(() => {
+          const ua = navigator.userAgent;
+          Object.defineProperty(navigator, "userAgent", {
+            get: () => ua + " Electron/34.0.0",
+          });
+        });
+        await ownerPage.setViewportSize({ width, height });
+        await ownerPage.goto(address(target.id, copy));
+        const ownerLink = ownerPage
+          .locator('[data-f="from-block"]')
+          .getByRole("link", { name: p.name, exact: true });
+        await expect(ownerLink).toHaveAttribute(
+          "href",
+          address(p.id, original.id),
+        );
+        await expect(ownerLink).not.toHaveAttribute("target", "_blank");
+        await ownerLink.click();
+        await expect(ownerPage.getByLabel("Target project")).toHaveValue(p.id);
+        await expect(
+          ownerPage.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("RS293 exact original");
+      } finally {
+        await ownerPage.close();
+      }
+
+      expect(
+        (
+          await api(a.context, p.root + "/items/" + original.id, "DELETE", {
+            expectedVersion: original.version,
+          })
+        ).status(),
+      ).toBe(204);
+      const missingPage = await open();
+      try {
+        await expect(missingPage.getByLabel("Target project")).toHaveValue(
+          p.id,
+        );
+        const missingLibrary = missingPage.getByRole("region", {
+          name: "Research library",
+        });
+        await expect(missingLibrary).toBeVisible();
+        await expect(
+          missingLibrary.getByRole("region", { name: "Library item detail" }),
+        ).toHaveCount(0);
+        await expect(
+          missingLibrary.locator(`[data-row="${original.id}"]`),
+        ).toHaveCount(0);
+      } finally {
+        await missingPage.close();
+      }
+      accepted(
+        await browserWrite(a, p.root + "/state/archive", "POST", {
+          expectedVersion: (await membership()).project.version,
+          idempotencyKey: randomUUID(),
+        }),
+        200,
+      );
+      const archivedResolution = a.page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/items/" + copy + "/import-origin") &&
+          response.ok(),
+      );
+      await a.page.goto(address(target.id, copy));
+      expect(await (await archivedResolution).json()).toMatchObject({
+        access: "archived",
+      });
+      await expect(a.page.getByLabel("Target project")).toHaveValue(target.id);
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toBeVisible();
+      await expect(block).toContainText(p.name);
+      await expect(block).not.toContainText("you no longer have access to it");
+      await expect(block.getByRole("link")).toHaveCount(0);
+      await expect(block).not.toContainText(renamed);
+      // At the narrow approved viewport, the open detail replaces the list.
+      // Check the exact selected identity above and the actual card after Back.
+      if (width === 1024) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+      }
+      await expect(row).toBeVisible();
+      await expect(row).toContainText("From " + p.name);
+    } finally {
+      await p.close();
+    }
+  });
+}
