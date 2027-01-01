@@ -242,6 +242,7 @@ export async function authoringCommand(
       VERA_STT_SHARED_HOST: "127.0.0.1",
       VERA_STT_SHARED_PORT: String(settings.authoringPort),
       VERA_STT_SOURCE_SHA: record.releases.authoring,
+      VERA_SHARED_PICTURES_ROOT: record.pictures,
       VERA_STT_SHARED_CONTRACT: String(contract),
       VERA_STT_SHARED_DATABASE_PORT: String(settings.pgPort),
       VERA_STT_SHARED_PASSWORD_FILE: join(
