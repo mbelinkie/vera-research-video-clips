@@ -6,6 +6,7 @@ import type {
   OwnHomeState,
   ProjectSummary,
   ProjectRole,
+  ShellMode,
 } from "@research-video/contracts";
 import type { LiftedVeraHomeProps } from "./vera-home.generated.tsx";
 import { initials } from "./vera-header-values.ts";
@@ -26,6 +27,51 @@ export type HomeProject = Pick<
 >;
 export const isOtherProject = (project: HomeProject) =>
   project.administratorAccess?.membershipRole === null;
+
+/** The exact immutable project-list instance and account that initiated a
+ * home read. Project IDs alone cannot distinguish a restored membership from
+ * an earlier appearance of the same project. */
+export type HomeModeScope = {
+  generation: number;
+  projects: readonly { id: string }[];
+};
+export type HomeModeSnapshot = HomeModeScope & { own: OwnHomeState };
+export type HomeModeReadiness =
+  { status: "ready"; mode: ShellMode } | { status: "pending" | "unavailable" };
+
+/** Keep the last successful mode read separate from the settled activity
+ * read. An error is not an authoritative unset mode. Never carry a successful
+ * read across an account or list replacement, even if the same ID reappears.
+ * A caller may retain a confirmed read for an optional refresh of the very
+ * same list, but must invalidate it when leaving Home to open a project. */
+export function homeOpeningMode(
+  project: HomeProject,
+  current: HomeModeScope,
+  confirmed?: HomeModeSnapshot,
+  settled?: HomeModeScope,
+): HomeModeReadiness {
+  const matches = (scope: HomeModeScope | undefined) =>
+    scope?.generation === current.generation &&
+    scope.projects === current.projects;
+  if (project.state || !current.projects.some(({ id }) => id === project.id))
+    return { status: "unavailable" };
+  // The nonmember administrator's explicit Research access is independent
+  // of personal member mode. The existing admission check still applies.
+  if (isOtherProject(project)) return { status: "ready", mode: "research" };
+  if (confirmed && matches(confirmed)) {
+    const row = confirmed.own.projects.find(
+      ({ projectId }) => projectId === project.id,
+    );
+    if (row)
+      return {
+        status: "ready",
+        mode: confirmed.own.authoringGated ? "research" : row.opensIn,
+      };
+    // Even a successful current read missing a member is not an unset mode.
+    return { status: "unavailable" };
+  }
+  return { status: matches(settled) ? "unavailable" : "pending" };
+}
 
 export type HomeMember = {
   userId: string;
