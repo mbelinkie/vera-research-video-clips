@@ -6,9 +6,10 @@
 import { useEffect, useRef } from "react";
 
 const LIST = "/next/bundle-files.js";
-/** Page files under /next/ that the front door serves. */
+/** Page files under /next/ that the front door serves. A font or stylesheet
+ * may say which version it is (`?v=`), as the Authoring page will ask. */
 const PAGE_FILE =
-  /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf)$/u;
+  /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf)(?:\?v=[0-9a-f]{8,64})?$/u;
 const MOST_FILES = 40;
 const AT_ONCE = 2;
 /** Lets the project's own first requests start before these. */

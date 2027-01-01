@@ -13,7 +13,7 @@ const LIST = "/next/bundle-files.js";
 const FILES = [
   "/next/bundle-1a2b.js",
   "/next/bundle-3c4d.css",
-  "/next/fonts/Inter-Regular.ttf",
+  "/next/fonts/Inter-Regular.ttf?v=0123456789abcdef",
   "/next/10-z10-header.region.js",
 ];
 
@@ -60,6 +60,8 @@ describe("1317 Authoring's files, fetched ahead", () => {
       "/next/../secret.js",
       "/next/nested/a.js",
       "/next/a.js?x=1",
+      "/next/a.js?v=../x",
+      "/next/a.js?v=0123456789abcdef&x=1",
       "/next/picture.svg",
       "/next/.hidden.js",
       "/cloud-api/api/projects",

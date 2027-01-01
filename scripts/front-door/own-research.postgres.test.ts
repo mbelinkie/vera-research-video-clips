@@ -460,7 +460,9 @@ describe.skipIf(!canRunStack)(
           .poll(
             () =>
               b.evaluate(
-                `import("/next/app.js").then(app => app.currentProject().head.document
+                // The page's own script, whatever it is called: another copy of it
+                // would start the editor a second time.
+                `import(document.querySelector('script[type="module"][src]').src).then(app => app.currentProject().head.document
                   .activeDraft.blocks.find(row => row.id === "${narrated.id}").overlayEvents.filter(event => event.quoteBox).length)`,
               ),
             { timeout: 20_000 },
