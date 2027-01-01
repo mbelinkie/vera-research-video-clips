@@ -1260,10 +1260,12 @@ for (const size of sizes) {
     });
     let modeRequested = false;
     const modePath = "**/api/home/opening-modes";
-    const holdMode = async (route: Route) => {
+    const continuingModes = new Set<Promise<void>>();
+    const holdMode = (route: Route) => {
       modeRequested = true;
-      await heldModes;
-      await route.continue();
+      const continued = heldModes.then(() => route.continue());
+      continuingModes.add(continued);
+      return continued.finally(() => continuingModes.delete(continued));
     };
     await page.route(modePath, holdMode);
     try {
@@ -1278,7 +1280,10 @@ for (const size of sizes) {
       await expect(page.locator(".research-home-page")).toBeFocused();
     } finally {
       releaseModes();
-      await page.unroute(modePath, holdMode);
+      // Keep interception enabled until every held handler has continued its
+      // own request. Removing it earlier can auto-continue in-flight routes.
+      await Promise.all(continuingModes);
+      await page.unrouteAll({ behavior: "wait" });
     }
     await expect(trigger).toBeFocused();
     await expect(row).toContainText("✓Released June 15, 2020");
