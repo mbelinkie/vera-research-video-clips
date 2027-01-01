@@ -2544,6 +2544,123 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 246, "y": 201, "width": 308, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 214, "y": 201, "width": 308, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 246, "y": 189, "width": 308, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>span:2",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "They get an email and show here as pending until they accept.",
+                    "app": "They show here as pending until they accept."
+                  }
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -3685,6 +3802,312 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 216, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 184, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 216, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 184, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 216, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 184, "y": 206, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 216, "y": 337, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 184, "y": 337, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 216, "y": 342, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 184, "y": 98, "width": 496, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in both modes, including settings, managing members, approving and releasing.",
+                    "app": "Manage Research, settings and members; only the Owner can delete or transfer ownership."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 495.88, "app": 497.89 }]
+              }
+            ]
+          }
         }
       ]
     },
@@ -4760,6 +5183,266 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 215, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 183, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 215, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 183, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 215, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 183, "y": 347, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 215, "y": 478, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 183, "y": 478, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 215, "y": 120, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 183, "y": 88, "width": 495, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Write the script and do everything in Research. Can’t change settings or manage members.",
+                    "app": "Research and write the script. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 494.98, "app": 442.94 }]
+              }
+            ]
+          }
         }
       ]
     },
@@ -5805,6 +6488,318 @@
               }
             ]
           }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 481, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 657, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 657, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:5>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 521, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 277, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 217, "y": 253, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 185, "y": 221, "width": 449, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Everything in Research. In Authoring, read and comment only.",
+                    "app": "Read and write Research items. Can’t change shared settings or manage members."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 335.64, "app": 451.83 }]
+              }
+            ]
+          }
         }
       ]
     },
@@ -6260,6 +7255,1485 @@
                   }
                 ]
               }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1280x800",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Off. Only the owner can change this.",
+                    "app": "Off. Only the owner can enable this."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:6>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 198.06, "app": 194.17 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-516-reader-privacy",
+      "difference": "Editors, Researchers and Viewers see no email addresses, and no ⋯ button on their own row, so their role sits 34 px further right. The design shows both.",
+      "reason": "Other members' contact details stay private from people who can't manage members. Claude decided on December 26, while the Producer was away, to keep the app as it is; on December 29 the Producer asked for that decision to be recorded.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 375, "width": 29, "height": 29 },
+              { "x": 251, "y": 251, "width": 119, "height": 12 },
+              { "x": 251, "y": 296, "width": 121, "height": 12 },
+              { "x": 251, "y": 393, "width": 127, "height": 12 },
+              { "x": 839, "y": 380, "width": 66, "height": 18 },
+              { "x": 251, "y": 526, "width": 124, "height": 12 },
+              { "x": 251, "y": 622, "width": 124, "height": 12 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Jonah Lee"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 577.86, "app": 611.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 577.86, "app": 611.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 577.86, "app": 611.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 66.14, "app": 32.14 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 375.34, "app": 381.88 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-editor-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 375, "width": 29, "height": 29 },
+              { "x": 219, "y": 251, "width": 119, "height": 12 },
+              { "x": 219, "y": 296, "width": 121, "height": 12 },
+              { "x": 219, "y": 393, "width": 127, "height": 12 },
+              { "x": 839, "y": 380, "width": 66, "height": 18 },
+              { "x": 219, "y": 526, "width": 124, "height": 12 },
+              { "x": 219, "y": 622, "width": 124, "height": 12 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Jonah Lee"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 609.86, "app": 643.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 609.86, "app": 643.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 609.86, "app": 643.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 66.14, "app": 32.14 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 375.34, "app": 381.88 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 838.86, "app": 872.86 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 508, "width": 29, "height": 29 },
+              { "x": 251, "y": 251, "width": 119, "height": 12 },
+              { "x": 251, "y": 296, "width": 121, "height": 12 },
+              { "x": 251, "y": 393, "width": 127, "height": 12 },
+              { "x": 251, "y": 526, "width": 124, "height": 12 },
+              { "x": 809, "y": 514, "width": 96, "height": 18 },
+              { "x": 251, "y": 622, "width": 124, "height": 12 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Wren Okafor"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 547.36, "app": 581.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 547.36, "app": 581.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 547.36, "app": 581.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 96.64, "app": 62.64 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 508.7, "app": 515.23 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-researcher-view",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 508, "width": 29, "height": 29 },
+              { "x": 219, "y": 251, "width": 119, "height": 12 },
+              { "x": 219, "y": 296, "width": 121, "height": 12 },
+              { "x": 219, "y": 393, "width": 127, "height": 12 },
+              { "x": 219, "y": 526, "width": 124, "height": 12 },
+              { "x": 809, "y": 514, "width": 96, "height": 18 },
+              { "x": 219, "y": 622, "width": 124, "height": 12 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Wren Okafor"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 579.36, "app": 613.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 579.36, "app": 613.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 579.36, "app": 613.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 96.64, "app": 62.64 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 508.7, "app": 515.23 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 808.36, "app": 842.36 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 604, "width": 29, "height": 29 },
+              { "x": 251, "y": 251, "width": 119, "height": 12 },
+              { "x": 251, "y": 296, "width": 121, "height": 12 },
+              { "x": 251, "y": 393, "width": 127, "height": 12 },
+              { "x": 251, "y": 526, "width": 124, "height": 12 },
+              { "x": 251, "y": 622, "width": 124, "height": 12 },
+              { "x": 833, "y": 610, "width": 72, "height": 18 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Dana Reyes"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 571.83, "app": 605.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 571.83, "app": 605.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 571.83, "app": 605.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 72.17, "app": 38.17 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 604.88, "app": 611.41 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-viewer",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 877, "y": 604, "width": 29, "height": 29 },
+              { "x": 219, "y": 251, "width": 119, "height": 12 },
+              { "x": 219, "y": 296, "width": 121, "height": 12 },
+              { "x": 219, "y": 393, "width": 127, "height": 12 },
+              { "x": 219, "y": 526, "width": 124, "height": 12 },
+              { "x": 219, "y": 622, "width": 124, "height": 12 },
+              { "x": 833, "y": 610, "width": 72, "height": 18 }
+            ]
+          },
+          "structure": {
+            "absent": [
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>button:1",
+                "tag": "button",
+                "text": "⋯",
+                "label": "More actions for Dana Reyes"
+              }
+            ],
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "alex@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 119.84, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "mira@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:1>ul:2>li:1>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 121.52, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "jonah@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:2>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 127.61, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "wren@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:3>ul:2>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.92, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 603.83, "app": 637.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 603.83, "app": 637.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.height"],
+                "values": [{ "design": 14.94, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1",
+                "properties": ["box.width"],
+                "values": [{ "design": 603.83, "app": 637.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [{ "design": "dana@harborlights.org", "app": "" }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.height"],
+                "values": [{ "design": 14, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 124.63, "app": 0 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.height"],
+                "values": [{ "design": 28, "app": 14.94 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.width"],
+                "values": [{ "design": 72.17, "app": 38.17 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2",
+                "properties": ["box.y"],
+                "values": [{ "design": 604.88, "app": 611.41 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:2>span:0>span:0",
+                "properties": ["box.x"],
+                "values": [{ "design": 832.83, "app": 866.83 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-516-invitation-created",
+      "difference": "After an invitation the app says “Invitation created. Access begins only after acceptance.” and counts it as pending, where the design says it was sent to an address. The row's time is the test clock's.",
+      "reason": "VERA sends no invitation email, so it can't say that one was sent. Claude decided on December 26, while the Producer was away, to keep the app as it is; on December 29 the Producer asked for that decision to be recorded.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 413, "y": 117, "width": 115, "height": 12 },
+              { "x": 282, "y": 239, "width": 533, "height": 13 },
+              { "x": 419, "y": 524, "width": 24, "height": 9 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "5 members · 3 can write the script",
+                    "app": "5 members · 3 can write the script · 1 invitation pending"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 193.83, "app": 313.11 }]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Invitation sent to noor.haddad@harborlights.org as Editor. They’ll show as a member once they accept.",
+                    "app": "Invitation created. Access begins only after acceptance."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 589.05, "app": 322.06 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Invited by Alex Rivera · Today 10:24",
+                    "app": "Invited by Alex Rivera · Today 15:00"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 192.45, "app": 192.27 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-invite-sent",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 381, "y": 117, "width": 115, "height": 12 },
+              { "x": 250, "y": 239, "width": 533, "height": 13 },
+              { "x": 387, "y": 524, "width": 24, "height": 9 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:0>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "5 members · 3 can write the script",
+                    "app": "5 members · 3 can write the script · 1 invitation pending"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:0>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 193.83, "app": 313.11 }]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Invitation sent to noor.haddad@harborlights.org as Editor. They’ll show as a member once they accept.",
+                    "app": "Invitation created. Access begins only after acceptance."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 589.05, "app": 322.06 }]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Invited by Alex Rivera · Today 10:24",
+                    "app": "Invited by Alex Rivera · Today 15:00"
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>div:4>ul:1>li:0>div:1>span:1>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 192.45, "app": 192.27 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-516-conflict-wording",
+      "difference": "When a role changed elsewhere, the app says “Jonah Lee’s role changed in another session” where the design names who changed it.",
+      "reason": "VERA doesn't know who changed it. Claude decided on December 26, while the Producer was away, to keep the app as it is; on December 29 the Producer asked for that decision to be recorded.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 226, "y": 228, "width": 635, "height": 12 },
+              { "x": 226, "y": 244, "width": 241, "height": 13 }
+            ]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Mira Chen changed Jonah Lee’s role a moment ago, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it.",
+                    "app": "Jonah Lee’s role changed in another session, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 626.64, "app": 635.03 }]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-conflict",
+          "viewport": "1024x768",
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Mira Chen changed Jonah Lee’s role a moment ago, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it.",
+                    "app": "Jonah Lee’s role changed in another session, so your change wasn’t made. Jonah Lee is now a Viewer. Choose again if you still want to change it."
+                  }
+                ]
+              },
+              {
+                "path": "div>div:1>div:1>span:2>span:0",
+                "properties": ["box.width"],
+                "values": [{ "design": 673.88, "app": 680.31 }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "members-516-open-to-join-question",
+      "difference": "The Open to join question ends “Researchers can read and write Research items.” where the design describes what a Researcher can do with the script.",
+      "reason": "The app's sentence is what a Researcher can do in Research. Claude decided on December 26, while the Producer was away, to keep the app as it is; on December 29 the Producer asked for that decision to be recorded.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386"
+      },
+      "applies": [
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [{ "x": 369, "y": 634, "width": 324, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>div:2>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read the script, its History and comments, and comment on it.",
+                    "app": "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read and write Research items."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "region": "research.account.members-open-to-join",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [{ "x": 337, "y": 602, "width": 324, "height": 12 }]
+          },
+          "structure": {
+            "ignore": [
+              {
+                "path": "div>div:1>div:1>div:7>div:2>span:0>span:0",
+                "properties": ["text"],
+                "values": [
+                  {
+                    "design": "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read the script, its History and comments, and comment on it.",
+                    "app": "Turn on Open to join? Anyone with a VERA account will be able to join Harbor Lights Explainer as a Researcher. Researchers can read and write Research items."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "onboarding-516-window-corners",
+      "difference": "The design's drawn window rounds its two lower corners, so 57 pixels there show what is behind it. The app fills a real window.",
+      "reason": "The corners belong to the design's drawing of a window, not to the page. Claude decided on December 26, while the Producer was away, to keep the app as it is; on December 29 the Producer asked for that decision to be recorded.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/516#issuecomment-8091765386"
+      },
+      "applies": [
+        {
+          "region": "research.account.onb-new-account",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 759, "width": 9, "height": 9 },
+              { "x": 1269, "y": 759, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.account.onb-new-account",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 727, "width": 9, "height": 9 },
+              { "x": 1013, "y": 727, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.account.onb-empty-name",
+          "viewport": "1280x800",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 759, "width": 9, "height": 9 },
+              { "x": 1269, "y": 759, "width": 9, "height": 9 }
+            ]
+          }
+        },
+        {
+          "region": "research.account.onb-empty-name",
+          "viewport": "1024x768",
+          "pixels": {
+            "rectangles": [
+              { "x": 0, "y": 727, "width": 9, "height": 9 },
+              { "x": 1013, "y": 727, "width": 9, "height": 9 }
             ]
           }
         }

@@ -1,9 +1,14 @@
-/** Makes the web pages from the test text, for web.spec.ts: node … <folder>. */
-import { loadHelp } from "../../apps/web/help-source.ts";
-import { buildHelpPages } from "../../scripts/build-help-pages.ts";
+/** Makes the isolated static hosting bundle from test text only: node … <folder>. */
+import { fileURLToPath } from "node:url";
+import { buildHelpHosting } from "../../scripts/build-help-hosting.ts";
 
-await buildHelpPages(
-  loadHelp("on", "tests/fixtures/help"),
-  process.argv[2]!,
+const site = process.argv[2];
+if (!site)
+  throw new Error("A dedicated temporary fixture output directory is required");
+const count = await buildHelpHosting(
+  "https://help.example/",
+  site,
   "https://vera.example/",
+  fileURLToPath(new URL("../fixtures/help/", import.meta.url)),
 );
+if (!count) throw new Error("No public fixture Help pages built");

@@ -13,7 +13,7 @@ import type { HelpPage, HelpText } from "./help-text.ts";
 export const publicPages = (help: HelpText) =>
   help.pages.filter(({ area }) => area === "research");
 
-const POLICY =
+export const HELP_WEB_POLICY =
   "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'";
 
 function Document({
@@ -35,7 +35,7 @@ function Document({
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="robots" content="noindex, nofollow, noarchive" />
         <meta name="referrer" content="no-referrer" />
-        <meta httpEquiv="Content-Security-Policy" content={POLICY} />
+        <meta httpEquiv="Content-Security-Policy" content={HELP_WEB_POLICY} />
         <title>{page ? `${page.title} · VERA Help` : "VERA Help"}</title>
         <link rel="stylesheet" href={`${home}help.css`} />
       </head>

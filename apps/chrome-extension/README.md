@@ -53,4 +53,22 @@ Don't switch it on for everyone until #905 is done.
 - A page that scrolls inside a panel gives its first screen only. Words inside embedded frames, form fields and pictures aren't recorded. List numbers and text that a style sheet adds aren't either.
 - `page-agent.js` runs in the page and puts it back when the capture ends, for any reason.
 
+### Timing a toolbar save in a test profile
+
+In a disposable Chrome profile, load the unpacked extension against a test Research server. Open the extension's service worker inspector from `chrome://extensions` and paste this into the worker console.
+
+```js
+globalThis.veraCaptureTimingSink = (sample) =>
+  console.info("VERA toolbar capture timings (ms)", sample);
+```
+
+Save the same public page or test fixture with whole-page capture off and then on. Keep the viewport, zoom and display scale fixed. Each sample describes one worker attempt, with milliseconds measured from when the worker starts the accepted save.
+
+- `quickReady` marks the end of the quick capture. Subtract `quickSend` from `quickReceipt` for the quick delivery wait. `quickQueued` means it went into the offline queue.
+- With whole-page capture on, `longStart` follows the quick save. `tabRestored` marks when the worker has put the page back. Compare that time with `longReady` after encoding and `longReceipt` after delivery. A queued whole page records `longQueued`.
+- `wholePage` gives preliminary scrolling, screenshot, retry, restoration and encoding timings. Stages can overlap. Compare elapsed milestones when measuring time to get the tab back or finish the save.
+- `finished` marks the end of the attempt, including failed or queued attempts. Milestones for unreached stages are absent.
+
+The hook receives only timings and counts. Remove it with `delete globalThis.veraCaptureTimingSink`. It also disappears on worker restart.
+
 Offline delivery uses the Chrome [alarms permission](https://developer.chrome.com/docs/extensions/reference/permissions-list), which has no install warning. Confirmed payloads are retained in extension-origin IndexedDB, with the original save time and account, but never the installation key.
