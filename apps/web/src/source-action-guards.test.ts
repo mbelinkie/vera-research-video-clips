@@ -95,6 +95,30 @@ describe("source action admission and receipts", () => {
       currentArticlePersonQuote(
         true,
         original,
+        [{ ...second, version: quote.version }],
+        quote,
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
+        [quote],
+        { ...quote, sourceId: id(8) },
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
+        [quote],
+        { ...quote, projectId: id(8) },
+      ),
+    ).toBeUndefined();
+    expect(
+      currentArticlePersonQuote(
+        true,
+        original,
         [{ ...quote, version: 2 }],
         quote,
       ),
