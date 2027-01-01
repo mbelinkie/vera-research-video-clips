@@ -106,7 +106,7 @@ const cases = [
     "premature workspace",
     hosted,
     [['linkedProjectId && projectAccess !== "member"', "false"]],
-    browser(delayed, /Checking project access/),
+    browser(delayed, /Loading project/),
   ],
   [
     "obsolete membership callback",

@@ -361,6 +361,14 @@ it("keeps intro and outro data and pictures project-scoped", () => {
   }
 });
 
+it("serves the list of Authoring files to fetch ahead as a page file", () => {
+  // Research reads it while idle (#1317). A page file is not activity and
+  // spends no usage place.
+  const path = "/next/bundle-files.js";
+  expect(matchAuthoringAddress("GET", path)).toEqual({ kind: "asset", path });
+  expect(methodMismatches(path, ["GET"])).toEqual([]);
+});
+
 it("admits the bundled preview font by exact GET path", () => {
   const font = "/next/saira-extra-condensed-semibold.ttf";
   expect(matchAuthoringAddress("GET", font)).toEqual({
@@ -421,10 +429,14 @@ function drift(snapshot: readonly string[], live: readonly string[]): string[] {
 }
 
 const checkout = process.env.VERA_AUTHORING_CHECKOUT;
+// Authoring adds this one with vera-script-to-timeline#2605. Either side may
+// land first, so the snapshot does not hold it yet.
+const aheadList = "/next/bundle-files.js";
 it.skipIf(!checkout)(
   "names every address added to or missing from the Authoring snapshot",
   () => {
-    expect(drift(addresses, readInventory(checkout!))).toEqual([]);
+    const live = readInventory(checkout!).filter((path) => path !== aheadList);
+    expect(drift(addresses, live)).toEqual([]);
   },
 );
 

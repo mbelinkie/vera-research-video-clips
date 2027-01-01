@@ -1,0 +1,48 @@
+/* #1316: the loading page keeps Research's own frame, the header's place and
+   the page's edges, so nothing moves when the project appears. */
+.shell:has(> .project-loading) {
+  padding-inline: 8px;
+}
+
+.shell:has(> .project-loading) > .research-frame-header {
+  margin-bottom: 0;
+}
+
+.project-loading {
+  padding-block-start: 48px;
+}
+
+/* The header's two rows (TL1104 r2), empty but for the logo, at the edges the
+   header has. Not the header's class: nothing may take this for the header. */
+.shell > .project-loading-bar {
+  margin: -32px -8px 0;
+  padding: 8px 14px;
+  background: #161920;
+  border-bottom: 1px solid #262b33;
+}
+
+.project-loading-bar-top {
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding-inline-start: 2px;
+}
+
+.project-loading-bar-tabs {
+  box-sizing: border-box;
+  height: 38px;
+  margin-top: 6px;
+  border-top: 1px solid #262b33;
+}
+
+@media (max-width: 1024px) {
+  .shell > .project-loading-bar {
+    padding: 7px 10px;
+  }
+}
+
+@media (max-width: 840px) {
+  .shell > .project-loading-bar {
+    margin-top: -18px;
+  }
+}

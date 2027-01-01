@@ -111,6 +111,8 @@ import {
   PlannedDowntimeBanner,
 } from "./planned-downtime.tsx";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
+import { useAuthoringFilesAhead } from "./authoring-files-ahead.ts";
+import { ProjectLoading, ProjectLoadingBar } from "./project-loading.tsx";
 import React, {
   useCallback,
   useEffect,
@@ -241,6 +243,9 @@ const fixtureMode = new URLSearchParams(window.location.search).get("fixture");
 const explicitFixture =
   fixtureMode === "english-word" || fixtureMode === "auto-word-timed";
 const timedCaptionDemo = fixtureMode === "auto-word-timed";
+
+/** How long a linked access check stays on the quiet loading page (#1316). */
+const ACCESS_QUIET_MS = 5_000;
 
 /** The exact source-rights snapshot a user confirms before any export. */
 function exportSourceRights(youtubeVideoId: string) {
@@ -1996,6 +2001,20 @@ function App() {
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
+  // The loading page has no account menu. A check still unanswered after a
+  // while falls back to the page that has Sign out.
+  const accessPending = Boolean(
+    unresolvedLinkedProject && projectAccess === "pending",
+  );
+  const [accessSlow, setAccessSlow] = useState(false);
+  useEffect(() => {
+    if (!accessPending) return;
+    const timer = window.setTimeout(() => setAccessSlow(true), ACCESS_QUIET_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setAccessSlow(false);
+    };
+  }, [accessPending]);
   // A reopened project has no source link to keep. Once access is confirmed
   // it is the same as a project opened from Projects.
   useEffect(() => {
@@ -3713,6 +3732,7 @@ function App() {
           : undefined,
       )
     : undefined;
+  useAuthoringFilesAhead(sessionUserId, authoringHref !== undefined);
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
@@ -3994,6 +4014,15 @@ function App() {
     discordNotice.identity === sessionIdentity(session) ? (
       <DiscordAccountNotice message={discordNotice.message} />
     ) : null;
+  // One element under one key through every pending check of a project
+  // address, so the logo runs on and the words are announced once (#1316).
+  const projectLoading = <ProjectLoading key="project-loading" />;
+  const projectLoadingPage = (
+    <main className="shell">
+      <ProjectLoadingBar key="project-loading-bar" />
+      {projectLoading}
+    </main>
+  );
   if (browserMode && !session?.authenticated) {
     const alternate = showDiscordChoice(
       discordEnabled,
@@ -4068,6 +4097,13 @@ function App() {
         />
       );
     }
+    if (
+      accountScreen === "checking" &&
+      !explicitFixture &&
+      (linkedProjectId !== undefined ||
+        projectInAddress(window.location) !== undefined)
+    )
+      return projectLoadingPage;
     const polishSignIn =
       !ownerEntry &&
       (accountScreen === "welcome" ||
@@ -4246,7 +4282,10 @@ function App() {
     projectAccess !== "denied" &&
     session?.authenticated &&
     session.user
-  )
+  ) {
+    // A retry keeps the card it was pressed on.
+    if (accessPending && !accessSlow && linkedRetry === 0)
+      return projectLoadingPage;
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
@@ -4268,6 +4307,7 @@ function App() {
         onSignOut={() => void signOut()}
       />
     );
+  }
   if (projectAccess === "denied" && session?.authenticated && session.user)
     return (
       <ResearchNoAccessPage
@@ -4336,6 +4376,25 @@ function App() {
             Retry
           </button>
         </div>
+      </main>
+    );
+  // Until this project is admitted, nothing of the older workspace below may
+  // show. The first two slots match the page's, so the header stays mounted.
+  if (hosted && activeProject && !activeEntry)
+    return (
+      <main className="shell" ref={projectView}>
+        {youtubeComments.overlay}
+        <ProjectDraftContext.Provider value={projectDraftRegistry}>
+          {frameHeader}
+        </ProjectDraftContext.Provider>
+        {sessionIssue && (
+          <div className="session-panel" role="status">
+            <p role="alert">{sessionIssue}</p>
+          </div>
+        )}
+        {plannedDowntimeBanner}
+        {discordAccountNotice}
+        {projectLoading}
       </main>
     );
   return (
@@ -4450,9 +4509,6 @@ function App() {
             Library
           </button>
         </nav>
-      )}
-      {activeProject && hosted && !activeEntry && (
-        <p role="status">Checking project access…</p>
       )}
       {activeProject && (!hosted || activeEntry) && (
         <ProjectDraftContext.Provider value={projectDraftRegistry}>

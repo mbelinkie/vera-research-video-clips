@@ -8438,12 +8438,13 @@ async function expectNeutralLink(
   page: Page,
   reads: string[],
   name: string,
-  signedOut = false,
+  noHeader = false,
 ) {
-  // The page has the VERA header outside a project (#800), and none of the
-  // header's project parts: title, switcher, tabs, role or settings gear.
+  // The page has the VERA header outside a project (#800), or none at all
+  // (sign-in, and the quiet loading page of #1316), and none of the header's
+  // project parts: title, switcher, tabs, role or settings gear.
   const header = page.locator("[data-product-nav]");
-  if (signedOut) await expect(header).toHaveCount(0);
+  if (noHeader) await expect(header).toHaveCount(0);
   else {
     await expect(header.getByRole("heading")).toHaveText(["Projects"]);
     await expect(header).not.toContainText(name);
@@ -8538,9 +8539,9 @@ for (const allowed of [false, true]) {
         expect(first.status()).toBe(delayed === "list" && !allowed ? 403 : 200);
         await first.finished();
         await expect(
-          page.getByText("Checking project access…", { exact: true }),
+          page.getByText("Loading project…", { exact: true }),
         ).toBeVisible();
-        await expectNeutralLink(page, targetReads, name);
+        await expectNeutralLink(page, targetReads, name, true);
         release();
         if (allowed) {
           await expect(page.locator("[data-toptitle]")).toHaveText(name);
@@ -8599,6 +8600,73 @@ for (const allowed of [false, true]) {
     });
   }
 }
+
+test("1316 a slow project address shows only the loading page until the project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const checks = [deferred(), deferred(), deferred()];
+  const [sessionCheck, accessCheck, admissionCheck] = checks;
+  try {
+    await (await signIn(context, "alice")).close();
+    const name = `Slow open ${crypto.randomUUID()}`;
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", { name }),
+    );
+    const page = await context.newPage();
+    // Every session read waits, however often it is asked.
+    await page.route("**/cloud-api/api/session", async (route) => {
+      await sessionCheck!.promise;
+      await route.continue();
+    });
+    // The first read is the link's access check, the next one the admission.
+    let reads = 0;
+    await page.route(
+      `**${accessListPath}/${project.id}/my-membership`,
+      async (route) => {
+        const check = ++reads === 1 ? accessCheck! : admissionCheck!;
+        await check.promise;
+        await route.continue();
+      },
+    );
+    await page.goto(`/p/${project.id}/research`, {
+      waitUntil: "domcontentloaded",
+    });
+    const status = page.getByRole("status");
+    const logo = page.locator(".project-loading");
+    const expectQuiet = async () => {
+      await expect(
+        status.filter({ hasText: "Loading project…" }),
+      ).toBeVisible();
+      await expect(page.getByText("Sign in to VERA")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Projects" })).toHaveCount(
+        0,
+      );
+      await expect(page.getByText("Load video")).toHaveCount(0);
+      await expect(page.locator("#video-url")).toHaveCount(0);
+    };
+    await expectQuiet();
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    // The same element through all three checks: one announcement.
+    await logo.evaluate((node) => node.setAttribute("data-first", ""));
+    sessionCheck!.release();
+    await expect.poll(() => reads).toBe(1);
+    await expectQuiet();
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    await expect(logo).toHaveAttribute("data-first", "");
+    accessCheck!.release();
+    await expect.poll(() => reads).toBeGreaterThan(1);
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    await expectQuiet();
+    await expect(logo).toHaveAttribute("data-first", "");
+    admissionCheck!.release();
+    await expect(logo).toHaveCount(0);
+    await expect(page.locator(".research-project")).toBeVisible();
+  } finally {
+    for (const check of checks) check.release();
+    await context.close();
+  }
+});
 
 test("RS-DF-10 linked refusal is identical for existing and nonexistent projects", async ({
   browser,
@@ -8681,9 +8749,12 @@ for (const viewport of [
         await expect(page.locator("body")).not.toContainText(id);
       };
       await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
+      await expect(page.getByRole("status")).toHaveText("Loading project…");
+      await expect(page.locator("[data-product-nav]")).toHaveCount(0);
+      // A check this slow falls back to the page with the account menu (#1316).
       await expect(
         page.getByRole("status").filter({ hasText: "Checking project access" }),
-      ).toBeVisible();
+      ).toBeVisible({ timeout: 15_000 });
       await expectStyled();
       await expect(card.getByRole("button")).toHaveCount(0);
 
@@ -8953,8 +9024,20 @@ for (const sameActor of [true, false]) {
           ),
         )
         .toBe(2);
-      await expect(page.getByText("Checking project access…")).toBeVisible();
-      await expectNeutralLink(page, reads, name);
+      // Either pending screen: a slow run falls back to the card (#1316).
+      const pending = page
+        .getByRole("status")
+        .filter({ hasText: /^(Loading project|Checking project access)…$/ });
+      const expectPending = async () => {
+        await expect(pending).toBeVisible();
+        await expectNeutralLink(
+          page,
+          reads,
+          name,
+          (await page.getByText("Loading project…").count()) > 0,
+        );
+      };
+      await expectPending();
       // Replace only synthetic test session cookies; do not navigate/reload
       // the page. The real focus-triggered session read observes the change.
       await oldContext.addCookies(await newContext.cookies());
@@ -8962,8 +9045,7 @@ for (const sameActor of [true, false]) {
       if (sameActor) {
         await secondMembership;
         await releaseOldLinkResponses(page);
-        await expect(page.getByText("Checking project access…")).toBeVisible();
-        await expectNeutralLink(page, reads, name);
+        await expectPending();
         releaseCurrent();
         await expect(page.locator("[data-toptitle]")).toHaveText(name);
         await expect(
