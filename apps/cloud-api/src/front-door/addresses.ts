@@ -4,7 +4,14 @@ const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const segments = "(?:/[A-Za-z0-9_-]+)*";
 
 export type AuthoringAddressKind =
-  "page" | "asset" | "account" | "sign-out" | "data" | "ticket" | "live";
+  | "page"
+  | "asset"
+  | "account"
+  | "sign-out"
+  | "data"
+  | "ticket"
+  | "live"
+  | "preview-byte";
 export type AuthoringAddress = Readonly<{
   kind: AuthoringAddressKind;
   methods: readonly string[];
@@ -83,6 +90,11 @@ export const authoringAddresses: readonly AuthoringAddress[] = [
     ),
   },
   {
+    kind: "preview-byte",
+    methods: ["GET"],
+    path: /^\/authoring\/script-preview-media\/bytes\/[a-f0-9]{64}\/(?:original|video|sound|photo)$/u,
+  },
+  {
     // Editing commands name their project in the body. The bare words other
     // tickets or the front door own are not commands.
     kind: "data",
@@ -134,6 +146,7 @@ export function matchAuthoringAddress(
   for (const address of authoringAddresses) {
     const match = address.path.exec(path);
     if (!match) continue;
+    if (address.kind === "preview-byte" && path !== target) return undefined;
     const word = match.groups?.word;
     if (word !== undefined) {
       // Only DELETE uses this entry. Other methods use the usual project paths.

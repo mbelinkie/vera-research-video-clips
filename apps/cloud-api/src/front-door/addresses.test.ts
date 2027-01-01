@@ -121,7 +121,7 @@ const patternCases: Record<
   "^/authoring/script-preview-media/bytes/([a-f0-9]{64})/(original|video|sound|photo)$":
     ["original", "video", "sound", "photo"].map((kind) => [
       `/authoring/script-preview-media/bytes/${"a".repeat(64)}/${kind}`,
-      [],
+      ["GET"],
     ]),
   [String.raw`^/front-door/last-changes\?person=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
     [[`/front-door/last-changes?person=${id}`, []]],
