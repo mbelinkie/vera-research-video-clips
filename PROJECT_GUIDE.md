@@ -1230,6 +1230,14 @@ An item identifies its project source by `sourceId` and its kind by `clip`, `quo
 
 Quote `content.text` is the exact original text. Optional content fields include `speaker`, `speakerTitle`, `location`, `surroundingWords` (`before` and/or `after`), `highlight` (normalized `rectangles` and a one-based PDF `page` when applicable), and `citationOverride` (text). A library edit replaces the supplied quote content and preserves the most recently used display text. To record display text, PATCH with just `expectedVersion` and `latestDisplayText`. Read it from `content.latestDisplayText`, falling back to `content.text` when absent. The editor owns the display text of each individual placement.
 
+For image-only PDF pages, Recognize text runs a bundled English OCR model in a
+dedicated local renderer worker, one page at a time. Recognized words are
+provisional and scoped to the open reader session, source revision, and
+document digest. The original PDF and native text are unchanged. Find and
+selection use the recognized words and normalized page geometry; quote logging
+uses the existing authorized PDF quote endpoint. No recognition service
+receives document pixels or recognized text.
+
 For a newly qualified native PDF page picture, explicit selection of its
 captured quote can discover a separate immutable representation through
 `GET /api/projects/:projectId/pdfs/:sourceId/quotes/:quoteId/pdf-representation`.

@@ -301,6 +301,49 @@ export async function collectPdfPages(
   return { pages, noTextPages, unavailablePages };
 }
 
+/** Overlay provisional OCR on native image-only pages. The original index
+ * remains authoritative for native text and unavailable/skipped pages. */
+export function withRecognizedPdfPages(
+  index: PdfIndex,
+  recognized: ReadonlyMap<number, readonly PdfTextItem[]>,
+): PdfIndex {
+  if (!recognized.size) return index;
+  let chars = 0;
+  let items = 0;
+  let words = 0;
+  for (const page of index.pages) {
+    if (page.kind !== "text") continue;
+    chars += page.text.length;
+    items += page.items.length;
+    words += page.words.W.length;
+  }
+  const pages = index.pages.map((entry): IndexedPdfPage => {
+    const source = recognized.get(entry.page);
+    if (!source || entry.kind !== "no-text") return entry;
+    const page = indexPage(entry.page, source);
+    if (page.kind !== "text") return page;
+    if (
+      chars + page.text.length > maxDocumentChars ||
+      items + page.items.length > maxDocumentItems ||
+      words + page.words.W.length > maxDocumentWords
+    )
+      return { page: entry.page, kind: "unavailable", reason: "limit" };
+    chars += page.text.length;
+    items += page.items.length;
+    words += page.words.W.length;
+    return page;
+  });
+  return {
+    pages,
+    noTextPages: pages
+      .filter((page) => page.kind === "no-text")
+      .map((page) => page.page),
+    unavailablePages: pages
+      .filter((page) => page.kind === "unavailable")
+      .map((page) => page.page),
+  };
+}
+
 /** Scan the cached text cooperatively; the result is all-or-nothing. A
  * different query can cancel between pages without re-extracting the PDF. */
 export async function scanPdfMatches(
