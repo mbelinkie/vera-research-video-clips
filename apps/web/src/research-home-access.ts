@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
   type OwnHomeState,
   ProjectMemberRosterEntrySchema,
   ProjectMemberSchema,
@@ -25,6 +26,7 @@ export type HomeReadState = {
   own: OwnHomeState | null;
   confirmed?: HomeModeSnapshot | undefined;
   settled?: HomeModeScope | undefined;
+  activitySettled?: HomeModeScope | undefined;
 };
 
 /** Optional activity may survive a failed refresh, but it is never a fresh
@@ -53,31 +55,60 @@ export function useHomeRead(
     const controller = new AbortController();
     const active = () => !controller.signal.aborted && isCurrent();
     setHomeState((previous) =>
-      previous ? { ...previous, settled: undefined } : previous,
+      previous
+        ? { ...previous, settled: undefined, activitySettled: undefined }
+        : previous,
     );
-    // Losing this optional request must not take the signed-in page away.
-    void request("/api/home", { signal: controller.signal }, true, active)
+    const currentState = (
+      previous: HomeReadState | undefined,
+    ): HomeReadState =>
+      previous?.generation === scope.generation
+        ? previous
+        : { generation: scope.generation, own: null };
+    // Optional activity and authoritative navigation have independent receipts.
+    // Neither response may overwrite the other's state or revive an old list.
+    void request(
+      "/api/home/opening-modes",
+      { signal: controller.signal },
+      true,
+      active,
+    )
       .then((payload) => {
         if (!active()) return;
-        const own = OwnHomeStateSchema.parse(payload);
-        setHomeState({
-          generation: scope.generation,
-          own,
+        const own = OwnHomeOpeningModesSchema.parse(payload);
+        setHomeState((previous) => ({
+          ...currentState(previous),
           confirmed: { ...scope, own },
           settled: scope,
-        });
+        }));
       })
       .catch(() => {
         if (!active()) return;
         setHomeState((previous) => ({
-          generation: scope.generation,
-          own: previous?.generation === scope.generation ? previous.own : null,
+          ...currentState(previous),
           confirmed:
             previous?.confirmed?.generation === scope.generation &&
             previous.confirmed.projects === scope.projects
               ? previous.confirmed
               : undefined,
           settled: scope,
+        }));
+      });
+    void request("/api/home", { signal: controller.signal }, true, active)
+      .then((payload) => {
+        if (!active()) return;
+        const own = OwnHomeStateSchema.parse(payload);
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          own,
+          activitySettled: scope,
+        }));
+      })
+      .catch(() => {
+        if (!active()) return;
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          activitySettled: scope,
         }));
       });
     return () => controller.abort();

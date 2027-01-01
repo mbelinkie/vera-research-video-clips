@@ -427,7 +427,8 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         const path = new URL(request.url()).pathname;
         if (
           path === `/p/${id}/research` ||
-          path === `/api/projects/${id}/opened`
+          (path === `/cloud-api/api/projects/${id}/opened` &&
+            request.method() === "POST")
         )
           wrongModeRequests.push(path);
       });
@@ -442,20 +443,23 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         // Restored from the list, and open for work again in both modes.
         await ownerPage.locator("[data-archived-link]").click();
         if (delayed) {
-          await ownerPage.route("**/api/home", async (route) => {
-            const response = await route.fetch();
-            const payload = response.ok() ? await response.json() : null;
-            const row = payload?.projects?.find(
-              (project: { projectId: string }) => project.projectId === id,
-            );
-            // Only hold a real response that contains the restored member. An
-            // older active-only list must not satisfy this synchronization.
-            if (row) {
-              heldMode = row.opensIn;
-              await modeRelease;
-            }
-            await route.fulfill({ response });
-          });
+          await ownerPage.route(
+            "**/cloud-api/api/home/opening-modes",
+            async (route) => {
+              const response = await route.fetch();
+              const payload = response.ok() ? await response.json() : null;
+              const row = payload?.projects?.find(
+                (project: { projectId: string }) => project.projectId === id,
+              );
+              // Only hold a real response that contains the restored member. An
+              // older active-only list must not satisfy this synchronization.
+              if (row) {
+                heldMode = row.opensIn;
+                await modeRelease;
+              }
+              await route.fulfill({ response });
+            },
+          );
         }
         await ownerPage.locator(`[data-restore="${id}"]`).click();
         const restored = ownerPage.locator(`[data-popen="${id}"]`);

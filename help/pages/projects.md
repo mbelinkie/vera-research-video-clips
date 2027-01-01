@@ -45,8 +45,9 @@ changed while an export is queued, and clip ranges you set by hand while word
 timing is pending. Home opens each project in the mode you last used, if
 available to you. A project card waits until VERA knows which mode to open,
 including when a project comes back from Archive. If the opening mode
-couldn’t be loaded, choose **Try again**. Home keeps any activity it already
-loaded if an activity refresh fails.
+couldn’t be loaded, choose **Try again**. Once the opening mode is known,
+you can open the project even while its activity is loading. Home keeps any
+activity it already loaded if an activity refresh fails.
 Times use your local clock, for example “Today 9:42 am”.
 **Sort: Last update** puts the most recent Research or available Authoring
 change first. Projects with no activity time appear last.

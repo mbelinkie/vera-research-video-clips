@@ -4,6 +4,7 @@ import { releaseDate } from "../project-release.ts";
 import type {
   HomeLastChange,
   OwnHomeState,
+  OwnHomeOpeningModes,
   ProjectSummary,
   ProjectRole,
   ShellMode,
@@ -35,7 +36,7 @@ export type HomeModeScope = {
   generation: number;
   projects: readonly { id: string }[];
 };
-export type HomeModeSnapshot = HomeModeScope & { own: OwnHomeState };
+export type HomeModeSnapshot = HomeModeScope & { own: OwnHomeOpeningModes };
 export type HomeModeReadiness =
   { status: "ready"; mode: ShellMode } | { status: "pending" | "unavailable" };
 

@@ -422,21 +422,31 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
       },
     ],
   });
+  const modePayload = (mode: "research" | "authoring") => ({
+    authoringGated: false,
+    projects: [{ projectId: project.id, opensIn: mode }],
+  });
   const reads: {
     resolve(value: unknown): void;
     reject(error: Error): void;
     signal?: AbortSignal | null | undefined;
     active(): boolean;
   }[] = [];
+  const activityReads: typeof reads = [];
   const read = vi.fn(
     (
-      _path: string,
+      path: string,
       init: RequestInit,
       _optional: boolean,
       active: () => boolean,
     ) =>
       new Promise<unknown>((resolve, reject) =>
-        reads.push({ resolve, reject, signal: init.signal, active }),
+        (path === "/api/home/opening-modes" ? reads : activityReads).push({
+          resolve,
+          reject,
+          signal: init.signal,
+          active,
+        }),
       ),
   );
   const otherRequest = vi.fn(async () => []);
@@ -496,7 +506,7 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
     currentRead = false;
     expect(reads[0]!.signal?.aborted).toBe(false);
     expect(reads[0]!.active()).toBe(false);
-    await act(async () => reads[0]!.resolve(payload("research")));
+    await act(async () => reads[0]!.resolve(modePayload("research")));
     expect(panel.host.querySelector(selector)).toBeNull();
     currentRead = true;
     await panel.rerender(<Home listed={restored} />);
@@ -515,18 +525,28 @@ test("1244 the first actionable restored card uses the fresh saved mode, with st
     await act(async () => panel.click(panel.find("[data-home-mode-retry]")));
     expect(reads).toHaveLength(3);
     expect(panel.host.querySelector(selector)).toBeNull();
-    await act(async () => reads[2]!.resolve(payload("authoring")));
+    await act(async () => reads[2]!.resolve(modePayload("authoring")));
+    // The optional activity is still held; the authoritative mode is enough.
+    expect(activityReads).toHaveLength(3);
     const firstCard = panel.find<HTMLAnchorElement>(selector);
     expect(firstCard.getAttribute("href")).toBe(`/p/${project.id}/authoring`);
     expect(firstCard.getAttribute("aria-label")).toContain("in Authoring");
     expect(panel.host.textContent).toContain("Opens in Authoring");
     await act(async () => panel.click(firstCard));
     expect(opened).toHaveBeenCalledExactlyOnceWith(project.id, "authoring");
+    // Stale/different optional mode metadata must not replace the receipt.
+    await act(async () => activityReads[2]!.resolve(payload("research")));
+    expect(panel.find(selector).getAttribute("href")).toBe(
+      `/p/${project.id}/authoring`,
+    );
     await panel.rerender(<Home listed={restored} visible={false} />);
     await panel.rerender(<Home listed={restored} />);
     expect(reads).toHaveLength(4);
     expect(panel.host.querySelector(selector)).toBeNull();
-    await act(async () => reads[3]!.resolve(payload("research")));
+    await act(async () => reads[3]!.resolve(modePayload("research")));
+    await act(async () =>
+      activityReads[3]!.reject(new Error("activity unavailable")),
+    );
     expect(panel.find(selector).getAttribute("href")).toBe(
       `/p/${project.id}/research`,
     );

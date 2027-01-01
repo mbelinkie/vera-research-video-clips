@@ -4189,7 +4189,7 @@ function App() {
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
         status={homeStatus}
-        activityPending={currentHome?.settled?.projects !== projects}
+        activityPending={currentHome?.activitySettled?.projects !== projects}
         openingMode={openingMode}
         rosters={rosters}
         own={own}

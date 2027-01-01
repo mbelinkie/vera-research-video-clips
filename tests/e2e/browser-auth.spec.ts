@@ -11716,6 +11716,28 @@ test("1103 Home keeps loaded activity when a return to Home cannot refresh it", 
             },
           }),
     );
+    await context.route(
+      "**/cloud-api/api/home/opening-modes",
+      async (route) => {
+        const response = await route.fetch();
+        const modes = await response.json();
+        // This fixture deliberately supplies an Authoring mode for the cached
+        // row. Activity is independent and is allowed to fail on return.
+        await route.fulfill({
+          response,
+          json: {
+            ...modes,
+            authoringGated: false,
+            projects: modes.projects.map(
+              (project: { projectId: string; opensIn: string }) =>
+                project.projectId === cached.id
+                  ? { ...project, opensIn: "authoring" }
+                  : project,
+            ),
+          },
+        });
+      },
+    );
     await page.reload();
     const cachedRow = row(cached.id);
     const checkActivity = async () => {

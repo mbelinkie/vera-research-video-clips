@@ -240,17 +240,23 @@ describe("offline production fixture route model", () => {
     expect(json(home)).toMatchObject({
       projects: [{ projectId, opensIn: "research" }],
     });
+    expect(json(home + "/opening-modes")).toEqual({
+      authoringGated: true,
+      projects: [{ projectId, opensIn: "research" }],
+    });
     const opened = (path: string, method = "POST") =>
       route({ url: origin + path, method }).kind;
     expect(opened(scope + "/opened")).toBe("json");
     for (const path of [
       home,
+      home + "/opening-modes",
       scope + "/opened?x=1",
       scope.replace(projectId, "wrong") + "/opened",
     ])
       expect(opened(path), path).toBe("blocked");
     expect(opened(scope + "/opened", "GET")).toBe("blocked");
     expect(opened(home + "?x=1", "GET")).toBe("blocked");
+    expect(opened(home + "/opening-modes?x=1", "GET")).toBe("blocked");
   });
 
   it("admits only scoped validated keyword projection POSTs and sorts the whole 500/50 fixture", () => {
