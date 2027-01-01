@@ -11,6 +11,7 @@ import {
   ProjectSummarySchema,
   ProjectMemberSummarySchema,
   OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
   OwnProjectMembershipSchema,
   PdfPreparationStatusSchema,
   ProjectKeywordCatalogSchema,
@@ -389,6 +390,13 @@ export function createRouteModel(
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
+    if (path === "/cloud-api/api/home/opening-modes" && !url.search)
+      return reply(
+        OwnHomeOpeningModesSchema.parse({
+          authoringGated: true,
+          projects: [{ projectId, opensIn: "research" }],
+        }),
+      );
     if (path === "/cloud-api/api/home" && !url.search)
       return reply(
         OwnHomeStateSchema.parse({

@@ -1814,6 +1814,16 @@ export function createCloudApi(
       : catalog.listProjects(actor, false, state);
   });
 
+  // Opening modes are authoritative, but optional activity must not block them.
+  app.get("/api/home/opening-modes", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const actor = await authenticate(request);
+    return catalog.getOwnHomeOpeningModes(
+      actor,
+      authoringGated(request, actor.userId),
+    );
+  });
+
   /** Each person's own view of their projects, never anyone else's (#306). */
   app.get("/api/home", async (request, reply) => {
     reply.header("cache-control", "private, no-store");

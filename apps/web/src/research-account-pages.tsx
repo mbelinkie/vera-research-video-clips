@@ -17,6 +17,7 @@ import {
   veraHomeValues,
   isOtherProject,
   type HomeProject,
+  type HomeModeReadiness,
   type HomeRoster,
   type HomeSort,
   type HomeStatus,
@@ -147,6 +148,8 @@ export function FirstProjectPage({
   rosters,
   own,
   activityPending,
+  authoringGated,
+  openingMode,
   ownProjectNames = projects.map((project) => project.name),
   onOpen = () => {},
   onBeginCreate,
@@ -173,6 +176,8 @@ export function FirstProjectPage({
   /** The person's own last modes and what is new to them (#306). */
   own?: OwnHomeState | undefined;
   activityPending?: boolean | undefined;
+  authoringGated?: boolean | undefined;
+  openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   ownProjectNames?: readonly string[];
   onOpen?(id: string): void;
   onBeginCreate?(): void;
@@ -247,18 +252,81 @@ export function FirstProjectPage({
     };
     toastTimer.current = setTimeout(expire, 6000);
   };
+  // A fresh Home list temporarily removes member cards until its own mode
+  // receipt arrives. Remember the target by identity, not by its old DOM node.
+  const [returnFocus, setReturnFocus] = useState<{
+    projectId: string;
+    onlyIfIdle: boolean;
+    waiting?: boolean;
+  } | null>(null);
   const closeRelease = () => {
+    if (releaseDialog)
+      setReturnFocus({ projectId: releaseDialog.id, onlyIfIdle: false });
     setReleaseDialog(null);
     pendingCommand.current = null;
-    const opener = releaseOpener.current;
-    if (opener?.isConnected) opener.focus();
-    else
-      root.current
-        ?.querySelector<HTMLElement>(
-          "[data-release-menu-trigger], [data-popen], [data-newp-btn]",
-        )
-        ?.focus();
   };
+  useLayoutEffect(() => {
+    if (!returnFocus) return;
+    const page = root.current;
+    if (!page || renderInstead || releaseDialog || closure || open) {
+      setReturnFocus(null);
+      return;
+    }
+    const doc = page.ownerDocument;
+    const active = doc.activeElement;
+    if (
+      (returnFocus.onlyIfIdle || returnFocus.waiting) &&
+      active &&
+      active !== doc.body &&
+      active !== page
+    ) {
+      // Someone has already moved on; a delayed response must not steal focus.
+      setReturnFocus(null);
+      return;
+    }
+    const { projectId } = returnFocus;
+    const project = projects.find((p) => p.id === projectId);
+    const target =
+      page.querySelector<HTMLElement>(
+        `[data-release-menu-trigger="${projectId}"]`,
+      ) ?? page.querySelector<HTMLElement>(`[data-popen="${projectId}"]`);
+    if (target) {
+      target.focus();
+      setReturnFocus(null);
+      return;
+    }
+    if (
+      status === "loading" ||
+      (status === "ready" &&
+        project &&
+        openingMode?.(project).status === "pending")
+    ) {
+      // Use a neutral, non-actionable focus point while the target is absent.
+      // Never send Enter to the menu of a different project.
+      if (!returnFocus.waiting) {
+        page.focus();
+        setReturnFocus({ ...returnFocus, waiting: true });
+      }
+      return;
+    }
+    // The target is no longer visible or its mode read failed.
+    (
+      page.querySelector<HTMLElement>("[data-home-mode-retry]") ??
+      page.querySelector<HTMLElement>("[data-archived-link]") ??
+      page.querySelector<HTMLElement>("[data-newp-btn]") ??
+      page
+    ).focus();
+    setReturnFocus(null);
+  }, [
+    returnFocus,
+    projects,
+    status,
+    openingMode,
+    renderInstead,
+    releaseDialog,
+    closure,
+    open,
+  ]);
   const refreshLists = async () => {
     await onRefresh();
     if (releaseAlive.current) setArchivedRevision((n) => n + 1);
@@ -343,15 +411,8 @@ export function FirstProjectPage({
           ? `${action.project.name} is back.`
           : "The project changed or is no longer available. Nothing was undone here.",
       );
-      requestAnimationFrame(() => {
-        if (releaseAlive.current && document.activeElement === document.body)
-          (
-            root.current?.querySelector<HTMLElement>(
-              `[data-release-menu-trigger="${action.project.id}"]`,
-            ) ??
-            root.current?.querySelector<HTMLElement>("[data-archived-link]")
-          )?.focus();
-      });
+      if (releaseAlive.current)
+        setReturnFocus({ projectId: action.project.id, onlyIfIdle: true });
     } catch {
       warn("The projects couldn’t be read again. Reload the page.");
     } finally {
@@ -535,9 +596,11 @@ export function FirstProjectPage({
       if (sortActivity === next || rowPresses.current.size) return;
       const canHover = window.matchMedia?.("(any-hover: hover)").matches;
       const hovering = canHover && page.querySelector("[data-prow]:hover");
-      const rowInUse = page.querySelector(
-        '[data-prow]:focus-within, [data-release-menu-trigger][aria-expanded="true"]',
-      );
+      const focusedRow =
+        page.ownerDocument.activeElement?.closest("[data-prow]");
+      const rowInUse =
+        (focusedRow && page.contains(focusedRow)) ||
+        page.querySelector('[data-release-menu-trigger][aria-expanded="true"]');
       if (!hovering && !rowInUse) setSortActivity(next);
     };
     let frame: number | undefined;
@@ -582,6 +645,8 @@ export function FirstProjectPage({
     own,
     sortActivity,
     activityPending,
+    authoringGated,
+    openingMode,
     userId,
     tooltip,
     renderMenu: (project) => (
@@ -605,12 +670,17 @@ export function FirstProjectPage({
     onTooltip: setTooltip,
     onRetry: () => void onRefresh(),
   });
+  const modes = projects.map((project) => openingMode?.(project)?.status);
   const otherIds = new Set(projects.filter(isOtherProject).map((p) => p.id));
   const otherRows = homeValues.rows.filter((row) =>
     otherIds.has(String(row.id)),
   );
   return (
-    <div ref={root} className="research-frame-page research-home-page">
+    <div
+      ref={root}
+      tabIndex={-1}
+      className="research-frame-page research-home-page"
+    >
       <ResearchFrameHeader
         projectName=""
         role="viewer"
@@ -672,6 +742,21 @@ export function FirstProjectPage({
           accessPanel={
             status === "ready" ? (
               <>
+                {modes.includes("pending") && (
+                  <div role="status">Loading project opening modes…</div>
+                )}
+                {modes.includes("unavailable") && (
+                  <div role="alert">
+                    Some project opening modes couldn’t be loaded.{" "}
+                    <button
+                      type="button"
+                      data-home-mode-retry="1"
+                      onClick={() => void onRefresh()}
+                    >
+                      Try again
+                    </button>
+                  </div>
+                )}
                 {otherRows.length > 0 && (
                   <section
                     aria-label="Other projects"

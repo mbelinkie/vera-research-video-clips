@@ -11382,6 +11382,18 @@ for (const viewport of [
   });
 }
 
+// These fixtures deliberately show Authoring activity without running Authoring.
+// The separate authoritative gate must agree with that synthetic availability.
+async function allowSyntheticHomeAuthoring(context: BrowserContext) {
+  await context.route("**/cloud-api/api/home/opening-modes", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), authoringGated: false },
+    });
+  });
+}
+
 test("1103 Home settles activity order after the pointer and focus leave", async ({
   browser,
 }) => {
@@ -11436,6 +11448,7 @@ test("1103 Home settles activity order after the pointer and focus leave", async
         },
       });
     });
+    await allowSyntheticHomeAuthoring(context);
     const pending = page.waitForRequest(activityPath);
     await page.reload();
     await pending;
@@ -11608,6 +11621,8 @@ test("1103 Home project links work while activity is pending", async ({
     await pending;
 
     const row = page.locator(`[data-prow="${project.id}"]`);
+    await expect(row.locator("[data-a-na]")).toHaveText("Not available yet");
+    await expect(row.locator("[data-anew]")).toHaveCount(0);
     await expect(row.getByText("Loading your projects").first()).toBeVisible();
     await expect(row.getByText("Last update unavailable")).toHaveCount(0);
     await row.locator("[data-popen]").click();
@@ -11715,6 +11730,28 @@ test("1103 Home keeps loaded activity when a return to Home cannot refresh it", 
               ],
             },
           }),
+    );
+    await context.route(
+      "**/cloud-api/api/home/opening-modes",
+      async (route) => {
+        const response = await route.fetch();
+        const modes = await response.json();
+        // This fixture deliberately supplies an Authoring mode for the cached
+        // row. Activity is independent and is allowed to fail on return.
+        await route.fulfill({
+          response,
+          json: {
+            ...modes,
+            authoringGated: false,
+            projects: modes.projects.map(
+              (project: { projectId: string; opensIn: string }) =>
+                project.projectId === cached.id
+                  ? { ...project, opensIn: "authoring" }
+                  : project,
+            ),
+          },
+        });
+      },
     );
     await page.reload();
     const cachedRow = row(cached.id);
@@ -12633,6 +12670,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
         json: { ...activity, authoringGated: false },
       });
     });
+    await allowSyntheticHomeAuthoring(context);
     const page = await context.newPage();
     // 760×768, what the browser's own 125% zoom makes of it, and both sides of
     // the width where the updates move to a line of their own.

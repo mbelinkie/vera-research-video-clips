@@ -1209,6 +1209,18 @@ export const HomeLastChangeSchema = z.discriminatedUnion("who", [
     at: UtcTimestampSchema,
   }),
 ]);
+/** The current member's authoritative opening modes, independent of activity. */
+export const OwnHomeOpeningModesSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      opensIn: ShellModeSchema,
+    }),
+  ),
+});
+export type OwnHomeOpeningModes = z.infer<typeof OwnHomeOpeningModesSchema>;
+
 /** The person's own home (#306). A null last change means nobody has changed
  * that side. What Authoring did not say, or may not be told to this person, has
  * a null `authoringUpdated` and no `authoringLastChange` at all. */

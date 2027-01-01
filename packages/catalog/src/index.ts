@@ -15,6 +15,8 @@ import {
   OwnProjectShellStateSchema,
   PlannedDowntimeDismissalSchema,
   OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
+  type OwnHomeOpeningModes,
   type ObservedShellMode,
   type HomeLastChange,
   type OwnHomeState,
@@ -4997,6 +4999,35 @@ export class SharedProjectCatalog {
            research_seen_revision=GREATEST(project_member_shell_state.research_seen_revision,excluded.research_seen_revision)`,
         [projectId, actor.userId, observed.revision],
       );
+    });
+  }
+
+  /** Navigation needs only the current actor's active memberships and saved
+   * modes. Do not wait for optional activity or query Authoring to open Home. */
+  async getOwnHomeOpeningModes(
+    actor: AuthenticatedActor,
+    authoringGated: boolean,
+  ): Promise<OwnHomeOpeningModes> {
+    await this.requireRegistered(actor);
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT p.id, s.last_mode
+       FROM projects p JOIN project_members m ON m.project_id=p.id
+       JOIN users u ON u.id=m.user_id
+       LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       WHERE m.user_id=$1 AND u.external_subject=$2
+         AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
+       ORDER BY p.id`,
+      [actor.userId, actor.externalSubject],
+    );
+    return OwnHomeOpeningModesSchema.parse({
+      authoringGated,
+      projects: rows.map((row) => ({
+        projectId: row.id,
+        opensIn:
+          !authoringGated && row.last_mode === "authoring"
+            ? "authoring"
+            : "research",
+      })),
     });
   }
 

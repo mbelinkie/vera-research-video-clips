@@ -2,7 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
-import { LibraryItemSchema, type LibraryItem } from "@research-video/contracts";
+import {
+  LibraryItemSchema,
+  OwnHomeOpeningModesSchema,
+  type LibraryItem,
+} from "@research-video/contracts";
 import { buildLargeProject, now, projectId } from "./fixtures/large-project.ts";
 import { generatedRaster } from "./fixtures/image-raster.ts";
 import { createRouteModel } from "./fixtures/routes.ts";
@@ -252,6 +256,26 @@ test("generated Library pictures: requests, decode calls, visible paint and geom
               first,
               { ...first, id: otherProjectId, name: "Other image project" },
             ],
+          });
+        }
+        if (
+          url.pathname === "/cloud-api/api/home/opening-modes" &&
+          method === "GET" &&
+          !url.search
+        ) {
+          const modes = OwnHomeOpeningModesSchema.parse(decision.json);
+          return route.fulfill({
+            status: decision.status,
+            json: OwnHomeOpeningModesSchema.parse({
+              ...modes,
+              projects: [
+                ...modes.projects,
+                ...modes.projects.map((row) => ({
+                  ...row,
+                  projectId: otherProjectId,
+                })),
+              ],
+            }),
           });
         }
         return route.fulfill({
