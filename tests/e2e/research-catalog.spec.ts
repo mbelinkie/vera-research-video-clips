@@ -56,6 +56,7 @@ import {
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
+  OwnHomeOpeningModesSchema,
   NormalizedTranscriptSchema,
   encodeCompactClipEvidence,
 } from "@research-video/contracts";
@@ -484,6 +485,9 @@ async function research(
     [articleId]: { total: 2, unread: 1 },
     [videoId]: { total: 2, unread: 1 },
   };
+  const admittedProjectIds = options.attribution
+    ? [projectId, otherProjectId]
+    : [projectId];
   await page.route("**/cloud-api/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -582,12 +586,26 @@ async function research(
         ? route.fulfill({ status: 403, json: {} })
         : route.fulfill({ json: roster });
     }
+    // The signed-in fixture has no Authoring service. Home must receive the
+    // current member's opening mode for every admitted project, independently
+    // of the delayed/failed Sources attribution roster.
+    if (
+      path === "/api/home/opening-modes" &&
+      method === "GET" &&
+      options.attribution?.browserSession
+    )
+      return route.fulfill({
+        json: OwnHomeOpeningModesSchema.parse({
+          authoringGated: true,
+          projects: admittedProjectIds.map((projectId) => ({
+            projectId,
+            opensIn: "research",
+          })),
+        }),
+      });
     if (path === "/api/projects")
       return route.fulfill({
-        json: (options.attribution
-          ? [projectId, otherProjectId]
-          : [projectId]
-        ).map((scope) => ({
+        json: admittedProjectIds.map((scope) => ({
           id: scope,
           name: scope === projectId ? "Research fixture" : "Other fixture",
           description: "",
