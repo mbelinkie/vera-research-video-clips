@@ -6,9 +6,9 @@
  * the design's expression for Research mode, with the design's sample data
  * replaced by the app's.
  *
- * Research is the only mode this app runs, so Authoring is shown as the
- * design's rollout gate draws it: disabled, with its own "Coming later"
- * tooltip, in its own blue (#848). Presence keeps its width but is hidden in Research, as designed.
+ * Authoring uses the design's disabled rollout gate until the shared owner
+ * front door provides the admitted project's canonical mode address. Presence
+ * keeps its width but is hidden in Research, as designed.
  */
 import type { ComponentProps, MouseEvent } from "react";
 
@@ -28,7 +28,7 @@ export type ResearchTabKey = "sources" | "library";
 
 export type VeraHeaderUi = {
   /** Which header popover is open. */
-  open: "acct" | "settings" | null;
+  open: "acct" | "settings" | "vs" | null;
   /** The Authoring switch's "Coming later" tooltip. */
   naTip: boolean;
   /** The gear's "Project settings" tooltip. */
@@ -38,6 +38,7 @@ export type VeraHeaderUi = {
 export type VeraHeaderInput = {
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   /** The signed-in member; `handle` when the session names one. */
   account: { name: string; handle?: string | undefined };
   wide: boolean;
@@ -46,6 +47,8 @@ export type VeraHeaderInput = {
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   onGoHome?(): void;
+  authoringHref?: string | undefined;
+  authoringGated?: boolean | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   ui?: VeraHeaderUi;
@@ -59,6 +62,7 @@ export type VeraHeaderInput = {
   home?: { onNew(): void; canStartProjects?: boolean } | undefined;
   /** The gear opens Project settings (only once the app can fill it). */
   settings?: boolean | undefined;
+  viewSettings?: boolean | undefined;
 };
 
 export type VeraHeaderValues = Omit<
@@ -96,7 +100,11 @@ export function headerControlReason(
   authoringGated = false,
 ): string | undefined {
   if (control === "authoring" && authoringGated) return "Not available yet";
-  if (control === "authoring" || control === "view") return "Coming later";
+  if (control === "authoring") return mounted ? undefined : "Coming later";
+  if (control === "view")
+    return mounted
+      ? undefined
+      : "View settings are unavailable in this context.";
   if (mounted) return undefined;
   return control === "gear"
     ? "Project settings are unavailable in this context."
@@ -105,9 +113,13 @@ export function headerControlReason(
 
 export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
   const { wide } = input;
+  const authoringEnabled = Boolean(
+    input.authoringHref && !input.home && !input.authoringGated,
+  );
   const ui = input.ui ?? { open: null, naTip: false, gearTip: false };
   const setUi = input.onUi ?? (() => {});
   const role = ROLE[input.role];
+  const roleName = input.veraAdministrator ? "Administrator" : role.name;
   // In Research only a Viewer is read only (design line 610, isAuth false).
   const ro = role.key === "V";
   const syncF = input.sync === "failed";
@@ -143,19 +155,21 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
       go: prevent as AnchorClick,
     },
     swA: {
-      href: "#authoring",
+      href: authoringEnabled ? input.authoringHref : "#authoring",
       cur: "false",
-      dis: "true",
-      desc: "na-tip",
-      style: design.side(true, false, true) + ";border-radius:0 5px 5px 0",
-      go: prevent as AnchorClick,
-      tipIn: () => setUi({ naTip: true }),
-      tipOut: () => setUi({ naTip: false }),
+      dis: authoringEnabled ? "false" : "true",
+      desc: authoringEnabled ? undefined : "na-tip",
+      style:
+        design.side(true, false, !authoringEnabled) +
+        ";border-radius:0 5px 5px 0",
+      go: authoringEnabled ? undefined : (prevent as AnchorClick),
+      tipIn: authoringEnabled ? undefined : () => setUi({ naTip: true }),
+      tipOut: authoringEnabled ? undefined : () => setUi({ naTip: false }),
     },
     // The generated tooltip has fixed legacy copy. The handwritten header renders the replacement.
     naTip: false,
-    chip: role.name + (ro ? " · read only" : ""),
-    chipAria: "Your role: " + role.name + (ro ? ", read only" : ""),
+    chip: roleName + (ro ? " · read only" : ""),
+    chipAria: "Your role: " + roleName + (ro ? ", read only" : ""),
     chipPad: role.key === "R" ? " · read only" : "",
     statusStyle:
       "display:flex;align-items:center;gap:" +
@@ -197,8 +211,15 @@ export function veraHeaderValues(input: VeraHeaderInput): VeraHeaderValues {
             gearTip: false,
           })
       : undefined,
-    vsExp: "false",
-    vsToggle: undefined,
+    vsExp: ui.open === "vs" ? "true" : "false",
+    vsToggle: input.viewSettings
+      ? () =>
+          setUi({
+            open: ui.open === "vs" ? null : "vs",
+            gearTip: false,
+            naTip: false,
+          })
+      : undefined,
     acctExp: ui.open === "acct" ? "true" : "false",
     acctToggle: () => setUi({ open: ui.open === "acct" ? null : "acct" }),
     acctAria: "Account: " + who.join(", "),

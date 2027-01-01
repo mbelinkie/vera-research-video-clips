@@ -34,7 +34,7 @@ type TextPage = {
 export type IndexedPdfPage =
   | TextPage
   | { page: number; kind: "no-text" }
-  | { page: number; kind: "unavailable"; reason: "read" | "limit" };
+  | { page: number; kind: "unavailable"; reason: "read" | "limit" | "skipped" };
 
 export type PdfMatch = { page: number; start: number; end: number };
 export type PdfItemRange = { item: number; start: number; end: number };
@@ -217,7 +217,9 @@ async function readPage(
     .streamTextContent({ disableNormalization: true })
     .getReader();
   const cancel = () => {
-    void reader.cancel().catch(() => {});
+    // PDF.js requires an Error before it marks the worker stream closed.
+    // Otherwise late chunks can reach the already cancelled browser reader.
+    void reader.cancel(new Error("PDF indexing stopped")).catch(() => {});
   };
   signal.addEventListener("abort", cancel, { once: true });
   let finished = false;
@@ -256,6 +258,7 @@ export async function collectPdfPages(
   signal: AbortSignal,
   onProgress: (progress: PdfIndexProgress) => void,
   pause: YieldToReader = yieldToReader,
+  skipped: ReadonlySet<number> = new Set(),
 ): Promise<PdfIndex> {
   const pages: IndexedPdfPage[] = [];
   const noTextPages: number[] = [];
@@ -267,7 +270,9 @@ export async function collectPdfPages(
     signal.throwIfAborted();
     let entry: IndexedPdfPage;
     try {
-      entry = await readPage(pdf, page, signal);
+      entry = skipped.has(page)
+        ? { page, kind: "unavailable", reason: "skipped" }
+        : await readPage(pdf, page, signal);
     } catch {
       signal.throwIfAborted();
       entry = { page, kind: "unavailable", reason: "read" };

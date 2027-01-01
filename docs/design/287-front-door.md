@@ -47,24 +47,30 @@ later "No bypass" rule. The ten-minute run is `npm run front-door:live-edit`.
 The adapter matches the **raw, undecoded** path against this closed list. A path
 that is not listed is 404 and never reaches Authoring.
 
-| #   | Address                                                                    | Methods               | Origin              | CSRF                | Notes                                                               |
-| --- | -------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
-| 1   | `/p/<project>/authoring`                                                   | GET                   | not required        | –                   | The page. Also needs membership                                     |
-| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`                        | GET                   | if sent, must match | –                   | Page files                                                          |
-| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/authoring-v2-json.js`     | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
-| 4   | `/authoring/account`                                                       | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
-| 5   | `/authoring/account/sign-out`                                              | POST                  | required            | required            | Answered by the front door itself                                   |
-| 6   | `/authoring/projects/<project>[/…]`                                        | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
-| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>` | DELETE                | required            | required            | Revoke a pairing offer or a paired agent. Nothing else is deleted   |
-| 7   | `/authoring/projects/<project>/collaboration-ticket`                       | POST                  | required            | required            | One-use ticket                                                      |
-| 8   | `/authoring/research/<project>/…`                                          | GET                   | if sent, must match | –                   | Library reads                                                       |
-| 9   | `/authoring/<command>`                                                     | POST                  | required            | required            | Editing commands                                                    |
-| 10  | `/api/problem-reports`                                                     | POST                  | required            | required            | Report a problem                                                    |
-| 11  | `/authoring/projects/<project>/collaboration`                              | upgrade               | required            | ticket              | Live editing                                                        |
+| #   | Address                                                                       | Methods               | Origin              | CSRF                | Notes                                                               |
+| --- | ----------------------------------------------------------------------------- | --------------------- | ------------------- | ------------------- | ------------------------------------------------------------------- |
+| 1   | `/p/<project>/authoring`                                                      | GET                   | not required        | –                   | The page. Also needs membership                                     |
+| 2   | `/next/<file>.js`, `.css`, `/next/fonts/<face>.ttf`, `/next/youtube-logo.svg` | GET                   | if sent, must match | –                   | Page files                                                          |
+| 3   | `/<name>.js`, `/<name>.css`, `/contracts/browser/<name>.js`                   | GET                   | if sent, must match | –                   | Page files shared with the older screen                             |
+| 4   | `/authoring/account`                                                          | GET                   | if sent, must match | –                   | Who is signed in, and the CSRF token                                |
+| 5   | `/authoring/account/sign-out`                                                 | POST                  | required            | required            | Answered by the front door itself                                   |
+| 6   | `/authoring/projects/<project>[/…]`                                           | GET, POST, PUT, PATCH | required unless GET | required unless GET | Script data, comments, history, and the pages' own pairing requests |
+| 6a  | `/authoring/projects/<project>/agent-pairing-offers/<id>`, `…/agents/<id>`    | DELETE                | required            | required            | Revoke a pairing offer or a paired agent                            |
+| 6b  | `/authoring/projects/<project>/dictionary/words/<word>`                       | DELETE                | required            | required            | Remove a dictionary word                                            |
+| 7   | `/authoring/projects/<project>/collaboration-ticket`                          | POST                  | required            | required            | One-use ticket                                                      |
+| 8   | `/authoring/research/<project>/…`                                             | GET                   | if sent, must match | –                   | Library reads                                                       |
+| 9   | `/authoring/<command>`                                                        | POST                  | required            | required            | Editing commands                                                    |
+| 10  | `/api/problem-reports`                                                        | POST                  | required            | required            | Report a problem                                                    |
+| 11  | `/authoring/projects/<project>/collaboration`                                 | upgrade               | required            | ticket              | Live editing                                                        |
 
 Every row needs a live session. Page files (rows 2 and 3) are the same public
-source for everybody, so their session is checked in memory only: no database read
-and no maintenance lease. One script page loads about 370 of them.
+source for everybody. For local or globally enabled access their session is checked
+in memory only: no database read and no maintenance lease. One script page loads
+about 370 of them. For outside access relying on the named list (section 6), these
+files need a verified catalog session under the ordinary shared maintenance lease
+and bounded request accounting. Their handover still carries no person or CSRF.
+Named-only sign-out also verifies the session, under a separate bounded lookup
+lease that ends before durable revocation takes its own lease.
 
 Deliberately **not** listed:
 
@@ -85,12 +91,16 @@ the gate for upgrades.
 2. Shared maintenance admission, except for page files.
 3. Exact `Host`, no bearer credential, no untrusted forwarded header; then the
    pilot's update hold.
-4. The tunnel switch (section 6).
+4. The tunnel switch and named account list (section 6). Only when the old rule
+   would refuse an outside request and the list is nonempty, verify the session
+   and its canonical catalog account ID before deciding admission. Do not look up
+   project membership or contact Authoring to decide this gate.
 5. The address list above, inside the route's own hook. Never "if it looks like an
    Authoring address, gate it".
 6. `Origin`, exact, on every change and every upgrade. If a GET sends one, it must
    match too. A page load or bookmark sends none and works.
-7. The session, its idle and absolute limits, and account admission in the catalog.
+7. The session, its idle and absolute limits, and account admission in the catalog
+   (reuse the verified session from step 4 when applicable).
 8. The session's CSRF token on every change.
 9. For the page, membership of that project.
 
@@ -172,6 +182,11 @@ either finds it registered, or is found by that check.
 Authoring remembers ended session ids until their last possible moment, so a
 request already in flight cannot open anything for a session that has just ended.
 
+**Is this Library item used? (#1058)** Research signs one more message for no
+person: `POST /front-door/library-item-use?item=<id>`, answered `{ "used": true }`
+or `{ "used": false }`. It covers every project's script and names none of them.
+Research takes only a signed answer within five seconds; anything else is "unknown".
+
 **Activity.** A session ends after 30 idle minutes, and typing travels on the live
 connection, where the front door's session clock cannot see it. Without care, a
 person who only types would be signed out mid-sentence. The relay therefore reads
@@ -190,12 +205,31 @@ peer is loopback, no proxy or Cloudflare header is present, and `Host` is a loop
 name. The real public host never satisfies the third, so a tunnel that dropped its
 headers is still refused. The Mac-only listener from #271 is never a tunnel target
 and refuses proxy headers itself, so Authoring works there: that is "from the Mac
-itself". The refusal is 403 `authoring_not_available`, before the session is read.
+itself". With no named list, the refusal is 403 `authoring_not_available`, before
+the session is read.
 The page address is the one exception (#306): it goes to the same project's
 `/p/<project>/research`, from the address alone, so it says nothing about whether
 the project exists. It does so without Authoring configured too. `/api/session` and
 `/api/home` report the same answer as `authoringGated`; there is no second switch
-and no list of people.
+for home or the header.
+
+`AUTHORING_PEOPLE` (#1191) adds a server-only list of VERA catalog account IDs.
+While the tunnel switch is off, a verified signed-in account on this list can
+also reach Authoring from outside the Mac. This does not grant membership or
+change project roles, session limits, exact Origin, CSRF, maintenance or Pause
+access checks. A signed-out or unlisted person is refused in the same way as
+before, regardless of the project; a listed non-member is still sent to Research.
+No identity or proxy header can establish a listed account. The list cannot open
+Authoring when the service is unconfigured, and the global switch still allows
+all otherwise authorized people. Research sign-out remains available even when
+Authoring is gated.
+
+The list is an immutable startup setting; removal takes effect on restart. The
+service closes its live connections on shutdown, and the removed account cannot
+reopen an outside connection with an otherwise valid session. Signing out also
+ends the live connection. Local access remains unchanged. The pilot's status
+reports only the count of distinct configured accounts (applied on restart),
+never their IDs. This is not a deployment instruction or permission to add anyone.
 
 Home also says who last changed each script (#1103). Research asks Authoring with a
 signed `control` message, `POST /front-door/last-changes?person=<id>`, and never for a
@@ -207,11 +241,12 @@ counts from when the person last opened that project's Authoring page.
 
 ## 7. Configuration, off by default
 
-| Research setting                   | Meaning                                                        |
-| ---------------------------------- | -------------------------------------------------------------- |
-| `AUTHORING_PORT`                   | Authoring's loopback port. Absent: no Authoring address exists |
-| `AUTHORING_FRONT_DOOR_SECRET_FILE` | The shared secret's private file                               |
-| `AUTHORING_THROUGH_TUNNEL`         | Section 6                                                      |
+| Research setting                   | Meaning                                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `AUTHORING_PORT`                   | Authoring's loopback port. Absent: no Authoring address exists                                                                  |
+| `AUTHORING_FRONT_DOOR_SECRET_FILE` | The shared secret's private file                                                                                                |
+| `AUTHORING_THROUGH_TUNNEL`         | Section 6                                                                                                                       |
+| `AUTHORING_PEOPLE`                 | Comma-separated canonical VERA account UUIDs; absent or blank means none. Trim and deduplicate; invalid entries refuse startup. |
 
 The first two come together or not at all, need browser sign-in, and are refused
 unless Research runs on the shared catalog. A person id is only meaningful there.
@@ -298,6 +333,34 @@ browser had not sent yet, as with any unsaved page.
 | `/p/<project>/research` and the redirect | `front-door/web-app.ts`, `apps/web/src/project-address.ts`                   |
 | Whole path over both real services       | `scripts/front-door/`                                                        |
 
+From Research, regenerate the snapshot using a current Script to Timeline
+checkout with its npm dependencies installed:
+
+```sh
+node scripts/front-door/authoring-routes.mjs /path/to/vera-script-to-timeline \
+  > apps/cloud-api/src/front-door/authoring-routes.json
+```
+
+The script reads the service's path literals and patterns, including its raw
+API and control routes. It asks Authoring's asset handler which files,
+generated assets and bundled fonts it serves. It expands finite alternatives
+into address templates. Every retained pattern has explicit front-door
+examples in `addresses.test.ts`. The snapshot was verified against Authoring main
+at `c27540cc1b77fdd222f472a6fe47e018206d3f39`. The paid requests, paid work,
+presenter cut dock and intro/outro scripts and styles use the existing GET-only
+page-file rule. Intro/outro versions and pictures use the existing project-scoped
+data rule, as do the cached preview plan and its audio. The raw `/projects/…`
+and `/v1/projects/…` paths remain refused. The named YouTube logo is a page file; other
+SVG paths are not admitted. Review additions against the address table before
+updating the snapshot. With `VERA_AUTHORING_CHECKOUT` set, the tests name every addition
+and removal against that checkout. GitHub's Research and Authoring together
+workflow runs this comparison before merging.
+`shared-host.postgres.test.ts` exercises a lost GitHub reply and checks report
+readiness before and after restarting Authoring. Run it with an Authoring
+checkout that includes Script to Timeline #2521 for retry deduplication and
+the token-free readiness flag. An older running Authoring process reports
+`setup unknown` in Research's status.
+
 **The ten-minute edit, 2026-12-23** (`npm run front-door:live-edit`): two people,
 7,345 edits in 600 seconds, none missing, none repeated, the same text on both
 screens and in the saved script, no connection closed, and the slowest measured
@@ -328,10 +391,14 @@ It holds places, never secrets:
 | `SHARED_PG_PORT`, `SHARED_OPERATOR_LOGIN`         | The local PostgreSQL port, and its superuser's name         |
 | `SHARED_SECRETS_DIR`                              | One private folder (0700) with the six files below          |
 | `SHARED_JOURNAL_PRIMARY`, `SHARED_JOURNAL_SECOND` | The two journal folders, on two disks                       |
+| `SHARED_JOURNAL_SAME_DISK` (optional)             | `on`: one disk, and an encrypted copy in iCloud (#1238)     |
 | `SHARED_ASSETS_ROOT`                              | Files of databases opened by an update or a restore         |
 | `SHARED_COUNTDOWN_ROOT`                           | Authoring's countdown clips                                 |
 | `SHARED_AUTHORING_PORT`                           | Authoring's loopback port                                   |
 | `SHARED_AUTHORING_REPO`                           | The Script to Timeline checkout that updates are built from |
+
+Three more, `SHARED_RESEARCH_*`, matter only while `AUTHORING_RESEARCH_PORT` is set in
+`pilot.env`: see [the operations page](../operations/shared-catalog.md).
 
 Secrets are six files (0600, owned by this user, no links) with fixed names:
 `research.password`, `authoring.password`, `broker.password`,
@@ -341,7 +408,8 @@ problem" can file. The gate and the broker's socket live in `PILOT_HOME/shared`.
 
 `AUTHORING_PORT` and `AUTHORING_FRONT_DOOR_SECRET_FILE` in `pilot.env` are then
 refused, because there must be one source. `AUTHORING_THROUGH_TUNNEL` keeps its own
-meaning (section 6) and stays off.
+meaning (section 6) and stays off. `AUTHORING_PEOPLE` also keeps its own meaning
+and is empty by default.
 
 In shared mode the database and the file folders come from the record below, for every
 command, including the project export. `PILOT_PG_URL` and `PILOT_OBJECT_ROOT` are then

@@ -1,3 +1,11 @@
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
+import type { DiscordSettingsSource } from "./discord-settings.tsx";
+import "./discord-settings.css";
+import {
+  PlannedDowntimeDialog,
+  useDowntimeMenuSubtitle,
+  type PlannedDowntimeSource,
+} from "./planned-downtime.tsx";
 import { moveMenuFocus } from "./dialog-focus.ts";
 /**
  * The VERA header in Research (RS-DF-10, #253): row 1 (VERA, title, the
@@ -6,6 +14,8 @@ import { moveMenuFocus } from "./dialog-focus.ts";
  * (vera-header.generated.tsx), with the account menu (dark) in its slot.
  */
 import {
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -39,7 +49,16 @@ import {
 import { HelpButton } from "./help/help-button.tsx";
 import { useHelpScreen } from "./help/help-state.ts";
 import { useMedia } from "./help/work-width.ts";
-import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
+import {
+  ProjectDraftContext,
+  useUnsavedDrafts,
+} from "./project-expiry-drafts.tsx";
+
+const DiscordSettings = lazy(() =>
+  import("./discord-settings.tsx").then(({ DiscordSettings }) => ({
+    default: DiscordSettings,
+  })),
+);
 
 /** Header controls that may be unavailable. */
 const HEADER_CONTROLS =
@@ -52,7 +71,11 @@ const HEADER_CONTROLS =
 const BEFORE_SWITCHER = "[data-vera-home]";
 const AFTER_SWITCHER = '[data-mode="research"]';
 /** Each popover's button, where focus returns when it closes. */
-const POPOVER_BUTTON = { acct: "[data-acct-btn]", settings: "[data-gear]" };
+const POPOVER_BUTTON = {
+  acct: "[data-acct-btn]",
+  settings: "[data-gear]",
+  vs: "[data-vs-btn]",
+};
 
 /** The account menu's keys: arrows wrap; Home and End go to the ends. */
 function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
@@ -62,17 +85,23 @@ function moveInMenu(event: ReactKeyboardEvent<HTMLElement>) {
 export type ResearchFrameHeaderProps = Readonly<{
   projectName: string;
   role: ProjectRole;
+  veraAdministrator?: boolean;
   account: { name: string; handle?: string | undefined };
   tab: ResearchTabKey | undefined;
   counts: Partial<Record<ResearchTabKey, number>>;
   sync: "synced" | "failed";
   signOutBusy?: boolean;
+  discordSettings?: DiscordSettingsSource | undefined;
+  accountReading?: AccountReadingSource | undefined;
+  plannedDowntime?: PlannedDowntimeSource | undefined;
   /** The server says Authoring is closed to this person for now (#306). */
   authoringGated?: boolean | undefined;
   /** Names the person's next project can't have; the server decides. */
   ownProjectNames?: readonly string[] | undefined;
   /** Native-only interim account and local setup controls, reached from Account. */
   nativeAccount?: { content: ReactNode; unreadCount: number };
+  /** The YouTube comments switch, shown inside Your settings (#981). */
+  personalSettings?: ReactNode;
   projectSwitcher?: {
     currentId: string;
     projects: readonly { id: string; name: string }[];
@@ -80,6 +109,7 @@ export type ResearchFrameHeaderProps = Readonly<{
     actions?: ProjectActions;
   };
   onGoHome?(): void;
+  authoringHref?: string | undefined;
   onTab(tab: ResearchTabKey): void;
   onSyncRetry(): void;
   onSignOut(): void;
@@ -94,11 +124,14 @@ export type ResearchFrameHeaderProps = Readonly<{
         newProjectUnavailableReason?: string | undefined;
       }
     | undefined;
+  hideHelp?: boolean;
   /**
    * Project settings for the gear. Without it the gear is not wired yet. The
    * server lets all project members read a scoped roster.
    */
   settings?: ProjectSettingsSource | undefined;
+  keywordSettingsIntent?: object | undefined;
+  viewSettings?: { size: number; onSize(size: number): void } | undefined;
 }>;
 
 export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
@@ -106,6 +139,7 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const compact = useMedia("(max-width: 1024px)", false);
   const root = useRef<HTMLDivElement>(null);
   const nativeAccountDialog = useRef<HTMLDialogElement>(null);
+  const [nativeAccountOpen, setNativeAccountOpen] = useState(false);
   const projectControl = useRef<HTMLDivElement>(null);
   const hasProjectSwitcher = Boolean(props.projectSwitcher && !props.home);
   // The approved switcher uses the existing title as its visible label. Keep
@@ -136,11 +170,65 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (heading.parentElement) observer.observe(heading.parentElement);
     return () => observer.disconnect();
   }, [hasProjectSwitcher, compact, props.projectName]);
+  const downtimeSubtitle = useDowntimeMenuSubtitle(
+    props.plannedDowntime?.projection,
+  );
+  const downtimeSource =
+    props.plannedDowntime?.projection.canManage === true
+      ? props.plannedDowntime
+      : undefined;
+  const [downtimeScope, setDowntimeScope] = useState<string>();
+  useLayoutEffect(() => {
+    if (downtimeScope !== downtimeSource?.scopeKey) setDowntimeScope(undefined);
+  }, [downtimeScope, downtimeSource?.scopeKey]);
+  const [accountSettingsScope, setAccountSettingsScope] = useState<string>();
+  const accountSettingsKey =
+    props.accountReading?.scopeKey ?? props.discordSettings?.scopeKey;
+  useLayoutEffect(() => {
+    if (accountSettingsScope !== accountSettingsKey)
+      setAccountSettingsScope(undefined);
+  }, [accountSettingsScope, accountSettingsKey]);
   const [ui, setUiState] = useState<VeraHeaderUi>({
     open: null,
     naTip: false,
     gearTip: false,
   });
+  const [keywordsEntry, setKeywordsEntry] = useState<object>();
+  const usedKeywordIntent = useRef<object | undefined>(undefined);
+  const keywordReturnFocus = useRef<HTMLElement | undefined>(undefined);
+  const settingsScope = JSON.stringify([
+    props.settings?.projectId,
+    props.settings?.selfUserId,
+    props.role,
+    props.settings?.auth.authorization,
+    props.settings?.auth.csrfToken,
+    props.settings?.archived,
+  ]);
+  const previousSettingsScope = useRef(settingsScope);
+  useLayoutEffect(() => {
+    if (previousSettingsScope.current !== settingsScope) {
+      previousSettingsScope.current = settingsScope;
+      // Only the way in goes stale. An open panel stays, as it does when a
+      // Producer hands the project on or loses the role.
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
+    const intent = props.keywordSettingsIntent;
+    if (!intent || usedKeywordIntent.current === intent) return;
+    usedKeywordIntent.current = intent;
+    if (
+      !props.settings ||
+      props.settings.archived ||
+      !["owner", "administrator"].includes(props.role) ||
+      !(props.settings.isCurrent?.() ?? true)
+    )
+      return;
+    if (document.activeElement && "focus" in document.activeElement)
+      keywordReturnFocus.current = document.activeElement as HTMLElement;
+    setKeywordsEntry(intent);
+    setUiState((current) => ({ ...current, open: "settings" }));
+  }, [props.keywordSettingsIntent, settingsScope, props.role, props.settings]);
+
   const [projectAction, setProjectAction] = useState<{
     scopeKey: string;
     kind: "new" | "access";
@@ -164,6 +252,8 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Something typed in one of these windows before the sign-in ended opens it
   // again, once the same person's access to the project is confirmed.
   const drafts = useContext(ProjectDraftContext);
+  const accountUnsaved = useUnsavedDrafts(downtimeSource?.drafts);
+  const unsaved = useUnsavedDrafts(drafts) || accountUnsaved;
   useEffect(() => {
     if (drafts?.peek(SETTINGS_DRAFT))
       setUiState((current) => ({ ...current, open: "settings" }));
@@ -183,16 +273,37 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     newProject: boolean;
   }>();
   useHelpScreen(
-    props.home
-      ? "projects"
-      : props.tab === "library"
-        ? "library"
-        : props.tab && "sources",
+    props.hideHelp
+      ? undefined
+      : props.home
+        ? "projects"
+        : props.tab === "library"
+          ? "library"
+          : props.tab && "sources",
     0,
   );
-  useHelpScreen(ui.open === "settings" ? "settings" : undefined, 3);
-  const setUi = (next: Partial<VeraHeaderUi>) =>
+  useHelpScreen(nativeAccountOpen ? "your-settings" : undefined, 3, {
+    ref: nativeAccountDialog,
+    after: ".section-heading > h2",
+    containPanel: true,
+  });
+  const setUi = (next: Partial<VeraHeaderUi>) => {
+    if (next.open !== undefined) {
+      setKeywordsEntry(undefined);
+      keywordReturnFocus.current = undefined;
+    }
     setUiState((current) => ({ ...current, ...next }));
+  };
+
+  const openAccountSettings = () => {
+    setUi({ open: null });
+    setAccountSettingsScope(accountSettingsKey);
+  };
+  const openDowntime = () => {
+    if (!downtimeSource) return;
+    setUi({ open: null });
+    setDowntimeScope(downtimeSource.scopeKey);
+  };
 
   // An open popover closes on Escape (focus returns to its button) and on a
   // press outside it.
@@ -205,8 +316,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
       // press outside.
       if ((event.target as Element).closest?.("[data-help-panel], .help-slot"))
         return;
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -224,11 +338,17 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   const openNativeAccount = () => {
     setUiState((current) => ({ ...current, open: null }));
     nativeAccountDialog.current?.showModal();
+    setNativeAccountOpen(true);
   };
 
   const closeSettings = () => {
+    drafts?.retainForNavigation("settings:", SETTINGS_DRAFT);
     setUiState((current) => ({ ...current, open: null }));
-    root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
+    setKeywordsEntry(undefined);
+    const trigger = keywordReturnFocus.current;
+    keywordReturnFocus.current = undefined;
+    if (trigger?.isConnected) trigger.focus();
+    else root.current?.querySelector<HTMLElement>("[data-gear]")?.focus();
   };
 
   // The account menu also closes when Tab leaves it, as the Library's does.
@@ -237,8 +357,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     if (open !== "acct") return;
     const left = (event: FocusEvent) => {
       const wrap = root.current?.querySelector('[data-popwrap="acct"]');
-      if (wrap && !wrap.contains(event.target as Node))
+      if (wrap && !wrap.contains(event.target as Node)) {
+        setKeywordsEntry(undefined);
+        keywordReturnFocus.current = undefined;
         setUiState((current) => ({ ...current, open: null }));
+      }
     };
     document.addEventListener("focusin", left);
     return () => document.removeEventListener("focusin", left);
@@ -247,6 +370,10 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
   // Opening the account menu focuses its first item, as the design's toggle
   // does.
   useEffect(() => {
+    if (ui.open === "vs") {
+      root.current?.querySelector<HTMLElement>("[data-textsize]")?.focus();
+      return;
+    }
     if (ui.open !== "acct") return;
     root.current
       ?.querySelector<HTMLElement>('[data-pop="acct"] [role="menuitem"]')
@@ -265,13 +392,18 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     }
   }, [props.sync]);
 
+  const authoringDisabled = !props.authoringHref || props.authoringGated;
   const reasonFor = (control: Element) => {
     if (control.matches("[data-newp-btn]"))
       return props.home?.newProjectUnavailableReason;
     return control.matches('[data-mode="authoring"]')
-      ? headerControlReason("authoring", false, props.authoringGated)
+      ? headerControlReason(
+          "authoring",
+          Boolean(props.authoringHref && !props.home),
+          props.authoringGated,
+        )
       : control.matches("[data-vs-btn]")
-        ? headerControlReason("view", false)
+        ? headerControlReason("view", !!props.viewSettings)
         : control.matches("[data-gear]")
           ? headerControlReason("gear", !!props.settings)
           : headerControlReason("home", !!props.onGoHome || !!props.home);
@@ -340,7 +472,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
     ui,
     onUi: setUi,
     settings: Boolean(props.settings),
+    viewSettings: Boolean(props.viewSettings),
   });
+  if (unsaved && !values.syncFailed) {
+    values.syncDot += ";visibility:hidden";
+    values.syncStyle += ";visibility:hidden";
+  }
   return (
     <div
       ref={root}
@@ -377,10 +514,12 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 props.settings.projectId,
                 props.settings.selfUserId,
                 props.role,
+                props.settings.discordContact,
                 props.settings.auth.authorization,
                 props.settings.auth.csrfToken,
               ])}
               {...props.settings}
+              initialKeywords={!!keywordsEntry}
               onOpenKeywordSources={
                 props.settings.onOpenKeywordSources
                   ? (keyword) => {
@@ -393,10 +532,48 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
             />
           ) : null
         }
-        viewSettingsPanel={null}
+        viewSettingsPanel={
+          ui.open === "vs" && props.viewSettings ? (
+            <div
+              id="tl-view"
+              role="dialog"
+              aria-label="View settings"
+              data-pop="vs"
+              className="research-view-settings"
+            >
+              <span>Only changes your view. Others don’t see it.</span>
+              <label>
+                <strong>
+                  Text size <output>{props.viewSettings.size}%</output>
+                </strong>
+                <input
+                  type="range"
+                  data-textsize="1"
+                  min={80}
+                  max={150}
+                  step={5}
+                  value={props.viewSettings.size}
+                  aria-label="Text size, percent of default"
+                  onChange={(event) =>
+                    props.viewSettings?.onSize(
+                      Number(event.currentTarget.value),
+                    )
+                  }
+                  onDoubleClick={() => props.viewSettings?.onSize(100)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Tab") {
+                      event.preventDefault();
+                    }
+                  }}
+                />
+                <span>Sources, Library and capture. Double-click resets.</span>
+              </label>
+            </div>
+          ) : null
+        }
         accountMenu={
           ui.open === "acct" ? (
-            props.nativeAccount ? (
+            props.nativeAccount || props.discordSettings ? (
               <div
                 role="menu"
                 aria-label="Account"
@@ -404,20 +581,54 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                 className="native-frame-account-menu"
                 onKeyDown={moveInMenu}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={openNativeAccount}
-                >
-                  Account and local setup
-                  {props.nativeAccount.unreadCount
-                    ? ` · ${props.nativeAccount.unreadCount} unread`
-                    : ""}
-                </button>
+                {props.discordSettings && (
+                  <div className="discord-menu-identity">
+                    <strong>{values.who}</strong>
+                    <span>
+                      Signed in to VERA as{" "}
+                      {props.account.handle
+                        ? `@${props.account.handle}`
+                        : props.account.name}
+                    </span>
+                  </div>
+                )}
+                {accountSettingsKey && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openAccountSettings}
+                  >
+                    Your settings
+                  </button>
+                )}
+                {props.nativeAccount && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openNativeAccount}
+                  >
+                    Account and local setup
+                    {props.nativeAccount.unreadCount
+                      ? ` · ${props.nativeAccount.unreadCount} unread`
+                      : ""}
+                  </button>
+                )}
+                {downtimeSubtitle !== undefined && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-acct-downtime="1"
+                    onClick={openDowntime}
+                  >
+                    <strong>Planned downtime notice…</strong>
+                    <span>{downtimeSubtitle}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
                   disabled={props.signOutBusy}
+                  data-acct-signout="1"
                   onClick={() => {
                     setUi({ open: null });
                     props.onSignOut();
@@ -434,9 +645,11 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
                     ? `@${props.account.handle}`
                     : props.account.name
                 }
-                isAdmin={false}
-                dtMenuSub=""
-                openDowntime={undefined}
+                isAdmin={downtimeSubtitle !== undefined}
+                dtMenuSub={downtimeSubtitle ?? ""}
+                openDowntime={openDowntime}
+                hasSettings={accountSettingsKey !== undefined}
+                openYs={openAccountSettings}
                 acctKey={moveInMenu}
                 signOut={() => {
                   if (props.signOutBusy) return;
@@ -448,15 +661,53 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           ) : null
         }
       />
-      <HelpButton header={root} />
+      {!props.hideHelp && <HelpButton header={root} />}
+      {downtimeSource && downtimeScope === downtimeSource.scopeKey && (
+        <ProjectDraftContext.Provider value={downtimeSource.drafts}>
+          <PlannedDowntimeDialog
+            key={downtimeScope}
+            projection={downtimeSource.projection}
+            save={downtimeSource.save}
+            onClose={() => {
+              setDowntimeScope(undefined);
+              root.current
+                ?.querySelector<HTMLElement>(POPOVER_BUTTON.acct)
+                ?.focus();
+            }}
+          />
+        </ProjectDraftContext.Provider>
+      )}
+      {accountSettingsKey && accountSettingsScope === accountSettingsKey && (
+        <Suspense fallback={null}>
+          <DiscordSettings
+            key={accountSettingsScope}
+            source={props.discordSettings}
+            reading={props.accountReading}
+            personalSettings={props.personalSettings}
+            name={props.account.name}
+            hideHelp={props.hideHelp === true}
+            onClose={() => {
+              setAccountSettingsScope(undefined);
+              requestAnimationFrame(() =>
+                root.current
+                  ?.querySelector<HTMLElement>("[data-acct-btn]")
+                  ?.focus(),
+              );
+            }}
+          />
+        </Suspense>
+      )}
       {props.nativeAccount && (
         <dialog
           ref={nativeAccountDialog}
           aria-label="Account and local setup"
           className="research-project-access-dialog native-frame-account-dialog"
-          onClose={() =>
-            root.current?.querySelector<HTMLElement>("[data-acct-btn]")?.focus()
-          }
+          onClose={() => {
+            setNativeAccountOpen(false);
+            root.current
+              ?.querySelector<HTMLElement>("[data-acct-btn]")
+              ?.focus();
+          }}
         >
           <div className="section-heading">
             <h2>Account and local setup</h2>
@@ -539,46 +790,48 @@ export function ResearchFrameHeader(props: ResearchFrameHeaderProps) {
           onClose={closeProjectAction}
         />
       )}
-      {!tip?.authoring && !props.home && (
+      {!tip?.authoring && !props.home && authoringDisabled && (
         <span id="na-tip" className="visually-hidden">
           {headerControlReason("authoring", false, props.authoringGated)}
         </span>
       )}
-      {tip && (!tip.newProject || props.home?.newProjectUnavailableReason) && (
-        <span
-          role="tooltip"
-          id={tip.authoring ? "na-tip" : undefined}
-          className="not-available-tip"
-          // The Authoring tooltip retains the generated design's dimensions and alignment.
-          style={
-            tip.authoring
-              ? {
-                  right: tip.right,
-                  top: tip.top,
-                  zIndex: 100,
-                  width: "max-content",
-                  maxWidth: 260,
-                  padding: "8px 10px",
-                  border: "1px solid #4a5260",
-                  borderRadius: 6,
-                  background: "#0f1116",
-                  color: "#f2efe8",
-                  font: "500 12.5px/1.45 Inter,sans-serif",
-                  whiteSpace: "normal",
-                  boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
-                }
-              : {
-                  ...(tip.newProject
-                    ? { right: tip.right }
-                    : { left: tip.left }),
-                  top: tip.top,
-                  zIndex: 100,
-                }
-          }
-        >
-          {tip.reason}
-        </span>
-      )}
+      {tip &&
+        (!tip.authoring || authoringDisabled) &&
+        (!tip.newProject || props.home?.newProjectUnavailableReason) && (
+          <span
+            role="tooltip"
+            id={tip.authoring ? "na-tip" : undefined}
+            className="not-available-tip"
+            // The Authoring tooltip retains the generated design's dimensions and alignment.
+            style={
+              tip.authoring
+                ? {
+                    right: tip.right,
+                    top: tip.top,
+                    zIndex: 100,
+                    width: "max-content",
+                    maxWidth: 260,
+                    padding: "8px 10px",
+                    border: "1px solid #4a5260",
+                    borderRadius: 6,
+                    background: "#0f1116",
+                    color: "#f2efe8",
+                    font: "500 12.5px/1.45 Inter,sans-serif",
+                    whiteSpace: "normal",
+                    boxShadow: "0 10px 28px rgb(0 0 0 / 45%)",
+                  }
+                : {
+                    ...(tip.newProject
+                      ? { right: tip.right }
+                      : { left: tip.left }),
+                    top: tip.top,
+                    zIndex: 100,
+                  }
+            }
+          >
+            {tip.reason}
+          </span>
+        )}
     </div>
   );
 }

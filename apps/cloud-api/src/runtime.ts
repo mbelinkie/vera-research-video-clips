@@ -1,3 +1,6 @@
+import { YouTubeComments, youtubeCommentReader } from "./youtube-comments.ts";
+import { publicClientKey } from "./public-client-limit.ts";
+import { preparePdfPage } from "@research-video/media/pdf-documents";
 import { ReleaseMetadataMaintenance } from "./release-metadata-maintenance.ts";
 import { SqlYouTubeSearchBudget } from "./youtube-search-budget.ts";
 import { PlannedDowntime } from "./planned-downtime.ts";
@@ -94,11 +97,17 @@ import { MeteredLocalObjectStore, UsageControl } from "./usage-control.ts";
 import { bootstrapManagedResearch } from "./managed-bootstrap.ts";
 import { pumpJobQueueOnce, SqsJobQueue } from "./job-queue.ts";
 import { verifyAwsDevDurability } from "./aws-dev-durability.ts";
+import { readPrivateEnvFile } from "../../../scripts/pilot-host/files.ts";
+import { deliverRegistrationMail } from "./registration-mail.ts";
+import { smtpRegistrationMail } from "./registration-smtp.ts";
+import { createAuthoringResearchApi } from "./authoring-research.ts";
+import { clipFootageMedia } from "./clip-footage.ts";
 
 type SharedResearchProcess = Awaited<
   ReturnType<typeof startSharedResearchProcess>
 >;
 type RunningCloudApi = { stop(): Promise<void> };
+type DrainProbe = { delay(): Promise<void>; complete(): void };
 
 export function startStandaloneCloudApi(
   config: AppConfig,
@@ -110,6 +119,7 @@ export function startStandaloneCloudApi(
 export async function startSharedCloudApi(
   config: AppConfig,
   infrastructure: SharedResearchInfrastructure,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api")
     throw new Error("Shared cloud API role required");
@@ -127,7 +137,7 @@ export async function startSharedCloudApi(
     },
   );
   try {
-    const running = await startCloudApiRuntime(config, shared);
+    const running = await startCloudApiRuntime(config, shared, drainProbe);
     stop = running.stop;
     if (idleFailed) await stop();
     return running;
@@ -141,6 +151,7 @@ export async function startSharedCloudApi(
 async function startCloudApiRuntime(
   config: AppConfig,
   shared?: SharedResearchProcess,
+  drainProbe?: DrainProbe,
 ): Promise<RunningCloudApi> {
   if (config.runtimeRole !== "cloud-api") {
     throw new Error("The cloud API requires APP_RUNTIME_ROLE=cloud-api.");
@@ -175,6 +186,12 @@ async function startCloudApiRuntime(
       );
   }
   const pilot = config.runtimeMode === "mac-pilot";
+  const registrationMail =
+    pilot && config.cloudAuthMode === "browser" && process.env.PILOT_ENV_FILE
+      ? smtpRegistrationMail(
+          await readPrivateEnvFile(process.env.PILOT_ENV_FILE),
+        )
+      : undefined;
   const localObjects = pilot || config.runtimeMode === "managed-local";
   if (pilot && (await pilotBackupGateIsActive(config.pilotObjectRoot!))) {
     throw new Error(
@@ -352,11 +369,29 @@ async function startCloudApiRuntime(
     }
     await bootstrapManagedResearch(catalog, authorization);
   }
+  const publicNetwork =
+    config.pilotPublicAuthMode === "vera"
+      ? publicClientKey(config.trustedProxyPeers)
+      : undefined;
+  const peopleProducerSubject = pilot
+    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
+    : undefined;
+  /** The VERA Administrator: one configured account, never a project role. */
+  const administratorSubject =
+    peopleProducerSubject &&
+    config.cognitoIssuer &&
+    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
+      ? peopleProducerSubject
+      : undefined;
   const browserAuth =
     config.cloudAuthMode === "browser"
       ? createBrowserAuth({
           publicOrigin: config.browserPublicOrigin!,
           trustedProxyPeers: config.trustedProxyPeers,
+          publicClientKey: publicNetwork,
+          ...(administratorSubject
+            ? { producerSubject: administratorSubject }
+            : {}),
           provider: createCognitoProvider({
             issuer: config.cognitoIssuer!,
             domain: config.cognitoDomain!,
@@ -400,7 +435,9 @@ async function startCloudApiRuntime(
   // One person or project has one allowance across the public and owner sites.
   const usage = browserAuth ? new UsageControl() : undefined;
   const ingressGuard =
-    config.cloudflareAccessTeamDomain && config.cloudflareAccessAud
+    config.pilotPublicAuthMode !== "vera" &&
+    config.cloudflareAccessTeamDomain &&
+    config.cloudflareAccessAud
       ? createCloudflareAccessGuard(
           cloudflareAccessVerifier({
             teamDomain: config.cloudflareAccessTeamDomain,
@@ -415,26 +452,25 @@ async function startCloudApiRuntime(
         client: sqs,
       })
     : undefined;
-  const peopleProducerSubject = pilot
-    ? process.env.PILOT_PEOPLE_PRODUCER_SUBJECT
-    : undefined;
-  /** The VERA Administrator: one configured account, never a project role. */
-  const administratorSubject =
-    peopleProducerSubject &&
-    config.cognitoIssuer &&
-    scopedSubject(config.cognitoIssuer, peopleProducerSubject)
-      ? peopleProducerSubject
-      : undefined;
   const releaseVideoProvider = config.youtubeApiKey
     ? new YouTubeReleaseVideoProvider(config.youtubeApiKey)
     : undefined;
+  const youtubeComments = new YouTubeComments(
+    database,
+    config.youtubeApiKey
+      ? youtubeCommentReader(config.youtubeApiKey)
+      : undefined,
+  );
   const apiDependencies: CloudApiDependencies = {
+    youtubeComments,
+    ...(registrationMail ? { registrationMail } : {}),
     ...(releaseVideoProvider ? { releaseVideoProvider } : {}),
     ...(administratorSubject
       ? { accountCreatorSubject: administratorSubject }
       : {}),
     ...(shared ? { sharedAdmission: shared.lifetime } : {}),
     ...(browserAuth ? { browserAuth } : {}),
+    ...(publicNetwork ? { publicClientKey: publicNetwork } : {}),
     ...(pilot && browserAuth && process.env.PILOT_HOME
       ? {
           plannedDowntime: new PlannedDowntime(
@@ -592,7 +628,21 @@ async function startCloudApiRuntime(
             config.authoringFrontDoorSecretFile!,
           ),
           throughTunnel: config.authoringThroughTunnel,
+          people: Object.freeze([...config.authoringPeople]),
         }
+      : undefined;
+  const authoringResearch =
+    config.authoringResearchPort !== undefined && authoring && shared
+      ? createAuthoringResearchApi({
+          database,
+          catalog,
+          secret: authoring.secret,
+          sharedAdmission: shared.lifetime,
+          ...(apiDependencies.localArtifacts && {
+            localArtifacts: apiDependencies.localArtifacts,
+          }),
+          cutMedia: clipFootageMedia(config),
+        })
       : undefined;
   const app = createCloudApi({
     ...apiDependencies,
@@ -605,6 +655,11 @@ async function startCloudApiRuntime(
     app,
     pilot ? process.env.PILOT_RELEASE_PENDING_FILE : undefined,
   );
+  if (authoringResearch)
+    guardPilotRelease(
+      authoringResearch,
+      process.env.PILOT_RELEASE_PENDING_FILE,
+    );
 
   const localModelWorkerId = randomUUID();
   let localModelPumpActive = false;
@@ -670,6 +725,28 @@ async function startCloudApiRuntime(
   );
   void pumpLocalModelOperations();
 
+  let pdfPreparationRunning: Promise<void> | undefined;
+  const pumpPdfPreparation = () => {
+    if (pdfPreparationRunning) return;
+    const work = async () => {
+      if (await awaitingPilotUpdate()) return;
+      await catalog.library.runPdfPreparationOnce(preparePdfPage);
+    };
+    pdfPreparationRunning = (
+      shared ? shared.lifetime.run("materializer", work) : work()
+    )
+      .catch(() => {
+        app.log.warn(
+          "PDF preparation pump failed; durable work remains recoverable.",
+        );
+      })
+      .finally(() => {
+        pdfPreparationRunning = undefined;
+      });
+  };
+  const pdfPreparationTimer = setInterval(pumpPdfPreparation, 1_000);
+  pumpPdfPreparation();
+
   let queuePumpActive = false;
   const pumpJobQueue = async () => {
     if (!jobQueue || queuePumpActive) return;
@@ -704,7 +781,11 @@ async function startCloudApiRuntime(
     if (releaseMaintenanceRunning) return;
     const work = async () => {
       if (await awaitingPilotUpdate()) return;
-      await releaseMaintenance.sweep();
+      try {
+        await releaseMaintenance.sweep();
+      } finally {
+        await youtubeComments.sweep();
+      }
     };
     releaseMaintenanceRunning = (
       shared ? shared.lifetime.run("materializer", work) : work()
@@ -721,16 +802,59 @@ async function startCloudApiRuntime(
   const releaseMaintenanceTimer = setInterval(pumpReleaseMetadata, 60_000);
   pumpReleaseMetadata();
 
+  const mailStop = new AbortController();
+  let mailRunning: Promise<void> | undefined;
+  let mailTimer: ReturnType<typeof setInterval> | undefined;
+  const mailOrigin = config.browserPublicOrigin;
+  if (registrationMail && mailOrigin && administratorSubject) {
+    const requests = catalog.accountRegistrationRequests;
+    const pumpMail = () => {
+      if (mailRunning || mailStop.signal.aborted) return;
+      const work = async () => {
+        if (await awaitingPilotUpdate()) return;
+        const owner = await requests.mailOwner();
+        if (owner)
+          await deliverRegistrationMail(
+            requests,
+            owner,
+            owner.email,
+            owner.displayName ?? "The VERA account owner",
+            mailOrigin,
+            registrationMail,
+            mailStop.signal,
+          );
+      };
+      mailRunning = (
+        shared ? shared.lifetime.run("materializer", work) : work()
+      )
+        .catch(() => {
+          app.log.warn("The VERA email queue could not be checked.");
+        })
+        .finally(() => {
+          mailRunning = undefined;
+        });
+    };
+    app.addHook("onReady", async () => {
+      mailTimer = setInterval(pumpMail, 5_000);
+      pumpMail();
+    });
+  }
+
   const stopPumps = () => {
     clearInterval(localModelPumpTimer);
+    clearInterval(pdfPreparationTimer);
     clearInterval(releaseMaintenanceTimer);
     if (queuePumpTimer) clearInterval(queuePumpTimer);
+    clearInterval(mailTimer);
+    mailStop.abort();
   };
   app.addHook("onClose", async () => {
     shared?.lifetime.beginDrain();
     stopPumps();
     try {
       await releaseMaintenanceRunning;
+      await pdfPreparationRunning;
+      await mailRunning;
       await shared?.lifetime.waitForIdle();
     } finally {
       jobQueue?.destroy();
@@ -751,12 +875,12 @@ async function startCloudApiRuntime(
     browserAuth &&
     config.cognitoIssuer &&
     config.browserPublicOrigin &&
-    config.cloudflareAccessAud
+    config.pilotPublicAuthMode === "vera"
       ? {
           token: await readPilotPeopleToken(peopleTokenFile),
           issuer: config.cognitoIssuer,
           publicOrigin: config.browserPublicOrigin,
-          audience: config.cloudflareAccessAud,
+          protocol: 2 as const,
           producerSubject: peopleProducerSubject,
           catalog,
           ...(pilotAdmission ? { queue: catalog } : {}),
@@ -776,7 +900,7 @@ async function startCloudApiRuntime(
       !pilotHome ||
       !peopleProducerSubject ||
       !config.cognitoIssuer ||
-      !config.cloudflareAccessAud ||
+      config.pilotPublicAuthMode !== "vera" ||
       !apiDependencies.localArtifacts
     )
       throw new Error(
@@ -804,6 +928,7 @@ async function startCloudApiRuntime(
       port,
       publicPort: config.cloudApiPort,
       operatorPort: config.operatorPort,
+      authoringAvailable: authoring !== undefined,
       // This entry has no password, so it keeps shorter limits than hosted
       // sign-in.
       sessionIdleMs: Math.min(config.browserSessionIdleMs, 30 * 60_000),
@@ -815,6 +940,7 @@ async function startCloudApiRuntime(
     const listener = createCloudApi({
       ...apiDependencies,
       ...entry.auth,
+      publicClientKey: undefined,
       ...(authoring
         ? { authoring: { ...authoring, sessions: entry.frontDoor } }
         : {}),
@@ -844,7 +970,13 @@ async function startCloudApiRuntime(
       await owner.listener.listen({ host: "127.0.0.1", port: owner.port });
       await owner.writeLauncher();
     }
+    if (authoringResearch)
+      await authoringResearch.listen({
+        host: "127.0.0.1",
+        port: config.authoringResearchPort!,
+      });
   } catch (error) {
+    await authoringResearch?.close();
     await owner?.listener.close();
     await app.close();
     throw error;
@@ -860,6 +992,7 @@ async function startCloudApiRuntime(
         ...(people ? { people } : {}),
         counters,
         publicPort: config.cloudApiPort,
+        pilotPublicAuthMode: config.pilotPublicAuthMode,
         checkDatabase: () => database.query("SELECT 1"),
         ...(authoring
           ? {
@@ -879,6 +1012,7 @@ async function startCloudApiRuntime(
     try {
       await operator.listen({ host: "127.0.0.1", port: config.operatorPort });
     } catch (error) {
+      await authoringResearch?.close();
       await owner?.listener.close();
       await app.close();
       throw error;
@@ -887,9 +1021,11 @@ async function startCloudApiRuntime(
   let closing: Promise<void> | undefined;
   const stopResources = async () => {
     stopPumps();
+    await drainProbe?.delay();
     // All listeners share the same durable lifetime. Close private ingress
     // before closing the public listener and its database pool.
     await operator?.close();
+    await authoringResearch?.close();
     await owner?.listener.close();
     await app.close();
   };
@@ -900,6 +1036,7 @@ async function startCloudApiRuntime(
   const onSignal = () => {
     void stop().then(
       () => {
+        drainProbe?.complete();
         process.exitCode = 0;
       },
       () => {

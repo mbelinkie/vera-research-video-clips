@@ -11,7 +11,7 @@ import {
   requireNamedCases,
 } from "./named-browser-discovery-report.mjs";
 
-// Independent literal inventory from the four required Check lanes.
+// Independent literal inventory from the required Check lanes.
 const contracts = [
   {
     id: "source-dedup",
@@ -64,7 +64,7 @@ const contracts = [
       "--config",
       "playwright.auth.config.ts",
       "--grep",
-      "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
+      "RS-DF-22 rebuilt Capture Frame|#1025|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
     ],
     project: "chromium-auth",
     file: "browser-auth.spec.ts",
@@ -75,6 +75,8 @@ const contracts = [
       [
         "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
       ],
+      ["#1025 expiry timing and replaced transcript recovery at 1280x800"],
+      ["#1025 expiry timing and replaced transcript recovery at 1024x768"],
       [
         "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
       ],
@@ -106,11 +108,42 @@ const contracts = [
     ],
   },
   {
+    id: "research-293",
+    argv: [
+      "--config",
+      "playwright.auth.config.ts",
+      "--grep",
+      "Research #293 imported provenance and exact origin navigation",
+      "--workers=1",
+    ],
+    project: "chromium-auth",
+    file: "browser-auth.spec.ts",
+    names: [
+      [
+        "Research #293 imported provenance and exact origin navigation at 1280x800",
+      ],
+      [
+        "Research #293 imported provenance and exact origin navigation at 1024x768",
+      ],
+    ],
+  },
+  {
     id: "attribution",
     argv: ["--config", "playwright.attribution.config.ts"],
     project: "chromium-attribution",
     file: "research-catalog.spec.ts",
     names: [
+      [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+      ],
+      ["#1217 downtime notice warns for either changed field until cancelled"],
+      ["#1217 warns on reload and keeps the note when I stay"],
+      ["#1217 warns on tab close and keeps the note when I stay"],
+      ["#1217 Back to Sources keeps a note until saved, then reload is quiet"],
+      ["#1217 switching quote editors keeps both drafts"],
+      ["#1217 saving a citation preserves the new quote draft"],
+      ["#1217 saving a citation preserves the existing quote draft"],
+      ["#1217 a newer quote requires review before saving a returning draft"],
       ["Sources creator attribution and scoped roster at 1280x800"],
       ["Sources creator attribution and scoped roster at 1024x768"],
       [
@@ -195,14 +228,20 @@ function report(contract, names = contract.names) {
   return { errors: [], suites: [fileSuite] };
 }
 
-test("the four immutable descriptors retain exactly 1/4/16/24 identities", () => {
+test("the five immutable descriptors retain exactly 1/4/18/2/33 identities", () => {
   assert.deepEqual(
     namedChecks.map(({ id }) => id),
-    ["source-dedup", "research-276", "session-expiry", "attribution"],
+    [
+      "source-dedup",
+      "research-276",
+      "session-expiry",
+      "research-293",
+      "attribution",
+    ],
   );
   assert.deepEqual(
     namedChecks.map(({ expected }) => expected.length),
-    [1, 4, 16, 24],
+    [1, 4, 18, 2, 33],
   );
   assert.ok(Object.isFrozen(namedChecks));
   for (const contract of contracts) {
@@ -300,7 +339,7 @@ test("old retired selector zero matches and partial surviving replacement fail",
   };
   assert.throws(
     () => requireNamedCases(retired, listedCases(report(expiry, []))),
-    /expected 16, discovered 0; missing: .*different account.*revoked access/,
+    /expected 18, discovered 0; missing: .*different account.*revoked access/,
   );
   assert.throws(
     () =>
@@ -308,7 +347,7 @@ test("old retired selector zero matches and partial surviving replacement fail",
         expiryCheck,
         listedCases(report(expiry, [expiry.names[0]])),
       ),
-    /expected 16, discovered 1; missing: .*refuses revoked access/,
+    /expected 18, discovered 1; missing: .*refuses revoked access/,
   );
 });
 
@@ -319,7 +358,7 @@ test("772 named expiry inventory refuses the old two-case selection", () => {
         expiryCheck,
         listedCases(report(expiry, expiry.names.slice(0, 2))),
       ),
-    /expected 16, discovered 2; missing: .*RS-772/,
+    /expected 18, discovered 2; missing: .*RS-772/,
   );
 });
 
@@ -342,7 +381,7 @@ test("duplicate at equal count and duplicate extra project case fail", () => {
   extra.suites[0].specs[0].tests.push({ projectName: "chromium-auth" });
   assert.throws(
     () => requireNamedCases(expiryCheck, listedCases(extra)),
-    /expected 16, discovered 17; missing: none; duplicate: .*x2/,
+    /expected 18, discovered 19; missing: none; duplicate: .*x2/,
   );
 });
 

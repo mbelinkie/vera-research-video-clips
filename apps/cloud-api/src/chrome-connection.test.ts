@@ -1,3 +1,4 @@
+import { publicClientKey } from "./public-client-limit.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -14,6 +15,16 @@ import { SharedProjectCatalog } from "@research-video/catalog";
 import { runCloudMigrations } from "@research-video/db-cloud";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 
+import { createPublicAudioReader } from "./audio-import.ts";
+import { createPublicPdfReader } from "./pdf-import.ts";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { gateway as sendFromChrome } from "../../chrome-extension/connect.js";
+// @ts-expect-error Extension JavaScript runs directly in Chrome.
+import { pendingSaves } from "../../chrome-extension/src/offline-saves.mjs";
+import {
+  savedPageRequest,
+  stripPicture,
+} from "../../../tests/fixtures/saved-page.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import {
   ACCESS_JWT_HEADER,
@@ -292,6 +303,13 @@ it("restricts keys to the originating extension and writable projects, refusing 
     [viewer.id, alice.id],
   );
   const { client } = await connect(alice.headers);
+  const info = await post(gateway + "/connection-info", client);
+  expect(info.statusCode, info.body).toBe(200);
+  expect(info.json()).toMatchObject({ accountId: alice.id });
+  expect(Date.parse(info.json().expiresAt)).toBeGreaterThan(Date.now());
+  expect(
+    (await post(gateway + "/connection-info", { origin })).statusCode,
+  ).toBe(401);
   await projects(client, [owned]);
   gatewayError(
     await post(gateway + "/projects", { origin }),
@@ -359,6 +377,7 @@ it("restricts keys to the originating extension and writable projects, refusing 
         kind: "youtube",
         requestId: randomUUID(),
         url,
+        youtubeDetails: { kind: "author-reason", topics: ["Forbidden"] },
       }),
       403,
       projectDenied,
@@ -391,6 +410,262 @@ it("restricts keys to the originating extension and writable projects, refusing 
     expect(result.rows).toEqual([]);
   }
   await projects(client, [owned]);
+  const pageAddress = "https://fixture.example/article";
+  const pageLookup = (id: string, kind = "page") =>
+    post(gateway + "/projects/" + id + "/capture-source", client, {
+      kind,
+      url: pageAddress,
+    });
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const created = await post(
+    gateway + "/projects/" + owned.id + "/captures",
+    client,
+    {
+      kind: "quote",
+      requestId: randomUUID(),
+      url: pageAddress,
+      metadata: {},
+      quote: { text: "Synthetic quote" },
+      topics: ["News", "Editorial"],
+    },
+  );
+  expect(created.statusCode, created.body).toBe(201);
+  expect((await pageLookup(owned.id)).json()).toEqual({
+    sourceId: created.json().sourceId,
+    quoteCount: 1,
+  });
+  expect((await pageLookup(owned.id, "pdf")).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const second = await project(alice.headers, "Second writable project");
+  expect((await pageLookup(second.id)).json()).toEqual({
+    sourceId: null,
+    quoteCount: 0,
+  });
+  const topicLookup = (id: string, search = "") =>
+    post(gateway + "/projects/" + id + "/capture-topics", client, { search });
+  expect((await topicLookup(owned.id)).json()).toEqual(["Editorial", "News"]);
+  expect((await topicLookup(owned.id, "NEWS")).json()).toEqual(["News"]);
+  expect((await topicLookup(second.id)).json()).toEqual([]);
+  expect((await topicLookup(second.id, "NEWS")).json()).toEqual([]);
+  for (const { id } of [viewer, foreign]) {
+    gatewayError(
+      await pageLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+    gatewayError(
+      await topicLookup(id),
+      403,
+      projectDenied,
+      "project_access_denied",
+    );
+  }
+});
+
+it("stores source and moment topics independently, merges repeat saves and filters sources", async () => {
+  const alice = await user("Topic Alice");
+  const owned = await project(alice.headers, "Topic project");
+  const other = await project(alice.headers, "Other topic project");
+  const { client } = await connect(alice.headers);
+  const base = gateway + "/projects/" + owned.id;
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const save = (payload: object) => post(base + "/captures", client, payload);
+  const whole = {
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: { kind: "author-reason", topics: ["Video topic"] },
+  };
+  const first = await save(whole);
+  expect(first.statusCode, first.body).toBe(201);
+  const sourceId = first.json().sourceId;
+  const lookup = () =>
+    post(base + "/youtube-source", client, { url, reasonScope: "author" });
+  expect((await lookup()).json()).toMatchObject({
+    sourceId,
+    topics: ["Video topic"],
+  });
+  const bob = await user("Topic Bob");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const bobConnection = await connect(bob.headers);
+  const [second, third] = await Promise.all([
+    save({
+      ...whole,
+      requestId: randomUUID(),
+      youtubeDetails: { kind: "author-reason", topics: ["Added topic"] },
+    }),
+    post(base + "/captures", bobConnection.client, {
+      ...whole,
+      requestId: randomUUID(),
+      youtubeDetails: { kind: "author-reason", topics: ["Bob topic"] },
+    }),
+  ]);
+  expect(second.statusCode, second.body).toBe(201);
+  expect(third.statusCode, third.body).toBe(201);
+  expect((await lookup()).json().topics).toEqual([
+    "Added topic",
+    "Bob topic",
+    "Video topic",
+  ]);
+  const moment = {
+    ...whole,
+    requestId: randomUUID(),
+    youtubeDetails: {
+      kind: "moment",
+      timecodeMs: 1200,
+      note: "A point",
+      topics: ["Moment topic"],
+    },
+  };
+  const saved = await save(moment);
+  expect(saved.statusCode, saved.body).toBe(201);
+  expect((await save(moment)).statusCode).toBe(201);
+  expect(
+    (
+      await save({
+        ...moment,
+        youtubeDetails: { ...moment.youtubeDetails, topics: ["Changed"] },
+      })
+    ).statusCode,
+  ).toBe(409);
+  const details = await app.inject({
+    url:
+      "/api/projects/" + owned.id + "/sources/" + sourceId + "/youtube-details",
+    headers: alice.headers,
+  });
+  expect(details.statusCode, details.body).toBe(200);
+  expect(details.json().moments).toEqual([
+    expect.objectContaining({ timecodeMs: 1200, topics: ["Moment topic"] }),
+  ]);
+  expect((await lookup()).json().topics).toEqual([
+    "Added topic",
+    "Bob topic",
+    "Video topic",
+  ]);
+  const page = {
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://fixture.example/topics",
+    metadata: {},
+    topics: ["Page topic"],
+  };
+  const savedPage = await save(page);
+  expect(savedPage.statusCode, savedPage.body).toBe(201);
+  const pageId = savedPage.json().sourceId;
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json(),
+  ).toMatchObject({ sourceId: pageId, topics: ["Page topic"] });
+  const repeatPage = await save({
+    ...page,
+    requestId: randomUUID(),
+    topics: ["Added page"],
+  });
+  expect(repeatPage.statusCode, repeatPage.body).toBe(201);
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json().topics,
+  ).toEqual(["Added page", "Page topic"]);
+  const overflow = await save({
+    ...page,
+    requestId: randomUUID(),
+    topics: Array.from({ length: 49 }, (_, index) => `Extra ${index}`),
+  });
+  expect(overflow.statusCode, overflow.body).toBe(409);
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: page.url,
+      })
+    ).json().topics,
+  ).toEqual(["Added page", "Page topic"]);
+  const viewer = await user("Topic Viewer");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'viewer',1,now(),now())",
+    [owned.id, viewer.id],
+  );
+  const viewerConnection = await connect(viewer.headers);
+  for (const payload of [
+    {
+      ...whole,
+      youtubeDetails: { kind: "author-reason", topics: ["Forbidden"] },
+    },
+    {
+      ...moment,
+      youtubeDetails: { ...moment.youtubeDetails, topics: ["Forbidden"] },
+    },
+    { ...page, topics: ["Forbidden"] },
+  ]) {
+    const denied = await post(base + "/captures", viewerConnection.client, {
+      ...payload,
+      requestId: randomUUID(),
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+  }
+  expect(
+    (
+      await db.query(
+        "SELECT id FROM clip_tags WHERE project_id=$1 AND normalized_name='forbidden'",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([]);
+  const quote = await save({
+    kind: "quote",
+    requestId: randomUUID(),
+    url: page.url,
+    metadata: {},
+    quote: { text: "Separate quote" },
+  });
+  expect(quote.statusCode, quote.body).toBe(201);
+  const associations = await db.query(
+    "SELECT * FROM library_item_topics WHERE project_id=$1",
+    [owned.id],
+  );
+  expect(associations.rows).toEqual([]);
+  for (const [topic, id] of [
+    ["Video topic", sourceId],
+    ["Moment topic", sourceId],
+    ["Page topic", pageId],
+  ]) {
+    const filtered = await app.inject({
+      url:
+        "/api/projects/" +
+        owned.id +
+        "/sources?topic=" +
+        encodeURIComponent(topic!),
+      headers: alice.headers,
+    });
+    expect(filtered.statusCode, filtered.body).toBe(200);
+    expect(filtered.json()).toEqual([expect.objectContaining({ id })]);
+  }
+  expect(
+    (
+      await post(
+        gateway + "/projects/" + other.id + "/capture-topics",
+        client,
+        { search: "topic" },
+      )
+    ).json(),
+  ).toEqual([]);
 });
 
 it("revokes only the current key on extension disconnect, then all of one account on browser revoke", async () => {
@@ -657,3 +932,645 @@ it("still limits pairings where no Access guard runs", async () => {
       tooMany,
     );
 });
+
+it("bounds public pair creation even after consumption, with a global cap and shared fallback", async () => {
+  const person = await user("Public pairing");
+  const listener = createCloudApi({
+    catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+    authenticate: authenticateDevBearer,
+    browserAuth: { routes() {}, register: (() => undefined) as never },
+    publicClientKey: publicClientKey(["127.0.0.1"]),
+  });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const pair = (ip?: string, peer = "127.0.0.1") =>
+    listener.inject({
+      method: "POST",
+      url: gateway + "/pair",
+      remoteAddress: peer,
+      headers: { origin, ...(ip ? { "cf-connecting-ip": ip } : {}) },
+      payload: { digest: randomBytes(32).toString("hex") },
+    });
+  try {
+    for (let i = 0; i < 12; i++) {
+      const result = await pair("203.0.113.9");
+      expect(result.statusCode, result.body).toBe(200);
+      const approved = await listener.inject({
+        method: "POST",
+        url: consent,
+        headers: person.headers,
+        payload: result.json(),
+      });
+      expect(approved.statusCode, approved.body).toBe(200);
+    }
+    const churn = await pair("::ffff:203.0.113.9");
+    gatewayError(churn, 429, tooMany);
+    expect(churn.headers["retry-after"]).toBe("300");
+    for (let i = 0; i < 12; i++)
+      expect((await pair("203.0.113." + i, "192.0.2.1")).statusCode).toBe(200);
+    gatewayError(await pair(), 429, tooMany);
+    for (let i = 0; i < 104; i++)
+      expect((await pair("198.51.100." + i)).statusCode).toBe(200);
+    gatewayError(await pair("192.0.2.200"), 429, tooMany);
+    clock.mockReturnValue(now + 300_000);
+    expect((await pair("203.0.113.9")).statusCode).toBe(200);
+  } finally {
+    clock.mockRestore();
+    await listener.close();
+  }
+});
+
+it("tells the extension whether this account can start projects, as the account stands now", async () => {
+  await app.close();
+  app = createCloudApi({
+    catalog: new SharedProjectCatalog(
+      db,
+      new MemoryTranscriptObjectStore(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+    ),
+    authenticate: authenticateDevBearer,
+  });
+  const alice = await user("Permission");
+  const { client } = await connect(alice.headers);
+  const allowed = async () =>
+    (await post(gateway + "/connection-info", client)).json().canStartProjects;
+  expect(await allowed()).toBe(false);
+  await db.query("UPDATE users SET can_start_projects=true WHERE id=$1", [
+    alice.id,
+  ]);
+  expect(await allowed()).toBe(true);
+});
+
+it("keeps page notes on exact captures and safely annotates only the original author's save", async () => {
+  const alice = await user("Page note Alice");
+  const bob = await user("Page note Bob");
+  const owned = await project(alice.headers, "Page notes");
+  const other = await project(alice.headers, "Other page notes");
+  const { client } = await connect(alice.headers);
+  const bobConnection = await connect(bob.headers);
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const base = gateway + "/projects/" + owned.id;
+  const input = {
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://fixture.example/page-note",
+    metadata: {},
+    notes: "Original note",
+    topics: ["One"],
+  };
+  const saved = await post(base + "/captures", client, input);
+  expect(saved.statusCode, saved.body).toBe(201);
+  expect(saved.json()).toMatchObject({
+    captureId: input.requestId,
+    notes: "Original note",
+  });
+  const repeat = await post(base + "/captures", client, {
+    ...input,
+    requestId: randomUUID(),
+    notes: "Separate note",
+  });
+  expect(repeat.statusCode, repeat.body).toBe(201);
+  expect(repeat.json()).toMatchObject({
+    sourceId: saved.json().sourceId,
+    notes: "Separate note",
+  });
+  const annotation = base + "/captures/" + input.requestId + "/annotation";
+  const change = {
+    note: { expected: "Original note", value: "Changed" },
+    topics: ["Two"],
+  };
+  expect(
+    (await post(annotation, bobConnection.client, change)).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await post(
+        gateway +
+          "/projects/" +
+          other.id +
+          "/captures/" +
+          input.requestId +
+          "/annotation",
+        client,
+        change,
+      )
+    ).statusCode,
+  ).toBe(404);
+  expect((await post(annotation, client, change)).json()).toEqual({
+    notes: "Changed",
+  });
+  expect((await post(annotation, client, change)).json()).toEqual({
+    notes: "Changed",
+  });
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Original note", value: "Stale" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await post(base + "/captures", client, input)).json()).toMatchObject({
+    notes: "Changed",
+  });
+  expect(
+    (
+      await post(base + "/capture-source", client, {
+        kind: "page",
+        url: input.url,
+      })
+    ).json().topics,
+  ).toEqual(["One", "Two"]);
+  expect(
+    (
+      await post(base + "/capture-topics", client, {
+        search: "",
+        expanded: true,
+      })
+    ).json(),
+  ).toEqual(expect.arrayContaining(["One", "Two"]));
+});
+
+it("annotates the exact quote without overwriting its newer note or exceeding its topic cap", async () => {
+  const alice = await user("Quote annotation Alice");
+  const owned = await project(alice.headers, "Quote annotations");
+  const { client } = await connect(alice.headers);
+  const base = gateway + "/projects/" + owned.id;
+  const capture = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/quote-annotation",
+    metadata: {},
+    quote: { text: "Exact quote" },
+    notes: "Original note",
+    topics: ["One"],
+  };
+  const saved = await post(base + "/captures", client, capture);
+  expect(saved.statusCode, saved.body).toBe(201);
+  const other = await post(base + "/captures", client, {
+    ...capture,
+    requestId: randomUUID(),
+    quote: { text: "Separate quote" },
+    notes: "Separate note",
+  });
+  expect(other.statusCode, other.body).toBe(201);
+  const annotation = base + "/captures/" + capture.requestId + "/annotation";
+  const updated = await post(annotation, client, {
+    note: { expected: "Original note", value: "Changed" },
+    topics: ["Two"],
+  });
+  expect(updated.statusCode, updated.body).toBe(200);
+  expect(updated.json()).toEqual({ notes: "Changed" });
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Original note", value: "Stale" },
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await post(annotation, client, {
+        note: { expected: "Changed", value: "Overflow" },
+        topics: Array.from({ length: 49 }, (_, index) => `Extra ${index}`),
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Changed" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT notes FROM library_items WHERE project_id=$1 AND id=$2",
+        [owned.id, other.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ notes: "Separate note" }]);
+  expect(
+    (
+      await db.query(
+        "SELECT t.name FROM library_item_topics it JOIN clip_tags t ON t.id=it.tag_id WHERE it.project_id=$1 AND it.item_id=$2 ORDER BY t.name",
+        [owned.id, saved.json().itemId],
+      )
+    ).rows,
+  ).toEqual([{ name: "One" }, { name: "Two" }]);
+});
+
+it("replays offline captures once with their original author and time, refusing a different paired writer", async () => {
+  const alice = await user("Offline Alice");
+  const bob = await user("Offline Bob");
+  const owned = await project(alice.headers, "Offline project");
+  await db.query(
+    "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+    [owned.id, bob.id],
+  );
+  const firstPair = await connect(alice.headers);
+  const otherPair = await connect(bob.headers);
+  const path = gateway + "/projects/" + owned.id + "/captures";
+  const savedAt = "2026-01-01T12:00:00.000Z";
+  const offlineSave = { accountId: alice.id, savedAt };
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/offline-quote",
+    metadata: {},
+    quote: { text: "Original words" },
+    notes: "Original note",
+    topics: ["Offline"],
+    offlineSave,
+  };
+  gatewayError(
+    await post(path, otherPair.client, quote),
+    401,
+    "Connect to the account that started this save.",
+  );
+  expect(
+    (
+      await db.query("SELECT id FROM library_items WHERE project_id=$1", [
+        owned.id,
+      ])
+    ).rows,
+  ).toEqual([]);
+  gatewayError(
+    await post(path, firstPair.client, {
+      ...quote,
+      offlineSave: {
+        ...offlineSave,
+        savedAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+    }),
+    400,
+    "The capture time is in the future.",
+  );
+  const initial = await post(path, firstPair.client, quote);
+  expect(initial.statusCode, initial.body).toBe(201);
+  const renewed = await connect(alice.headers);
+  const again = await post(path, renewed.client, quote);
+  expect(again.statusCode, again.body).toBe(201);
+  expect(again.json()).toEqual(initial.json());
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      notes: "Original note",
+    },
+  ]);
+
+  const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+  const moment = {
+    kind: "youtube",
+    requestId: randomUUID(),
+    url,
+    youtubeDetails: {
+      kind: "moment",
+      timecodeMs: 1200,
+      note: "Original moment",
+    },
+    offlineSave,
+  };
+  const savedMoment = await post(path, renewed.client, moment);
+  expect(savedMoment.statusCode, savedMoment.body).toBe(201);
+  const replayedMoment = await post(path, renewed.client, moment);
+  expect(replayedMoment.statusCode, replayedMoment.body).toBe(201);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at,note FROM youtube_source_moments WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      created_by: alice.id,
+      created_at: new Date(savedAt),
+      note: "Original moment",
+    },
+  ]);
+  expect(
+    (
+      await db.query(
+        "SELECT created_by,created_at FROM chrome_video_submissions WHERE project_id=$1",
+        [owned.id],
+      )
+    ).rows,
+  ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+
+  for (const capture of [
+    { kind: "page", url: "https://fixture.example/another-page", metadata: {} },
+    {
+      kind: "audio",
+      url: "https://fixture.example/audio.mp3",
+      pageUrl: "https://fixture.example/audio-page",
+    },
+    {
+      kind: "still",
+      url: "https://fixture.example/still.png",
+      pageUrl: "https://fixture.example/still-page",
+      title: "Still title",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMQ0bABIgYIBQAMjgHhvJ622QAAAABJRU5ErkJggg==",
+    },
+    {
+      kind: "youtube",
+      url: "https://www.youtube.com/watch?v=abcdefghijk",
+      youtubeDetails: {
+        kind: "author-reason",
+        reason: "Original Why",
+        expectedReasonVersion: 0,
+      },
+    },
+  ]) {
+    const intent = { ...capture, requestId: randomUUID(), offlineSave };
+    const first = await post(path, renewed.client, intent);
+    expect(first.statusCode, first.body).toBe(201);
+    const second = await post(path, renewed.client, intent);
+    expect(second.statusCode, second.body).toBe(201);
+    expect(second.json()).toEqual(first.json());
+    expect(
+      (
+        await db.query(
+          "SELECT added_by,created_at FROM library_sources WHERE project_id=$1 AND id=$2",
+          [owned.id, first.json().sourceId],
+        )
+      ).rows,
+    ).toEqual([{ added_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "still")
+      expect(
+        (
+          await db.query(
+            "SELECT created_by,created_at FROM library_items WHERE project_id=$1 AND id=$2",
+            [owned.id, first.json().itemId],
+          )
+        ).rows,
+      ).toEqual([{ created_by: alice.id, created_at: new Date(savedAt) }]);
+    if (capture.kind === "youtube")
+      expect(
+        (
+          await db.query(
+            "SELECT author_id,updated_at,note FROM youtube_source_author_reasons WHERE project_id=$1 AND source_id=$2",
+            [owned.id, first.json().sourceId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          author_id: alice.id,
+          updated_at: new Date(savedAt),
+          note: "Original Why",
+        },
+      ]);
+  }
+});
+
+// The extension's own queue and request code against the real server, so the
+// refusal it reacts to is the one the server really gives.
+it.each(["archived", "access lost"])(
+  "moves a whole page to another project after its quick save arrived: %s",
+  async (closed) => {
+    const owner = await user("Project Owner");
+    const alice = await user("Page Alice");
+    const bob = await user("Page Bob");
+    const [first, second] = [
+      await project(owner.headers, "Original"),
+      await project(owner.headers, "Alternative"),
+    ];
+    for (const { id } of [first, second])
+      for (const member of [alice, bob])
+        await db.query(
+          "INSERT INTO project_members (project_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'researcher',1,now(),now())",
+          [id, member.id],
+        );
+    const paired = async (person: typeof alice) => ({
+      origin: "https://vera.test",
+      key: (await connect(person.headers)).client["x-vera-capture-key"],
+      accountId: person.id,
+    });
+    const original = await paired(alice);
+    const other = await paired(bob);
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string; problem?: string }>();
+      let current = original;
+      let time = "2026-01-01T12:00:00.000Z";
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          putMany: async (entries: { id: string }[]) => {
+            for (const entry of entries)
+              kept.set(entry.id, structuredClone(entry));
+          },
+          remove: async (id: string) => void kept.delete(id),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => current,
+        verify: async () => current,
+        send: sendFromChrome,
+        now: () => time,
+      });
+      const quick = {
+        kind: "quote",
+        requestId: randomUUID(),
+        url: "https://fixture.example/whole-page",
+        metadata: { title: "Story" },
+        quote: { text: "Original words" },
+        notes: "Original note",
+        topics: ["Harbor"],
+        top: { data: await stripPicture(4, 2), width: 4, height: 2 },
+      };
+      const receipt = await queue.submit(
+        original,
+        first.id,
+        first.name,
+        quick,
+        "quote",
+        true,
+      );
+      expect(receipt.captureId).toBe(quick.requestId);
+      expect(kept.size).toBe(0);
+
+      if (closed === "archived") {
+        const answer = await post(
+          `/api/projects/${first.id}/state/archive`,
+          owner.headers,
+          { idempotencyKey: randomUUID(), expectedVersion: 1 },
+        );
+        expect(answer.statusCode, answer.body).toBe(200);
+      } else
+        await db.query(
+          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [first.id, alice.id],
+        );
+      time = "2026-01-01T12:01:00.000Z";
+      expect(
+        await queue.submitWholePage(
+          { ...original, parentIntent: receipt.parentIntent },
+          first.id,
+          receipt.captureId,
+          await savedPageRequest(),
+          false,
+        ),
+      ).toMatchObject({ queued: true, problem: "project" });
+      const [waiting] = await queue.list();
+
+      current = other;
+      await expect(
+        queue.move(waiting.id, second.id, second.name),
+      ).rejects.toThrow("original account");
+      await queue.replay();
+      expect(await queue.list()).toEqual([waiting]);
+
+      current = original;
+      await queue.move(waiting.id, second.id, second.name);
+      await queue.replay();
+      await queue.replay();
+      expect(await queue.list()).toEqual([]);
+
+      const quotes = (id: string) =>
+        db.query(
+          "SELECT created_by,created_at,notes FROM library_items WHERE project_id=$1",
+          [id],
+        );
+      const saved = {
+        created_by: alice.id,
+        created_at: new Date("2026-01-01T12:00:00.000Z"),
+        notes: "Original note",
+      };
+      expect((await quotes(first.id)).rows).toEqual([saved]);
+      expect((await quotes(second.id)).rows).toEqual([saved]);
+      const pages = await db.query(
+        "SELECT project_id,capture_id FROM library_saved_pages WHERE project_id=ANY($1)",
+        [[first.id, second.id]],
+      );
+      expect(pages.rows).toEqual([
+        { project_id: second.id, capture_id: quick.requestId },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+// The real download timeout, through the real server, to the extension's own
+// request code and queue (#948).
+it.each([
+  [
+    "pdf",
+    createPublicPdfReader,
+    "VERA couldn't open this PDF. Download it, then add the file in Research.",
+  ],
+  [
+    "audio",
+    createPublicAudioReader,
+    "VERA could not save this request. Check the server and try again.",
+  ],
+] as const)(
+  "shows a slow website's %s as an error at once, and stops one already waiting",
+  async (kind, createReader, message) => {
+    vi.useFakeTimers();
+    let slow: unknown;
+    try {
+      const reading = createReader({ fetch: () => new Promise(() => {}) })(
+        "https://files.example.org/slow",
+      ).catch((reason: unknown) => reason);
+      await vi.advanceTimersByTimeAsync(20_000);
+      slow = await reading;
+    } finally {
+      vi.useRealTimers();
+    }
+    const read = vi.fn(async () => Promise.reject(slow));
+    await app.close();
+    app = createCloudApi({
+      catalog: new SharedProjectCatalog(db, new MemoryTranscriptObjectStore()),
+      authenticate: authenticateDevBearer,
+      publicPdfReader: read,
+      publicAudioReader: read,
+    });
+    const alice = await user(`Slow ${kind}`);
+    const { id } = await project(alice.headers, `Slow ${kind}`);
+    const paired = {
+      origin: "https://vera.test",
+      key: (await connect(alice.headers)).client["x-vera-capture-key"],
+      accountId: alice.id,
+    };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const answer = await app.inject({
+        method: "POST",
+        url: new URL(url).pathname,
+        headers: { ...(init.headers as Headers), origin },
+        payload: init.body as string,
+      });
+      return new Response(answer.body, { status: answer.statusCode });
+    });
+    try {
+      const kept = new Map<string, { id: string }>();
+      const queue = pendingSaves({
+        store: {
+          all: async () => structuredClone([...kept.values()]),
+          put: async (entry: { id: string }) =>
+            void kept.set(entry.id, structuredClone(entry)),
+          remove: async (key: string) => void kept.delete(key),
+        },
+        lock: (run: () => unknown) => run(),
+        current: async () => paired,
+        verify: async () => paired,
+        send: sendFromChrome,
+      });
+      const save = (offline: boolean) =>
+        queue.submit(
+          { ...paired, offline },
+          id,
+          "Slow",
+          {
+            requestId: randomUUID(),
+            url: `https://files.example.org/slow.${kind}`,
+            topics: ["Harbor"],
+            ...(kind === "audio" && {
+              kind,
+              pageUrl: "https://files.example.org/page",
+            }),
+          },
+          kind,
+        );
+      await expect(save(false)).rejects.toMatchObject({ message, status: 504 });
+      expect(kept.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      expect(await save(true)).toMatchObject({ queued: true });
+      for (let minute = 0; minute < 3; minute++) await queue.replay();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await queue.list()).toEqual([
+        expect.objectContaining({ problem: "site" }),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

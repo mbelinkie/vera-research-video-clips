@@ -1600,8 +1600,17 @@ h1 {
   background: #242117;
 }
 
+/* The element name outranks the project page's own label rule. */
+fieldset.cloud-translation-consent label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+}
+
 .cloud-translation-consent input {
   flex: 0 0 auto;
+  width: auto;
   margin: 3px 0 0;
 }
 
@@ -2184,6 +2193,11 @@ h1 {
   touch-action: none;
 }
 
+.stills-crop-handle:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
 .stills-crop-handle[data-crop-corner="nw"] {
   top: 0;
   left: 0;
@@ -2349,26 +2363,61 @@ h1 {
 }
 
 .chrome-pair {
-  max-width: 38rem;
+  width: min(460px, calc(100% - 24px));
   margin: 8vh auto;
-  padding: 1.5rem;
+  padding: 17px;
+  background: #131519;
+  border: 1px solid #3f4753;
+  border-radius: 10px;
+  color: #e7e4dd;
+  font:
+    13.5px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+.chrome-pair h1 {
+  font-size: 15px;
+  color: #f2efe8;
 }
 .chrome-pair form {
   display: grid;
-  gap: 1rem;
+  gap: 14px;
 }
 .chrome-pair label {
   display: grid;
-  gap: 0.4rem;
+  gap: 5px;
+  font-size: 12px;
+  color: #c3c8d0;
 }
 .chrome-pair input {
-  max-width: 13rem;
-  font-variant-numeric: tabular-nums;
-  padding: 0.6rem;
+  min-width: 0;
+  width: 100%;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #2f3540;
+  background: #0c0e12;
+  color: #f2efe8;
+  font:
+    600 32px ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 0.1em;
+  text-align: center;
 }
 .chrome-pair button {
   width: fit-content;
-  padding: 0.6rem 1rem;
+  min-height: 34px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 6px;
+  background: #c49b50;
+  color: #17120a;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.chrome-pair :focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
 }
 
 .source-moment {
@@ -2804,6 +2853,23 @@ h1 {
   padding: 4px 8px;
 }
 
+/* A PDF has no toolbar for it, so it shares its citation's row (#812). */
+.research-detail:has(> .research-text-size) {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+}
+
+.research-detail:has(> .research-text-size) > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Level with the first field, below that field's name. */
+.research-detail > .research-text-size {
+  margin-block-start: 40px;
+}
+
 .research-search {
   flex: 1 1 220px;
   min-width: 0;
@@ -2824,9 +2890,31 @@ h1 {
     .research-add-youtube,
     .research-add-youtube *,
     .research-add-actions,
-    .research-add-actions *
+    .research-add-actions *,
+    .research-add-refusal,
+    .research-add-refusal *,
+    .help-slot,
+    .help-slot *
   ) {
   all: revert;
+}
+.research-add-dialog .research-add-refusal {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #c98a8a;
+  border-radius: 7px;
+  background: #2a1a1c;
+  color: #f0dede;
+  font:
+    400 12.5px/1.5 Inter,
+    sans-serif;
+}
+.research-add-dialog .research-add-refusal > strong {
+  color: #f6d4d4;
+  font:
+    600 13px/1.35 Inter,
+    sans-serif;
 }
 .research-add-actions {
   display: flex;
@@ -3645,6 +3733,54 @@ h1 {
   padding: 8px 16px;
 }
 
+.capture-clip-details {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.capture-clip-details > legend,
+.capture-clip-details > label {
+  color: #c3c8d0;
+  font:
+    600 11.5px/1.2 Inter,
+    sans-serif;
+}
+
+.capture-clip-details > legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.capture-clip-details > label {
+  display: grid;
+  gap: 6px;
+}
+
+/* Capture Frame r13's text fields. */
+.capture-tools .capture-clip-details :is(input, textarea) {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #2f3540;
+  border-radius: 5px;
+  background: #0c0e12;
+  color: #e7e4dd;
+  font:
+    400 12.5px/1.4 Inter,
+    sans-serif;
+}
+
+.capture-clip-details textarea {
+  resize: vertical;
+}
+
+.capture-clip-details :is(input, textarea):focus-visible {
+  outline-offset: 1px;
+}
+
 /* A clip's tag ("Your clip") shows over the real player while it plays. */
 .video-rail [data-f="player"] > span:not(:first-child) {
   z-index: 2;
@@ -3910,43 +4046,34 @@ h1 {
     sans-serif;
   cursor: pointer;
 }
-.planned-downtime-account {
-  display: inline-block;
-  position: relative;
-  margin-left: 8px;
+/* Both real account menus share the lifted downtime item's typography.
+   Bound the grid even for an unbroken maximum-length notice. */
+.research-frame-header [data-pop="acct"]:has([data-acct-downtime]) {
+  max-width: calc(100vw - 48px);
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
 }
-.planned-downtime-menu {
-  position: absolute;
-  top: 38px;
-  right: 0;
-  z-index: 90;
-  width: min(300px, 85vw);
-  padding: 6px;
-  border: 1px solid #2a2f38;
-  border-radius: 8px;
-  background: #171a20;
-  color: #f2efe8;
-  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
-}
-.planned-downtime-menu button {
-  width: 100%;
+.research-frame-header [data-pop="acct"] [data-acct-downtime] {
   display: grid;
   gap: 2px;
-  padding: 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.research-frame-header .native-frame-account-menu [data-acct-downtime] {
   color: #f2efe8;
-  text-align: left;
+}
+.research-frame-header .native-frame-account-menu [data-acct-downtime] strong {
   font:
     600 13px/1.3 Inter,
     sans-serif;
-  overflow-wrap: anywhere;
 }
-.planned-downtime-menu button:hover {
-  background: #232833;
+.research-frame-header .native-frame-account-menu [data-acct-downtime] span {
+  color: #9aa1ab;
+  font:
+    400 11.5px/1.4 Inter,
+    sans-serif;
 }
-.planned-downtime-menu span,
 .planned-downtime-dialog p,
 #dt-time-help {
   color: #9aa1ab;
@@ -3957,9 +4084,12 @@ h1 {
 .planned-downtime-dialog {
   box-sizing: border-box;
   position: fixed;
-  top: 96px;
+  top: min(96px, 20dvh);
+  bottom: auto;
   margin: 0 auto;
   width: min(480px, calc(100% - 48px));
+  max-height: calc(100dvh - min(96px, 20dvh) - 16px);
+  overflow-y: auto;
   padding: 16px 18px;
   border: 1px solid #2a2f38;
   border-radius: 10px;
@@ -3992,6 +4122,8 @@ h1 {
     sans-serif;
 }
 .planned-downtime-dialog input {
+  box-sizing: border-box;
+  min-width: 0;
   height: 30px;
   width: 100%;
   padding: 0 8px;
@@ -4068,7 +4200,8 @@ h1 {
   box-sizing: border-box;
 }
 
-.research-frame-header :is(button, input, select, textarea) {
+.research-frame-header
+  :is(button, input, select, textarea):where(:not(.planned-downtime-dialog *)) {
   all: revert;
   box-sizing: border-box;
   font: inherit;
@@ -4356,7 +4489,7 @@ h1 {
 /* :where keeps the old specificity so :focus-visible below still wins. */
 .research-frame-page
   :is(button, input, select, textarea):where(
-    :not(.planned-downtime-banner *, .planned-downtime-account *)
+    :not(.planned-downtime-banner *, .planned-downtime-dialog *)
   ) {
   all: revert;
   box-sizing: border-box;
@@ -4838,10 +4971,16 @@ h1 {
 .research-bulk-panel fieldset {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .research-bulk-panel textarea {
   width: 100%;
+}
+/* The file button must not widen the panel past a narrow window. */
+.research-bulk-panel input[type="file"] {
+  min-width: 0;
+  max-width: 100%;
 }
 /* A menu's longest choice must not push it past its third of the row. */
 .research-bulk-panel .option-grid label {
@@ -5593,4 +5732,86 @@ h1 {
   font:
     600 11.5px/1 Inter,
     sans-serif;
+}
+
+/* Personal View settings, from the approved TL1104 r2 header. */
+.research-view-settings {
+  position: absolute;
+  top: 36px;
+  right: 0;
+  z-index: 80;
+  width: 264px;
+  display: grid;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+}
+.research-view-settings span {
+  font: 400 11.5px/1.35 var(--font-ui);
+  color: #9aa1ab;
+}
+.research-view-settings label {
+  display: grid;
+  gap: 6px;
+  cursor: pointer;
+}
+.research-view-settings strong {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 12px/1 var(--font-ui);
+  color: #e7e4dd;
+}
+.research-view-settings output {
+  font: 500 11px/1 var(--font-mono);
+  color: #9aa1ab;
+}
+.research-frame-header .research-view-settings input {
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  accent-color: #c49b50;
+  cursor: pointer;
+}
+
+/* The approved article figure slot now contains the actual saved picture. */
+.web-page-body-frame figure:has(.article-image-content) > div:first-child {
+  display: none !important;
+}
+.article-image-content {
+  display: grid;
+  gap: 6px;
+  user-select: none;
+}
+.article-image-content img {
+  display: block;
+  max-width: 100%;
+  max-height: 450px;
+  object-fit: contain;
+}
+.research-project [data-srow] [data-f="stitle"] {
+  font-size: calc(13px * var(--research-text-scale, 1)) !important;
+}
+.research-project [data-srow] > div:nth-child(2) > span[style*="12px"],
+.research-project [data-row] > div:nth-child(2) > span[style*="12px"] {
+  font-size: calc(12px * var(--research-text-scale, 1)) !important;
+}
+.research-project [data-row] > div:nth-child(2) > span[style*="12.5px"] {
+  font-size: calc(12.5px * var(--research-text-scale, 1)) !important;
+}
+.research-project [data-row] > div:nth-child(2) > span[style*="13.5px"] {
+  font-size: calc(13.5px * var(--research-text-scale, 1)) !important;
+}
+.research-project [data-row] > div:nth-child(2) > span[style*="14.5px"] {
+  font-size: calc(14.5px * var(--research-text-scale, 1)) !important;
+}
+.research-project [data-text] p[style*="16px"] {
+  font-size: calc(16px * var(--research-text-scale, 1)) !important;
+}
+
+.research-project [data-text] p[style*="14.5px"] {
+  font-size: calc(14.5px * var(--research-text-scale, 1)) !important;
 }

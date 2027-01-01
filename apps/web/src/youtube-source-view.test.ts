@@ -7,6 +7,7 @@ import { currentPlaybackVideoId } from "./scoped-youtube-playback.ts";
 import {
   parseYouTubeSourceReceipt,
   applyPendingSourceSeek,
+  cueSourceMoment,
   draftFromSelection,
   draftWithMark,
   draftFromMoment,
@@ -193,6 +194,22 @@ it("renders independent Why notes with author attribution while retaining the sh
 });
 
 describe("deferred source seek", () => {
+  it("cues every moment but reveals only ordinary clicks with a ready column", () => {
+    const seek = vi.fn();
+    const reveal = vi.fn();
+    cueSourceMoment(1200000, "moment", seek, undefined);
+    expect(seek).toHaveBeenCalledExactlyOnceWith(1200000);
+    expect(reveal).not.toHaveBeenCalled();
+    cueSourceMoment(1200000, "moment", seek, reveal);
+    cueSourceMoment(1200000, "moment", seek, reveal);
+    cueSourceMoment(6000, "start", seek, reveal);
+    expect(seek.mock.calls).toEqual([[1200000], [1200000], [1200000], [6000]]);
+    expect(reveal.mock.calls).toEqual([[1200000], [1200000]]);
+    expect(seek.mock.invocationCallOrder[1]).toBeLessThan(
+      reveal.mock.invocationCallOrder[0]!,
+    );
+  });
+
   it("plays a deferred transcript word only once its seek is accepted; moment cues stay paused", () => {
     const seek = vi.fn<(ms: number) => boolean>().mockReturnValue(false);
     const play = vi.fn();

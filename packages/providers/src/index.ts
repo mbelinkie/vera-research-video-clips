@@ -75,6 +75,24 @@ export interface VideoMetadataProvider {
   resolve(videoId: string, signal?: AbortSignal): Promise<VideoMetadata>;
 }
 
+export class VideoMetadataLookupError extends Error {
+  constructor(
+    readonly reason:
+      | "http"
+      | "network"
+      | "invalid-json"
+      | "missing-title"
+      | "lookup-timeout"
+      | "queue-timeout"
+      | "queue-full",
+    message: string,
+    readonly upstreamStatus?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 export interface CaptionDiscoveryProvider {
   /** With the scratch directory `acquire` will use, the lookup may be reused. */
   discover(
@@ -399,12 +417,21 @@ export interface SpeechToTextProvider {
     inputPath: string;
     signal?: AbortSignal;
   }): Promise<string | undefined>;
+  /** A bound recovery that can only finish work the provider already has. */
+  recoveryFor?(
+    workId: string,
+    audio?: { videoId: string; inputPath: string; language?: string },
+  ): Promise<SpeechToTextProvider["transcribe"] | undefined>;
   transcribe(input: {
     videoId: string;
     inputPath: string;
     language?: string;
     /** The job this is for. New work may retry audio that failed before. */
     workId?: string;
+    /** The result belongs to a different job that already paid for it. */
+    onReuse?: (resultId: string) => void;
+    /** Recheck permission after any staging, immediately before dispatch. */
+    beforeStart?: () => Promise<void>;
     signal?: AbortSignal;
   }): Promise<NormalizedTranscript>;
 }
@@ -801,20 +828,57 @@ export class YouTubeOEmbedMetadataProvider implements VideoMetadataProvider {
     if (!response || response.status === 429 || response.status >= 500) {
       await new Promise((done) => setTimeout(done, this.retryDelayMs));
       signal?.throwIfAborted();
-      response = await ask();
+      response = await ask().catch((cause: unknown) => {
+        signal?.throwIfAborted();
+        throw new VideoMetadataLookupError(
+          "network",
+          "The YouTube metadata request failed.",
+          undefined,
+          { cause },
+        );
+      });
     }
     signal?.throwIfAborted();
     if (!response.ok) {
-      throw new Error(`YouTube metadata lookup failed (${response.status}).`);
+      throw new VideoMetadataLookupError(
+        "http",
+        `YouTube metadata lookup failed (${response.status}).`,
+        response.status,
+      );
     }
-    const payload = (await response.json()) as Record<string, unknown>;
+    const body = await response.text().catch((cause: unknown) => {
+      signal?.throwIfAborted();
+      throw new VideoMetadataLookupError(
+        "network",
+        "The YouTube metadata response was interrupted.",
+        response.status,
+        { cause },
+      );
+    });
     signal?.throwIfAborted();
-    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    let payload: Record<string, unknown> | null;
+    try {
+      payload = JSON.parse(body) as Record<string, unknown> | null;
+    } catch (cause) {
+      throw new VideoMetadataLookupError(
+        "invalid-json",
+        "YouTube metadata response was not valid JSON.",
+        response.status,
+        { cause },
+      );
+    }
+    const title =
+      typeof payload?.title === "string" ? payload.title.trim() : "";
     const channel =
-      typeof payload.author_name === "string"
+      typeof payload?.author_name === "string"
         ? payload.author_name.trim()
         : undefined;
-    if (!title) throw new Error("YouTube metadata response omitted the title.");
+    if (!title)
+      throw new VideoMetadataLookupError(
+        "missing-title",
+        "YouTube metadata response omitted the title.",
+        response.status,
+      );
     return {
       videoId,
       title,

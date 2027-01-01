@@ -259,6 +259,85 @@ describe("one-job paid requests", () => {
   }, 60_000);
   afterAll(() => embedded.close());
 
+  it("lets the configured Administrator manage paid requests but never impersonate a requester", async () => {
+    const p = await h.project();
+    const admin = await h.person("Admin");
+    const hosted = new SharedProjectCatalog(
+      h.db,
+      new MemoryTranscriptObjectStore(),
+      () => new Date("2026-12-10T12:00:00.000Z"),
+      undefined,
+      undefined,
+      undefined,
+      { ownerSubject: admin.externalSubject },
+    );
+    const sourceId = await p.source();
+    const facts = {
+      sourceId,
+      service: "transcription" as const,
+      providerId: provider,
+    };
+    const request = await p.ask({ sourceId });
+    for (const member of [false, true]) {
+      if (member) await p.join(admin, "viewer");
+      await expect(
+        hosted.estimatePaidServiceRequest(admin, p.projectId, facts, minutes),
+      ).rejects.toMatchObject({ code: "project_access_denied" });
+      expect(
+        (await hosted.listPaidServiceRequests(admin, p.projectId)).requests,
+      ).toContainEqual(expect.objectContaining({ id: request.id }));
+      await expect(
+        hosted.closePaidServiceRequest(
+          admin,
+          p.projectId,
+          request.id,
+          "withdraw",
+          request.version,
+        ),
+      ).rejects.toMatchObject({
+        code: member ? "not_found" : "project_access_denied",
+      });
+      const policy = await hosted.updateProjectPaidService(
+        admin,
+        p.projectId,
+        "narration",
+        { policy: "off", expectedVersion: member ? 1 : 0 },
+      );
+      expect(policy).toMatchObject({
+        policy: "off",
+        version: member ? 2 : 1,
+        forYou: "not_for_viewers",
+      });
+      const services = await hosted.getProjectPaidServices(admin, p.projectId);
+      expect(services.canEdit).toBe(true);
+      expect(
+        services.services.every(
+          (service) => service.forYou === "not_for_viewers",
+        ),
+      ).toBe(true);
+      const limit = await hosted.updateProjectPaidServiceLimit(
+        admin,
+        p.projectId,
+        { limitMicros: 5_000_000, expectedVersion: member ? 2 : 1 },
+      );
+      expect(limit.version).toBe(member ? 3 : 2);
+    }
+    await expect(p.decide(request, "approve", admin)).rejects.toMatchObject({
+      code: "project_access_denied",
+    });
+    expect(await p.decide(request, "approve", admin, hosted)).toMatchObject({
+      state: "approved",
+    });
+    expect(
+      (
+        await h.db.query(
+          "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [p.projectId, admin.userId],
+        )
+      ).rows,
+    ).toEqual([{ role: "viewer" }]);
+  });
+
   it("shows what is sent and holds nothing until a Producer approves", async () => {
     h.at("2026-12-10T12:00:00.000Z");
     const p = await h.project();

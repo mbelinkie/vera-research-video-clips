@@ -68,6 +68,17 @@ test("coverage has all required areas and profiles; removal is refused", () => {
   narrower.areas[0].profiles.pop();
   assert.throws(() => validateCoverage(narrower, manifest), /missing profile/);
 });
+test("the Wall of Text countdown evidence names its own ticket, #1232", () => {
+  const evidence = area("settings").existingBehaviorEvidence.filter((entry) =>
+    entry.includes("Wall of Text countdown"),
+  );
+  assert.equal(evidence.length, 1);
+  assert.match(
+    evidence[0],
+    /\(https:\/\/github\.com\/mbelinkie\/vera-research-video-clips\/issues\/1232\)$/u,
+  );
+});
+
 test("pending area cannot silently promote or change authority", () => {
   const promoted = structuredClone(manifest);
   promoted.areas.find((a) => a.id === "sources-toolbar").status = "enforced";

@@ -7,9 +7,9 @@ import {
 import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { LibrarySource } from "@research-video/contracts";
-import { emptyOfflineDraft, saveAddTyped } from "./add-source-dialog.tsx";
+import { emptyOfflineDraft, type QuoteItem } from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
-import type { QuoteItem } from "./typed-quote-model.ts";
 import {
   picturePath,
   uploadPicture,
@@ -122,7 +122,7 @@ export function TypeQuotePanel({
   onClose(): void;
 }) {
   const registry = useContext(ProjectDraftContext);
-  const key = `type-quote:${source.id}:${source.version}`;
+  const key = `type-quote:${source.id}`;
   const draftOrigin = useRef(key);
   const saved = canWrite
     ? registry?.peek<{ draft: TypeQuoteDraft; intent: string }>(key)?.value

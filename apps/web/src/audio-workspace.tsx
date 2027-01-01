@@ -1,3 +1,9 @@
+import {
+  keywordTranscriptDigest,
+  keywordTimedSegment,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason } from "./off-reason.ts";
 import { useExpiryField } from "./project-expiry-drafts.tsx";
 import {
@@ -331,6 +337,7 @@ export function AudioWorkspace({
   request,
   source,
   canWrite,
+  keywordTarget,
   userId,
   refreshFromProject = 0,
   file,
@@ -345,6 +352,7 @@ export function AudioWorkspace({
   request: ResearchRequest;
   source: LibrarySource;
   canWrite: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   userId?: string | undefined;
   refreshFromProject?: number;
   file: File | undefined;
@@ -377,7 +385,7 @@ export function AudioWorkspace({
   const savedPlayback = useRef<((range: AudioRange) => void) | null>(null);
   const [playbackReady, setPlaybackReady] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
-  const audioDraftKey = `audio-selection:${source.id}:${source.version}`;
+  const audioDraftKey = `audio-selection:${source.id}`;
   const [selectionIntent, setSelectionIntent] = useExpiryField(
     audioDraftKey + ":intent",
     () => crypto.randomUUID(),
@@ -392,6 +400,10 @@ export function AudioWorkspace({
   }
   const topicsList = useId();
   const wordAnchor = useRef<TranscriptSelectionBoundary | undefined>(undefined);
+  const [logged, setLogged] = useState<{
+    range: Selection | undefined;
+    topics: string;
+  }>();
   const [rangeDraft, setRangeDraft] = useExpiryField<
     | {
         range: Selection;
@@ -399,7 +411,9 @@ export function AudioWorkspace({
         contentSha256?: string;
       }
     | undefined
-  >(audioDraftKey + ":range", undefined, canWrite, "Audio selection bounds");
+  >(audioDraftKey + ":range", undefined, canWrite, (draft) =>
+    draft?.range === logged?.range ? undefined : "Audio selection bounds",
+  );
   const [name, setName] = useExpiryField(
     audioDraftKey + ":name",
     "",
@@ -410,7 +424,8 @@ export function AudioWorkspace({
     audioDraftKey + ":topics",
     "",
     canWrite,
-    "Audio selection Topics",
+    (value) =>
+      value === logged?.topics ? undefined : "Audio selection Topics",
   );
   const [speaker, setSpeaker] = useExpiryField(
     audioDraftKey + ":speaker",
@@ -505,13 +520,16 @@ export function AudioWorkspace({
         { signal },
       );
       return transcript
-        ? normalizeGeneratedTranscript({
-            videoId: id,
-            language: transcript.language,
-            model: transcript.model,
-            provider: "whisper.cpp",
-            segments: transcript.segments,
-          })
+        ? {
+            ...(await normalizeGeneratedTranscript({
+              videoId: id,
+              language: transcript.language,
+              model: transcript.model,
+              provider: "whisper.cpp",
+              segments: transcript.segments,
+            })),
+            keywordDigest: await keywordTranscriptDigest(transcript.segments),
+          }
         : null;
     },
     [id, request, transcriptPath],
@@ -583,6 +601,36 @@ export function AudioWorkspace({
       startTranscript?.(jobTarget, true);
     setTranscriptRefresh((value) => value + 1);
   }
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const audioHit =
+    keywordTarget?.kind === "audio_keyword" &&
+    transcript.data &&
+    manifest &&
+    keywordTarget.transcriptSha256 === transcript.data.keywordDigest &&
+    keywordTarget.seekMs < manifest.durationMs
+      ? keywordTarget
+      : undefined;
+  const keywordSegment =
+    audioHit &&
+    transcript.data &&
+    keywordTimedSegment(transcript.data.segments, audioHit);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "audio_keyword" &&
+      (transcript.loaded || transcript.error)
+    )
+      setKeywordNotice(
+        audioHit && keywordSegment
+          ? "Opened first keyword hit."
+          : staleKeywordNotice,
+      );
+  }, [
+    keywordTarget,
+    transcript.loaded,
+    transcript.error,
+    audioHit,
+    keywordSegment,
+  ]);
   const loadSelections = useCallback(
     (signal: AbortSignal) =>
       readAudioSelections(request, projectId, id, page, signal),
@@ -801,6 +849,7 @@ export function AudioWorkspace({
           "The saved audio selection did not match this request. Try again.",
         );
       changeIntent();
+      setLogged({ range: rangeDraft?.range, topics });
       // Clear only what was logged: the next clip may already be typed.
       setName((now) => (now === name ? "" : now));
       setSpeaker((now) => (now === speaker ? "" : now));
@@ -969,6 +1018,7 @@ export function AudioWorkspace({
         }
       }}
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       <header className="audio-screen-heading">
         {onBack && (
           <>
@@ -1093,6 +1143,14 @@ export function AudioWorkspace({
               <SpeechTranscript
                 segments={transcript.data.segments}
                 tokens={transcript.data.tokens}
+                keywordReveal={
+                  keywordSegment && audioHit
+                    ? {
+                        intentId: audioHit.intentId,
+                        segmentId: keywordSegment.id,
+                      }
+                    : undefined
+                }
                 follow={false}
                 wrapCues
                 searchMatches={highlights}
@@ -1161,6 +1219,7 @@ export function AudioWorkspace({
                 onRange={editBounds}
                 Waveform={SoundWaveform}
                 seekTarget={seekTarget}
+                keywordSeek={keywordSegment ? audioHit : undefined}
                 onMark={mark}
                 missingOriginal={missingOriginal}
                 savedPlaybackRef={savedPlayback}

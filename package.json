@@ -1,6 +1,6 @@
 {
   "name": "research-video-clip-tool",
-  "productName": "Research Video Clips",
+  "productName": "VERA",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -15,6 +15,7 @@
   "scripts": {
     "align:captions": "node --import tsx scripts/align-captions.ts",
     "pilot": "node --import tsx scripts/pilot-host/cli.ts",
+    "pilot:mac-check": "\"${npm_node_execpath:-node}\" --import tsx scripts/pilot-host/testing/mac-check.ts",
     "controls": "node --import tsx scripts/producer-controls/server.ts",
     "roadmap": "node scripts/roadmap.mjs",
     "test:roadmap": "node --test scripts/roadmap.test.mjs",
@@ -27,6 +28,7 @@
     "backfill:local-video-dimensions": "node --import tsx apps/local-agent/src/local-video-dimensions-backfill-cli.ts",
     "clip:cut": "node --import tsx apps/local-agent/src/clip-cut-cli.ts",
     "db:migrate:cloud:test": "node --import tsx packages/db-cloud/src/cli.ts --test",
+    "desktop:fixture": "node --import tsx scripts/front-door/desktop-fixture.ts",
     "front-door:live-edit": "node --import tsx scripts/front-door/live-edit.ts",
     "front-door:busy-person": "node --import tsx scripts/front-door/busy-person.ts",
     "shared:migrate": "node --import tsx scripts/pilot-host/shared-migrate.ts",
@@ -49,7 +51,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "fixture:media": "node --import tsx scripts/generate-media-fixture.ts",
-    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test scripts/issue-policy.test.mjs scripts/hosted-sign-out.test.mjs scripts/visual-fidelity.test.mjs scripts/research-composition.test.mjs scripts/unavailable-controls.test.mjs scripts/sources-structure-attribution.test.mjs scripts/design-lift.test.mjs scripts/run-verifiers.test.mjs scripts/capture-crop-baseline.test.mjs scripts/source-dedup-verifiers.test.mjs scripts/test-timezones.test.mjs scripts/research-276-report.test.mjs scripts/compare-page-fidelity-reports.test.mjs scripts/named-browser-checks.test.mjs scripts/check-named-browser-discovery.test.mjs scripts/catalog-db-benchmark-metrics.test.mjs scripts/ci-shards.test.mjs scripts/main-run-due.test.mjs tests/fidelity/rs-519-sources-geometry.test.mjs",
+    "test": "vitest run --maxWorkers=1 --exclude 'tests/e2e/**' && node --test apps/chrome-extension/test/toolbar-saves.unit.mjs scripts/issue-policy.test.mjs scripts/hosted-sign-out.test.mjs scripts/visual-fidelity.test.mjs scripts/research-composition.test.mjs scripts/visual-receipt-warning.test.mjs scripts/unavailable-controls.test.mjs scripts/sources-structure-attribution.test.mjs scripts/design-lift.test.mjs scripts/run-verifiers.test.mjs scripts/capture-crop-baseline.test.mjs scripts/source-dedup-verifiers.test.mjs scripts/test-timezones.test.mjs scripts/research-276-report.test.mjs scripts/compare-page-fidelity-reports.test.mjs scripts/named-browser-checks.test.mjs scripts/check-named-browser-discovery.test.mjs scripts/catalog-db-benchmark-metrics.test.mjs scripts/ci-shards.test.mjs scripts/main-run-due.test.mjs tests/fidelity/rs-519-sources-geometry.test.mjs",
     "test:timezones": "node scripts/test-timezones.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate",
@@ -59,8 +61,10 @@
     "test:aws:s3": "vitest run tests/integration/shared-transcript-store.aws.test.ts",
     "test:e2e": "playwright test",
     "build:help": "node --import tsx scripts/build-help-pages.ts",
+    "build:help:hosting": "node --import tsx scripts/build-help-hosting.ts",
     "test:help": "npm run build:web && vite build --config tests/help/vite.config.ts && playwright test -c playwright.help.config.ts",
     "test:e2e:extension:headless": "unset VERA_EXTENSION_PROFILE_DIR; export VERA_EXTENSION_REAL_CHROME=1 VERA_EXTENSION_HEADLESS=1; VERA_EXTENSION_CHROME_PATH=\"$(node --input-type=module -e 'import { chromium } from \"@playwright/test\"; console.log(chromium.executablePath())')\" && export VERA_EXTENSION_CHROME_PATH && playwright test -c playwright.extension.config.ts",
+    "test:e2e:extension:managed-275": "bash scripts/test-extension-managed-275.sh",
     "test:extension:reload": "bash scripts/test-extension-reload.sh",
     "test:research-274:native": "node scripts/verify-research-274-native.mjs",
     "test:research-276:ci": "node scripts/test-research-276-ci.mjs",
@@ -104,8 +108,10 @@
     "test:source-dedup:mutations": "node scripts/verify-source-dedup-mutations.mjs",
     "test:pilot-queue:postgres": "node scripts/test-pilot-queue-postgres.mjs",
     "test:pilot-queue:mutations": "node scripts/test-pilot-queue-mutations.mjs",
+    "test:account-registration:mutations": "node scripts/test-account-registration-mutations.mjs",
     "test:owner-session:mutations": "node scripts/test-owner-session-mutations.mjs",
     "test:media-guards:mutations": "node scripts/test-media-guards-mutations.mjs",
+    "test:capture-topics:mutations": "node scripts/test-capture-topics-mutations.mjs",
     "test:pdf-guards:mutations": "node scripts/test-pdf-guards-mutations.mjs",
     "test:transcript-speed": "VERA_TRANSCRIPT_BENCHMARK=1 node node_modules/vitest/vitest.mjs run --maxWorkers=1",
     "test:top-picture-speed": "VERA_TOP_PICTURE_BENCHMARK=1 vitest run --maxWorkers=1 apps/cloud-api/src/extension-capture.test.ts -t 'bounds top-picture receipt reads'",
@@ -115,17 +121,18 @@
     "test:perf:images": "bash scripts/run-research-image-perf.sh",
     "test:perf:refresh": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.refresh.config.ts --workers=1 --reporter=line",
     "test:perf:soak": "VITE_BROWSER_AUTH=false VITE_MANAGED_RESEARCH=false npm run build:web && playwright test --config playwright.soak.config.ts --workers=1 --reporter=line",
-    "test:perf:catalog-postgres": "node --import tsx scripts/catalog-db-benchmark.mjs"
+    "test:perf:catalog-postgres": "node --import tsx scripts/catalog-db-benchmark.mjs",
+    "test:source-keyword-guards:mutations": "node scripts/test-source-keyword-guards-mutations.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1101.0",
     "@aws-sdk/s3-request-presigner": "^3.1101.0",
     "@electric-sql/pglite": "^0.5.4",
-    "fastify": "^5.11.0",
+    "fastify": "^5.12.10",
     "pg": "^8.23.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electron-forge/cli": "7.11.2",

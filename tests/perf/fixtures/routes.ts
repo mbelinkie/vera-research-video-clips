@@ -1,3 +1,4 @@
+import { keywordPageDelta } from "../../fixtures/keyword-page-delta.ts";
 import {
   sourceSnapshotRows,
   itemSnapshotRows,
@@ -11,7 +12,11 @@ import {
   ProjectMemberSummarySchema,
   OwnHomeStateSchema,
   OwnProjectMembershipSchema,
+  PdfPreparationStatusSchema,
   ProjectKeywordCatalogSchema,
+  SourceKeywordHitsReadRequestSchema,
+  SourceKeywordHitsPageSchema,
+  type SourceKeywordHits,
   YouTubeSourceDetailsSchema,
   SourceReasonResponseSchema,
   TranscriptionBatchListResponseSchema,
@@ -40,6 +45,11 @@ const session = {
   csrfToken: "A".repeat(43),
   user,
 } satisfies BrowserSession;
+export type FixtureRequest = {
+  url: string;
+  method: string;
+  body?: string | null;
+};
 export type RouteDecision =
   | { kind: "asset" }
   | { kind: "json"; status: 200 | 404; json: unknown }
@@ -88,7 +98,13 @@ export function createRouteModel(
     name = projectName,
     role = "owner",
     mediaId = providerMediaId,
-  }: { name?: string; role?: "owner" | "viewer"; mediaId?: string } = {},
+    keywordLabels = [],
+  }: {
+    name?: string;
+    role?: "owner" | "viewer";
+    mediaId?: string;
+    keywordLabels?: readonly string[];
+  } = {},
 ) {
   const video = fixture.sources[0]!;
   const { projectId, id: videoId } = video;
@@ -118,6 +134,60 @@ export function createRouteModel(
       user: { ...user, handle: "fixture" },
     }),
   ];
+  // Only synthetic retained article text is counted here. No production
+  // scanner, cache, network or database timing is represented by this model.
+  const keywordDefinitions = keywordLabels.map((label, i) => ({
+    keywordId: `019fbd01-1c70-72ea-8dbc-${String(900000 + i).padStart(12, "0")}`,
+    aliasId: `019fbd01-1c70-72ea-8dbc-${String(910000 + i).padStart(12, "0")}`,
+    label,
+  }));
+  const articleHits = new Map<string, SourceKeywordHits>();
+  for (const source of fixture.sources) {
+    if (
+      source.kind !== "web_page" ||
+      !("extraction" in source.details) ||
+      source.details.extraction?.status !== "ready"
+    )
+      continue;
+    const text = source.details.extraction.text ?? "";
+    const words = text.toLowerCase().split(/\W+/u);
+    const counts = keywordDefinitions.flatMap(({ keywordId, label }) => {
+      const occurrenceCount = words.filter(
+        (word) => word === label.toLowerCase(),
+      ).length;
+      return occurrenceCount ? [{ keywordId, occurrenceCount }] : [];
+    });
+    articleHits.set(source.id, {
+      state: "complete",
+      counts,
+      total: counts.reduce((sum, count) => sum + count.occurrenceCount, 0),
+      identity: {
+        kind: "web_page",
+        contentKey: createHash("sha256").update(text).digest("hex"),
+        matcherVersion: 1,
+      },
+    });
+  }
+  const totals = keywordDefinitions.map(({ keywordId, label }) => {
+    const counts = fixture.sources
+      .filter((source) => !source.hidden)
+      .flatMap(
+        (source) =>
+          articleHits
+            .get(source.id)
+            ?.counts.filter((count) => count.keywordId === keywordId) ?? [],
+      );
+    return {
+      keywordId,
+      label,
+      occurrenceCount: counts.reduce(
+        (sum, count) => sum + count.occurrenceCount,
+        0,
+      ),
+      sourceCount: counts.length,
+    };
+  });
+  const actor = { userId, handle: "fixture", displayName: user.displayName };
   const keywords = ProjectKeywordCatalogSchema.parse({
     projectId,
     keywordSetVersion: 1,
@@ -126,12 +196,133 @@ export function createRouteModel(
       pendingSourceCount: 0,
       failedSourceCount: 0,
       notCurrentSourceCount: 0,
-      countedSourceCount: 0,
+      countedSourceCount: articleHits.size,
     },
     phraseConflicts: [],
-    keywords: [],
+    keywords: keywordDefinitions.map(({ keywordId, aliasId, label }, i) => ({
+      id: keywordId,
+      projectId,
+      label,
+      enabled: true,
+      version: 1,
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now,
+      matchCount: totals[i]!.occurrenceCount,
+      sourceCount: totals[i]!.sourceCount,
+      aliases: [
+        {
+          id: aliasId,
+          projectId,
+          keywordId,
+          language: "mul",
+          phrase: label,
+          normalizedPhrase: label.toLowerCase(),
+          enabled: true,
+          version: 1,
+          createdBy: actor,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    })),
     suggestions: [],
   });
+  function keywordProjection(input: unknown) {
+    const { known, ...query } = SourceKeywordHitsReadRequestSchema.parse(input);
+    const selected = new Set(query.selectedKeywordIds);
+    const rows = fixture.sources.flatMap((source) => {
+      if (
+        !!source.hidden !== (query.hidden === "only") ||
+        (query.kind && query.kind !== source.kind) ||
+        (query.subtype &&
+          (source.kind !== "offline" ||
+            !("subtype" in source.details) ||
+            source.details.subtype !== query.subtype)) ||
+        (query.topic &&
+          (query.topic !== "Evidence" ||
+            !fixture.quoteCounts.has(source.id))) ||
+        (query.q &&
+          !(source.bibliography.title?.value ?? "")
+            .toLowerCase()
+            .includes(query.q.toLowerCase()))
+      )
+        return [];
+      const allHits: SourceKeywordHits = articleHits.get(source.id) ?? {
+        state: "no_text",
+        total: null,
+        counts: [],
+        identity: null,
+      };
+      const hits =
+        allHits.state === "complete" && selected.size
+          ? {
+              ...allHits,
+              counts: allHits.counts.filter((count) =>
+                selected.has(count.keywordId),
+              ),
+              total: allHits.counts
+                .filter((count) => selected.has(count.keywordId))
+                .reduce((sum, count) => sum + count.occurrenceCount, 0),
+            }
+          : allHits;
+      if (selected.size && !(hits.state === "complete" && hits.total > 0))
+        return [];
+      const count = fixture.quoteCounts.get(source.id) ?? 0;
+      return [
+        {
+          source: {
+            ...source,
+            hidden: !!source.hidden,
+            loggedCounts: count ? [{ kind: "quote" as const, count }] : [],
+          },
+          hits,
+        },
+      ];
+    });
+    // Sources added together keep the fixture's order, as its GET list does.
+    const recent = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+      (b.source.addedAt ?? "").localeCompare(a.source.addedAt ?? "");
+    const direction = query.direction === "asc" ? 1 : -1;
+    rows.sort((a, b) => {
+      if (query.sort === "hits") {
+        if (a.hits.total === null)
+          return b.hits.total === null ? recent(a, b) : 1;
+        if (b.hits.total === null) return -1;
+        return direction * (a.hits.total - b.hits.total) || recent(a, b);
+      }
+      const cmp =
+        query.sort === "title"
+          ? (a.source.bibliography.title?.value ?? "")
+              .toLowerCase()
+              .localeCompare(
+                (b.source.bibliography.title?.value ?? "").toLowerCase(),
+              )
+          : (a.source.addedAt ?? "").localeCompare(b.source.addedAt ?? "");
+      return direction * cmp || recent(a, b);
+    });
+    const result = {
+      projectId,
+      keywordSetVersion: 1,
+      query,
+      visibleSourceCount: fixture.sources.filter((source) => !source.hidden)
+        .length,
+      visiblePendingSourceCount: 0,
+      visibleErrorSourceCount: 0,
+      matchedSourceCount: rows.length,
+      totals,
+      rows: rows.slice(query.offset, query.offset + query.limit),
+    };
+    return keywordPageDelta(
+      SourceKeywordHitsPageSchema.parse({
+        ...result,
+        revision: createHash("sha256")
+          .update(JSON.stringify(result))
+          .digest("hex"),
+      }),
+      known,
+    );
+  }
   const youtubeDetails = YouTubeSourceDetailsSchema.parse({
     sourceId: videoId,
     title: videoTitle,
@@ -158,7 +349,7 @@ export function createRouteModel(
     throw new Error("Performance preview must use an explicit loopback origin");
   const sources = new Map(fixture.sources.map((source) => [source.id, source]));
   const scope = `/cloud-api/api/projects/${projectId}`;
-  return (request: { url: string; method: string }): RouteDecision => {
+  return (request: FixtureRequest): RouteDecision => {
     let url: URL;
     try {
       url = new URL(request.url);
@@ -171,6 +362,19 @@ export function createRouteModel(
     // Opening a project only remembers where this person was (#306).
     if (request.method === "POST" && path === scope + "/opened" && !url.search)
       return reply(null);
+    if (
+      request.method === "POST" &&
+      path === scope + "/sources/keyword-hits" &&
+      !url.search
+    ) {
+      try {
+        return reply(keywordProjection(JSON.parse(request.body ?? "")));
+      } catch (error) {
+        return blocked(
+          `Invalid keyword projection request: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     if (request.method !== "GET") return blocked("Read-only fixture");
     if (
       path === "/" ||
@@ -179,6 +383,9 @@ export function createRouteModel(
       path.startsWith("/assets/")
     )
       return { kind: "asset" };
+    // Match the default, unactivated registration capability in production.
+    if (path === "/cloud-api/auth/registration-capability" && !url.search)
+      return reply({ enabled: false });
     if (path === "/cloud-api/api/session" && !url.search) return reply(session);
     if (path === "/cloud-api/api/projects" && !url.search)
       return reply(projects);
@@ -288,6 +495,25 @@ export function createRouteModel(
                 },
           );
         }
+      }
+      // A PDF row reads its page preparation; every fixture PDF is ready.
+      const pdf = /^\/pdfs\/([^/]+)\/preparation$/u.exec(resource);
+      if (pdf) {
+        const source = sources.get(pdf[1]!);
+        if (source?.kind !== "pdf") return blocked("Unknown PDF scope");
+        if (url.search) return blocked("Unexpected query");
+        return reply(
+          PdfPreparationStatusSchema.parse({
+            documentSha256: "a".repeat(64),
+            pages: [{ page: 1, state: "ready-text", label: null }],
+            ready: 1,
+            skipped: 0,
+            failed: 0,
+            open: true,
+            stalled: false,
+            thumbnailSha256: null,
+          }),
+        );
       }
       // Sources rows read processing state from the worklist; every fixture
       // source is already processed, so the list is empty.

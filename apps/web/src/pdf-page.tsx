@@ -1,4 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AnnotationMode,
   OPS,
@@ -36,6 +47,7 @@ export function PdfPage({
   zoom,
   onSelection,
   highlight,
+  keywordTarget,
   indexedPage,
   keywordMatches,
   findMatches,
@@ -45,6 +57,11 @@ export function PdfPage({
   onNavigate,
   onFitZoom,
   navigationBlocked,
+  embedded = false,
+  caption,
+  saved,
+  boxTool,
+  scanActions,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
@@ -59,10 +76,25 @@ export function PdfPage({
   onNavigate(step: number): void;
   onFitZoom(page: number, pdf: PDFDocumentProxy, zoom: number): void;
   navigationBlocked: boolean;
+  embedded?: boolean;
+  /** Which page this is, above it. The page's own label says it aloud. */
+  caption?: string;
+  /** Quotes already logged on this page. */
+  saved?: readonly Highlight[] | undefined;
+  boxTool?: ReactNode;
+  scanActions?: ReactNode;
   highlight: Highlight | undefined;
+  keywordTarget?:
+    Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }> | undefined;
   onSelection?: (selection: PdfSelectionOutcome) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const revealedKeyword = useRef<string | undefined>(undefined);
+  const reader = () =>
+    embedded
+      ? scroll.current?.closest<HTMLDivElement>(".pdf-reader-window")
+      : scroll.current;
   const [availableWidth, setAvailableWidth] = useState(0);
   const wrapper = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -94,7 +126,7 @@ export function PdfPage({
   );
 
   useEffect(() => {
-    const element = scroll.current!;
+    const element = reader()!;
     const measure = () => {
       if (element.clientWidth > 0) setAvailableWidth(element.clientWidth);
     };
@@ -102,11 +134,11 @@ export function PdfPage({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [embedded]);
 
   useLayoutEffect(() => {
-    scroll.current?.scrollTo({ top: 0, left: 0 });
-  }, [pdf, page]);
+    if (!embedded) scroll.current?.scrollTo({ top: 0, left: 0 });
+  }, [pdf, page, embedded]);
 
   useEffect(() => {
     if (!availableWidth) return;
@@ -217,6 +249,56 @@ export function PdfPage({
     rendered.width === availableWidth
       ? rendered
       : undefined;
+
+  useEffect(() => {
+    if (
+      !current ||
+      !keywordTarget ||
+      revealedKeyword.current === keywordTarget.intentId
+    )
+      return;
+    let cancelled = false;
+    void current.pdf
+      .getPage(current.page)
+      .then((selected) => selected.getTextContent())
+      .then(
+        (content) => {
+          if (cancelled) return;
+          revealedKeyword.current = keywordTarget.intentId;
+          const items = content.items.flatMap((item) =>
+            "str" in item ? [item] : [],
+          );
+          const parts = items.map(
+            (item) => item.str + (item.hasEOL ? "\n" : " "),
+          );
+          const index = keywordWordIndex(
+            parts,
+            keywordTarget.firstTerm,
+            keywordTarget.aliasPhrase,
+          );
+          const nonempty = items.flatMap((item, i) => (item.str ? [i] : []));
+          const divs = current.layer.textDivs.filter((div) => div.textContent);
+          const item = index === undefined ? undefined : items[index];
+          const div =
+            index === undefined ? undefined : divs[nonempty.indexOf(index)];
+          if (
+            item &&
+            div &&
+            divs.length === nonempty.length &&
+            item.str.normalize("NFKC") === div.textContent?.normalize("NFKC")
+          ) {
+            div.scrollIntoView({ block: "center", inline: "nearest" });
+            setKeywordNotice("Opened first keyword hit.");
+          } else setKeywordNotice(staleKeywordNotice);
+        },
+        () => {
+          if (!cancelled) setKeywordNotice(staleKeywordNotice);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [current, keywordTarget]);
 
   const currentError =
     failed?.pdf === pdf &&
@@ -363,7 +445,7 @@ export function PdfPage({
 
   useLayoutEffect(() => {
     const marks = flash.current;
-    const pane = scroll.current;
+    const pane = reader();
     const original = text.current;
     const pageElement = wrapper.current;
     if (!marks || !pane || !original || !pageElement) return;
@@ -438,7 +520,7 @@ export function PdfPage({
         top < pane.clientHeight &&
         top + target.height > 0,
     );
-  }, [current, currentError, indexedPage, jump, onLocated, page]);
+  }, [current, currentError, indexedPage, jump, onLocated, page, embedded]);
 
   useEffect(() => {
     const pageElement = wrapper.current;
@@ -462,19 +544,36 @@ export function PdfPage({
 
   return (
     <>
+      {caption && (
+        <span
+          className="pdf-page-caption"
+          data-caption={
+            caption + (current && status === "image" ? " · image-only" : "")
+          }
+          aria-hidden="true"
+        />
+      )}
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       {!current && !currentError && <p role="status">Rendering page…</p>}
       {current && status === "image" && (
-        <p>This page has no selectable text.</p>
+        <div className="pdf-scan-note" role="note">
+          <p>
+            <b>Image-only page.</b> Text here can’t be selected or found.
+          </p>
+          {scanActions}
+        </div>
       )}
       {currentError && (
         <p role="alert">This PDF page could not be displayed.</p>
       )}
       <div
-        className="pdf-page-scroll pdf-reader-scroll"
+        className={
+          embedded ? "pdf-reader-sheet" : "pdf-page-scroll pdf-reader-scroll"
+        }
         ref={scroll}
         hidden={currentError}
-        tabIndex={0}
-        aria-label="PDF page reader"
+        tabIndex={embedded ? -1 : 0}
+        aria-label={embedded ? undefined : "PDF page reader"}
         aria-description={
           navigationBlocked
             ? "Finish logging the current quote first."
@@ -502,12 +601,21 @@ export function PdfPage({
             event.preventDefault();
             // Drawing a page or zoom anew can leave a bare caret on the layer
             // itself. Only a caret in the text is a place to continue from.
+            const insideReaderText = (node: Node | null) =>
+              !!node &&
+              (embedded
+                ? Array.from(
+                    reader()?.querySelectorAll(
+                      ".pdf-page[data-pdf-ready=true] .pdf-text-layer",
+                    ) ?? [],
+                  ).some((candidate) => candidate.contains(node))
+                : layer.contains(node));
             if (
-              !layer.contains(selection.anchorNode) ||
-              !layer.contains(selection.focusNode) ||
+              !insideReaderText(selection.anchorNode) ||
+              !insideReaderText(selection.focusNode) ||
               (selection.isCollapsed && selection.anchorNode?.nodeType !== 3)
             ) {
-              const pane = event.currentTarget;
+              const pane = reader() ?? event.currentTarget;
               const box = pane.getBoundingClientRect();
               const left = box.left + pane.clientLeft;
               const top = box.top + pane.clientTop;
@@ -543,8 +651,8 @@ export function PdfPage({
             // The current page is the capture boundary; a native movement may
             // not silently extend into toolbar or rail text.
             if (
-              !layer.contains(selection.anchorNode) ||
-              !layer.contains(selection.focusNode)
+              !insideReaderText(selection.anchorNode) ||
+              !insideReaderText(selection.focusNode)
             )
               selection.setBaseAndExtent(
                 anchor,
@@ -554,7 +662,7 @@ export function PdfPage({
               );
             // Reveal the moving end, not the whole selection (which can be
             // taller than the viewport). Keep scrolling local to this reader.
-            const scroller = scroll.current;
+            const scroller = reader();
             if (scroller && selection.focusNode) {
               const caret = layer.ownerDocument.createRange();
               caret.setStart(selection.focusNode, selection.focusOffset);
@@ -585,12 +693,22 @@ export function PdfPage({
         <div
           className={`pdf-page${highlight ? " pdf-page-selection" : ""}`}
           ref={wrapper}
+          data-pdf-page={page}
+          data-pdf-ready={Boolean(current && status === "ready")}
           style={{ visibility: !current ? "hidden" : undefined }}
           role="group"
           aria-label={`PDF page ${page}`}
           onPointerDown={() => onSelection?.({ kind: "empty" })}
         >
           <canvas ref={canvas} aria-hidden="true" />
+          {current &&
+            saved?.map((quote, index) => (
+              <PdfHighlights
+                key={index}
+                highlight={quote}
+                className="pdf-saved-mark"
+              />
+            ))}
           <div className="pdf-text-layer" ref={text} />
           <div className="pdf-search-ink" ref={overlay} aria-hidden="true" />
           <div
@@ -600,6 +718,7 @@ export function PdfPage({
           />
           <div className="pdf-search-marks" ref={flash} aria-hidden="true" />
           <PdfHighlights highlight={highlight} />
+          {current && boxTool}
         </div>
       </div>
     </>

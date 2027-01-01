@@ -31,7 +31,13 @@ import {
 } from "./sessions.ts";
 import type { PlannedDowntime } from "../planned-downtime.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
-import { describeWait, RollingLimit, usageLimits } from "../usage-limits.ts";
+import type { PublicClientKey } from "../public-client-limit.ts";
+import {
+  describeWait,
+  PublicWindowLimit,
+  RollingLimit,
+  usageLimits,
+} from "../usage-limits.ts";
 import type { IdentityProvider, DiscordVerifiedTokens } from "./provider.ts";
 import { DISCORD_ISSUER } from "./discord-provider.ts";
 import type { SessionVault } from "./session-vault.ts";
@@ -73,18 +79,41 @@ export interface FrontDoorSessions {
 }
 
 export interface BrowserAuth {
+  readonly discordSignInEnabled: boolean;
   frontDoor: FrontDoorSessions;
   routes(
     app: FastifyInstance,
     downtime?: PlannedDowntime,
     /** Whether Authoring is closed to whoever asks (#306). */
-    authoringGated?: (request: FastifyRequest) => boolean,
+    authoringGated?: (
+      request: FastifyRequest,
+      verifiedUserId?: string,
+    ) => boolean,
     sharedSignOut?: SignOutHandler,
+    /** Whether this server checks released videos for YouTube comments (#981). */
+    youtubeComments?: boolean,
+    /** An additional Authoring gate after transport trust, before API mutation checks. */
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+    /** Positive reachability only for the verified named outside account. */
+    namedAuthoringAccess?: (
+      request: FastifyRequest,
+      verifiedUserId: string,
+    ) => boolean,
   ): void;
   invalidateSubject(subject: string, beforeGeneration: number): void;
-  onRequest(request: FastifyRequest): Promise<void>;
+  onRequest(
+    request: FastifyRequest,
+    beforeApiMutation?: (request: FastifyRequest) => Promise<void>,
+  ): Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
   register(request: FastifyRequest, displayName: string): Promise<User>;
+  /** Live admitted account, including before profile registration. */
+  verifiedSubject(request: FastifyRequest): Promise<string | undefined>;
+  /** Public login admission, before a shared durable request lease. */
+  admitPublicLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | void>;
 }
 export type BrowserAuthOptions = {
   publicOrigin: string;
@@ -99,7 +128,10 @@ export type BrowserAuthOptions = {
   sessionVault?: SessionVault;
   sessionIdleMs?: number;
   sessionAbsoluteMs?: number;
-  /** New sign-ins per verified Access identity. */
+  publicClientKey?: PublicClientKey | undefined;
+  /** Exact configured Cognito subject that can create the first Producer profile. */
+  producerSubject?: string;
+  /** New sign-ins per verified legacy Access identity. */
   signInLimit?: RollingLimit;
 };
 const AuthRejected = () => new AuthenticationError("Sign in to continue.");
@@ -186,6 +218,40 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       usageLimits.signIn.windowMs,
       now,
     );
+  const publicSignIns = new PublicWindowLimit(
+    usageLimits.signIn.perIdentity,
+    usageLimits.signIn.total,
+    usageLimits.signIn.windowMs,
+    now,
+  );
+  const publicAdmitted = new WeakSet<FastifyRequest>();
+  // The Producer needs a first hosted sign-in before there is a catalog row.
+  // Everyone else on the public listener needs recorded catalog admission.
+  const requiresRecordedAdmission = (subject: string) =>
+    Boolean(options.publicClientKey && subject !== options.producerSubject);
+  const subjectAllowed = (
+    subject: string,
+    admission: { disabled: boolean; recorded: boolean },
+  ) =>
+    !admission.disabled &&
+    (admission.recorded || !requiresRecordedAdmission(subject));
+  function refuseLogin(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    waitMs: number,
+  ) {
+    const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
+    reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
+    // The early public hook can refuse before the ordinary route hooks.
+    reply.header("cache-control", "no-store");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("x-content-type-options", "nosniff");
+    return request.headers.accept?.includes("text/html")
+      ? reply.type("text/plain; charset=utf-8").send(message)
+      : reply.send({
+          error: { code: "signin_limited", message, retryable: false },
+        });
+  }
   const cookieId = (request: FastifyRequest) =>
     readCookie(request.headers.cookie, SESSION_COOKIE);
   const admittedSession = (request: FastifyRequest, touch = true) =>
@@ -231,7 +297,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         );
         if (
           session.revoked ||
-          admission.disabled ||
+          !subjectAllowed(session.subject, admission) ||
           session.admissionGeneration !== admission.generation
         ) {
           sessions.invalidateSubject(
@@ -323,6 +389,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     return { logoutUrl: provider?.logoutUrl() ?? options.publicOrigin + "/" };
   };
   return {
+    discordSignInEnabled: Boolean(options.discordProvider),
     frontDoor: {
       origin: options.publicOrigin,
       macOnly: false,
@@ -348,7 +415,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
     invalidateSubject(subject, beforeGeneration) {
       sessions.invalidateSubject(subject, beforeGeneration);
     },
-    async onRequest(request) {
+    async onRequest(request, beforeApiMutation) {
       // Never downgrade to bearer credentials in friend-facing browser mode.
       if (request.headers.authorization !== undefined) throw AuthRejected();
       // A TLS proxy must preserve the exact public Host. Forwarded headers
@@ -363,7 +430,9 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       ];
       if (
         forwarded.some((header) => request.headers[header] !== undefined) &&
-        !options.trustedProxyPeers.includes(request.ip)
+        !options.trustedProxyPeers.includes(
+          request.raw.socket.remoteAddress ?? "",
+        )
       )
         throw forbidden();
       if (
@@ -373,6 +442,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         request.routeOptions.url === "/__objects/:token"
       ) {
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+          if (beforeApiMutation) await beforeApiMutation(request);
           if (
             typeof request.headers.origin !== "string" ||
             !matchesExactOrigin(request.headers.origin, options.publicOrigin)
@@ -390,6 +460,23 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         }
       }
     },
+    async admitPublicLogin(request, reply) {
+      if (
+        !options.publicClientKey ||
+        (request.routeOptions.url !== "/auth/login" &&
+          request.routeOptions.url !== "/auth/discord/login") ||
+        !["GET", "HEAD"].includes(request.method)
+      )
+        return;
+      // Preserve Host, proxy and bearer refusals before counting an attempt.
+      await this.onRequest(request);
+      const wait = publicSignIns.take(options.publicClientKey(request));
+      if (wait) return refuseLogin(request, reply, wait);
+      publicAdmitted.add(request);
+    },
+    async verifiedSubject(request) {
+      return (await admittedSession(request))?.subject;
+    },
     async authenticate(request) {
       const session = await resolveSession(request);
       const user = await sessionUser(session);
@@ -404,10 +491,21 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         displayName,
         session.memberEmail,
         session.admissionGeneration,
+        { requireAdmission: requiresRecordedAdmission(session.subject) },
       );
     },
-    routes(app, downtime, authoringGated, sharedSignOut) {
-      app.addHook("onRequest", (request) => this.onRequest(request));
+    routes(
+      app,
+      downtime,
+      authoringGated,
+      sharedSignOut,
+      youtubeComments = false,
+      beforeApiMutation,
+      namedAuthoringAccess,
+    ) {
+      app.addHook("onRequest", (request) =>
+        this.onRequest(request, beforeApiMutation),
+      );
       app.addHook("onSend", async (request, reply, payload) => {
         if (
           request.url.startsWith("/api/") ||
@@ -420,20 +518,17 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
         return payload;
       });
       app.get("/auth/login", async (request, reply) => {
-        // Pending sign-ins share one capacity, so each verified person gets a
-        // bounded part of it. Refuse before any database or sign-in work.
+        // Public sign-ins share one capacity, with a bounded network share.
+        // Refuse before any database or sign-in work.
         const identity = accessIdentity(request);
-        const waitMs = identity ? signIns.take(identity) : 0;
-        if (waitMs > 0) {
-          const message = `Too many sign-in attempts. Wait ${describeWait(waitMs)}, then open VERA again.`;
-          reply.code(429).header("retry-after", Math.ceil(waitMs / 1000));
-          // This route is opened as a page, so a person reads the refusal.
-          return request.headers.accept?.includes("text/html")
-            ? reply.type("text/plain; charset=utf-8").send(message)
-            : reply.send({
-                error: { code: "signin_limited", message, retryable: false },
-              });
-        }
+        const waitMs = options.publicClientKey
+          ? publicAdmitted.has(request)
+            ? 0
+            : publicSignIns.take(options.publicClientKey(request))
+          : identity
+            ? signIns.take(identity)
+            : 0;
+        if (waitMs > 0) return refuseLogin(request, reply, waitMs);
         const query = z
           .object({ returnTo: z.string().optional() })
           .passthrough()
@@ -515,7 +610,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             tokens.subject,
           );
           if (
-            admission.disabled ||
+            !subjectAllowed(tokens.subject, admission) ||
             pending.admissionClock === undefined ||
             admission.generation > pending.admissionClock
           )
@@ -541,7 +636,7 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
             );
             if (
               session.revoked ||
-              current.disabled ||
+              !subjectAllowed(session.subject, current) ||
               current.generation !== session.admissionGeneration
             )
               throw invalidCallback();
@@ -571,7 +666,13 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
           link: boolean,
         ) => {
           const identity = accessIdentity(request);
-          const waitMs = identity ? signIns.take(identity) : 0;
+          const waitMs = options.publicClientKey
+            ? publicAdmitted.has(request)
+              ? 0
+              : publicSignIns.take(options.publicClientKey(request))
+            : identity
+              ? signIns.take(identity)
+              : 0;
           if (waitMs > 0)
             return reply
               .code(429)
@@ -851,12 +952,31 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
       app.get("/api/session", async (request, reply) => {
         reply.header("cache-control", "no-store");
         // Background status checks must not turn an idle session into an immortal one.
+        const capability = options.discordProvider
+          ? { discordSignInEnabled: true as const }
+          : {};
+        const signedOut = {
+          authenticated: false,
+          registered: false,
+          ...capability,
+        };
         const session = await admittedSession(request, false);
-        if (!session) return { authenticated: false, registered: false };
+        if (!session) return signedOut;
         const user = await sessionUser(session);
-        if (session.tokens.provider === "discord" && !user)
-          return { authenticated: false, registered: false };
-        return {
+        if (session.tokens.provider === "discord" && !user) return signedOut;
+        let ownSignInMethods;
+        if (options.discordProvider && user) {
+          const id = cookieId(request)!;
+          ownSignInMethods = await options.catalog.readOwnSignInMethods(
+            { userId: user.id, externalSubject: session.subject },
+            session.admissionGeneration,
+            digestSecret(id),
+          );
+          if (!ownSignInMethods) return signedOut;
+        }
+        const projection = {
+          ...capability,
+          ...(ownSignInMethods ? { ownSignInMethods } : {}),
           authenticated: true,
           registered: Boolean(user),
           user: user ? { id: user.id, displayName: user.displayName } : null,
@@ -870,8 +990,12 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               }
             : {}),
           ...(user && authoringGated
-            ? { authoringGated: authoringGated(request) }
+            ? { authoringGated: authoringGated(request, user.id) }
             : {}),
+          ...(user && namedAuthoringAccess?.(request, user.id)
+            ? { namedAuthoringAccess: true }
+            : {}),
+          ...(user && youtubeComments ? { youtubeComments: true } : {}),
           ...(user && downtime
             ? {
                 plannedDowntime: await noticeFor(downtime, {
@@ -881,6 +1005,14 @@ export function createBrowserAuth(options: BrowserAuthOptions): BrowserAuth {
               }
             : {}),
         };
+        // The read and other projections may have awaited storage. Do not
+        // publish own methods after logout, expiry or admission replacement.
+        if (
+          ownSignInMethods &&
+          (await admittedSession(request, false)) !== session
+        )
+          return signedOut;
+        return projection;
       });
       if (downtime) {
         app.put("/api/planned-downtime", async (request) =>

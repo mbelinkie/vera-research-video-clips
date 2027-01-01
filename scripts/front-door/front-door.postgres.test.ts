@@ -3,7 +3,7 @@
 // checkout; the ordinary suites cover the same rules with a stand-in.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
@@ -147,7 +147,17 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
         `/authoring/projects/${stack.projectId}/collaboration`,
       );
 
-      await page.goto(research);
+      // Home uses the last mode recorded through the browser's Cloud API URL (#306).
+      const [opened] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() ===
+              `${stack.origin}/cloud-api/api/projects/${stack.projectId}/opened` &&
+            response.request().method() === "POST",
+        ),
+        page.goto(research),
+      ]);
+      expect(opened.status()).toBe(204);
       await page
         .getByText("Front door")
         .filter({ visible: true })
@@ -201,6 +211,109 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+    }
+  }, 90_000);
+
+  it("RS1232 chooses a countdown in Research and reads the same saved setting in both modes", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const folderRoot = await mkdtemp(
+      join(tmpdir(), "vera-countdown-research-"),
+    );
+    const folder = join(folderRoot, "synthetic-countdown");
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      await mkdir(folder);
+      const producer = await stack.openOwnerEntry();
+      const page = await context.newPage();
+      // A catalog Owner signed in via the ordinary fixture provider is not a
+      // Producer launcher session. Exercise the actual owner admission path.
+      await page.goto(producer.launcher, { waitUntil: "domcontentloaded" });
+      await page.waitForURL(`${producer.origin}/`);
+      const admission = await page.evaluate(async () => {
+        const response = await fetch("/cloud-api/api/session");
+        const session = await response.json();
+        return {
+          status: response.status,
+          entry: response.headers.get("x-vera-session-entry"),
+          authoringAvailable: session.authoringAvailable,
+          authoringGated: session.authoringGated,
+        };
+      });
+      expect(admission).toEqual({
+        status: 200,
+        entry: "owner",
+        authoringAvailable: true,
+        authoringGated: false,
+      });
+      await page.goto(`${producer.origin}/p/${project}/research`);
+      await page.locator(".research-frame-header").waitFor();
+      expect(page.url()).toBe(`${producer.origin}/p/${project}/research`);
+      const png = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 16;
+        canvas.height = 9;
+        canvas.getContext("2d")!.fillRect(0, 0, 1, 1);
+        return canvas.toDataURL("image/png").split(",")[1]!;
+      });
+      for (const n of [1, 2])
+        await writeFile(
+          join(folder, `frame_${n}.png`),
+          Buffer.from(png, "base64"),
+        );
+      const openResearchCard = async () => {
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-nav="video"]').click();
+        return page.locator('[data-sub="wot"]');
+      };
+      const row = await openResearchCard();
+      await row.locator("[data-wot-choose]").waitFor({ state: "visible" });
+      await row.locator('input[type="file"]').setInputFiles(folder);
+      await expect
+        .poll(() => row.locator("[data-wot-folder]").textContent(), {
+          timeout: 20_000,
+        })
+        .toBe("synthetic-countdown");
+      await expect
+        .poll(() => row.locator('[data-ps-saved="wot"]').textContent())
+        .toBe("Saved.");
+      await page.reload();
+      const reopened = await openResearchCard();
+      await expect
+        .poll(() => reopened.locator("[data-wot-folder]").textContent())
+        .toBe("synthetic-countdown");
+      await page.goto(`${producer.origin}/p/${project}/authoring`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator("[data-gear]").click();
+      await page.locator('[data-set-nav="video"]').click();
+      await expect
+        .poll(() =>
+          page.locator('[data-sub="wot"] [data-wot-folder]').textContent(),
+        )
+        .toBe("synthetic-countdown");
+      // An ordinary sign-in is not offered Authoring, so the same project says
+      // why there is no chooser. Waiting here for one is what timed out before.
+      stack.next.who = "owner";
+      const ordinary = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      try {
+        const other = await ordinary.newPage();
+        await other.goto(`${stack.origin}/auth/login`);
+        await other.goto(`${stack.origin}/p/${project}/research`);
+        await other.locator("[data-gear]").click();
+        await other.locator('[data-set-nav="video"]').click();
+        const card = other.locator('[data-sub="wot"]');
+        await card.getByText(/^Authoring is unavailable\./u).waitFor();
+        expect(await card.locator("[data-wot-choose]").count()).toBe(0);
+      } finally {
+        await ordinary.close();
+      }
+    } finally {
+      await context.close();
+      await rm(folderRoot, { recursive: true, force: true });
     }
   }, 90_000);
 
@@ -274,10 +387,6 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       await page.goto(`${stack.origin}/p/${id}/authoring`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
     };
-    const general = async (page: Page) => {
-      await page.locator("[data-gear]").click();
-      await page.locator('[data-set-nav="general"]').click();
-    };
     const left = async (page: Page, kind: string) => {
       await page
         .locator(`[data-project-left="${kind}"]`)
@@ -294,7 +403,8 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     await authoring(editorPage);
     try {
       // Archived in Authoring. The editor was in Authoring too.
-      await general(ownerPage);
+      await ownerPage.locator("[data-gear]").click();
+      await ownerPage.locator('[data-set-nav="general"]').click();
       await ownerPage.locator('[data-closure-open="archive"]').click();
       await ownerPage.locator("[data-closure-confirm]:enabled").click();
       await left(ownerPage, "archived");
@@ -302,15 +412,27 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       // Restored from the list, and open for work again in both modes.
       await ownerPage.locator("[data-archived-link]").click();
       await ownerPage.locator(`[data-restore="${id}"]`).click();
-      await ownerPage.locator(`[data-popen="${id}"]`).click();
-      await ownerPage.waitForURL(`${stack.origin}/p/${id}/research`);
+      const restored = ownerPage.locator(`[data-popen="${id}"]`);
+      // The row can appear before /api/home supplies the owner's last mode.
+      await restored
+        .and(ownerPage.locator(`[href="/p/${id}/authoring"]`))
+        .click();
+      await ownerPage.waitForURL(`${stack.origin}/p/${id}/authoring`);
+      await ownerPage.goto(`${stack.origin}/p/${id}/research`);
+      await ownerPage
+        .locator(".research-frame-header")
+        .getByRole("heading", { name, exact: true })
+        .waitFor();
       await authoring(editorPage);
-      // Deleted in Research, while the editor is in Authoring.
-      await general(ownerPage);
+      // Research moved Delete to the project's menu on Home (#980).
+      await ownerPage.locator("[data-vera-home]").click();
+      await ownerPage.waitForURL(`${stack.origin}/`);
+      await ownerPage.locator(`[data-release-menu-trigger="${id}"]`).click();
       await ownerPage.locator('[data-closure-open="delete"]').click();
       await ownerPage.locator("[data-closure-name]").fill(name);
       await ownerPage.locator("[data-closure-confirm]:enabled").click();
-      await left(ownerPage, "deleted");
+      await ownerPage.getByText(`${name} was deleted for everyone.`).waitFor();
+      await restored.waitFor({ state: "detached" });
       await left(editorPage, "gone");
       for (const who of [owner, editor])
         for (const path of [
@@ -357,3 +479,54 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
     expect(page.headers.get("location")).toBe(`/p/${stack.projectId}/research`);
   }, 30_000);
 });
+
+// Separate stack: the legacy fixture above stays local/local, with no list.
+describe.skipIf(!canRunStack)(
+  "named Editor through both real services (#1191)",
+  () => {
+    let stack: Stack;
+    beforeAll(async () => {
+      stack = await startStack(undefined, undefined, { namedEditor: true });
+    }, 120_000);
+    afterAll(async () => {
+      await stack?.stop();
+    }, 60_000);
+
+    it("admits only the named outside Editor while the local Owner loses no edit", async () => {
+      const owner = await stack.signIn("owner");
+      const editor = await stack.signIn("editor");
+      expect(owner.transport).toBe("local");
+      expect(editor.transport).toBe("outside");
+      expect(editor.userId).not.toBe(owner.userId);
+      expect(stack.authoringPeople).toEqual([editor.userId]);
+      expect(Object.isFrozen(stack.authoringPeople)).toBe(true);
+      const base = `/authoring/projects/${stack.projectId}`;
+      expect((await stack.call(owner, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      expect((await stack.call(editor, "GET", base + "/access")).status).toBe(
+        200,
+      );
+      const outsideOwner = { ...owner, transport: "outside" as const };
+      expect(
+        (await stack.call(outsideOwner, "GET", base + "/access")).status,
+      ).toBe(403);
+      expect(
+        (
+          await stack.call(
+            { ...outsideOwner, cookie: "" },
+            "GET",
+            base + "/access",
+          )
+        ).status,
+      ).toBe(403);
+      // Ticket obtained locally, then the identical outside marker on the upgrade.
+      await expect(
+        stack.edit(owner, stack.projectId, "outside"),
+      ).rejects.toThrow(/403/u);
+      const result = await liveEdit(stack, 12);
+      expect(result, JSON.stringify(result)).toSatisfy(passed);
+      expect(result.edits).toBeGreaterThan(50);
+    }, 60_000);
+  },
+);

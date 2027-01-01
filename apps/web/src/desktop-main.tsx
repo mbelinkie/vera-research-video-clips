@@ -1,6 +1,15 @@
+import type { LibraryAddress } from "./project-address.ts";
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import ReactDOM from "react-dom/client";
 import { z } from "zod";
 
@@ -21,6 +30,8 @@ import {
   DESKTOP_CONNECTED_SENTINEL,
 } from "./api-client.ts";
 import { useAudioTranscriptController } from "./audio-transcript-controller.ts";
+import { help } from "./help/help-state.ts";
+import { VeraAdministratorContext } from "./video-rail-records.ts";
 import { ResearchProject } from "./research-project.tsx";
 import { useProjectCounts, type ProjectSync } from "./project-sync.ts";
 import { researchRequest } from "./research-library-data.ts";
@@ -47,6 +58,7 @@ import {
 } from "./language-service-panels.tsx";
 
 function App() {
+  const [researchTextSize, setResearchTextSize] = useState(100);
   const recentProjectValidation = useRef<string | undefined>(undefined);
   const explicitHomeUser = useRef<string | undefined>(undefined);
   const [recentProjectReadyIdentity, setRecentProjectReadyIdentity] =
@@ -74,7 +86,24 @@ function App() {
   const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsRefresh, setProjectsRefresh] = useState(0);
   const [projectId, setProjectId] = useState("");
-  const [destination, setDestination] = useState<ProjectDestination>("videos");
+  const [libraryAddressIntent, setLibraryAddressIntent] = useState<{
+    address: LibraryAddress;
+    account: object;
+    role: ProjectSummary["currentUserRole"];
+  }>();
+  const clearLibraryAddress = useCallback(
+    () => setLibraryAddressIntent(undefined),
+    [],
+  );
+  const [destination, setDestinationState] =
+    useState<ProjectDestination>("videos");
+  const setDestination = useCallback(
+    (next: ProjectDestination) => {
+      clearLibraryAddress();
+      setDestinationState(next);
+    },
+    [clearLibraryAddress],
+  );
   const [researchCounts, setResearchCounts] = useState<{
     scope: object;
     counts: { sources: number; library: number };
@@ -82,6 +111,7 @@ function App() {
   // Kept across projects and screens: only a read that succeeds clears it.
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{ scope: object }>();
   const [keywordSources, setKeywordSources] = useState<{
     scope: object;
     id: string;
@@ -587,6 +617,7 @@ function App() {
   }
 
   function selectProject(nextProjectId: string) {
+    clearLibraryAddress();
     clearNotification();
     if (nextProjectId) explicitHomeUser.current = undefined;
     if (nextProjectId !== projectId) {
@@ -617,6 +648,13 @@ function App() {
   const activeProject = authorization
     ? projects.find((project) => project.id === projectId)
     : undefined;
+  useLayoutEffect(() => {
+    if (
+      !authorization ||
+      (projectId && projectsLoaded && !projectsFailed && !activeProject)
+    )
+      help.dismiss();
+  }, [authorization, projectId, projectsLoaded, projectsFailed, activeProject]);
   // Above Research, which goes away while Authoring is open: a transcript that
   // has started, and the sounds waiting behind it, carry on.
   const audioRequest = useMemo(
@@ -638,6 +676,22 @@ function App() {
     user?.id,
     Boolean(activeProject && activeProject.currentUserRole !== "viewer"),
   );
+  const activeLibraryAddress =
+    authorization &&
+    user &&
+    projectsLoaded &&
+    !projectsFailed &&
+    libraryAddressIntent?.account === notificationAccount &&
+    libraryAddressIntent.address.projectId === activeProject?.id &&
+    libraryAddressIntent.role === activeProject.currentUserRole &&
+    activeProject.state === undefined &&
+    activeProject.administratorAccess?.membershipRole !== null &&
+    destination === "clips"
+      ? libraryAddressIntent.address
+      : undefined;
+  useEffect(() => {
+    if (libraryAddressIntent && !activeLibraryAddress) clearLibraryAddress();
+  }, [libraryAddressIntent, activeLibraryAddress, clearLibraryAddress]);
   const sourceScope = useMemo(
     () => ({}),
     [projectId, authorization, user?.id, activeProject?.currentUserRole],
@@ -747,6 +801,22 @@ function App() {
       onSignOut={completeDesktopSignOut}
     />
   );
+  const youtubeComments = useYouTubeComments(
+    authorization ? user?.id : undefined,
+    async (path, init) => {
+      const response = await apiFetch(
+        "cloud",
+        path,
+        {
+          method: init?.method ?? "GET",
+          ...(init?.body ? { body: init.body } : {}),
+        },
+        authorization,
+      );
+      if (!response.ok) throw new Error("Comment request unavailable");
+      return response.json();
+    },
+  );
   const accountSettings = (
     <>
       <AccountLanguageServicesPanel
@@ -764,12 +834,17 @@ function App() {
         signedIn={Boolean(authorization)}
       />
       <NotificationPreferencesPanel signedIn={Boolean(authorization)} />
+      {youtubeComments.settings}
     </>
   );
   const frameHeader =
     activeProject && user && desktopBridge() && authorization ? (
       <ResearchFrameHeader
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
         key={user.id}
+        keywordSettingsIntent={
+          keywordSettings?.scope === sourceScope ? keywordSettings : undefined
+        }
         projectName={activeProject.name}
         projectSwitcher={{
           currentId: activeProject.id,
@@ -804,6 +879,7 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: user.id,
           projectVersion: activeProject.version,
           openToJoin: activeProject.visibility === "open_to_join",
@@ -861,11 +937,12 @@ function App() {
 
   return (
     <WorkspaceShell
+      overlay={youtubeComments.overlay}
       projects={projects}
       frameHeader={frameHeader}
       projectId={projectId}
       destination={destination}
-      {...(user ? { user } : {})}
+      {...(authorization && user ? { user } : {})}
       unreadCount={unreadActivityCount}
       onProjectChange={selectProject}
       onDestinationChange={(next) => {
@@ -885,70 +962,123 @@ function App() {
           )}
           {activeProject &&
             (destination === "videos" || destination === "clips") && (
-              <ResearchProject
-                key={JSON.stringify([
-                  projectId,
-                  authorization,
-                  user?.id,
-                  activeProject.currentUserRole,
-                ])}
-                project={activeProject}
-                userId={user?.id}
-                onCounts={reportCounts}
-                onSync={setProjectSync}
-                readAgain={readAgain}
-                keywordSources={
-                  keywordSources?.scope === sourceScope
-                    ? keywordSources
-                    : undefined
-                }
-                onClearKeywordSources={() => setKeywordSources(undefined)}
-                auth={{ authorization }}
-                browserSession={false}
-                desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
-                openSingleDesktopVideo
-                desktopExportAuthorization={authorization}
-                localImport
-                audioTranscriptRunner={audioTranscripts}
-                canWrite={activeProject.currentUserRole !== "viewer"}
-                viewer={activeProject.currentUserRole === "viewer"}
-                canHide={
-                  activeProject.currentUserRole === "owner" ||
-                  activeProject.currentUserRole === "administrator"
-                }
-                tab={destination === "clips" ? "library" : "sources"}
-                sourceId={activeResearchSource}
-                notificationTarget={
-                  activeNotificationTarget?.kind === "mention" ||
-                  activeNotificationTarget?.kind === "logged_export"
-                    ? activeNotificationTarget
-                    : undefined
-                }
-                onNotificationHandled={clearNotification}
-                sourceTarget={
-                  activeResearchSource ? researchSource?.target : undefined
-                }
-                onOpenSource={openResearchSource}
-                onCloseSource={() => setResearchSource(undefined)}
-                onOpenLibrary={() => {
-                  setResearchSource(undefined);
-                  setDestination("clips");
-                }}
-                onOpenSources={() => {
-                  setResearchSource(undefined);
-                  setDestination("videos");
-                }}
-                bulkPolicy={{
-                  transcriptionExecutionPolicy,
-                  ...(transcriptionConsent ? { transcriptionConsent } : {}),
-                  ...(translationConsent ? { translationConsent } : {}),
-                  providerSelector: (
-                    <BatchTranscriptionProviderPanel
-                      choices={languageChoices}
-                    />
-                  ),
-                }}
-              />
+              <VeraAdministratorContext.Provider
+                value={activeProject.veraAdministrator}
+              >
+                <ResearchProject
+                  viewSettings={{
+                    size: researchTextSize,
+                    onSize: setResearchTextSize,
+                  }}
+                  key={JSON.stringify([
+                    projectId,
+                    authorization,
+                    user?.id,
+                    activeProject.currentUserRole,
+                  ])}
+                  project={activeProject}
+                  userId={user?.id}
+                  onCounts={reportCounts}
+                  onSync={setProjectSync}
+                  readAgain={readAgain}
+                  keywordSources={
+                    keywordSources?.scope === sourceScope
+                      ? keywordSources
+                      : undefined
+                  }
+                  onClearKeywordSources={() => setKeywordSources(undefined)}
+                  onEditKeywords={
+                    activeProject.state === "archived"
+                      ? undefined
+                      : () => {
+                          if (
+                            currentSourceScope.current !== sourceScope ||
+                            activeProject.state === "archived" ||
+                            !["owner", "administrator"].includes(
+                              activeProject.currentUserRole,
+                            )
+                          )
+                            return;
+                          setKeywordSettings({ scope: sourceScope });
+                        }
+                  }
+                  auth={{ authorization }}
+                  browserSession={false}
+                  desktopPreferredLanguage={user?.preferredLanguage ?? "en"}
+                  openSingleDesktopVideo
+                  desktopExportAuthorization={authorization}
+                  localImport
+                  audioTranscriptRunner={audioTranscripts}
+                  canWrite={activeProject.currentUserRole !== "viewer"}
+                  viewer={activeProject.currentUserRole === "viewer"}
+                  canHide={
+                    activeProject.currentUserRole === "owner" ||
+                    activeProject.currentUserRole === "administrator"
+                  }
+                  tab={destination === "clips" ? "library" : "sources"}
+                  libraryAddressIntent={activeLibraryAddress}
+                  onLibraryAddressHandled={clearLibraryAddress}
+                  onOpenLibraryAddress={(address) => {
+                    if (
+                      currentSourceScope.current !== sourceScope ||
+                      currentNotificationAccount.current !==
+                        notificationAccount ||
+                      !authorization ||
+                      !user ||
+                      !projectsLoaded ||
+                      projectsFailed
+                    )
+                      return;
+                    const origin = projects.find(
+                      (p) =>
+                        p.id === address.projectId &&
+                        p.state === undefined &&
+                        p.administratorAccess?.membershipRole !== null,
+                    );
+                    if (!origin) return;
+                    selectProject(origin.id);
+                    setResearchSource(undefined);
+                    setKeywordSources(undefined);
+                    setDestinationState("clips");
+                    setLibraryAddressIntent({
+                      address,
+                      account: notificationAccount,
+                      role: origin.currentUserRole,
+                    });
+                  }}
+                  sourceId={activeResearchSource}
+                  notificationTarget={
+                    activeNotificationTarget?.kind === "mention" ||
+                    activeNotificationTarget?.kind === "logged_export"
+                      ? activeNotificationTarget
+                      : undefined
+                  }
+                  onNotificationHandled={clearNotification}
+                  sourceTarget={
+                    activeResearchSource ? researchSource?.target : undefined
+                  }
+                  onOpenSource={openResearchSource}
+                  onCloseSource={() => setResearchSource(undefined)}
+                  onOpenLibrary={() => {
+                    setResearchSource(undefined);
+                    setDestination("clips");
+                  }}
+                  onOpenSources={() => {
+                    setResearchSource(undefined);
+                    setDestination("videos");
+                  }}
+                  bulkPolicy={{
+                    transcriptionExecutionPolicy,
+                    ...(transcriptionConsent ? { transcriptionConsent } : {}),
+                    ...(translationConsent ? { translationConsent } : {}),
+                    providerSelector: (
+                      <BatchTranscriptionProviderPanel
+                        choices={languageChoices}
+                      />
+                    ),
+                  }}
+                />
+              </VeraAdministratorContext.Provider>
             )}
         </>
       }

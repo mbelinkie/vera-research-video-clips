@@ -104,6 +104,8 @@ export interface TranscriptionWorkerControlPlane {
     request: WorkerObserveLanguageEvidenceRequest,
   ): Promise<WorkerObserveLanguageEvidenceResponse>;
   fail(jobId: string, failure: WorkerFailureRequest): Promise<void>;
+  /** Puts a claimed job back in line for the lane that runs speech work. */
+  sendToSpeechLane?(jobId: string, attempt: number): Promise<void>;
 }
 
 export interface WorkerVisibilityLease {
@@ -131,6 +133,14 @@ export class ActionableLanguageGateError extends Error {
   readonly code = "language_gate_actionable";
   constructor() {
     super("Language evidence requires researcher action before provider work.");
+  }
+}
+
+/** This lane only reads captions, and the job needs the video's audio. */
+export class SpeechLaneRequiredError extends Error {
+  readonly code = "speech_lane_required";
+  constructor() {
+    super("This job needs the lane that runs speech work.");
   }
 }
 
@@ -162,7 +172,12 @@ export class ClaimingTranscriptionWorker {
   }
 
   async runOnce(): Promise<
-    "idle" | "processed" | "actionable" | "failed" | "lease-lost"
+    | "idle"
+    | "processed"
+    | "actionable"
+    | "failed"
+    | "lease-lost"
+    | "sent-to-speech"
   > {
     const claimed = await timeTranscriptStage(this.#timing, "claim", () =>
       this.controlPlane.claim(),
@@ -269,6 +284,19 @@ export class ClaimingTranscriptionWorker {
     } catch (error) {
       clearInterval(timer);
       await heartbeat;
+      if (
+        error instanceof SpeechLaneRequiredError &&
+        this.controlPlane.sendToSpeechLane
+      ) {
+        try {
+          await this.controlPlane.sendToSpeechLane(jobId, attempt);
+          outcome = "ok";
+          return "sent-to-speech";
+        } catch {
+          // Its lease expires and the job is claimed again.
+          return "lease-lost";
+        }
+      }
       if (error instanceof ActionableLanguageGateError || actionable) {
         return "actionable";
       }

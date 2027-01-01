@@ -73,6 +73,8 @@ import {
   type Rect,
 } from "./still-crop-geometry.ts";
 
+import { StillCropHandles } from "./still-crop-handles.tsx";
+
 type StillsWorkspaceProps = {
   hidden?: boolean;
   authorization: string;
@@ -358,7 +360,7 @@ function StillWorkspaceSession({
   memberId,
   onSaved,
 }: StillsWorkspaceProps) {
-  const stillKey = `stills:${scopedSource?.id ?? "intake"}:${scopedSource?.version ?? ""}`;
+  const stillKey = `stills:${scopedSource?.id ?? "intake"}`;
   const registry = useContext(ProjectDraftContext);
   const [open, setOpen] = useExpiryField(
     stillKey + ":open",
@@ -411,6 +413,7 @@ function StillWorkspaceSession({
   });
   const captureHeading = useRef<HTMLHeadingElement>(null);
   const [captureRetry, setCaptureRetry] = useState(0);
+  const cropTrigger = useRef<HTMLButtonElement>(null);
   const cropPreviewRef = useRef<HTMLDivElement>(null);
   const cropImageRef = useRef<HTMLImageElement>(null);
   const cropSurfaceRef = useRef<HTMLDivElement>(null);
@@ -513,8 +516,8 @@ function StillWorkspaceSession({
       : "Save a new still";
 
   useLayoutEffect(() => {
-    if (captureTarget) captureHeading.current?.focus();
-  }, [captureTarget]);
+    if (captureTarget || cropTargetId) captureHeading.current?.focus();
+  }, [captureTarget, cropTargetId]);
 
   useEffect(() => {
     if (
@@ -695,17 +698,18 @@ function StillWorkspaceSession({
   }, [selectedItemId, projectId, authorization]);
 
   const editKey =
-    selectedItem &&
-    `still-edit:${selectedItem.id}:${selectedItem.sourceId}:${selectedItem.version}`;
+    selectedItem && `still-edit:${selectedItem.id}:${selectedItem.sourceId}`;
   useEffect(() => {
     if (!registry || !canWrite || !selectedItem || !editKey) return;
-    const saved = registry.peek<{ draft: Draft; conflict: boolean }>(
-      editKey,
-    )?.value;
+    const saved = registry.peek<{
+      draft: Draft;
+      conflict: boolean;
+      version: number;
+    }>(editKey)?.value;
     if (!saved) return;
     setEditDraft(saved.draft);
     setEditVersion(selectedItem.version);
-    setEditConflict(saved.conflict);
+    setEditConflict(saved.conflict || saved.version !== selectedItem.version);
     setEditing(true);
   }, [registry, canWrite, editKey]);
   useLayoutEffect(() => {
@@ -721,8 +725,15 @@ function StillWorkspaceSession({
     registry.consume(editKey);
     return registry.bind(
       editKey,
-      { draft: editDraft, conflict: editConflict },
-      "Still metadata",
+      { draft: editDraft, conflict: editConflict, version: editVersion },
+      selectedItem.kind === "still" &&
+        (editDraft.title !== (selectedItem.content.title ?? "") ||
+          editDraft.credit !== (selectedItem.content.credit ?? "") ||
+          editDraft.licence !== (selectedItem.content.licence ?? "") ||
+          editDraft.usageNote !== (selectedItem.content.usageNote ?? "") ||
+          editDraft.topics !== selectedItem.topics.join(", "))
+        ? "Still metadata"
+        : undefined,
     );
   }, [
     registry,
@@ -1048,6 +1059,26 @@ function StillWorkspaceSession({
     );
   }
 
+  function resizeCropWithKeys(corner: Corner, delta: Point) {
+    if (formBusy || cropGesture.current || !cropPreviewUrl || !cropBounds)
+      return;
+    const image = cropImageRef.current;
+    const raster = image && rasterBounds(image);
+    const minimum =
+      raster &&
+      image &&
+      minimumPointerCrop(
+        { width: image.naturalWidth, height: image.naturalHeight },
+        raster,
+      );
+    if (!minimum) return;
+    setCrop(
+      (current) =>
+        resizedCropByDelta(current, corner, delta, minimum) ?? current,
+    );
+    setFormError(undefined);
+  }
+
   function handleCropPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (
       event.button !== 0 ||
@@ -1142,6 +1173,7 @@ function StillWorkspaceSession({
   }
 
   function resetForm() {
+    if (cropTargetId) cropTrigger.current?.focus();
     if (captureTarget) {
       captureHeading.current?.focus();
       onCaptureFinished?.();
@@ -1676,6 +1708,8 @@ function StillWorkspaceSession({
                           (cropTargetId && cropTargetId !== item.id)
                         )
                           resetForm();
+                        if (item.id !== selectedItemId)
+                          registry?.retainForNavigation("still-edit:");
                         setSelectedItemId(item.id);
                       }}
                       aria-pressed={item.id === selectedItemId}
@@ -1743,6 +1777,7 @@ function StillWorkspaceSession({
                       {!assetState.byReference && (
                         <button
                           type="button"
+                          ref={cropTrigger}
                           onClick={() => openCrop(selectedItem)}
                           disabled={
                             !canCropStill(
@@ -2026,13 +2061,26 @@ function StillWorkspaceSession({
               <form
                 className="stills-import-panel"
                 onSubmit={(event) => void saveNewStill(event)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Escape" ||
+                    !cropping ||
+                    formBusy ||
+                    editBusy ||
+                    event.defaultPrevented
+                  )
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  resetForm();
+                }}
               >
                 <div className="section-heading">
                   <div>
                     <p className="eyebrow">Retain an image</p>
                     <h3
                       ref={captureHeading}
-                      tabIndex={captureTarget ? -1 : undefined}
+                      tabIndex={cropping ? -1 : undefined}
                     >
                       {formTitle}
                     </h3>
@@ -2246,7 +2294,6 @@ function StillWorkspaceSession({
                             <div
                               ref={cropSurfaceRef}
                               className="stills-crop-surface"
-                              aria-hidden="true"
                               style={{
                                 left: cropBounds.left,
                                 top: cropBounds.top,
@@ -2281,15 +2328,10 @@ function StillWorkspaceSession({
                                   height: `${crop.height * 100}%`,
                                 }}
                               >
-                                {(["nw", "ne", "sw", "se"] as const).map(
-                                  (corner) => (
-                                    <span
-                                      className="stills-crop-handle"
-                                      data-crop-corner={corner}
-                                      key={corner}
-                                    />
-                                  ),
-                                )}
+                                <StillCropHandles
+                                  disabled={formBusy}
+                                  onResize={resizeCropWithKeys}
+                                />
                               </div>
                             </div>
                           ) : null}

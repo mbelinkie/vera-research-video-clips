@@ -246,6 +246,7 @@ describe("PDF search index", () => {
   it("cancels an in-flight text stream, without publishing the old page", async () => {
     const controller = new AbortController();
     let cancelCount = 0;
+    let cancelReason: unknown;
     let startRead!: () => void;
     const reading = new Promise<void>((resolve) => {
       startRead = resolve;
@@ -259,7 +260,8 @@ describe("PDF search index", () => {
               pull() {
                 startRead();
               },
-              cancel() {
+              cancel(reason) {
+                cancelReason = reason;
                 cancelCount++;
               },
             });
@@ -278,7 +280,40 @@ describe("PDF search index", () => {
     controller.abort();
     await expect(task).rejects.toMatchObject({ name: "AbortError" });
     expect(cancelCount).toBe(1);
+    expect(cancelReason).toBeInstanceOf(Error);
     expect(progress).toEqual([]);
+  });
+
+  it("cancels an oversized live text stream with a PDF.js-compatible reason", async () => {
+    const cancellationReasons: unknown[] = [];
+    const pdf: PdfTextDocument = {
+      numPages: 1,
+      async getPage() {
+        return {
+          streamTextContent() {
+            return new ReadableStream({
+              start(controller) {
+                controller.enqueue({ items: [item("x".repeat(200_001))] });
+              },
+              cancel(reason) {
+                cancellationReasons.push(reason);
+              },
+            });
+          },
+        };
+      },
+    };
+    const index = await collectPdfPages(
+      pdf,
+      new AbortController().signal,
+      () => {},
+      immediate,
+    );
+    expect(index.pages).toEqual([
+      { page: 1, kind: "unavailable", reason: "limit" },
+    ]);
+    expect(cancellationReasons).toHaveLength(1);
+    expect(cancellationReasons[0]).toBeInstanceOf(Error);
   });
 
   it("indexes 300 fake pages serially, yielding and checking exact whole-PDF totals", async () => {
@@ -423,4 +458,30 @@ describe("PDF search index", () => {
       await loading.destroy();
     }
   });
+});
+
+it("does not extract a page explicitly opened without preparation", async () => {
+  const read: number[] = [];
+  const pdf = fakeDocument(3, async (number) => {
+    read.push(number);
+    return [item("finding")];
+  });
+  const index = await collectPdfPages(
+    pdf,
+    new AbortController().signal,
+    () => {},
+    immediate,
+    new Set([2]),
+  );
+  expect(read).toEqual([1, 3]);
+  expect(index.pages[1]).toEqual({
+    page: 2,
+    kind: "unavailable",
+    reason: "skipped",
+  });
+  expect(index.unavailablePages).toEqual([2]);
+  expect(index.noTextPages).toEqual([]);
+  expect(
+    pageMatches(index.pages, "finding", "find").map((m) => m.page),
+  ).toEqual([1, 3]);
 });

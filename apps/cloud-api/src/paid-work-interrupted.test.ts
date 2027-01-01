@@ -28,7 +28,10 @@ import { asCloudDatabase, runCloudMigrations } from "@research-video/db-cloud";
 import type { SpeechToTextProvider } from "@research-video/providers";
 import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import type { TranslationProvider } from "@research-video/providers";
-import { DatabaseAwsTranscribeOperationStore } from "@research-video/providers/speech-aws-transcribe";
+import {
+  AwsTranscribeSpeechToTextProvider,
+  DatabaseAwsTranscribeOperationStore,
+} from "@research-video/providers/speech-aws-transcribe";
 import { normalizeGeneratedTranscript } from "@research-video/transcript";
 
 import { createCloudSpeechToTextResolver } from "../../worker/src/cloud-speech.ts";
@@ -58,6 +61,10 @@ const owner: AuthenticatedActor = {
   userId: randomUUID(),
   externalSubject: "fixture:owner",
 };
+const editor: AuthenticatedActor = {
+  userId: randomUUID(),
+  externalSubject: "fixture:editor",
+};
 const savedResults = new DatabaseAwsTranscribeOperationStore(db);
 const paid = { transcription: 0, translation: 0 };
 const translator = (
@@ -78,7 +85,8 @@ const translator = (
 const app = createCloudApi({
   catalog,
   languageServices: control,
-  authenticate: async () => owner,
+  authenticate: async (request) =>
+    request.headers.authorization === "fixture-editor" ? editor : owner,
   translationProvider: translator("fixture-translation", () => {
     paid.translation += 1;
     return duringTranslation?.();
@@ -88,12 +96,13 @@ const app = createCloudApi({
       videoId,
       title: "Waiting fixture",
       channel: "Fixture channel",
-      sourceLanguage: "fr",
+      sourceLanguage: reportedLanguage,
       durationMs: 60_000,
     }),
   },
 });
 /** What happens while the paid translator works. */
+let reportedLanguage: "en" | "fr" = "fr";
 let duringTranslation: (() => unknown) | undefined;
 const services = ["transcription", "translation"] as const;
 type Service = (typeof services)[number];
@@ -101,8 +110,10 @@ let projectId = "";
 let scratchRoot = "";
 let sources = 0;
 /** A video whose language someone has already confirmed. */
-const newSource = async (language: "en" | "fr" = "fr") => {
-  const youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`;
+const newSource = async (
+  language: "en" | "fr" = "fr",
+  youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`,
+) => {
   const video = await catalog.addVideo(owner, projectId, {
     youtubeVideoId,
     canonicalUrl: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
@@ -123,25 +134,22 @@ const newSource = async (language: "en" | "fr" = "fr") => {
   return youtubeVideoId;
 };
 
-const post = async (path: string, payload: object) => {
+const post = async (path: string, payload: object, asEditor = false) => {
   const response = await app.inject({
     method: "POST",
     url: `/api/projects/${projectId}/${path}`,
     payload,
+    ...(asEditor ? { headers: { authorization: "fixture-editor" } } : {}),
   });
   return { status: response.statusCode, body: response.json() };
 };
-const start = async (
-  input: string,
+const batchOptions = (
   using: readonly Service[],
   disclosure: number | Record<Service, number> = 1,
 ) => {
   const accepted = (service: Service) =>
     typeof disclosure === "number" ? disclosure : disclosure[service];
-  const response = await post("transcription-batches", {
-    name: "Waiting fixture",
-    inputs: [input],
-    acceptedEstimateMicros: 1_000_000,
+  return {
     sourcePolicy: "force-generate",
     ...(using.includes("transcription")
       ? {
@@ -168,6 +176,18 @@ const start = async (
           },
         }
       : {}),
+  };
+};
+const start = async (
+  input: string,
+  using: readonly Service[],
+  disclosure?: number | Record<Service, number>,
+) => {
+  const response = await post("transcription-batches", {
+    name: "Waiting fixture",
+    inputs: [input],
+    acceptedEstimateMicros: 1_000_000,
+    ...batchOptions(using, disclosure),
   });
   expect(response.status).toBe(201);
   return one(response.body);
@@ -207,6 +227,8 @@ const inject: typeof fetch = async (url, init) => {
 const work = (
   options: {
     freeTranslator?: false;
+    recognizer?: SpeechToTextProvider;
+    audio?: string;
     fetcher?: typeof fetch;
     /** Runs in place of the paid transcription, until it settles. */
     duringTranscription?: (signal: AbortSignal) => Promise<unknown>;
@@ -269,7 +291,7 @@ const work = (
       media: {
         acquireAuthorizedSource: async (videoId, scratch) => {
           const scratchPath = join(scratch, "audio.flac");
-          await writeFile(scratchPath, "fixture audio");
+          await writeFile(scratchPath, options.audio ?? "fixture audio");
           return {
             videoId,
             scratchPath,
@@ -285,7 +307,7 @@ const work = (
         database: asCloudDatabase(db),
         operations: control,
         defaultRegion: "fixture",
-        resolveProvider: paidRecognizer,
+        resolveProvider: (id) => options.recognizer ?? paidRecognizer(id),
         savedResult: (jobId) => savedResults.savedResult(jobId),
       }),
       finishCloudSpeechToText: (outcome) =>
@@ -324,6 +346,11 @@ beforeAll(async () => {
   await catalog.registerUser(owner, "Owner", "fixture_owner");
   projectId = (await catalog.createProject(owner, { name: "Harbor" })).id;
   await confirmRightsBasis(catalog, owner, projectId);
+  await catalog.registerUser(editor, "Editor", "fixture_editor");
+  await db.query(
+    "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'editor')",
+    [projectId, editor.userId],
+  );
   await control.synchronizeDeployedProviders(
     services.map((service) => ({
       id: `fixture-${service}`,
@@ -422,6 +449,7 @@ const aborted = (signal: AbortSignal) =>
     else signal.addEventListener("abort", stop, { once: true });
   });
 beforeEach(async () => {
+  reportedLanguage = "fr";
   duringTranslation = undefined;
   paid.transcription = 0;
   paid.translation = 0;
@@ -442,6 +470,503 @@ const translationMicros = 80;
 const transcriptionMicros = 600;
 const plain = { freeTranslator: false } as const;
 
+const clearTranslationEstimate = (item: Item) =>
+  db.query(
+    `UPDATE cloud_provider_launch_grants SET accepted_estimate_micros = NULL
+     WHERE id = (SELECT translation_grant_id FROM transcription_batches WHERE id = $1)`,
+    [item.batchId],
+  );
+
+function fakeTranscribe() {
+  const put = vi.fn(async (): Promise<void> => {});
+  const send = vi.fn(async () => undefined);
+  const get = vi.fn(async (): Promise<{ status: "running" | "completed" }> => ({
+    status: "completed",
+  }));
+  const recognizer = Object.assign(
+    new AwsTranscribeSpeechToTextProvider({
+      region: "fixture",
+      storageBucket: "fixture-bucket",
+      operationStore: savedResults,
+      maxPollAttempts: 1,
+      transcribeSender: { start: send, get, delete: async () => undefined },
+      s3Sender: {
+        put,
+        delete: async () => undefined,
+        get: async () =>
+          new TextEncoder().encode(
+            JSON.stringify({
+              results: {
+                language_code: "en",
+                items: [
+                  {
+                    type: "pronunciation",
+                    start_time: "0",
+                    end_time: "60",
+                    alternatives: [{ content: "Hello" }],
+                  },
+                ],
+              },
+            }),
+          ),
+      },
+    }),
+    {
+      checkLanguageSupport: (sourceLanguage: string) => ({
+        state: "supported" as const,
+        provider: "fixture-transcription",
+        operation: "speech_to_text" as const,
+        sourceLanguage,
+        version: "fixture-v1",
+      }),
+    },
+  );
+  return { recognizer, send, get, put };
+}
+
+it.each([
+  "reserved",
+  "staged only",
+  "accepted before crash",
+  "running",
+] as const)(
+  "after Off, retries only work Amazon already has (%s)",
+  async (stage) => {
+    const fake = fakeTranscribe();
+    const item = await start(await newSource("en"), ["transcription"]);
+    if (stage === "reserved") {
+      const begin = control.beginProviderOperation.bind(control);
+      vi.spyOn(control, "beginProviderOperation").mockImplementationOnce(
+        async (input) => {
+          await begin(input);
+          throw new Error("Worker stopped after reservation.");
+        },
+      );
+    } else {
+      fake.get.mockResolvedValueOnce({ status: "running" });
+    }
+    try {
+      await expect(work(fake)).resolves.toBe("failed");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(await held()).toBe(transcriptionMicros);
+    if (stage === "staged only" || stage === "accepted before crash") {
+      // The last durable write was the upload. Only a status read can
+      // distinguish a crash just before Start from one just after it.
+      await db.query(
+        "UPDATE amazon_transcribe_operations SET state='staged' WHERE work_id=$1",
+        [item.jobId],
+      );
+      if (stage === "staged only")
+        fake.get.mockRejectedValueOnce({ name: "NotFoundException" });
+    }
+    const failed = await read(item);
+    const retried = await post(
+      `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+      { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+    );
+    expect(retried.status).toBe(200);
+    await setPolicy("transcription", "off");
+    const outcome = await work(fake);
+    const recover = stage === "running" || stage === "accepted before crash";
+    expect(fake.send).toHaveBeenCalledTimes(stage === "reserved" ? 0 : 1);
+    expect(outcome).toBe(recover ? "processed" : "failed");
+    expect(await charged(item, "transcription")).toEqual(
+      recover ? [transcriptionMicros] : [],
+    );
+  },
+);
+
+async function retry(item: Item) {
+  const failed = await read(item);
+  const response = await post(
+    `transcription-batches/${item.batchId}/items/${item.id}/retry`,
+    { idempotencyKey: randomUUID(), expectedVersion: failed.version },
+  );
+  expect(response.status).toBe(200);
+}
+
+async function stopAfterReservation(item: Item) {
+  const begin = control.beginProviderOperation.bind(control);
+  const spy = vi
+    .spyOn(control, "beginProviderOperation")
+    .mockImplementationOnce(async (input) => {
+      await begin(input);
+      throw new Error("Worker stopped after reservation.");
+    });
+  try {
+    await expect(work()).resolves.toBe("failed");
+  } finally {
+    spy.mockRestore();
+  }
+  await retry(item);
+}
+
+it("checks Off after a replacement worker stages the audio", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  await stopAfterReservation(item);
+  const fake = fakeTranscribe();
+  let saved;
+  fake.put.mockImplementationOnce(async () => {
+    saved = (
+      await app.inject({
+        method: "PUT",
+        url: `/api/projects/${projectId}/paid-services/transcription`,
+        payload: { policy: "off", expectedVersion: 1 },
+      })
+    ).statusCode;
+  });
+  const outcome = await work(fake);
+  expect(saved).toBe(200);
+  expect(fake.send).not.toHaveBeenCalled();
+  expect(outcome).toBe("failed");
+  expect(await charged(item, "transcription")).toEqual([]);
+  expect(await held()).toBe(0);
+});
+
+it("recovers the same accepted Start after its reply is lost", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const fake = fakeTranscribe();
+  fake.send.mockRejectedValueOnce(
+    new Error("Connection reset after acceptance"),
+  );
+  await expect(work(fake)).resolves.toBe("failed");
+  await retry(item);
+  expect(fake.get).toHaveBeenCalledWith(
+    expect.objectContaining({
+      jobName: (await savedResults.findForWork(item.jobId!))!.jobName,
+    }),
+  );
+  expect(await held()).toBe(transcriptionMicros);
+  await setPolicy("transcription", "off");
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  expect(await held()).toBe(0);
+});
+
+it("counts the hold when an unclear Start can no longer be recovered", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const fake = fakeTranscribe();
+  fake.send.mockRejectedValueOnce(new Error("Connection reset"));
+  fake.get.mockRejectedValue({ name: "NotFoundException" });
+  await expect(work(fake)).resolves.toBe("failed");
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+  expect(await held()).toBe(0);
+});
+
+it("charges only the owner while another project finds the accepted job still staged", async () => {
+  const fake = fakeTranscribe();
+  const source = await newSource("en");
+  const first = await start(source, ["transcription"]);
+  const accepted = gate();
+  const reply = gate();
+  fake.send
+    .mockImplementationOnce(async () => {
+      accepted.open();
+      await reply.closed;
+      return undefined;
+    })
+    .mockRejectedValue({ name: "ConflictException" });
+  const original = projectId;
+  const firstPass = work(fake);
+  await accepted.closed;
+  try {
+    projectId = (await catalog.createProject(owner, { name: "Second" })).id;
+    await confirmRightsBasis(catalog, owner, projectId);
+    await setPolicy("transcription", "producers");
+    const second = await start(await newSource("en", source), [
+      "transcription",
+    ]);
+    await expect(work(fake)).resolves.toBe("processed");
+    reply.open();
+    await expect(firstPass).resolves.toBe("processed");
+    expect(await charged(first, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+    expect(await charged(second, "transcription")).toEqual([]);
+    expect(await held()).toBe(0);
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect((await savedResults.findForWork(first.jobId!))?.state).toBe(
+      "succeeded",
+    );
+  } finally {
+    projectId = original;
+    reply.open();
+    await firstPass;
+  }
+});
+
+it("recovers a reused result when the settlement reply is lost", async () => {
+  const fake = fakeTranscribe();
+  const source = await newSource("en");
+  const first = await start(source, services);
+  await expect(work(fake)).resolves.toBe("processed");
+  wait(1);
+  const second = await start(source, ["transcription"]);
+  const finish = control.finishProviderOperation.bind(control);
+  const spy = vi
+    .spyOn(control, "finishProviderOperation")
+    .mockImplementationOnce(async (input) => {
+      await finish(input);
+      throw new Error("Settlement response lost");
+    });
+  try {
+    await expect(work(fake)).resolves.toBe("failed");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await operationState(second, "transcription")).toBe("succeeded");
+  await retry(second);
+  await setPolicy("transcription", "off");
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(await charged(first, "transcription")).toEqual([transcriptionMicros]);
+  expect(await charged(second, "transcription")).toEqual([]);
+  expect(await held()).toBe(0);
+});
+
+it.each(["running", "staged", "different audio", "missing"] as const)(
+  "recovers only an exact legacy operation after Off (%s)",
+  async (stage) => {
+    const fake = fakeTranscribe();
+    const item = await start(await newSource("en"), ["transcription"]);
+    fake.get.mockResolvedValueOnce({ status: "running" });
+    await expect(work(fake)).resolves.toBe("failed");
+    await db.query(
+      "UPDATE amazon_transcribe_operations SET work_id=NULL, state=$2 WHERE work_id=$1",
+      [
+        item.jobId,
+        stage === "running" || stage === "different audio"
+          ? "running"
+          : "staged",
+      ],
+    );
+    await retry(item);
+    await setPolicy("transcription", "off");
+    if (stage === "missing")
+      fake.get.mockRejectedValueOnce({ name: "NotFoundException" });
+    const recover = stage === "running" || stage === "staged";
+    const outcome = await work({
+      ...fake,
+      ...(stage === "different audio" ? { audio: "changed audio" } : {}),
+    });
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(fake.put).toHaveBeenCalledTimes(1);
+    expect(outcome).toBe(recover ? "processed" : "failed");
+    expect(await charged(item, "transcription")).toEqual(
+      recover ? [transcriptionMicros] : [],
+    );
+    if (recover)
+      expect(await savedResults.savedResult(item.jobId!)).toBeDefined();
+  },
+);
+
+it("raises a replacement worker's hold before uploading longer audio", async () => {
+  const item = await start(await newSource("en"), ["transcription"]);
+  const duration = (seconds: number) =>
+    db.query(
+      "UPDATE transcription_batch_items SET duration_ms=$1 WHERE job_id=$2",
+      [seconds * 1_000, item.jobId],
+    );
+  await duration(30);
+  await stopAfterReservation(item);
+  expect(await held()).toBe(300);
+  await duration(60);
+  const fake = fakeTranscribe();
+  let atUpload;
+  fake.put.mockImplementationOnce(async () => {
+    atUpload = await held();
+  });
+  await expect(work(fake)).resolves.toBe("processed");
+  expect(atUpload).toBe(transcriptionMicros);
+  expect(await held()).toBe(0);
+  expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+});
+
+it.each([false, true])(
+  "counts the original purchase once when a new job gets the same Amazon transcript (legacy %s)",
+  async (legacy) => {
+    const fake = fakeTranscribe();
+    const source = await newSource("en");
+    const first = await start(source, services);
+    await expect(work(fake)).resolves.toBe("processed");
+    if (legacy)
+      await db.query(
+        "UPDATE amazon_transcribe_operations SET work_id=NULL WHERE work_id=$1",
+        [first.jobId],
+      );
+    wait(1);
+    const second = await start(source, ["transcription"]);
+    expect(second.jobId).not.toBe(first.jobId);
+    await expect(work(fake)).resolves.toBe("processed");
+    expect(fake.send).toHaveBeenCalledTimes(1);
+    expect(await charged(first, "transcription")).toEqual([
+      transcriptionMicros,
+    ]);
+    expect(await charged(second, "transcription")).toEqual([]);
+    expect(await held()).toBe(0);
+    expect(await operationState(second, "transcription")).toBe("succeeded");
+  },
+);
+
+it("settles at the reserved price even if the provider price changes mid-call", async () => {
+  const item = await start(await newSource(), ["translation"]);
+  const setRate = (amount: number) =>
+    db.query(
+      `UPDATE language_service_providers
+       SET pricing = jsonb_set(pricing, '{amountMicros}', to_jsonb($1::int))
+       WHERE id = 'fixture-translation'`,
+      [amount],
+    );
+  duringTranslation = async () => {
+    expect(await held()).toBe(translationMicros);
+    await setRate(20);
+  };
+  try {
+    await expect(work(plain)).resolves.toBe("processed");
+    expect(await charged(item, "translation")).toEqual([translationMicros]);
+    expect(
+      (
+        await db.query(
+          "SELECT pricing_snapshot FROM cloud_provider_usage WHERE operation_id=$1",
+          [operationOf(item, "translation")],
+        )
+      ).rows,
+    ).toMatchObject([{ pricing_snapshot: { amountMicros: 10 } }]);
+    duringTranslation = undefined;
+    const later = await start(await newSource(), ["translation"]);
+    await expect(work(plain)).resolves.toBe("processed");
+    expect(await charged(later, "translation")).toEqual([
+      2 * translationMicros,
+    ]);
+  } finally {
+    await setRate(10);
+  }
+});
+
+describe("accepting a direct translation estimate", () => {
+  it("cannot pay for translation alone when no estimate was available", async () => {
+    reportedLanguage = "en";
+    const input = await newSource();
+    const request = { inputs: [input], ...batchOptions(["translation"]) };
+    const review = await post("videos/preflight", request);
+    expect(review.status).toBe(200);
+    expect(review.body.paidEstimate).toBeNull();
+    const refused = await post("transcription-batches", {
+      ...request,
+      name: "Translation only",
+      reviewId: review.body.reviewId,
+    });
+    if (refused.status === 201) await work();
+    expect(paid.translation).toBe(0);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { error: { code: "paid_estimate_unavailable" } },
+    });
+  });
+
+  it("withholds a first paid call from an old queued job until a fresh Start", async () => {
+    const input = await newSource();
+    const old = await start(input, ["translation"]);
+    await clearTranslationEstimate(old);
+
+    // Start again before the old job runs. The new acceptance belongs to
+    // new work, so it cannot authorize the old job or any of its batch mates.
+    wait(1);
+    const fresh = await start(input, ["translation"]);
+    expect(fresh.jobId).not.toBe(old.jobId);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(0);
+    expect(await operationState(old, "translation")).toBeUndefined();
+    expect((await read(old)).error).toMatchObject({
+      code: "paid_translation_missed",
+      message: expect.stringContaining(
+        "Paid translation did not run because its cost could not be estimated.",
+      ),
+    });
+
+    await expect(work()).resolves.toBe("processed");
+    expect(paid.translation).toBe(1);
+    expect(await englishProvider(fresh)).toBe("fixture-translation");
+  });
+  it("cannot use a transcription-only estimate for both paid services", async () => {
+    reportedLanguage = "en";
+    const input = await newSource();
+    const request = { inputs: [input], ...batchOptions(services) };
+    const review = await post("videos/preflight", request);
+    expect(review.status).toBe(200);
+    const create = (acceptedEstimateMicros: number) =>
+      post("transcription-batches", {
+        ...request,
+        name: "Both services",
+        reviewId: review.body.reviewId,
+        acceptedEstimateMicros,
+      });
+    const refused = await create(transcriptionMicros);
+    if (refused.status === 201) await work();
+    expect(paid.translation).toBe(0);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { error: { code: "paid_estimate_changed" } },
+    });
+    expect(review.body.paidEstimate.estimateMicros).toBe(15_600);
+    expect((await create(15_600)).status).toBe(201);
+    await expect(work()).resolves.toBe("processed");
+    expect(paid).toEqual({ transcription: 1, translation: 1 });
+  });
+
+  it.each([["translation"], ["transcription", "translation"]] as const)(
+    "reuses a transcript another member published after preflight with %s selected",
+    async (...using) => {
+      for (const service of using)
+        await setPolicy(service, "producers_and_editors");
+      const input = await newSource("en");
+      const request = {
+        inputs: [input],
+        ...batchOptions(using),
+        sourcePolicy: "prefer-existing",
+      };
+      const review = await post("videos/preflight", request, true);
+      expect(review.status).toBe(200);
+      expect(review.body.paidEstimate.estimateMicros).toBe(
+        using.length === 1 ? 15_000 : 15_600,
+      );
+      const free = await start(input, []);
+      await expect(work()).resolves.toBe("processed");
+      const reused = await post(
+        "transcription-batches",
+        {
+          ...request,
+          name: "Reuse a published transcript",
+          acceptedEstimateMicros: review.body.paidEstimate.estimateMicros,
+          reviewId: review.body.reviewId,
+        },
+        true,
+      );
+      expect(reused.status).toBe(201);
+      expect(one(reused.body)).toMatchObject({
+        state: "ready_for_review",
+        activeTranscriptVersionId: (await read(free)).activeTranscriptVersionId,
+      });
+      expect(
+        (
+          await db.query(
+            "SELECT transcription_grant_id, translation_grant_id FROM transcription_batches WHERE id=$1",
+            [reused.body.batch.id],
+          )
+        ).rows[0],
+      ).toEqual({
+        transcription_grant_id: null,
+        translation_grant_id: null,
+      });
+      await expect(work()).resolves.toBe("idle");
+      expect(paid.translation).toBe(0);
+    },
+  );
+});
+
 describe("a paid translation whose worker is cut off (#1021)", () => {
   it("is called once, and the second attempt gets the first one's result", async () => {
     const provider = gate();
@@ -452,6 +977,7 @@ describe("a paid translation whose worker is cut off (#1021)", () => {
       "lease-lost",
     );
     expect(paid.translation).toBe(1);
+    await clearTranslationEstimate(item);
 
     // The worker's hold ends while the provider is still working.
     wait(3);

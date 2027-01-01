@@ -163,6 +163,8 @@ type ProviderOperationStart = {
   /** The quantity was counted from the audio or text about to be sent. An
    * approved maximum cannot be checked against a guess. */
   quantityMeasured?: boolean;
+  /** The worker has a bound provider recovery that cannot start new work. */
+  recoveryOnly?: boolean;
   policySnapshot: unknown;
   inputMode:
     | "text_segments"
@@ -216,6 +218,19 @@ export function batchProviderConsents(
   return consents;
 }
 
+// The Amazon descriptors ship with a zero placeholder. Other providers may
+// actually be free. Require a rate the spending ledger can use.
+function requireProviderPrice(providerId: string, pricing: unknown) {
+  if (providerId !== "amazon-transcribe" && providerId !== "amazon-translate")
+    return;
+  const service =
+    providerId === "amazon-transcribe" ? "transcription" : "translation";
+  if (!estimateMicros(pricing, 1, service))
+    throw new LanguageServiceInvalidRequestError(
+      "Set a positive USD price in the correct units before enabling this service.",
+    );
+}
+
 /** Call only inside the project admission transaction, with policy or the
  * one-job request already checked. Lock the actual provider until commit. */
 async function readProjectProviderConsentEvidence(
@@ -236,6 +251,7 @@ async function readProjectProviderConsentEvidence(
       "The selected provider is not enabled for new work.",
     );
   const provider = mapProviderDescriptor(result.rows[0]);
+  requireProviderPrice(provider.id, provider.pricing);
   if (provider.disclosure.version !== consent.disclosureVersion)
     throw new LanguageServiceConflictError(
       "The provider disclosure has changed.",
@@ -262,6 +278,7 @@ export async function insertBatchProviderAuthority(
   projectId: string,
   consent: ProjectProviderConsent,
   now: Date,
+  acceptedEstimateMicros?: number,
 ): Promise<string> {
   const evidence = await readProjectProviderConsentEvidence(
     database,
@@ -280,8 +297,9 @@ export async function insertBatchProviderAuthority(
   await database.query(
     `INSERT INTO cloud_provider_launch_grants
        (id, provider_id, service, account_id, grant_reference_sha256, issued_at,
-        expires_at, project_id, project_disclosure_version, project_consent_accepted_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        expires_at, project_id, project_disclosure_version, project_consent_accepted_at,
+        accepted_estimate_micros)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [
       grant.id,
       grant.providerId,
@@ -293,6 +311,7 @@ export async function insertBatchProviderAuthority(
       grant.projectId,
       grant.disclosureVersion,
       grant.consentAcceptedAt,
+      acceptedEstimateMicros ?? null,
     ],
   );
   return grant.id;
@@ -313,6 +332,7 @@ type ProviderOperationOutcome = {
   billed?: boolean;
   /** What a paid translation returned, kept so that no attempt buys it again. */
   result?: PaidTranslationResult;
+  reusedResultId?: string;
 };
 
 type PaidTranslationResult = {
@@ -512,7 +532,7 @@ export class LanguageServiceControlPlane {
         );
         if (!updated.rows[0])
           await this.#throwMissingOrStaleProvider(providerId);
-        return this.#getAdminProvider(providerId);
+        return this.#validateUpdatedProvider(providerId);
       },
     );
   }
@@ -619,7 +639,7 @@ export class LanguageServiceControlPlane {
             now,
           ],
         );
-        return this.#getAdminProvider(providerId);
+        return this.#validateUpdatedProvider(providerId);
       },
     );
   }
@@ -1214,6 +1234,7 @@ export class LanguageServiceControlPlane {
           ? await this.#database.query<Row>(
               `SELECT launch_grant.account_id, provider.configuration_revision,
                   provider.capability_revision, provider.pricing,
+                  launch_grant.accepted_estimate_micros,
                   true AS unexpired,
                   (launch_grant.revoked_at IS NULL AND provider.state = 'enabled'
                    AND launch_grant.project_disclosure_version = (provider.disclosure->>'version')::integer) AS active
@@ -1276,7 +1297,7 @@ export class LanguageServiceControlPlane {
       const readOperation = async () =>
         (
           await this.#database.query<Row>(
-            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state,
+            `SELECT project_id, account_id, provider_id, service, grant_id, policy_snapshot, input_mode, state, pricing_snapshot, hold_micros,
                 ${callEndsAt} > $2::timestamptz AS call_running
          FROM cloud_provider_operations o WHERE id = $1 FOR UPDATE`,
             [input.operationId, this.now().toISOString()],
@@ -1335,12 +1356,16 @@ export class LanguageServiceControlPlane {
       const activeRetry =
         existing &&
         ["staging", "submitted", "running"].includes(String(existing.state));
-      // Work queued before a basis was confirmed must not start spending.
-      if (!existing)
-        await requireConfirmedRightsBasis(this.#database, input.projectId);
+      // A transcription reservation alone does not prove the provider has
+      // the job. A translation retry can only wait for its one call.
+      const recovering =
+        activeRetry && (input.service === "translation" || input.recoveryOnly);
+      if (input.recoveryOnly && !activeRetry) throw conflict();
       let holdMicros: number | null = null;
       let approval: JobPaidRequest | undefined;
-      if (!activeRetry) {
+      if (!recovering) {
+        if (!existing || activeRetry)
+          await requireConfirmedRightsBasis(this.#database, input.projectId);
         approval = await findJobPaidRequest(this.#database, {
           ...input,
           jobId: input.jobId,
@@ -1359,17 +1384,30 @@ export class LanguageServiceControlPlane {
         // which may then wait in the queue. Revoking it still stops the job.
         if (!row.active || !(row.unexpired || approval))
           throw new PaidTermsChangedError();
+        const pricing = json(existing?.pricing_snapshot ?? row.pricing);
+        requireProviderPrice(input.providerId, pricing);
         // A completed provider operation cannot be restarted with the same
         // durable ID; only a verified publication receipt may replay its result.
-        if (approval && existing && existing.state !== "succeeded")
-          throw approvalUsed();
-        if (existing)
+        if (existing && !activeRetry) {
+          if (approval && existing.state !== "succeeded") throw approvalUsed();
           throw new LanguageServiceConflictError(
             "The provider operation is already terminal.",
           );
+        }
         if (start) {
+          // A legacy grant proves consent to transfer text, but cannot prove
+          // acceptance of a translation estimate. Keep recovery for active calls.
+          if (
+            input.service === "translation" &&
+            !approval &&
+            scoped?.rows[0]?.accepted_estimate_micros == null
+          )
+            throw new MonthlyLimitReachedError(
+              "paid_estimate_unavailable",
+              null,
+            );
           holdMicros = estimateMicros(
-            json(row.pricing),
+            pricing,
             input.estimatedQuantity,
             input.service,
           );
@@ -1392,7 +1430,12 @@ export class LanguageServiceControlPlane {
             this.now(),
             approval?.id,
           );
-          if (!fitsEstimate(spending, holdMicros)) {
+          // The original reservation is already included in held money.
+          const additional =
+            activeRetry && holdMicros !== null
+              ? Math.max(0, holdMicros - Number(existing.hold_micros))
+              : holdMicros;
+          if (!fitsEstimate(spending, additional)) {
             throw new MonthlyLimitReachedError(
               holdMicros === null || spending.uncertainOutstanding
                 ? "paid_estimate_unavailable"
@@ -1429,9 +1472,12 @@ export class LanguageServiceControlPlane {
            (id, provider_id, service, account_id, grant_id, policy_snapshot,
             configuration_revision, capability_revision, input_mode, state,
             cleanup_state, created_at, updated_at, project_id, hold_micros,
-            call_expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13)
-         ON CONFLICT (id) DO NOTHING`,
+            call_expires_at, pricing_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', 'pending', $10, $10, $11, $12, $13, $14)
+         ON CONFLICT (id) DO UPDATE SET hold_micros = EXCLUDED.hold_micros
+         WHERE EXCLUDED.hold_micros IS NOT NULL
+           AND (cloud_provider_operations.hold_micros IS NULL
+                OR cloud_provider_operations.hold_micros < EXCLUDED.hold_micros)`,
         [
           input.operationId,
           input.providerId,
@@ -1446,6 +1492,7 @@ export class LanguageServiceControlPlane {
           input.projectId,
           holdMicros,
           input.service === "translation" ? this.#callExpiry() : null,
+          JSON.stringify(json(row.pricing)),
         ],
       );
       const operation = await readOperation();
@@ -1537,7 +1584,7 @@ export class LanguageServiceControlPlane {
   ): Promise<void> {
     const now = this.now().toISOString();
     const operation = await this.#database.query<Row>(
-      `SELECT o.*, provider.pricing,
+      `SELECT o.*, COALESCE(o.pricing_snapshot, provider.pricing) AS pricing,
               ${abandoned("$2::timestamptz")} AS abandoned
        FROM cloud_provider_operations o
        JOIN language_service_providers provider
@@ -1577,7 +1624,7 @@ export class LanguageServiceControlPlane {
              END,
              cleanup_failure_code = CASE WHEN $3 = 'failed' THEN $5 ELSE NULL END,
              terminal_at = $4::timestamptz, updated_at = $4::timestamptz,
-             result = $6
+             result = $6, reused_result_id = $7
          WHERE id = $1`,
         [
           input.operationId,
@@ -1586,6 +1633,7 @@ export class LanguageServiceControlPlane {
           now,
           failureCode ?? "cleanup_failed",
           input.result ? JSON.stringify(input.result) : null,
+          input.reusedResultId ?? null,
         ],
       );
     // An outcome nobody saw settles every attempt that was still open.
@@ -1999,6 +2047,13 @@ export class LanguageServiceControlPlane {
       artifactSha256: String(row.artifact_sha256),
       artifactByteSize: Number(row.artifact_byte_size),
     };
+  }
+
+  async #validateUpdatedProvider(providerId: string) {
+    const provider = await this.#getAdminProvider(providerId);
+    if (provider.descriptor.state === "enabled")
+      requireProviderPrice(providerId, provider.descriptor.pricing);
+    return provider;
   }
 
   async #getAdminProvider(providerId: string): Promise<AdminCloudProvider> {

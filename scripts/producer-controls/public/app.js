@@ -121,7 +121,7 @@ function schedule() {
 const EXPOSURE = {
   "open-access": {
     title: "Open access for testing?",
-    text: "Invited testers can connect while this Mac is awake and online. You can pause access at any time from this panel.",
+    text: "Anyone can reach the public sign-in page while this Mac is awake and online. Only approved VERA accounts and project members can access protected data. You can pause access at any time from this panel.",
     yes: "Open access",
   },
   "stop-research": {
@@ -1379,22 +1379,31 @@ async function peopleRequest(input) {
 
 /** Everything an account removal does, by name, before it is confirmed. */
 function removalEffect(row) {
-  const list = (names) =>
-    (names.length === 1 ? "1 project: " : names.length + " projects: ") +
-    names.map((name) => "“" + name + "”").join(", ") +
+  const list = (projects) =>
+    (projects.length === 1 ? "1 project: " : projects.length + " projects: ") +
+    projects
+      .map((p) => "“" + p.name + "”" + (p.private ? " (private)" : ""))
+      .join(", ") +
     ".";
   const ends =
-    "This removes them from VERA: sign-in is disabled, their Access entry is removed and they can no longer start projects. Projects and research stay.";
+    "This removes them from VERA: sign-in is disabled and they can no longer start projects. Projects and research stay.";
+  if (row?.pendingInvitation)
+    return "They have a pending invitation to a project, so nothing is removed. That project’s Producer needs to withdraw it first.";
   if (!row?.removal)
     return (
       ends +
       " VERA couldn’t list any projects for this person. If they have some, nothing is removed: refresh first."
     );
-  const { takeOver, leave } = row.removal;
+  const { takeOver, takenOver = [], leave } = row.removal;
   return [
-    takeOver.length
-      ? "You become the owner of " + list(takeOver)
-      : "They own no projects.",
+    ...(takenOver.length
+      ? ["You have already taken over " + list(takenOver)]
+      : []),
+    ...(takeOver.length
+      ? ["You become the owner of " + list(takeOver)]
+      : takenOver.length
+        ? []
+        : ["They own no projects."]),
     leave.length
       ? "They leave " + list(leave)
       : "They are in no other projects.",
@@ -1421,8 +1430,8 @@ async function peopleChange(action, record) {
   const effect = removes
     ? removalEffect(row)
     : action === "undo"
-      ? "This may disable the VERA account and remove its Access entry, not just project membership. Other project grants and protected accounts are refused."
-      : "This may add the exact Access email, create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
+      ? "This may disable the VERA account, not just project membership. Other project grants and protected accounts are refused."
+      : "This may create or enable the VERA account, and grant project membership. Editor and Researcher currently have the same Research permissions.";
   const request = {
     action,
     deployment: peopleView.deployment,
@@ -1516,7 +1525,7 @@ function renderPeople() {
     h(
       "p",
       { class: "detail" },
-      "This Mac only. Check the three layers explicitly. Remove is account-wide: you take over the projects the person owns. No other guests are signed out.",
+      "This Mac only. Check the account and project membership explicitly. Remove is account-wide: you take over the projects the person owns. No other guests are signed out.",
     ),
     h(
       "p",
@@ -1672,14 +1681,9 @@ function renderPeople() {
         h(
           "tr",
           {},
-          [
-            "Person",
-            "Access",
-            "Account",
-            "Project",
-            "Can start projects",
-            "Status",
-          ].map((t) => h("th", { scope: "col" }, t)),
+          ["Person", "Account", "Project", "Can start projects", "Status"].map(
+            (t) => h("th", { scope: "col" }, t),
+          ),
         ),
       ),
       h(
@@ -1690,7 +1694,6 @@ function renderPeople() {
             "tr",
             {},
             h("td", {}, r.email || "Unmatched catalog subject"),
-            h("td", {}, r.layers.access),
             h("td", {}, r.accountStatus),
             h("td", {}, r.membershipRole || r.layers.membership),
             h(
@@ -1735,7 +1738,7 @@ function renderPeople() {
   if (fresh && view.records?.length) {
     root.append(h("h3", {}, "Recorded operations"));
     for (const record of view.records) {
-      const statuses = ["access", "account", "membership"]
+      const statuses = ["account", "membership"]
         .map((layer) => {
           const step = record.steps[layer],
             undo = record.undo[layer];

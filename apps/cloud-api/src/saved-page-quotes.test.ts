@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SharedProjectCatalog } from "@research-video/catalog";
 import type { LibraryItem, SavedPage } from "@research-video/contracts";
@@ -17,6 +17,7 @@ import {
 } from "../../../tests/fixtures/saved-page.ts";
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 
+const store = new MemoryTranscriptObjectStore();
 let database: PGlite;
 let cloud: ReturnType<typeof createCloudApi>;
 
@@ -24,10 +25,7 @@ beforeAll(async () => {
   database = new PGlite();
   await runCloudMigrations(database);
   cloud = createCloudApi({
-    catalog: new SharedProjectCatalog(
-      database,
-      new MemoryTranscriptObjectStore(),
-    ),
+    catalog: new SharedProjectCatalog(database, store),
     authenticate: authenticateDevBearer,
   });
 }, 30_000);
@@ -219,7 +217,13 @@ describe("quoting words on a saved page", () => {
     const change = { expectedVersion: quote.version, words };
     expect((await send("GET", viewer, url)).statusCode).toBe(200);
     expect((await send("POST", viewer, at.quotes, body)).statusCode).toBe(403);
-    expect((await send("PATCH", viewer, url, change)).statusCode).toBe(403);
+    const objectRead = vi.spyOn(store, "getBounded");
+    try {
+      expect((await send("PATCH", viewer, url, change)).statusCode).toBe(403);
+      expect(objectRead).not.toHaveBeenCalled();
+    } finally {
+      objectRead.mockRestore();
+    }
     for (const refused of [
       await send("GET", other.owner, url),
       await send("POST", other.owner, at.quotes, body),

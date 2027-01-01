@@ -1,3 +1,9 @@
+import {
+  keywordTextDigest,
+  keywordWordIndex,
+  staleKeywordNotice,
+  type RetainedKeywordTarget,
+} from "./source-route.ts";
 import { offReason, waitReason } from "./off-reason.ts";
 import {
   ProjectDraftContext,
@@ -22,7 +28,6 @@ import {
   CreateItemRequestSchema,
   LibraryItemSchema,
   LibrarySourceSchema,
-  UpdateSourceRequestSchema,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
@@ -46,6 +51,7 @@ import {
   useResearchMutation,
   useResearchRead,
 } from "./research-catalog.tsx";
+import { CitationEditor } from "./citation-editor.tsx";
 import { findExactQuoteSpan, selectionQuote } from "./quote-spans.ts";
 import { articleWords, spanOf } from "./lifted/web-page-body-values.ts";
 import {
@@ -81,8 +87,11 @@ import {
   captureCropTarget,
   type CaptureCropTarget,
 } from "./still-workspace-values.ts";
-import { PagePictureWorkspace } from "./page-picture-workspace.tsx";
 import { readPageWithWords, readQuoteWords } from "./saved-page-quotes.ts";
+import {
+  clearRevealSequence,
+  type SavedQuoteOpenRequest,
+} from "./saved-page-reveal.ts";
 import {
   readingViewOf,
   sameReaderScope,
@@ -90,7 +99,13 @@ import {
   type ReaderScope,
 } from "./web-page-source-view.tsx";
 
-/** Only a page saved with its words needs this, once Page picture is opened. */
+/** Neither is needed until Page picture is opened, and the first only for a
+ * page saved without its words. */
+const PagePictureWorkspace = lazy(() =>
+  import("./page-picture-workspace.tsx").then(({ PagePictureWorkspace }) => ({
+    default: PagePictureWorkspace,
+  })),
+);
 const SavedPageWorkspace = lazy(() =>
   import("./saved-page-workspace.tsx").then(({ SavedPageWorkspace }) => ({
     default: SavedPageWorkspace,
@@ -125,6 +140,8 @@ function FailedArticle({
       !!data.onViewInLibrary,
       originalUrl,
       desktop,
+      !!data.onRetry,
+      data.retryBusy,
     );
   useLayoutEffect(() => {
     for (const button of root.current?.querySelectorAll(failedControls) ?? []) {
@@ -268,10 +285,12 @@ export function WebPageWorkspace({
   records,
   userId,
   startOnPicture = false,
+  keywordTarget,
 }: {
   source: LibrarySource;
   /** Opened from its saved Page: show Page picture before Text. */
   startOnPicture?: boolean;
+  keywordTarget?: RetainedKeywordTarget | undefined;
   request: ResearchRequest;
   canWrite: boolean;
   refresh: number;
@@ -292,12 +311,12 @@ export function WebPageWorkspace({
   const { projectId, id: sourceId } = source;
   const base = projectPath(projectId);
   const [storedView, setView] = useExpiryField<"text" | "picture" | "details">(
-    `page:${sourceId}:${source.version}:view`,
+    `page:${sourceId}:view`,
     startOnPicture ? "picture" : "text",
   );
   const view = readingViewOf(storedView);
   const [detailsOpen, setDetailsOpen] = useExpiryField(
-    `page:${sourceId}:${source.version}:details-open`,
+    `page:${sourceId}:details-open`,
     false,
   );
   // Older expiry drafts can contain the third, citation-only view. Migrate
@@ -320,12 +339,19 @@ export function WebPageWorkspace({
   );
   const [quotePage, setQuotePage] = useState(0);
   const [selectedQuote, setSelectedQuote] = useState<Quote>();
+  const [openRequest, setOpenRequest] = useState<
+    SavedQuoteOpenRequest & { scope: ReaderScope }
+  >();
+  const openSequence = useRef(0);
+  const acknowledgeReveal = useCallback((sequence: number) => {
+    setOpenRequest((current) => clearRevealSequence(current, sequence));
+  }, []);
   const [focusQuoteId, setFocusQuoteId] = useState<string>();
   const extraction =
     "extraction" in source.details ? source.details.extraction : undefined;
   const text = extraction?.status === "ready" ? extraction.text : "";
   const registry = useContext(ProjectDraftContext);
-  const anchorKey = `page:${sourceId}:${source.version}:anchor`;
+  const anchorKey = `page:${sourceId}:anchor`;
   type SavedAnchor = {
     span: { start: number; end: number };
     text: string;
@@ -390,25 +416,25 @@ export function WebPageWorkspace({
     }
   }, [registry, canWrite, anchorKey, pending, text]);
   const [speaker, setSpeaker] = useExpiryField(
-    `page:${sourceId}:${source.version}:speaker`,
+    `page:${sourceId}:speaker`,
     "",
     canWrite && Boolean(pending),
     "Page quote speaker",
   );
   const [speakerTitle, setSpeakerTitle] = useExpiryField(
-    `page:${sourceId}:${source.version}:speaker-title`,
+    `page:${sourceId}:speaker-title`,
     "",
     canWrite && Boolean(pending),
     "Page quote speaker",
   );
   const [topics, setTopics] = useExpiryField(
-    `page:${sourceId}:${source.version}:topics`,
+    `page:${sourceId}:topics`,
     "",
     canWrite && Boolean(pending),
     "Page quote Topics",
   );
   const [notes, setNotes] = useExpiryField(
-    `page:${sourceId}:${source.version}:notes`,
+    `page:${sourceId}:notes`,
     "",
     canWrite && Boolean(pending),
     "Page quote note",
@@ -470,8 +496,120 @@ export function WebPageWorkspace({
       setStartedPicture({ request, projectId, sourceId, userId });
   }, [view, request, projectId, sourceId, userId]);
   const write = useResearchMutation();
+  const retryWrite = useResearchMutation();
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState("");
+  useEffect(() => {
+    setRetryBusy(false);
+    setRetryNote("");
+    return () => {
+      retryWrite.current?.abort();
+      retryWrite.current = null;
+    };
+  }, [request, projectId, sourceId, userId, retryWrite]);
+  const retryUrl = safeFailedArticleUrl(
+    source.bibliography.url?.value ??
+      ("submittedUrl" in source.details
+        ? source.details.submittedUrl
+        : undefined),
+  );
+  async function retryReading() {
+    if (
+      !canWrite ||
+      retryWrite.current ||
+      !retryUrl ||
+      extraction?.status !== "failed"
+    )
+      return;
+    const controller = new AbortController();
+    retryWrite.current = controller;
+    setRetryBusy(true);
+    setRetryNote("Reading this page…");
+    try {
+      const updated = verifySource(
+        await readResearch(
+          request,
+          `${projectPath(source.projectId)}/sources/${source.id}/retry-reading`,
+          LibrarySourceSchema,
+          {
+            ...jsonWrite("POST", { expectedVersion: source.version }),
+            signal: controller.signal,
+          },
+        ),
+        source.projectId,
+        source.id,
+      );
+      if (controller.signal.aborted) return;
+      if (updated.kind !== "web_page" || updated.version !== source.version + 1)
+        throw new Error("Unexpected source returned.");
+      onSourceChange(updated);
+      setRetryNote(
+        "extraction" in updated.details &&
+          updated.details.extraction?.status === "ready"
+          ? ""
+          : "Still could not read this page. You can try again or type a quote.",
+      );
+    } catch (caught) {
+      if (!controller.signal.aborted)
+        setRetryNote(researchError(caught, "Could not read this page again."));
+    } finally {
+      if (retryWrite.current === controller) {
+        retryWrite.current = null;
+        if (!controller.signal.aborted) setRetryBusy(false);
+      }
+    }
+  }
   const span = selectedQuote && findExactQuoteSpan(text, selectedQuote.content);
   const words = useMemo(() => articleWords(text), [text]);
+  const [keywordNotice, setKeywordNotice] = useState("");
+  const [revealWord, setRevealWord] = useState<{
+    intentId: string;
+    word: number;
+  }>();
+  const handledKeyword = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!keywordTarget || handledKeyword.current === keywordTarget.intentId)
+      return;
+    if (keywordTarget.kind === "saved_page_keyword") {
+      handledKeyword.current = keywordTarget.intentId;
+      setView("picture");
+      return;
+    }
+    if (keywordTarget.kind !== "web_keyword") return;
+    let cancelled = false;
+    void keywordTextDigest(text)
+      .then((digest) => {
+        if (cancelled) return;
+        handledKeyword.current = keywordTarget.intentId;
+        const parts = words.W.map((_, i) =>
+          text.slice(
+            i === 0 ? 0 : words.WC[i]!,
+            words.WC[i + 1] ?? text.length,
+          ),
+        );
+        const word =
+          digest === keywordTarget.textSha256
+            ? keywordWordIndex(
+                parts,
+                keywordTarget.firstTerm,
+                keywordTarget.aliasPhrase,
+              )
+            : undefined;
+        if (word === undefined || word < 0)
+          setKeywordNotice(staleKeywordNotice);
+        else {
+          setView("text");
+          setRevealWord({ intentId: keywordTarget.intentId, word });
+          setKeywordNotice("Opened first keyword hit.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setKeywordNotice(staleKeywordNotice);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [keywordTarget, text, words, setView]);
   const compact = useCompact();
   const phrases = useProjectKeywords(request, projectId, !!text, refresh);
   const keywords = useMemo(
@@ -497,6 +635,15 @@ export function WebPageWorkspace({
   const quotes = useResearchRead(loadQuotes, true, refresh + retry, true);
   const [topPicture, setTopPicture] = useState(false);
   const pictureItemId = topPicture ? undefined : selectedQuote?.id;
+  const requestOpenQuote = (quote: Quote) => {
+    setSelectedQuote(quote);
+    setTopPicture(false);
+    setOpenRequest({
+      sequence: ++openSequence.current,
+      quoteId: quote.id,
+      scope: pictureScope,
+    });
+  };
   const loadPicture = useCallback(
     (signal: AbortSignal) =>
       readSavedSourcePicture(
@@ -539,6 +686,14 @@ export function WebPageWorkspace({
     refresh + retry + pictureRefresh,
   );
   const wordsPage = withWords.data ?? undefined;
+  useEffect(() => {
+    if (
+      keywordTarget?.kind === "saved_page_keyword" &&
+      (withWords.loaded || withWords.error) &&
+      wordsPage?.id !== keywordTarget.savedPageId
+    )
+      setKeywordNotice(staleKeywordNotice);
+  }, [keywordTarget, withWords.loaded, withWords.error, wordsPage]);
   const openQuoteId = selectedQuote?.id;
   const loadQuoteWords = useCallback(
     async (signal: AbortSignal) =>
@@ -552,10 +707,38 @@ export function WebPageWorkspace({
     pictureEnabled && !!wordsPage,
     refresh + retry + pictureRefresh,
   );
+  // A request belongs to the current reader and selected item, not to a
+  // retained picture or the next session. A transient failure may be retried.
+  const discardOpenRequest =
+    !!openRequest &&
+    (!sameReaderScope(openRequest.scope, pictureScope) ||
+      openRequest.quoteId !== openQuoteId ||
+      quotes.refused ||
+      quoteWords.refused ||
+      withWords.refused ||
+      withWords.data === null ||
+      quoteWords.data === null ||
+      (!!quoteWords.data && quoteWords.data.itemId !== openRequest.quoteId));
+  const revealRequest = discardOpenRequest ? undefined : openRequest;
+  useEffect(() => {
+    if (discardOpenRequest && openRequest)
+      acknowledgeReveal(openRequest.sequence);
+  }, [discardOpenRequest, openRequest, acknowledgeReveal]);
   const [pictureChoice, setPictureChoice] = useState<{
     quoteId: string | undefined;
     words: boolean;
   }>();
+  const selectedKeywordPicture = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      keywordTarget?.kind !== "saved_page_keyword" ||
+      wordsPage?.id !== keywordTarget.savedPageId ||
+      selectedKeywordPicture.current === keywordTarget.intentId
+    )
+      return;
+    selectedKeywordPicture.current = keywordTarget.intentId;
+    setPictureChoice({ quoteId: openQuoteId, words: true });
+  }, [keywordTarget, wordsPage, openQuoteId]);
   const choice =
     pictureChoice?.quoteId === openQuoteId ? pictureChoice?.words : undefined;
   const chooseWords = (words: boolean) =>
@@ -665,6 +848,7 @@ export function WebPageWorkspace({
       recentQuote.projectId === projectId &&
       recentQuote.sourceId === sourceId
     ) {
+      setOpenRequest(undefined);
       setSelectedQuote(recentQuote);
       setTopPicture(false);
       setQuotePage(0);
@@ -781,6 +965,7 @@ export function WebPageWorkspace({
       if (controller.signal.aborted) return;
       if (item.kind !== "quote")
         throw new Error("The saved item is not a quote.");
+      setOpenRequest(undefined);
       setSelectedQuote(item);
       setTopPicture(false);
       setFocusQuoteId(item.id);
@@ -950,6 +1135,7 @@ export function WebPageWorkspace({
     ? { ...reasonHead, state: { ...reasonHead.state, open: false } }
     : reasonHead;
   const changeDetails = (open: boolean) => {
+    if (!open) registry?.retainForNavigation("citation:");
     setDetailsOpen(open);
     // A note read or saved in the panel doesn't open again in the header.
     // Escape keeps an unsaved draft, which the header then shows.
@@ -962,6 +1148,7 @@ export function WebPageWorkspace({
       ref={workspace}
       className="video-source-view research-article research-web-page-workspace"
     >
+      {keywordNotice && <p role="status">{keywordNotice}</p>}
       <WebPageSourceView
         view={view}
         picture={
@@ -986,6 +1173,12 @@ export function WebPageWorkspace({
           // destroying the currently valid pin or the pending word draft.
           if (next === "picture" && pictureEnabled)
             setPictureRefresh((n) => n + 1);
+          if (next !== view)
+            registry?.retainForNavigation(
+              "groups:",
+              "saved-page:",
+              "saved-page-quote:",
+            );
           setView(next);
         }}
         detailsOpen={detailsOpen}
@@ -1038,8 +1231,10 @@ export function WebPageWorkspace({
           >
             {text ? (
               <WebPageBody
+                request={request}
                 source={source}
                 hidden={view !== "text"}
+                revealWord={revealWord}
                 text={text}
                 words={words}
                 quotes={quotes.data ?? []}
@@ -1059,10 +1254,7 @@ export function WebPageWorkspace({
                     (current) => current && { ...current, fromKeys: false },
                   )
                 }
-                onOpenQuote={(quote) => {
-                  setSelectedQuote(quote);
-                  setTopPicture(false);
-                }}
+                onOpenQuote={requestOpenQuote}
                 tools={quoteForm || null}
               />
             ) : (
@@ -1072,6 +1264,11 @@ export function WebPageWorkspace({
                 quotes={quotes.data ?? []}
                 quotesLoaded={!!quotes.data}
                 canWrite={canWrite && !quotes.refused}
+                {...(retryUrl && extraction?.status === "failed"
+                  ? { onRetry: retryReading }
+                  : {})}
+                retryBusy={retryBusy}
+                retryNote={retryNote}
                 userId={userId}
                 memberName={memberName}
                 onTypeQuote={() => {
@@ -1104,13 +1301,22 @@ export function WebPageWorkspace({
                     source={source}
                     canWrite={canWrite}
                     newest={wordsPage}
+                    keywordTarget={
+                      keywordTarget?.kind === "saved_page_keyword"
+                        ? keywordTarget
+                        : undefined
+                    }
                     quote={openQuote}
                     words={quoteWords.data}
                     wordsError={quoteWords.error}
                     quotes={quotes.data ?? []}
                     tools={pictureTools}
                     hidden={!showWords}
+                    revealRequest={revealRequest}
+                    onRevealConsumed={acknowledgeReveal}
+                    onRequestOpenQuote={requestOpenQuote}
                     onCloseQuote={() => {
+                      setOpenRequest(undefined);
                       setSelectedQuote(undefined);
                       setPictureChoice({ quoteId: undefined, words: true });
                     }}
@@ -1119,6 +1325,7 @@ export function WebPageWorkspace({
                       setTopPicture(false);
                     }}
                     onSaved={(quote) => {
+                      setOpenRequest(undefined);
                       setSelectedQuote(quote);
                       setTopPicture(false);
                       setQuotePage(0);
@@ -1130,37 +1337,39 @@ export function WebPageWorkspace({
                 </Suspense>
               )}
             {keepPageWorkspace && (
-              <PagePictureWorkspace
-                key={JSON.stringify(["page", projectId, sourceId, userId])}
-                page={page.data ?? null}
-                title={source.bibliography.title?.value ?? "Page"}
-                request={request}
-                canWrite={canWrite}
-                actor={userId}
-                sourceVersion={source.version}
-                refresh={refresh + retry}
-                onRefresh={onLogged}
-                captureMessage={
-                  page.error
-                    ? "Page could not be loaded: " + page.error
-                    : picture.error
-                      ? "Picture could not be loaded: " + picture.error
-                      : undefined
-                }
-                onBack={onBackToSources}
-                onEdited={() => setRetry((n) => n + 1)}
-                {...(wordsPage
-                  ? { onSelectWords: () => chooseWords(true) }
-                  : {
-                      wordsOff: withWords.error
-                        ? wordsFailedReason + " Use Draw box."
-                        : withWords.loaded
-                          ? noWordsReason + " Use Draw box."
-                          : "Looking for this page’s words…",
-                    })}
-                headReadFailed={!!page.error}
-                hidden={view !== "picture" || !showPageWorkspace}
-              />
+              <Suspense fallback={<p role="status">Loading picture…</p>}>
+                <PagePictureWorkspace
+                  key={JSON.stringify(["page", projectId, sourceId, userId])}
+                  page={page.data ?? null}
+                  title={source.bibliography.title?.value ?? "Page"}
+                  request={request}
+                  canWrite={canWrite}
+                  actor={userId}
+                  sourceVersion={source.version}
+                  refresh={refresh + retry}
+                  onRefresh={onLogged}
+                  captureMessage={
+                    page.error
+                      ? "Page could not be loaded: " + page.error
+                      : picture.error
+                        ? "Picture could not be loaded: " + picture.error
+                        : undefined
+                  }
+                  onBack={onBackToSources}
+                  onEdited={() => setRetry((n) => n + 1)}
+                  {...(wordsPage
+                    ? { onSelectWords: () => chooseWords(true) }
+                    : {
+                        wordsOff: withWords.error
+                          ? wordsFailedReason + " Use Draw box."
+                          : withWords.loaded
+                            ? noWordsReason + " Use Draw box."
+                            : "Looking for this page’s words…",
+                      })}
+                  headReadFailed={!!page.error}
+                  hidden={view !== "picture" || !showPageWorkspace}
+                />
+              </Suspense>
             )}
             <div
               className={
@@ -1237,6 +1446,9 @@ export function WebPageWorkspace({
                         : "Crop picture"}
                     </button>
                   )}
+                  {capture?.notes && (
+                    <p style={{ whiteSpace: "pre-wrap" }}>{capture.notes}</p>
+                  )}
                   {!showPageWorkspace && asset && capture && (
                     <>
                       <p>
@@ -1287,11 +1499,8 @@ export function WebPageWorkspace({
                 New quote
               </button>
             )}
-            {canWrite && selectedQuote && (
-              <button
-                type="button"
-                onClick={() => onManualQuote(selectedQuote)}
-              >
+            {canWrite && openQuote && (
+              <button type="button" onClick={() => onManualQuote(openQuote)}>
                 Edit selected quote
               </button>
             )}
@@ -1318,8 +1527,7 @@ export function WebPageWorkspace({
                           selectedQuote?.id === quote.id && !topPicture
                         }
                         onClick={() => {
-                          setSelectedQuote(quote);
-                          setTopPicture(false);
+                          requestOpenQuote(quote);
                           if (readerScroll.current)
                             readerScroll.current.scrollTop = 0;
                         }}
@@ -1370,313 +1578,5 @@ function NoWords({
         </button>
       )}
     </>
-  );
-}
-
-const fields = {
-  title: "Title",
-  authors: "Authors",
-  publication: "Publication",
-  publisher: "Publisher",
-  date: "Publication date",
-  url: "URL",
-  credit: "Credit",
-} as const;
-const fieldNames = Object.keys(fields) as (keyof typeof fields)[];
-
-function fieldText(source: LibrarySource, field: keyof typeof fields) {
-  const value = source.bibliography[field]?.value;
-  return Array.isArray(value) ? value.join("\n") : (value ?? "");
-}
-
-/**
- * r14's one-line citation (`citeOf`, line 342) and its detail wording (line
- * 519): what is known, then what a full citation still lacks.
- */
-export function citationLine(source: LibrarySource): string {
-  const { bibliography: b, details } = source;
-  const authors = b.authors?.value?.join(", ");
-  const title = b.title?.value;
-  const article = "subtype" in details && details.subtype === "print_article";
-  const parts = article
-    ? [
-        authors,
-        title && `“${title}”`,
-        b.publication?.value,
-        b.date?.value,
-        b.url?.value,
-      ]
-    : [authors, title, b.publisher?.value, b.date?.value];
-  const needed = article
-    ? { byline: authors, publication: b.publication, date: b.date, URL: b.url }
-    : { author: authors, publisher: b.publisher, year: b.date };
-  const missing = Object.entries(needed)
-    .filter(([, value]) => !value)
-    .map(([name]) => name);
-  const known = parts.filter(Boolean).join(", ");
-  if (!missing.length) return known;
-  return `${known ? `${known}. ` : ""}Incomplete: no ${missing.join(", ")}.`;
-}
-
-type CitationProps = {
-  request: ResearchRequest;
-  source: LibrarySource;
-  canWrite: boolean;
-  onSourceChange(source: LibrarySource): void;
-};
-
-/**
- * A picture or a typed source opens on its content, so its citation is one
- * line that opens the fields (#805). The form stays mounted while closed, so
- * closing it keeps what was typed. Other sources show the form as it is.
- */
-export function CitationEditor(props: CitationProps) {
-  const { source, canWrite } = props;
-  if (source.kind !== "image" && source.kind !== "offline")
-    return <CitationForm {...props} />;
-  const filled = fieldNames.filter((field) => fieldText(source, field));
-  return (
-    <details className="research-citation-line">
-      <summary>
-        <strong>Citation</strong> {citationLine(source)}
-      </summary>
-      {canWrite ? (
-        <CitationForm {...props} />
-      ) : (
-        <dl>
-          {filled.map((field) => (
-            <div key={field}>
-              <dt>{fields[field]}</dt>
-              <dd>{fieldText(source, field)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </details>
-  );
-}
-
-function CitationForm({
-  request,
-  source,
-  canWrite,
-  onSourceChange,
-}: CitationProps) {
-  const [draft, setDraft] = useExpiryField<
-    Partial<Record<keyof typeof fields, string>>
-  >(
-    `citation:${source.id}:${source.version}:draft`,
-    {},
-    canWrite,
-    "Source citation",
-  );
-  const [version, setVersion] = useState(source.version);
-  const [conflict, setConflict] = useState(false);
-  const [review, setReview] = useState<LibrarySource>();
-  const [error, setError] = useState<string>();
-  const [message, setMessage] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const write = useResearchMutation();
-  const path = `${projectPath(source.projectId)}/sources/${source.id}`;
-  function change(field: keyof typeof fields, value: string) {
-    if (!Object.keys(draft).length) setVersion(source.version);
-    setDraft((current) => ({ ...current, [field]: value }));
-    setMessage(undefined);
-  }
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (!canWrite || write.current || conflict || !Object.keys(draft).length)
-      return;
-    const bibliography = Object.fromEntries(
-      Object.entries(draft).map(([field, input]) => {
-        const value = input.trim();
-        return [
-          field,
-          value
-            ? {
-                value:
-                  field === "authors"
-                    ? value
-                        .split("\n")
-                        .map((author) => author.trim())
-                        .filter(Boolean)
-                    : value,
-                state: "confirmed",
-              }
-            : null,
-        ];
-      }),
-    );
-    const body = UpdateSourceRequestSchema.safeParse({
-      expectedVersion: version,
-      bibliography,
-    });
-    if (!body.success) {
-      setError(body.error.issues[0]?.message ?? "Check citation fields.");
-      return;
-    }
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const updated = verifySource(
-        await readResearch(request, path, LibrarySourceSchema, {
-          ...jsonWrite("PATCH", body.data),
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (controller.signal.aborted) return;
-      onSourceChange(updated);
-      setDraft({});
-      setMessage("Citation saved.");
-    } catch (caught) {
-      if (controller.signal.aborted) return;
-      if (caught instanceof ResearchRequestError && caught.status === 409) {
-        try {
-          const latest = verifySource(
-            await readResearch(request, path, LibrarySourceSchema, {
-              signal: controller.signal,
-            }),
-            source.projectId,
-            source.id,
-          );
-          if (controller.signal.aborted) return;
-          onSourceChange(latest);
-          setReview(latest);
-        } catch {
-          if (controller.signal.aborted) return;
-        }
-        setConflict(true);
-        setError(
-          caught.message +
-            " Your citation draft is retained. Review the saved fields before retrying.",
-        );
-      } else
-        setError(researchError(caught, "The citation could not be saved."));
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  async function reloadCitation() {
-    if (write.current) return;
-    const controller = new AbortController();
-    write.current = controller;
-    setBusy(true);
-    try {
-      const latest = verifySource(
-        await readResearch(request, path, LibrarySourceSchema, {
-          signal: controller.signal,
-        }),
-        source.projectId,
-        source.id,
-      );
-      if (!controller.signal.aborted) {
-        onSourceChange(latest);
-        setReview(latest);
-      }
-    } catch (caught) {
-      if (!controller.signal.aborted)
-        setError(researchError(caught, "Could not reload citation."));
-    } finally {
-      write.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  return (
-    <form className="research-citation" onSubmit={(event) => void save(event)}>
-      {fieldNames.map((field) => {
-        const value = draft[field] ?? fieldText(source, field);
-        const state = source.bibliography[field]?.state;
-        return (
-          <div key={field}>
-            <label>
-              {fields[field]}
-              {field === "authors" ? (
-                <textarea
-                  placeholder="One author per line"
-                  value={value}
-                  readOnly={!canWrite}
-                  disabled={busy}
-                  onChange={(event) => change(field, event.target.value)}
-                />
-              ) : (
-                <input
-                  value={value}
-                  type={field === "url" ? "url" : "text"}
-                  readOnly={!canWrite}
-                  disabled={busy}
-                  onChange={(event) => change(field, event.target.value)}
-                />
-              )}
-            </label>
-            {conflict && review && draft[field] !== undefined && (
-              <p>
-                Saved {fields[field]}: {fieldText(review, field) || "(empty)"}
-              </p>
-            )}
-            {draft[field] === undefined && state && (
-              <small>
-                {state === "automatic" ? "Found automatically" : "Confirmed"}
-              </small>
-            )}
-            {canWrite &&
-              state === "automatic" &&
-              draft[field] === undefined && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => change(field, value)}
-                >
-                  Confirm {fields[field].toLowerCase()}
-                </button>
-              )}
-          </div>
-        );
-      })}
-      {canWrite && (
-        <button
-          type="submit"
-          disabled={busy || conflict || !Object.keys(draft).length}
-          aria-description={offReason(
-            [busy, waitReason],
-            [conflict, "Resolve the conflicting change first."],
-            [!Object.keys(draft).length, "Change a citation field first."],
-          )}
-        >
-          Save citation
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {conflict && canWrite && (
-        <div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void reloadCitation()}
-          >
-            Reload saved citation
-          </button>
-          {review && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setVersion(review.version);
-                setConflict(false);
-                setReview(undefined);
-                setError(undefined);
-              }}
-            >
-              Keep my draft and edit reviewed version
-            </button>
-          )}
-        </div>
-      )}
-      {message && <p role="status">{message}</p>}
-    </form>
   );
 }

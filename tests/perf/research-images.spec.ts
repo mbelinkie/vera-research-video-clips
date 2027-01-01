@@ -232,7 +232,11 @@ test("generated Library pictures: requests, decode calls, visible paint and geom
           const item = modelItems.find((row) => row.id === detail[1]);
           if (item) return route.fulfill({ json: remap(item) });
         }
-        const decision = scoped({ url: scopedUrl.href, method });
+        const decision = scoped({
+          url: scopedUrl.href,
+          method,
+          body: request.postData(),
+        });
         if (decision.kind === "asset") return route.continue();
         if (decision.kind === "blocked") {
           blocked.push(`${method} ${url.href}: ${decision.reason}`);

@@ -47,6 +47,76 @@ describe("account state and admission generation", () => {
       }).registered,
     ).toBe(false);
   });
+  it("parses only confirmed capability and own methods", () => {
+    expect(
+      BrowserSessionSchema.parse({
+        authenticated: false,
+        registered: false,
+        discordSignInEnabled: true,
+      }),
+    ).toEqual({
+      authenticated: false,
+      registered: false,
+      discordSignInEnabled: true,
+    });
+    expect(
+      BrowserSessionSchema.safeParse({
+        authenticated: false,
+        registered: false,
+        discordSignInEnabled: "true",
+      }).success,
+    ).toBe(false);
+    const base = { ...registered("me"), discordSignInEnabled: true };
+    expect(
+      BrowserSessionSchema.parse({
+        ...base,
+        ownSignInMethods: { emailPassword: false, discordUsername: "new.name" },
+      }),
+    ).toMatchObject({
+      ownSignInMethods: { emailPassword: false, discordUsername: "new.name" },
+    });
+    const withEmail = {
+      emailPassword: true,
+      discordUsername: "new.name",
+      verifiedEmail: "alice@example.test",
+    };
+    expect(
+      BrowserSessionSchema.parse({ ...base, ownSignInMethods: withEmail }),
+    ).toMatchObject({ ownSignInMethods: withEmail });
+    const legacy = { emailPassword: true, discordUsername: null };
+    expect(
+      BrowserSessionSchema.parse({ ...base, ownSignInMethods: legacy }),
+    ).toMatchObject({ ownSignInMethods: legacy });
+    for (const methods of [
+      { ...withEmail, verifiedEmail: "invalid" },
+      { ...withEmail, verifiedEmail: null },
+      { ...withEmail, emailPassword: false },
+      { ...withEmail, otherEmail: "bob@example.test" },
+      { emailPassword: false, discordUsername: null },
+      { emailPassword: true, discordUsername: " bad " },
+      { emailPassword: true, discordUsername: "new.name", discordId: "123" },
+      { emailPassword: "true", discordUsername: null },
+    ])
+      expect(
+        BrowserSessionSchema.safeParse({ ...base, ownSignInMethods: methods })
+          .success,
+      ).toBe(false);
+    expect(
+      BrowserSessionSchema.safeParse({
+        ...base,
+        discordSignInEnabled: false,
+        ownSignInMethods: { emailPassword: true, discordUsername: null },
+      }).success,
+    ).toBe(false);
+    expect(
+      BrowserSessionSchema.parse({
+        authenticated: false,
+        registered: false,
+        discordSignInEnabled: true,
+        ownSignInMethods: { emailPassword: true, discordUsername: "other" },
+      }),
+    ).not.toHaveProperty("ownSignInMethods");
+  });
   it("reads a renamed email-free account without changing its identity", () => {
     const before = BrowserSessionSchema.parse({
       authenticated: true,

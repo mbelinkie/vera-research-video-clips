@@ -25,9 +25,10 @@ const refusalSchema = z.object({
 export class AlignmentShutdownUnconfirmedError extends Error {
   readonly code = "alignment_shutdown_unconfirmed";
 
-  constructor() {
+  constructor(options?: ErrorOptions) {
     super(
       "Word alignment shutdown could not be confirmed. Temporary audio was retained.",
+      options,
     );
   }
 }
@@ -43,10 +44,21 @@ export async function runCancelableAlignment(
     const child = spawn(executable, [...args, "--cancel-file", cancelPath], {
       shell: false,
       stdio: ["ignore", "pipe", "ignore"],
+      // One core: the aligner's math libraries otherwise take all of them.
+      env: {
+        ...process.env,
+        OMP_NUM_THREADS: "1",
+        OPENBLAS_NUM_THREADS: "1",
+        MKL_NUM_THREADS: "1",
+      },
     });
     let settled = false;
     let stdout = "";
     let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineExceeded = false;
+    const timeout = () => ({
+      cause: new DOMException("Word alignment timed out.", "TimeoutError"),
+    });
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
@@ -67,11 +79,18 @@ export async function runCancelableAlignment(
       confirmationTimer = setTimeout(() => {
         child.unref();
         child.stdout.destroy();
-        finish(new AlignmentShutdownUnconfirmedError());
+        finish(
+          new AlignmentShutdownUnconfirmedError(
+            deadlineExceeded ? timeout() : undefined,
+          ),
+        );
       }, 60_000);
       confirmationTimer.unref();
     };
-    const deadline = setTimeout(requestCancellation, 65 * 60_000);
+    const deadline = setTimeout(() => {
+      deadlineExceeded = true;
+      requestCancellation();
+    }, 65 * 60_000);
     deadline.unref();
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -92,15 +111,18 @@ export async function runCancelableAlignment(
       const refusal = code === 3 ? parseRefusal(stdout) : undefined;
       const confirmedCancel =
         refusal?.port === "aligner" && refusal.code === "cancelled";
+      const diagnostic =
+        deadlineExceeded || refusal?.code === "timeout" ? timeout() : undefined;
       finish(
         !refusal ||
           refusal.code === "shutdown-unconfirmed" ||
           (confirmationTimer !== undefined && !confirmedCancel)
-          ? new AlignmentShutdownUnconfirmedError()
+          ? new AlignmentShutdownUnconfirmedError(diagnostic)
           : new ProviderExecutionError(
               confirmedCancel
                 ? "Local word alignment was canceled."
                 : "Word alignment failed. Check the local alignment setup and inputs.",
+              diagnostic,
             ),
       );
     });

@@ -1,8 +1,18 @@
+import {
+  isKeywordRead,
+  sourcesWithoutKeywords,
+} from "../fixtures/keyword-page-delta.ts";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { webOrigin } from "./web-origin.ts";
 import { clickTranscriptWord } from "./transcript-word.ts";
 import { expect, test, type Page } from "@playwright/test";
+import {
+  authenticateDevBearer,
+  createCloudApi,
+} from "../../apps/cloud-api/src/app.ts";
+import { SharedProjectCatalog } from "@research-video/catalog";
+import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import {
   CreateClipCandidateRequestSchema,
   CreateClipExportRequestSchema,
@@ -28,6 +38,7 @@ import {
   sourceSnapshotRows,
 } from "../fixtures/catalog-snapshot.ts";
 import { processingWorklistItem } from "../fixtures/batches/source-processing.ts";
+import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
 import captionFixture from "../fixtures/transcripts/auto-word-timed.json" with { type: "json" };
 import englishFixture from "../fixtures/transcripts/english-word.json" with { type: "json" };
@@ -274,7 +285,20 @@ function desktopCatalogRead(
   items: readonly LibraryItem[] = [],
   batches: readonly unknown[] = [],
 ): DesktopFixtureResponse | undefined {
-  if (request.target !== "cloud" || request.method !== "GET") return undefined;
+  if (request.target !== "cloud") return undefined;
+  if (
+    request.method === "POST" &&
+    request.path === `/api/projects/${projectId}/sources/keyword-hits`
+  )
+    return desktopFixtureReply(
+      200,
+      sourcesWithoutKeywords(
+        projectId,
+        sources,
+        JSON.parse(request.body ?? "null"),
+      ),
+    );
+  if (request.method !== "GET") return undefined;
   const url = new URL(request.path, "http://fixture.invalid");
   const path = url.pathname;
   const prefix = `/api/projects/${projectId}`;
@@ -493,6 +517,14 @@ async function scopedVideoRows(page: Page, rows: LibrarySource[]) {
     const path = url.pathname;
     const scope = path.split("/")[4];
     const scoped = rows.filter((row) => row.projectId === scope);
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          scope!,
+          scoped,
+          route.request().postDataJSON(),
+        ),
+      });
     if (route.request().method() !== "GET") return route.fallback();
     if (path.endsWith("/sources/youtube-lookup"))
       return route.fulfill({ json: youtubeLookupRows(url, scope!, scoped) });
@@ -715,6 +747,14 @@ test("Add source search checks real candidate inputs after Continue, requires cr
       return route.fulfill({ json: { items: [] } });
     if (path.endsWith("/item-count"))
       return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          path.split("/")[4]!,
+          [],
+          route.request().postDataJSON(),
+        ),
+      });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
@@ -1296,8 +1336,8 @@ for (const source of ["caption", "asr", "failed"] as const) {
           inputs: [url],
           targetLanguage: "en",
           executionLocation: "local",
-          sourcePolicy: "prefer-existing",
         });
+        expect(body).not.toHaveProperty("sourcePolicy");
         rows.push(
           scopedVideo(liveProject, liveVideo, catalogVideo, "Admitted video"),
         );
@@ -1484,6 +1524,14 @@ test("resubmitting a failed video through Add source requires explicit Retry", a
     }
     if (path.endsWith("/item-count"))
       return route.fulfill({ json: { total: 0 } });
+    if (path.endsWith("/sources/keyword-hits"))
+      return route.fulfill({
+        json: sourcesWithoutKeywords(
+          path.split("/")[4]!,
+          [],
+          route.request().postDataJSON(),
+        ),
+      });
     if (path.endsWith("/source-counts"))
       return route.fulfill({ json: { visible: 0, hidden: 0 } });
     if (
@@ -1821,6 +1869,111 @@ test("switching project and video discards late scoped publication responses", a
   }
 });
 
+test("1119 Load video reopens a finished transcript with the project captions preference off", async ({
+  page,
+}) => {
+  const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
+  const actor = { userId: desktopUserId, externalSubject: "fixture:load" };
+  const app = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    videoMetadataProvider: {
+      resolve: async (videoId) => ({
+        videoId,
+        title: "Finished video",
+        sourceLanguage: "en",
+      }),
+    },
+  });
+  try {
+    await catalog.registerUser(actor, "Fixture researcher");
+    const project = await catalog.createProject(actor, { name: "Fixture" });
+    await catalog.updateProjectSourceCaptions(actor, project.id, {
+      preferred: false,
+      expectedVersion: 1,
+      idempotencyKey: "preference-off",
+    });
+    const video = await catalog.addVideo(actor, project.id, {
+      youtubeVideoId: liveVideo,
+      canonicalUrl: `https://www.youtube.com/watch?v=${liveVideo}`,
+      title: "Finished video",
+    });
+    // Batch admission reads the active pointer. The local-agent stub below
+    // serves the matching verified transcript that the loader would open.
+    await database.query(
+      `INSERT INTO transcript_versions
+         (id, project_id, video_id, lineage_id, version, schema_version,
+          source_language, target_language, timing_precision,
+          manifest_object_key, manifest_sha256, finalized_at)
+       VALUES ($1, $2, $3, $1, 1, 1, 'en', 'en', 'cue', $4, $5, now())`,
+      [
+        liveVersion,
+        project.id,
+        video.id,
+        "fixture/manifest.json",
+        "a".repeat(64),
+      ],
+    );
+    await database.query(
+      `UPDATE project_videos SET active_transcript_version_id=$1
+       WHERE project_id=$2 AND video_id=$3`,
+      [liveVersion, project.id, video.id],
+    );
+    const path = `/api/projects/${project.id}/transcription-batches`;
+    await page.route(`**/cloud-api${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          authorization: `Bearer ${actor.userId}|${actor.externalSubject}`,
+        },
+        payload: route.request().postDataJSON(),
+      });
+      await route.fulfill({
+        status: response.statusCode,
+        json: response.json(),
+      });
+    });
+    await page.route(
+      `**/local-agent/api/projects/${project.id}/videos/${video.id}/transcript`,
+      (route) => route.fulfill({ json: verifiedFixture(liveVideo, "asr") }),
+    );
+    await connectFakeProject(page, [project.id]);
+    await page.getByLabel("YouTube URL or video ID").fill(liveVideo);
+    const admission = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/cloud-api" + path &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Load video" }).click();
+    const response = await admission;
+    expect(response.status()).toBe(201);
+    const { items } = CreateTranscriptionBatchResponseSchema.parse(
+      await response.json(),
+    );
+    expect(items[0]).toMatchObject({
+      state: "ready_for_review",
+      activeTranscriptVersionId: liveVersion,
+    });
+    expect(items[0]?.jobId).toBeUndefined();
+    await expect(
+      page.getByTestId("transcript-window-row").first(),
+    ).toContainText("This fixture has accurate word timing.");
+    const jobs = await database.query(
+      "SELECT id FROM jobs WHERE kind='transcription'",
+    );
+    expect(jobs.rows).toEqual([]);
+  } finally {
+    await app.close();
+    await database.close();
+  }
+});
+
 // #566
 test("#212 hosted export rights reset when the source selection changes", async ({
   page,
@@ -1835,9 +1988,10 @@ test("#212 hosted export rights reset when the source selection changes", async 
     if (path.endsWith("/transcription-batches")) {
       if (request.method() === "GET")
         return route.fulfill({ json: { batches: [] } });
-      requestedVideo = new URL(
-        request.postDataJSON().inputs[0],
-      ).searchParams.get("v")!;
+      const body = request.postDataJSON();
+      expect(body).not.toHaveProperty("sourcePolicy");
+      expect(body).not.toHaveProperty("reviewedSourcePolicy");
+      requestedVideo = new URL(body.inputs[0]).searchParams.get("v")!;
       return route.fulfill({
         json: fakeBatch(
           path.split("/")[4]!,
@@ -1980,11 +2134,11 @@ test("rebuilt source rejects a mismatched published video without showing any tr
   await expect(column.getByText("closely", { exact: true })).toHaveCount(0);
 });
 
-for (const viewport of [
-  { width: 1280, height: 800 },
-  { width: 1024, height: 768 },
+for (const { refusals, ...viewport } of [
+  { width: 1280, height: 800, refusals: 1 },
+  { width: 1024, height: 768, refusals: 2 },
 ]) {
-  test(`#1028 direct YouTube metadata refusal leaves no worklist batch and retry opens one at ${viewport.width}`, async ({
+  test(`#1028 #1181 direct YouTube add after ${refusals} metadata refusal(s) at ${viewport.width}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
@@ -2036,7 +2190,7 @@ for (const viewport of [
         });
         expect(route.request().postDataJSON().reviewId).toBeUndefined();
         posts++;
-        if (posts === 1)
+        if (posts <= refusals)
           return route.fulfill({
             status: 422,
             json: {
@@ -2047,7 +2201,7 @@ for (const viewport of [
               },
             },
           });
-        expect(posts).toBe(2);
+        expect(posts).toBe(refusals + 1);
         admitted = true;
         rows.push(source);
         return route.fulfill({ status: 201, json: receipt });
@@ -2104,26 +2258,32 @@ for (const viewport of [
     await link.fill(linkText);
     await why.fill(note);
     await submit.click();
-    await expect(add.getByRole("alert")).toBeVisible();
-    await expect(add.getByRole("alert")).toContainText(
-      "YouTube did not return this video. Try again.",
-    );
-    await expect(link).toHaveValue(linkText);
-    await expect(why).toHaveValue(note);
-    await expect(submit).toBeEnabled();
-    await expect(
-      page.getByRole("region", { name: "Source workspace" }),
-    ).toHaveCount(0);
-    await expect(listed).toHaveCount(0);
-    expect({ posts, preflights, reasonWrites, admitted }).toEqual({
-      posts: 1,
-      preflights: 0,
-      reasonWrites: 0,
-      admitted: false,
-    });
-    await submit.click();
+    if (refusals === 2) {
+      await expect(add.getByRole("alert")).toBeVisible();
+      await expect(add.getByRole("alert")).toContainText(
+        "YouTube did not return this video. Try again.",
+      );
+      await expect(link).toHaveValue(linkText);
+      await expect(why).toHaveValue(note);
+      await expect(submit).toBeEnabled();
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      await expect(listed).toHaveCount(0);
+      expect({ posts, preflights, reasonWrites, admitted }).toEqual({
+        posts: 2,
+        preflights: 0,
+        reasonWrites: 0,
+        admitted: false,
+      });
+      await submit.click();
+    }
     await expect(add).toHaveCount(0);
     const workspace = page.getByRole("region", { name: "Source workspace" });
+    await expect(workspace).toHaveCount(0);
+    await page
+      .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
+      .click();
     await expect(
       workspace.getByRole("heading", {
         name: "Retry fixture video",
@@ -2145,7 +2305,7 @@ for (const viewport of [
     await expect.poll(() => listReads).toBeGreaterThan(beforeReload);
     await expect(listed).toHaveCount(1);
     expect({ posts, preflights, reasonWrites }).toEqual({
-      posts: 2,
+      posts: refusals + 1,
       preflights: 0,
       reasonWrites: 1,
     });
@@ -2249,7 +2409,7 @@ for (const refusal of [
           expect(body.inputs).toEqual([url]);
           expect(body.reviewId).toBeUndefined();
           expect(body.executionLocation).toBe("local");
-          expect(body.sourcePolicy).toBe("prefer-existing");
+          expect(body).not.toHaveProperty("sourcePolicy");
           await new Promise((resolve) => setTimeout(resolve, 600));
           rows.push(source);
           const receipt = fakeBatch(
@@ -2333,6 +2493,13 @@ for (const refusal of [
         .fill("https://youtu.be/" + liveVideo);
       await add
         .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await expect(add).toHaveCount(0);
+      await expect(
+        page.getByRole("region", { name: "Source workspace" }),
+      ).toHaveCount(0);
+      await page
+        .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
         .click();
       try {
         await expect.poll(() => detailReads).toBeGreaterThan(0);
@@ -2424,6 +2591,10 @@ for (const refusal of [
       await add.getByLabel("Link", { exact: true }).fill(url);
       await add
         .getByRole("button", { name: "Add source", exact: true })
+        .click();
+      await expect(add).toHaveCount(0);
+      await page
+        .locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`)
         .click();
       await expect(page.locator(".video-rail-embed")).toHaveAttribute(
         "data-player-state",
@@ -3213,6 +3384,15 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
             memberCount: 1,
           },
         ]);
+      if (path === prefix + "/sources/keyword-hits")
+        return reply(
+          200,
+          sourcesWithoutKeywords(
+            liveProject,
+            admitted ? [source] : [],
+            JSON.parse(request.body ?? "null"),
+          ),
+        );
       if (request.method === "POST") {
         writes.push(path);
         const body = JSON.parse(request.body ?? "{}");
@@ -3418,6 +3598,8 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   });
   await direct.getByLabel("Link", { exact: true }).fill(url);
   await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(direct).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   try {
     await expect.poll(() => detailReads).toBeGreaterThan(0);
     await expect.poll(() => youtubeDetailReads).toBeGreaterThan(0);
@@ -3470,6 +3652,8 @@ test("desktop direct YouTube admission opens the rebuilt Sources view and retrie
   const add = page.getByRole("dialog", { name: "Add a source", exact: true });
   await add.getByLabel("Link", { exact: true }).fill(url);
   await add.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(add).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     page.getByLabel("YouTube source view", { exact: true }),
   ).toBeVisible();
@@ -3762,6 +3946,8 @@ test("desktop staged file picker commits only the selected receipt and opens its
     .click();
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     workspace.getByRole("heading", { name: "Synthetic local video" }),
   ).toBeVisible();
@@ -3871,6 +4057,8 @@ test("desktop typed offline add saves its quote and opens the rebuilt source wor
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const workspace = page.getByRole("region", { name: "Source workspace" });
+  await expect(workspace).toHaveCount(0);
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect(
     workspace.getByRole("heading", { name: "Desktop offline source" }),
   ).toBeVisible();
@@ -4010,7 +4198,7 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
           desktopCatalogRead(
             request,
             liveProject,
-            [],
+            batchReceipt ? [source] : [],
             [],
             batchReceipt ? [batchReceipt.batch] : [],
           ) ?? desktopCatalogRead(request, secondProject, [], []);
@@ -4084,6 +4272,9 @@ test("desktop late YouTube detail cannot navigate after the selected project cha
   });
   await direct.getByLabel("Link", { exact: true }).fill(url);
   await direct.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(direct).toHaveCount(0);
+  // Opening the new row starts the detail read that finishes late.
+  await page.locator(`[data-srow="${catalogVideo}"] [data-f="stitle"]`).click();
   await expect.poll(() => detailStarted).toBe(true);
   const projectPicker = page.getByLabel("Target project", { exact: true });
   await projectPicker.selectOption(secondProject, { force: true });
@@ -5514,7 +5705,10 @@ for (const candidateState of ["exact", "library-only", "stale"] as const) {
           });
         if (path === "/api/projects")
           return desktopFixtureReply(200, desktopProjectRows([liveProject]));
-        if (request.method === "GET" && request.target === "cloud") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/items/${liveItem}`)
             return desktopFixtureReply(200, clip);
           if (path === `${prefix}/clips/${liveItem}`) {
@@ -5733,7 +5927,10 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
             fetchedAt: liveTime,
           });
         }
-        if (request.method === "GET" && request.target === "cloud") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/items/${liveItem}`) {
             if (held) {
               heldRead = true;
@@ -5850,6 +6047,116 @@ test("desktop notifications resolve an exact Library item, refuse stale targets 
   await expect(detail).toHaveCount(0);
   expect(unscopedReads).toBe(0);
   expect(writes).toEqual([]);
+});
+
+test("#1032 Undo after hiding a clip opened from a desktop notification focuses its restored row", async ({
+  page,
+}) => {
+  const source = scopedVideo(
+    liveProject,
+    liveVideo,
+    catalogVideo,
+    "Notification source",
+  );
+  const clip = LibraryItemSchema.parse({
+    id: liveItem,
+    projectId: liveProject,
+    sourceId: catalogVideo,
+    createdBy: desktopUserId,
+    kind: "clip",
+    version: 1,
+    content: { startMs: 1000, endMs: 2000, text: "Exact notification passage" },
+    notes: "",
+    topics: [],
+    createdAt: liveTime,
+    updatedAt: liveTime,
+  });
+  const unrelated = LibraryItemSchema.parse({
+    ...clip,
+    id: liveVersion,
+    content: { startMs: 1000, endMs: 2000, text: "Unrelated passage" },
+  });
+  const hideId = "019fbb95-cd76-7920-93fa-e23ba755ee69";
+  const itemPath = `/api/projects/${liveProject}/items/${liveItem}`;
+  let hidden = false;
+  const writes: unknown[] = [];
+  await installDesktopWorkspaceBridge(
+    page,
+    {
+      async request(request) {
+        const path = new URL(request.path, "http://fixture.invalid").pathname;
+        if (path === "/api/session/profile")
+          return desktopFixtureReply(200, {
+            id: desktopUserId,
+            externalSubject: "cognito:fixture:rs1032-notification",
+            handle: "notification_fixture",
+            displayName: "Notification Fixture",
+            preferredLanguage: "en",
+            createdAt: liveTime,
+            updatedAt: liveTime,
+          });
+        if (path === "/api/projects")
+          return desktopFixtureReply(200, desktopProjectRows([liveProject]));
+        if (request.target === "cloud" && path === `${itemPath}/hidden`) {
+          const body = JSON.parse(request.body ?? "") as { hidden: boolean };
+          writes.push({ method: request.method, body });
+          hidden = body.hidden;
+          return desktopFixtureReply(200, {
+            item: { ...clip, hidden },
+            hideId: hidden ? hideId : null,
+          });
+        }
+        if (
+          request.target === "cloud" &&
+          request.method === "GET" &&
+          path === itemPath
+        )
+          return desktopFixtureReply(200, { ...clip, hidden });
+        return (
+          desktopCatalogRead(
+            request,
+            liveProject,
+            [source],
+            hidden ? [unrelated] : [unrelated, clip],
+          ) ??
+          desktopFixtureReply(404, {
+            error: {
+              code: "not_found",
+              message: "Notification fixture unavailable.",
+              retryable: false,
+            },
+          })
+        );
+      },
+    },
+    [liveProject],
+  );
+  const library = page.getByRole("region", { name: "Research library" });
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  const row = library.locator(`[data-row="${liveItem}"]`);
+  await emitDesktopNotification(page, {
+    kind: "logged_export",
+    projectId: liveProject,
+    clipId: liveItem,
+    requestId: "019fbb95-cd76-7920-93fa-e23ba755ee67",
+  });
+  await expect(detail).toContainText("Exact notification passage");
+  // The wide layout keeps the list beside the detail.
+  await expect(row).toBeVisible();
+  await detail.locator('[data-f="item-menu"]').click();
+  await detail.getByRole("menuitem", { name: /^Hide/ }).click();
+  await expect(row).toHaveCount(0);
+  const undo = library.locator('[data-f="lib-undo"]');
+  await undo.press("Enter");
+  await expect(undo).toHaveCount(0);
+  await expect(row).toBeFocused();
+  expect(writes).toEqual([
+    { method: "PUT", body: { hidden: true, includeHideReceipt: true } },
+    {
+      method: "PUT",
+      body: { hidden: false, includeHideReceipt: true, undoHideId: hideId },
+    },
+  ]);
 });
 
 for (const scenario of [
@@ -6003,7 +6310,8 @@ for (const scenario of [
       {
         async request(request) {
           const path = new URL(request.path, "http://fixture.invalid").pathname;
-          if (request.method !== "GET") writes.push(request.path);
+          if (request.method !== "GET" && !isKeywordRead(request.path))
+            writes.push(request.path);
           if (
             scenario === "late-tab" &&
             request.target === "cloud" &&
@@ -6655,7 +6963,10 @@ for (const role of [
             );
           }
         }
-        if (request.target === "cloud" && request.method === "GET") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/worklist`)
             return desktopFixtureReply(200, { items: [worklist], total: 1 });
           if (path === `${prefix}/keywords`)
@@ -6773,7 +7084,10 @@ for (const ready of [false, true]) {
           return desktopFixtureReply(200, r625Profile);
         if (path === "/api/projects")
           return desktopFixtureReply(200, desktopProjectRows([liveProject]));
-        if (request.target === "cloud" && request.method === "GET") {
+        if (
+          request.target === "cloud" &&
+          (request.method === "GET" || isKeywordRead(request.path))
+        ) {
           if (path === `${prefix}/transcripts/clip-evidence/${liveVideo}`)
             return desktopFixtureReply(200, publication);
           const read = desktopCatalogRead(request, liveProject, [source]);
@@ -7089,11 +7403,12 @@ for (const runtime of ["desktop", "hosted"] as const) {
         await expect(create).toBeEnabled();
         await create.click();
         await expect(bulk).toHaveCount(0);
-        if (runtime === "hosted")
-          await page
-            .getByRole("button", { name: "Timing fixture video", exact: true })
-            .click();
       }
+      // Adding stays on Sources (#1176): open the row the way a person would.
+      if (!baseline || runtime === "hosted")
+        await page
+          .getByRole("button", { name: "Timing fixture video", exact: true })
+          .click();
       await expect(page.locator(".video-rail-embed")).toHaveAttribute(
         "data-player-state",
         "ready",

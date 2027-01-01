@@ -33,9 +33,9 @@ test("opens, reads, searches and closes Help by mouse", async ({
   await expect(side.getByText("On this screen: Sources")).toBeVisible();
   // This screen's pages come first, in the order their files give.
   await expect(side.locator(".help-links b").first()).toHaveText(
-    "Sample page: add a source",
+    "Sample page: source catalog",
   );
-  await side.locator(".help-links button").first().click();
+  await side.locator(".help-links button").nth(1).click();
   await expect(
     side.getByRole("heading", { name: "Sample page: add a source" }),
   ).toBeFocused();
@@ -125,6 +125,61 @@ test("opens, reads, searches and closes Help by keyboard", async ({
   await expect(button).toBeFocused();
 });
 
+test("keeps the same Help page between Projects and a project", async ({
+  app,
+  open,
+}) => {
+  const page = await open();
+  await page.goto(app.origin);
+  const project = page.getByRole("link", { name: /^Open Urban Heat/ });
+  await expect(project).toBeVisible();
+  await openHelp(page);
+  const side = panel(page);
+  await side
+    .getByRole("button", { name: /^Sample page: projects/ })
+    .first()
+    .click();
+  const article = side.getByRole("heading", { name: "Sample page: projects" });
+  await expect(article).toBeVisible();
+
+  await project.click();
+  await expect(
+    page.getByRole("region", { name: "Research sources" }),
+  ).toBeVisible();
+  await expect(article).toBeVisible();
+  await page.locator("[data-vera-home]").click();
+  await expect(project).toBeVisible();
+  await expect(article).toBeVisible();
+});
+
+test("signing out closes Help for the next sign-in", async ({ app, open }) => {
+  const page = await open();
+  await openSources(page, app);
+  await openHelp(page);
+  await panel(page).locator(".help-links button").first().click();
+  // Keep this document alive to check the in-memory state after signing in
+  // again. The fixture API still revokes the session and clears its cookie.
+  await page.route("**/cloud-api/auth/logout", async (route) => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.fulfill({
+      response,
+      json: { logoutUrl: "#signed-out" },
+    });
+  });
+  await page.locator("[data-acct-btn]").click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/#signed-out$/);
+  await expect(helpButton(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveCount(0);
+
+  const signedIn = await open();
+  await page.context().addCookies(await signedIn.context().cookies(app.origin));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(helpButton(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(panel(page)).toHaveCount(0);
+});
+
 test("keeps the page while the screen changes, and offers the new one's help", async ({
   app,
   open,
@@ -133,7 +188,10 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   await openSources(page, app);
   await openHelp(page);
   const side = panel(page);
-  await side.locator(".help-links button").first().click();
+  await side
+    .locator(".help-links")
+    .getByRole("button", { name: /^Sample page: add a source/ })
+    .click();
   await page.locator('[data-restab="library"]').click();
   await expect(side.getByText("You’re now in Library")).toBeVisible();
   await expect(
@@ -145,7 +203,7 @@ test("keeps the page while the screen changes, and offers the new one's help", a
   // Project settings stays open while Help beside it is used.
   await page.locator("[data-gear]").click();
   await expect(
-    side.getByText("On this screen: Project settings"),
+    side.getByText("On this screen: Project settings · Members"),
   ).toBeVisible();
   // It takes the focus once its members have loaded, so wait for them.
   const settings = page.locator("#tl-settings");

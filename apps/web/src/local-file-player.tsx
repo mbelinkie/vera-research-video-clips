@@ -25,6 +25,7 @@ import {
   initialAttempt,
   localAttemptUrl,
   failLocalAttempt,
+  originalPlayingWithoutPicture,
   retryLocalAttempt,
   restartConverted,
   rangePlayable,
@@ -81,13 +82,19 @@ export function useLocalOriginal(
     if (!path) return;
     const check = ++checkSequence.current;
     const abort = new AbortController();
-    void readResearch(
-      request,
-      path + "/availability",
-      LocalFileAvailabilitySchema,
-      { signal: abort.signal },
-      "local",
-    )
+    // Library can already have source metadata when detail mounts. Let
+    // StrictMode dispose its throwaway effect before checking the original.
+    void Promise.resolve()
+      .then(() => {
+        abort.signal.throwIfAborted();
+        return readResearch(
+          request,
+          path + "/availability",
+          LocalFileAvailabilitySchema,
+          { signal: abort.signal },
+          "local",
+        );
+      })
       .then(({ status }) => {
         if (abort.signal.aborted) return;
         setChecked({ path, status });
@@ -331,6 +338,33 @@ function SourceLocalVideoPlayer({
     );
   }
 
+  function playbackFailed(element: HTMLVideoElement) {
+    if (!current(element)) return;
+    command.current = undefined;
+    if (mode === "preview") {
+      setError("The shared video preview could not be played.");
+      setReady(undefined);
+      return;
+    }
+    const next = failLocalAttempt(attempt, originalChecks);
+    transition(next);
+    if (next.mode === "preview") {
+      setError(localFallbackMessage);
+      onTerminalLocalError();
+      onOriginalError?.();
+    } else {
+      setError("");
+    }
+  }
+
+  function detectMissingPicture(element: HTMLVideoElement) {
+    if (!current(element) || !originalPlayingWithoutPicture(mode, element))
+      return false;
+    element.pause();
+    playbackFailed(element);
+    return true;
+  }
+
   useLayoutEffect(() => {
     // Changing saved ranges must cancel pending autoplay and any old Out.
     return () => {
@@ -449,26 +483,11 @@ function SourceLocalVideoPlayer({
             if (event.currentTarget.readyState >= 1)
               metadata(event.currentTarget);
           }}
-          onError={(event) => {
-            if (!current(event.currentTarget)) return;
-            command.current = undefined;
-            if (mode === "preview") {
-              setError("The shared video preview could not be played.");
-              setReady(undefined);
-              return;
-            }
-            const next = failLocalAttempt(attempt, originalChecks);
-            transition(next);
-            if (next.mode === "preview") {
-              setError(localFallbackMessage);
-              onTerminalLocalError();
-              onOriginalError?.();
-            } else {
-              setError("");
-            }
-          }}
+          onError={(event) => playbackFailed(event.currentTarget)}
+          onPlaying={(event) => detectMissingPicture(event.currentTarget)}
           onTimeUpdate={(event) => {
             const element = event.currentTarget;
+            if (detectMissingPicture(element)) return;
             const intent = command.current;
             if (
               !current(element) ||

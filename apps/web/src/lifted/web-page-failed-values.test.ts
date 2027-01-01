@@ -70,6 +70,35 @@ describe("failed article values", () => {
     }
   });
 
+  it("explains every extraction failure to a Viewer without suggesting writes", () => {
+    for (const reason of Object.keys(
+      webPageExtractionMessages,
+    ) as (keyof typeof webPageExtractionMessages)[]) {
+      const values = webPageFailedValues({
+        source: {
+          ...source,
+          details: { extraction: { status: "failed", reason } },
+        },
+        quotes: [],
+        quotesLoaded: true,
+        canWrite: false,
+        onTypeQuote: vi.fn(),
+        onEditQuote: vi.fn(),
+      });
+      expect(values.other.body).not.toMatch(
+        /typed quote|send the page|try again|check the address/i,
+      );
+      expect(values.other.body).toContain("Nothing was logged from it.");
+      const html = renderToStaticMarkup(
+        createElement(LiftedWebPageFailed, values),
+      );
+      expect(html).not.toMatch(
+        /typed quote|send the page|Try reading it again/i,
+      );
+      expect(html).toContain("Open original");
+    }
+  });
+
   it("says nothing was logged once the quotes have loaded and there are none (r14)", () => {
     const data = {
       source,
@@ -210,9 +239,7 @@ it("shows the same confirmed shared note and invokes the supplied popover toggle
 });
 
 it("explains unavailable actions but permits exact Library navigation", () => {
-  expect(failedArticleControlReason("retry", true, true)).toContain(
-    "same-source",
-  );
+  expect(failedArticleControlReason("retry", true, true)).toContain("address");
   expect(failedArticleControlReason("original", true, true)).toContain(
     "web address",
   );
@@ -276,7 +303,7 @@ it.each([true, false])(
       ),
     ).toContain("web app");
     expect(failedArticleControlReason("retry", canWrite, true)).toContain(
-      "same-source",
+      canWrite ? "address" : "Read-only",
     );
   },
 );
@@ -301,4 +328,26 @@ it("accepts only absolute saved HTTP(S) addresses", () => {
   ]) {
     expect(safeFailedArticleUrl(value)).toBeUndefined();
   }
+});
+
+it("wires the retry callback only for permitted idle writes", () => {
+  const onRetry = vi.fn();
+  const input = {
+    source,
+    quotes: [],
+    canWrite: true,
+    onRetry,
+    onTypeQuote: vi.fn(),
+    onEditQuote: vi.fn(),
+  };
+  expect(webPageFailedValues(input).oRetry).toBe(onRetry);
+  expect(
+    webPageFailedValues({ ...input, retryBusy: true }).oRetry,
+  ).toBeUndefined();
+  expect(
+    webPageFailedValues({ ...input, canWrite: false }).oRetry,
+  ).toBeUndefined();
+  expect(
+    failedArticleControlReason("retry", true, true, undefined, false, true),
+  ).toBeUndefined();
 });

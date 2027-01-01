@@ -2,12 +2,20 @@ import { validAudioRange } from "./audio-range.ts";
 import {
   ClipSelectionSchema,
   LibrarySourceSchema,
+  type LibraryEntry,
   type LibrarySource,
   type ClipSelection,
   type NormalizedTranscript,
   type TranscriptSelection,
 } from "@research-video/contracts";
-import { deriveTranscriptSelection } from "@research-video/transcript";
+import type {
+  SourceKeywordResolveRequest,
+  SourceKeywordTarget,
+} from "@research-video/contracts/source-keyword-target";
+import {
+  deriveTranscriptSelection,
+  keywordTerms,
+} from "@research-video/transcript";
 import { normalizeYouTubeUrl } from "@research-video/providers";
 import {
   projectPath,
@@ -98,6 +106,8 @@ export type RebuiltSourceTarget = Readonly<{
         trackId: string;
         transcriptVersionId: string;
         aliasPhrase: string;
+        segmentIds?: string[] | undefined;
+        resolution?: SourceKeywordResolveRequest | undefined;
       }>
   );
 
@@ -136,8 +146,107 @@ export function matchesAudioTarget(
 }
 
 /** Where opening a source from elsewhere in the project should go. */
+export type RetainedKeywordTarget = Exclude<
+  SourceKeywordTarget,
+  { kind: "keyword" }
+> & { intentId: string; resolution?: SourceKeywordResolveRequest | undefined };
 export type SourceOpenTarget =
-  RebuiltSourceTarget | LocalClipTarget | AudioSelectionTarget;
+  | RebuiltSourceTarget
+  | LocalClipTarget
+  | RetainedKeywordTarget
+  | AudioSelectionTarget
+  | PdfSourceTarget;
+
+export function matchesRetainedKeywordTarget(
+  target: RetainedKeywordTarget,
+  source: LibrarySource,
+): boolean {
+  return (
+    target.projectId === source.projectId &&
+    target.sourceId === source.id &&
+    (target.kind === "saved_page_keyword" || target.kind === "web_keyword"
+      ? source.kind === "web_page"
+      : target.kind === source.kind + "_keyword")
+  );
+}
+
+/** Timed cache terms are counted per cue, without joining adjacent words. */
+export function keywordTimedSegment<
+  T extends { text: string; startMs: number },
+>(
+  segments: readonly T[],
+  target: { firstTerm: number; aliasPhrase: string; seekMs: number },
+): T | undefined {
+  const wanted = keywordTerms(target.aliasPhrase);
+  if (!wanted.length) return undefined;
+  const terms = segments.flatMap((segment) =>
+    keywordTerms(segment.text).map((term) => ({ term, segment })),
+  );
+  const first = terms[target.firstTerm];
+  return first?.segment.startMs === target.seekMs &&
+    wanted.every((term, i) => terms[target.firstTerm + i]?.term === term)
+    ? first.segment
+    : undefined;
+}
+
+/** A normalized term coordinate is not a DOM offset. Resolve it against the
+ * exact loaded text, checking the entire alias, before revealing its word. */
+export function keywordWordIndex(
+  parts: readonly string[],
+  firstTerm: number,
+  phrase: string,
+): number | undefined {
+  const all = keywordTerms(parts.join(""));
+  const wanted = keywordTerms(phrase);
+  if (!wanted.length || wanted.some((term, i) => all[firstTerm + i] !== term))
+    return;
+  const normalized = parts.map((p) =>
+    p.normalize("NFKC").toLocaleLowerCase("en-US"),
+  );
+  const full = parts.join("").normalize("NFKC").toLocaleLowerCase("en-US");
+  if (normalized.join("") !== full) return;
+  const offset = [...full.matchAll(/[\p{L}\p{N}\p{M}]+/gu)][firstTerm]?.index;
+  if (offset === undefined) return;
+  let end = 0;
+  return normalized.findIndex((part) => (end += part.length) > offset);
+}
+
+export async function keywordTextDigest(text: string): Promise<string> {
+  return Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+export function keywordTranscriptDigest(
+  segments: readonly { text: string; startMs: number; endMs: number }[],
+) {
+  return keywordTextDigest(
+    JSON.stringify(segments.map((s) => [s.text, s.startMs, s.endMs])),
+  );
+}
+export const staleKeywordNotice =
+  "The keyword hit is no longer available in this exact source. Return to Sources and try again.";
+
+export type PdfSourceTarget = Readonly<{
+  kind: "pdf_page";
+  intentId: string;
+  projectId: string;
+  sourceId: string;
+  sourceVersion: number;
+  itemId: string;
+  itemVersion: number;
+  itemKind: "quote" | "still";
+  page: number;
+  documentSha256: string;
+}>;
+
+export function pdfQuotePage(item: LibraryEntry): number | undefined {
+  return item.kind === "quote"
+    ? (item.content.highlight?.page ?? item.content.pdfTypedPage?.page)
+    : undefined;
+}
 
 /** What a source says when a saved range cannot be opened in it. */
 export const savedRangeOutside =

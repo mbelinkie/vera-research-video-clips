@@ -14,7 +14,9 @@ export function runNamedBrowserCheck(
   { spawn = spawnSync, baseEnv = process.env, root = process.cwd() } = {},
 ) {
   assert.ok(
-    ["source-dedup", "session-expiry", "attribution"].includes(id),
+    ["source-dedup", "session-expiry", "research-293", "attribution"].includes(
+      id,
+    ),
     "Unsupported actual browser check: " + id,
   );
   const check = getNamedCheck(id);

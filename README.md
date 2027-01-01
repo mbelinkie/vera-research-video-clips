@@ -147,21 +147,26 @@ Set `VERA_WORD_TIMING_PYTHON` to the Python executable in that environment.
 Configure `VERA_TOOLS_PYTHON` for Silero VAD, `VERA_MFA_COMMAND` for the MFA
 Python runtime, and `VERA_MFA_ROOT_DIR` for its installed models.
 
-On a newly processed source the local worker publishes the English transcript
-first and then measures its word times as a separate job, so captions stay
-readable while timing runs or if it fails. It gives up after three attempts.
-Recognizer output in German, French, or Swedish is aligned before it is
-translated, when the matching model is installed. Spoken words without a measured interval appear with a
-dotted underline and use cue bounds when selected as a clip endpoint.
-Translation keeps cue timing. Previously saved transcripts retain their timing.
+Captions are never timed as a whole. The worker times only the words of logged
+clips, at 4 am local time, one video at a time, and trims each clip to its
+measured words; an edge someone set by hand stays. It pauses between videos
+when memory is short or the computer is busy, and catches up a missed night
+only while the computer is idle. A clip whose words cannot be measured after
+three attempts keeps its caption times and stays usable. Only clips from English
+captions are timed, not translations.
+
+Timing moves a clip's edges, so footage made before it no longer matches. If a
+person made that footage and confirmed its source, the worker makes it again
+after the night's timing, in the same place as Authoring's own cuts. It needs
+the export source to be on (`EXPORT_SOURCE_PROVIDER=yt-dlp`), tries at
+most three nights, and leaves the earlier footage in place.
 
 If the worker reports unconfirmed aligner shutdown, the job audio is kept
 under its private data directory in `jobs/transcription-scratch`. Confirm the
 job's aligner has stopped before removing that scratch or retrying the job.
 The local `.alignment-<job ID>` marker prevents another local attempt from
 starting alignment. Restarting the worker clears the marker and that scratch.
-An English transcript stays published without word times; for a foreign source,
-submit it in a new batch.
+The clip keeps its caption times meanwhile.
 
 ### Ordinary multi-service development
 
@@ -177,7 +182,8 @@ Build a fresh unsigned Intel macOS package from the current worktree:
 
 ```bash
 npm run desktop:package:x64
-open "out/Research Video Clips-darwin-x64/Research Video Clips.app"
+open "out/VERA-darwin-x64/VERA.app"
+# For isolated unified owner acceptance, see docs/operations/unified-desktop-fixture.md
 ```
 
 Managed sign-in requires the three approved public deployment values to be
@@ -192,14 +198,15 @@ approved low-cost development deployment values. That
 single-instance/PGlite/memory-adapter environment enables personal dogfood but
 does not satisfy the separate M7-01 production acceptance gate.
 
-The current verified local package is:
+The package is written to:
 
 ```text
-out/Research Video Clips-darwin-x64/Research Video Clips.app
+out/VERA-darwin-x64/VERA.app
 ```
 
 It is an unsigned, unnotarized x86_64 development/dogfood build, not a pilot
-release for remote distribution. The verified package's `app.asar` SHA-256 is
+release for remote distribution. The last verified package, built under the
+earlier name Research Video Clips, has the `app.asar` SHA-256
 `ff1e09a0669bfaed15b9c0749800c792137929dbb29a3be8f41f81ee03e73ead`;
 rebuilding changes the package and requires recording a new hash.
 
@@ -580,7 +587,7 @@ unprivileged managed Linux checkout with dependencies already installed.
 
 ### R1 invite-only browser authentication (#51, local implementation; external verification pending)
 
-The external pilot uses a **same-origin Fastify browser backend-for-frontend** and Amazon Cognito Managed Login (authorization code + S256 PKCE). Never expose the existing development `Bearer <uuid>|<subject>` API, Vite development server, worker endpoints or `/local-agent` to friends. Production `NODE_ENV=production` fails startup unless `CLOUD_AUTH_MODE=browser`; both modes bind the cloud API to loopback. An approved HTTPS TLS ingress must forward **only** browser BFF traffic; the browser BFF serves the compiled web bundle and rewrites same-origin `/cloud-api/*` to its authenticated routes. Cloudflare Access, if added ahead of the BFF in #53, is an outer gate only—users may see two prompts, and Access does not grant project membership.
+The external pilot uses a **same-origin Fastify browser backend-for-frontend** and Amazon Cognito Managed Login (authorization code + S256 PKCE). Never expose the existing development `Bearer <uuid>|<subject>` API, Vite development server, worker endpoints or `/local-agent` to friends. Production `NODE_ENV=production` fails startup unless `CLOUD_AUTH_MODE=browser`; both modes bind the cloud API to loopback. An approved HTTPS TLS ingress must forward **only** browser BFF traffic; the browser BFF serves the compiled web bundle and rewrites same-origin `/cloud-api/*` to its authenticated routes. For the Mac pilot (#979), set `PILOT_PUBLIC_AUTH_MODE=vera` explicitly: the outbound Cloudflare tunnel exposes the anonymous sign-in shell, not an Access email gate. VERA account admission, Cognito sign-in, project membership and revocable Chrome keys protect data. The independent public-path review (#278) and explicit Producer authorization are required before exposure; see the [cutover runbook](docs/operations/mac-pilot-hosting.md#cutover-from-the-old-email-gate-979).
 
 Configure server-only `CLOUD_AUTH_MODE=browser`, `BROWSER_PUBLIC_ORIGIN`, `BROWSER_CALLBACK_URL` (exact `${BROWSER_PUBLIC_ORIGIN}/cloud-api/auth/callback`), `BROWSER_LOGOUT_URL` (exact origin root with slash), `COGNITO_ISSUER` (actual Cognito pool issuer), `COGNITO_DOMAIN` (Managed Login HTTPS origin), `COGNITO_CLIENT_ID` and `COGNITO_CLIENT_SECRET`; optionally `TRUSTED_PROXY_PEERS` (explicit loopback peers), `BROWSER_SESSION_IDLE_MS` (default 30 minutes) and `BROWSER_SESSION_ABSOLUTE_MS` (default eight hours). `.env.example` contains **placeholders only**, not real domains or credentials. Build the frontend with `npm run build:web`; the BFF serves `dist/web` on its internal loopback port. TLS termination belongs to the approved ingress; **do not deploy** without a real, Producer-approved external origin/callback and separate authorization.
 

@@ -102,7 +102,8 @@ comment that covers it, stop before step 2.
    record.
 
 Don't add or widen a mask, size or ignored property to make an improvement pass,
-and don't set a locked region back to `pending`. The old entry stays, because
+and don't set a locked region back to `pending` without Matthew's own word for
+that region ([the only three so far](#sources-pictures-not-compared-for-now)). The old entry stays, because
 other regions still use it. A later improvement to the same part starts from the
 newest entry. Research has no committed example; Authoring's is
 [the row menu](https://github.com/mbelinkie/vera-script-to-timeline/blob/main/docs/prototypes/issue-1934/README.md).
@@ -125,11 +126,20 @@ and carry nothing. An `overview` region shows a whole window for the contact
 sheet; it spans several parts of the screen, so it can never be locked.
 `validateRegionMap` enforces this and the tests prove it.
 
-The full-width Sources locks use the r14 `review` frames (`#F1280` and
+### Sources pictures not compared for now
+
+`research.sources.list`, `research.sources.row` and
+`research.sources.hidden-row` are `pending` since #1046, because its approved
+keyword row and Hits column replace what they show. Matthew agreed on December
+28, 2026, 1:37 pm: "Yes, accept the recommendation." The gate still measures
+them but they can't fail it. A ticket in the polish pass locks them again with
+the new look. Every other locked region stays locked.
+
+The full-width Sources references use the r14 `review` frames (`#F1280` and
 `#F1024`) under Producer decision rs519-sources-geometry (#519).
 `research.sources.row` checks "Shade: A Civic History" in the unfiltered list
 (#251). It focuses the next row's Hide, then Shade's, to scroll the row into
-view on both sides. `research.sources.list` locks the Book-filtered toolbar,
+view on both sides. `research.sources.list` covers the Book-filtered toolbar,
 headings and row (#325). Playwright checks the full list height below the
 live controls. `research.sources.hide-status` measures the full Undo notice,
 including the r14 canvas behind its rounded corners, but remains `pending`
@@ -307,28 +317,36 @@ Since #848, `tl1104-shell-r2-research-848` owns `research.frame.row1` and
 full-page sign-in regions (the logo and full name). It starts from the #802
 file, so it also holds the #631 and #802 words. Those three earlier files stay
 locked. `design/logo/` holds the logo itself.
+Since #1170, `tl1104-shell-r2-research-1170` owns
+`research.frame.account-menu`: the #848 file plus the "Your settings" entry.
 The refusal page, Project settings and New project are separate `pending`
 regions. Their sample account, project/member data and corner-background
 differences (A/B/C) are not covered by those approvals. Re-measure both
 viewports and obtain explicit Producer acceptance of any residual before
 locking them; do not substitute the design sample for real app data.
 
-**Members views (#632, #735, #516).** Fifteen Members views are `locked` at
+**Members views (#632, #735, #516).** All 21 Members views are `locked` at
 both sizes against `tl1106-settings-r7`, the approved 920-wide Project settings
 window. r7 has one Members state, so its own controls reach each view. The app
-keeps its own words in seven places, each a named exception that masks only its
-lines of text: `members-735-editor-description` and the six `members-632-*` ones
-the Producer signed off on 2026-12-23. These regions set `plainBackdrop: true`:
+keeps its own words in ten places, each a named exception that masks only its
+lines of text: `members-735-editor-description`, the six `members-632-*` ones
+the Producer signed off on 2026-12-23, and three `members-516-*` ones. These regions set `plainBackdrop: true`:
 before capture, both sides replace the page behind the floating panel with one
 flat colour and square off the design's simulated window, because both show in
 the pixels around the panel's rounded corners. The panel, its corners, border
 and shadow are still compared exactly. `validateRegionMap` limits the setting to
-these panels.
+these panels and the separately approved session-expired notice (#1077).
 
-Six stay `pending`, each for words or privacy the Producer has not accepted:
-`members-editor-view`, `members-researcher-view`, `members-viewer`,
-`members-invite-sent`, `members-conflict` and `members-open-to-join`. Their notes
-in `regions.json` say what differs.
+`members-516-reader-privacy` covers the Editor, Researcher and Viewer views,
+which show no email addresses and no ⋯ button on the person's own row. The
+button is the one use of `structure.absent`, which names a single design control
+by its exact path, tag, text and label. It must be missing from the app, and
+everything else is still compared.
+
+The two first sign-in views (`onb-new-account`, `onb-empty-name`) are `locked`
+against `tl1104-shell-r2-research-516`, which draws the app's general welcome
+and Sign out. Claude made the #516 decisions while the Producer was away, and
+the Producer asked on 2026-12-29 for them to be recorded.
 
 Four of the locked views,
 `members-20`, `members-long`, `members-owner-long` and `members-pending`, show
@@ -341,8 +359,9 @@ each for its own region, and the capture fails if the roster does not appear.
 Members popup and the two name errors with the focus ring on. The design's
 State menu draws them without it, so those five regions end their design setup
 with one focus or key step on the same control. `research.frame.not-member`
-signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app can't
-yet show who last changed a project, or when (#1103).
+signs in as the design's Sam Ortiz. Home's rows stay `pending`: the app
+now shows who last changed a project, and when (#1103), and no paired capture
+of them has been reviewed since.
 
 The gate promotes a region to its own layer and lets the compositor commit it
 before the first screenshot: screenshotting at the moment of promotion fixed
@@ -355,8 +374,8 @@ Undo content region uses r14 `app`. The review page's frames draw the
 view edge to edge (1280 wide), but the app keeps the `app` page's 8 px
 margin (Producer, 2026-12-07, #251), so in the review frames the app is
 always 16 px narrower. `research.sources.hidden-row` is the hidden Shade row
-in Show hidden, with "Show in Sources" (Owner and Producers only). It is
-`locked` at 0 px at both sizes. Its setup hides Shade and the older Ortiz
+in Show hidden, with "Show in Sources" (Owner and Producers only). It was
+`locked` at 0 px at both sizes until #1046. Its setup hides Shade and the older Ortiz
 interview, so Shade is not the last row: the design frame (radius 10) rounds
 the corners of whatever comes last. `research.sources.hide-status` is the
 note after Hide with Undo. The whole note is `pending` (measured, not enforced; #558):
@@ -521,8 +540,8 @@ their design root is 1278 × 768 / 1022 × 736. In #537 the app root was
 50 px shorter because Sign out and its margin sat below it. #573 moves the
 real action inside the captured main; the historical difference was a product
 difference, not a capture setting. Managed Linux measurements on #573 candidate 44f79a60 matched both root
-sizes, but the profile regions remained pending (truthful copy, real Sign out
-and focus outline). The first-project card measured identical at both sizes;
+sizes, but the profile regions remained pending until #516 (truthful copy, real
+Sign out and focus outline). The first-project card measured identical at both sizes;
 its lock is checked again after main reconciliation. The 1600 × 1000 review harness is unchanged.
 
 A named region with a design frame may specify `app.contentViewport`, an
@@ -557,11 +576,13 @@ The box is 560 × 230 on both sides at both sizes. Four lines of text differ,
 because the approved words name an Authoring script, its two sample edits, an
 email address the Research session does not carry, and "this browser" where the
 drafts live in one tab. The Producer approved those four lines on #903, and
-`session-expired-research-words` accepts exactly them. Expiry stays pending for
-one other reason: 92 pixels at the notice's four rounded corners, where the page
-behind shows through. The design draws a bare Authoring page there; the app draws
-the person's own Sources page, dimmed by the open Add a source window. Its lock
-is #1077. Welcome and returning were locked by #616;
+`session-expired-research-words` accepts exactly them. The remaining 92 pixels
+were at the notice's four rounded corners, where the page behind shows through.
+For #1077, the Producer approved `plainBackdrop` on December 28, 2026 for this
+notice alone. With the page behind blanked on both sides, both nominal sizes
+measured 0 changed pixels and 0 structural differences, so expiry is locked.
+The existing wording exceptions remain unchanged; the notice, border and corners
+are still compared exactly. Welcome and returning were locked by #616;
 failed and unavailable by #631, against its approved copy revision; #802 locked
 unavailable again with 12-hour time.
 

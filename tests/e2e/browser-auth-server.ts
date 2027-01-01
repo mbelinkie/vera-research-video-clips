@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ import {
   LocalTranscriptObjectStore,
 } from "@research-video/storage";
 import { normalizeTranscriptFixture } from "@research-video/transcript";
+import { executeProjectKeywordScan } from "../../apps/worker/src/keyword-scan.ts";
 import { SharedAdmissionGate } from "../../scripts/pilot-host/shared-admission-fence.ts";
 import { SharedProcessAdmission } from "../../scripts/pilot-host/shared-process-admission.ts";
 import { requestPersonPlace } from "../../apps/cloud-api/src/usage-control.ts";
@@ -42,6 +44,8 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
+  settings735RosterCodes,
 } from "./people-fixture.ts";
 import type {
   IdentityProvider,
@@ -60,16 +64,20 @@ const webRoot = resolve("dist/web");
 if (!existsSync(join(webRoot, "index.html"))) {
   throw new Error("Browser auth fixture requires npm run build:web first.");
 }
+const fixtureKey = process.env.VERA_BROWSER_AUTH_FIXTURE_KEY;
+if (!fixtureKey) {
+  throw new Error(
+    "Start the browser auth fixture via playwright.auth.config.ts.",
+  );
+}
 const temp = mkdtempSync(join(tmpdir(), "vera-test-tls-"));
+writeFileSync(join(temp, "key.pem"), fixtureKey, { mode: 0o600 });
 execFileSync(
   "openssl",
   [
     "req",
     "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-keyout",
+    "-key",
     join(temp, "key.pem"),
     "-out",
     join(temp, "cert.pem"),
@@ -120,10 +128,13 @@ const codes = [
   "alice",
   "bob",
   "carol",
+  "renew1054owner",
   "live276owner",
   "rights335owner",
   "expiry622owner",
   "expiry622editor",
+  "expiry1025wide",
+  "expiry1025compact",
   "expiry772owner",
   "expiry772other",
   "shell306owner",
@@ -144,6 +155,7 @@ const codes = [
   "reload810owner",
   "reload810member",
   "reload810other",
+  "home1060owner",
   "home611old",
   "home611new",
   "faults836owner",
@@ -161,6 +173,8 @@ const codes = [
   "guest280",
   "other280",
   ...role285Codes,
+  ...Object.values(settings735Codes),
+  ...Object.values(settings735RosterCodes),
   ...members632Codes,
 ] as const;
 const subjects = new Map(
@@ -249,7 +263,7 @@ function fakeDiscordToken(
 }
 const fakeDiscord: IdentityProvider<DiscordVerifiedTokens> = {
   authorizeUrl({ state, challenge }) {
-    const url = new URL("https://discord-idp.example/oauth2/authorize");
+    const url = new URL("https://discord.com/oauth2/authorize");
     url.search = new URLSearchParams({
       state,
       scope: "identify",
@@ -558,6 +572,65 @@ app.post<{
     )!.downloadUrl,
   };
 });
+// Complete a real exact scan in the isolated browser fixture, using the same
+// scanner, authorized catalog operations and private local objects as the worker.
+app.post<{ Params: { projectId: string } }>(
+  "/__fixture/projects/:projectId/keyword-scan",
+  async (request) => {
+    const actor = await auth.authenticate(request);
+    const { projectId } = request.params;
+    const claim = () =>
+      catalog.claimProjectKeywordScan(actor, projectId, { leaseSeconds: 60 });
+    const claimed = await claim();
+    if (!claimed) throw new Error("Expected a queued fixture keyword scan.");
+    return executeProjectKeywordScan(
+      {
+        claim,
+        getInput: (c) =>
+          catalog.getProjectKeywordScanInput(actor, projectId, c.job.id, {
+            attempt: c.attempt,
+          }),
+        heartbeat: (c) =>
+          catalog.heartbeatProjectKeywordScan(actor, projectId, c.job.id, {
+            attempt: c.attempt,
+            leaseSeconds: 60,
+          }),
+        createUpload: (c) =>
+          catalog.createProjectKeywordScanArtifactUpload(
+            actor,
+            projectId,
+            c.job.id,
+            { attempt: c.attempt },
+          ),
+        upload: async (grant, bytes) =>
+          (
+            await store.put({
+              key: grant.objectKey,
+              bytes,
+              contentType: "application/json",
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+            })
+          ).versionId,
+        finalize: (c, input) =>
+          catalog.finalizeProjectKeywordScan(actor, projectId, c.job.id, input),
+        fail: async () => {
+          throw new Error("Fixture keyword scan failed.");
+        },
+        download: async (target) => {
+          const object = await store.getBounded(
+            target.objectKey,
+            target.objectVersionId,
+            target.byteSize,
+          );
+          if (!object)
+            throw new Error("Missing pinned fixture transcript object.");
+          return object.bytes;
+        },
+      },
+      claimed,
+    );
+  },
+);
 // Dedicated private listener for the synthetic People walkthrough. This
 // is the actual operator API, not a public test backdoor or provider service.
 const operator = createOperatorApi({
@@ -567,7 +640,7 @@ const operator = createOperatorApi({
   people: {
     issuer: peopleFixture.issuer,
     publicOrigin,
-    audience: peopleFixture.audience,
+    protocol: peopleFixture.protocol,
     token: peopleFixture.operatorToken,
     producerSubject: subjectFor("producer280"),
     catalog,

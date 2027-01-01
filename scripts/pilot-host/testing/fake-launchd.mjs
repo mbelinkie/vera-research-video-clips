@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { createServer, connect } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 const [folder, mode, ...args] = process.argv.slice(2);
@@ -133,9 +134,32 @@ if (mode !== "serve") {
         return fail("Bootstrap failed: 37: Operation already in progress", 37);
       if (!(overrides.get(plist.Label) ?? !plist.Disabled))
         return fail("Bootstrap failed: 5: Input/output error", 5);
-      const job = { plist, runs: 0 };
+      const job = { plist, path, runs: 0 };
       loaded.set(plist.Label, job);
       if (plist.RunAtLoad) launch(job);
+      return ok();
+    }
+    if (verb === "shutdown") {
+      // Match the per-login reservation and token made by mac-check-safety.ts.
+      const scratchFolder = new RegExp(
+        `^/.*/vmc-${userInfo().uid}-[a-f0-9]{16}/launchd$`,
+        "u",
+      );
+      if (!scratchFolder.test(folder))
+        return fail(
+          "Refusing to stop a stand-in outside a Mac check folder",
+          1,
+        );
+      if (loaded.size)
+        return fail("Refusing to stop a stand-in with loaded jobs", 1);
+      server.close();
+      return ok();
+    }
+    if (verb === "kill") {
+      if (target !== "SIGKILL") return fail("Unexpected signal", 1);
+      const owned = loaded.get(label(path));
+      if (!owned?.child) return fail("No such process");
+      owned.child.kill("SIGKILL");
       return ok();
     }
     const job = loaded.get(label(target));
@@ -145,10 +169,10 @@ if (mode !== "serve") {
       );
     if (verb === "print")
       return ok(
-        `${target} = {\n\tstate = ${job.child ? "running" : "waiting"}\n\truns = ${job.runs}\n${job.child ? `\tpid = ${job.child.pid}\n` : ""}\tlast exit code = ${job.lastExit ?? "(never exited)"}\n}\n`,
+        `${target} = {\n\tpath = ${job.path}\n\tstate = ${job.child ? "running" : "waiting"}\n\truns = ${job.runs}\n${job.child ? `\tpid = ${job.child.pid}\n` : ""}\tlast exit code = ${job.lastExit ?? "(never exited)"}\n}\n`,
       );
     if (verb === "kickstart") {
-      launch(job);
+      if (!job.child) launch(job);
       return ok();
     }
     if (verb === "bootout") {
@@ -181,7 +205,7 @@ if (mode !== "serve") {
     }
     loaded.clear();
   });
-  createServer({ allowHalfOpen: true }, (client) => {
+  const server = createServer({ allowHalfOpen: true }, (client) => {
     let text = "";
     client.on("error", () => undefined);
     client.on("data", (chunk) => {

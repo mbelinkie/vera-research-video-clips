@@ -265,6 +265,85 @@
   grid-column: 1 / -1;
   padding-inline: 12px;
 }
+.pdf-preparation {
+  grid-column: 1 / -1;
+  width: min(460px, 100%);
+  margin-inline: auto;
+  padding: 32px;
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  color: #e7e4dd;
+  font:
+    500 12.5px/1.4 Inter,
+    sans-serif;
+}
+.pdf-preparation h3 {
+  margin: 0;
+  color: #f2efe8;
+  font:
+    600 18px/1.3 Inter,
+    sans-serif;
+}
+.pdf-preparation > p {
+  margin: 0;
+  color: #c3c8d0;
+  font:
+    400 13px/1.55 Inter,
+    sans-serif;
+}
+.pdf-preparation-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #262b33;
+  overflow: hidden;
+}
+.pdf-preparation-bar > div {
+  height: 100%;
+  background: #c49b50;
+}
+/* The approved gold and red notices: stalled, page break, failed page. */
+.pdf-notice {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #806a3f;
+  border-radius: 7px;
+  background: #262117;
+}
+.pdf-notice.failed {
+  border-color: #c98a8a;
+  background: #2a1a1c;
+}
+.pdf-notice > strong {
+  color: #f4e1b9;
+  font:
+    600 13px/1.35 Inter,
+    sans-serif;
+}
+.pdf-notice.failed > strong {
+  color: #f6d4d4;
+}
+.pdf-notice > p {
+  margin: 0;
+  color: #e7dcc4;
+  font:
+    400 12.5px/1.5 Inter,
+    sans-serif;
+}
+.pdf-notice.failed > p {
+  color: #f0dede;
+}
+.pdf-notice > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pdf-notice button.primary {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
 .pdf-reader-pane {
   min-width: 0;
   padding: 8px;
@@ -275,6 +354,9 @@
 }
 .pdf-reader-pane .pdf-saved-page {
   margin: 8px auto;
+}
+.pdf-reader-pane .pdf-saved-page .pdf-highlight {
+  scroll-margin: 24px;
 }
 .pdf-quote-rail {
   min-width: 0;
@@ -481,4 +563,354 @@
   min-height: 30px;
   padding: 4px 7px;
   font-size: 12px;
+}
+
+.pdf-reader-window {
+  overflow: auto;
+  overflow-anchor: none;
+  position: relative;
+}
+.pdf-page-caption {
+  display: block;
+  height: 16px;
+  margin-block-end: 6px;
+  overflow: hidden;
+  color: #8b929e;
+  font:
+    500 11px/16px Inter,
+    sans-serif;
+  text-align: center;
+  white-space: nowrap;
+  user-select: none;
+}
+/* Keep native word movement from stopping in the caption. */
+.pdf-page-caption::before {
+  content: attr(data-caption);
+}
+.pdf-page-caption:not(:first-child) {
+  margin-block-start: 12px;
+}
+.pdf-saved-mark {
+  position: absolute;
+  background: rgb(214 170 70 / 24%);
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+/* The selection's two ends: a bar beside the words and a knob to hold. */
+.pdf-selection-handle {
+  position: absolute;
+  z-index: 3;
+  width: 2px;
+  margin-inline-start: -1px;
+  background: #2b5fb3;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.pdf-selection-handle::after {
+  content: "";
+  position: absolute;
+  left: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #2b5fb3;
+  box-shadow: 0 0 0 2px #fff;
+}
+.pdf-selection-handle.start::after {
+  top: -11px;
+}
+.pdf-selection-handle.end::after {
+  bottom: -11px;
+}
+/* A PDF that isn't ready shows only that; its citation line comes after. */
+.pdf-workspace:has(> .pdf-preparation) ~ .research-detail {
+  display: none;
+}
+.pdf-unavailable-sheet {
+  min-height: 320px;
+  padding: 24px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.pdf-unavailable-sheet > strong {
+  color: #f2efe8;
+  font:
+    600 14px/1.4 Inter,
+    sans-serif;
+}
+.pdf-unavailable-sheet > p {
+  max-width: 340px;
+  margin: 0;
+  color: #c3c8d0;
+  font:
+    400 12.5px/1.5 Inter,
+    sans-serif;
+}
+.pdf-cross-page-confirm > blockquote {
+  max-height: 130px;
+  margin: 0;
+  padding: 7px 9px;
+  overflow: auto;
+  border: 1px solid #4a4433;
+  border-radius: 5px;
+  background: #0c0e12;
+}
+
+.pdf-reader-with-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  gap: 4px;
+}
+.pdf-page-strip {
+  position: relative;
+  margin-block-start: 8px;
+  background: #1b1e24;
+  border: 1px solid #343943;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: none;
+}
+.pdf-page-strip:focus-visible {
+  outline: 2px solid #c49b50;
+}
+.pdf-page-strip[aria-disabled="true"] {
+  cursor: default;
+}
+.pdf-strip-segment {
+  position: absolute;
+  inset-inline: 0;
+}
+.pdf-strip-segment.unavailable {
+  background: #5a3436;
+}
+.pdf-strip-segment.image-only {
+  background: repeating-linear-gradient(
+    135deg,
+    #3a3f48 0 2px,
+    transparent 2px 5px
+  );
+}
+.pdf-strip-segment.in-view {
+  outline: 1px solid #8b929e;
+  z-index: 1;
+}
+.pdf-strip-quote,
+.pdf-strip-match {
+  position: absolute;
+  top: 50%;
+  height: 3px;
+  width: 5px;
+  border-radius: 1px;
+  transform: translateY(-50%);
+}
+.pdf-strip-quote {
+  left: 1px;
+  background: #8b929e;
+}
+.pdf-strip-quote.own {
+  background: #c49b50;
+}
+.pdf-strip-match {
+  right: 1px;
+  background: #c98a3c;
+}
+.pdf-strip-match.active {
+  width: 7px;
+  background: #ff961e;
+}
+
+.pdf-page-tool {
+  display: flex;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+}
+.pdf-reader-controls .pdf-page-tool button {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: nowrap;
+}
+.pdf-reader-controls .pdf-page-tool button[aria-pressed="true"] {
+  background: #3a2f1a;
+  color: #f4e1b9;
+}
+.pdf-reader-controls .pdf-page-tool button:focus-visible {
+  outline-offset: -2px;
+}
+.pdf-scan-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-block: 6px;
+  padding: 9px 12px;
+  border-block: 1px solid #6b5a33;
+  background: #262117;
+  color: #f4e1b9;
+  font-size: 12.5px;
+}
+.pdf-scan-banner > span {
+  flex: 1 1 300px;
+}
+.pdf-scan-banner button[aria-disabled="true"] {
+  border-color: #4a4433;
+  background: transparent;
+  color: #8f8a7c;
+  cursor: not-allowed;
+}
+.pdf-scan-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid #6b5a33;
+  background: #262117;
+  color: #f4e1b9;
+  font-size: 12px;
+}
+.pdf-scan-note > p {
+  margin: 0;
+}
+.pdf-scan-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+.pdf-scan-note button {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.pdf-capture-form button[type="submit"]:not(:disabled) {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
+.pdf-box-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.pdf-box-overlay:focus-visible {
+  outline: 2px solid #d7ab55;
+  outline-offset: -2px;
+}
+.pdf-box-edge {
+  position: absolute;
+  scroll-margin: 24px;
+}
+.pdf-box-outline {
+  position: absolute;
+  border: 2px solid #2b5fb3;
+  background: rgb(43 95 179 / 10%);
+  pointer-events: none;
+  z-index: 5;
+  box-sizing: border-box;
+}
+.pdf-capture-form,
+.pdf-capture-form fieldset,
+.pdf-capture-form label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.pdf-capture-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.pdf-capture-form input,
+.pdf-capture-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.pdf-crop-preview {
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  background: white;
+}
+.library-pdf-picture {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+.library-pdf-picture > .pdf-page {
+  width: min(100%, 300px);
+  margin-inline: auto;
+}
+.library-pdf-larger {
+  width: min(96vw, calc((100vh - 120px) * 16 / 9));
+  max-width: none;
+  max-height: 96vh;
+  padding: 12px;
+  color: inherit;
+  background: #131519;
+  border: 1px solid #414752;
+}
+.library-pdf-larger::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+.library-pdf-larger header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.library-pdf-larger h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: #f2efe8;
+  font:
+    600 14px/1.3 Inter,
+    sans-serif;
+}
+.library-pdf-larger header button {
+  height: 28px;
+  min-height: 0;
+  padding: 0 11px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font:
+    600 12px/1 Inter,
+    sans-serif;
+}
+.library-pdf-larger p {
+  margin: 10px 0 0;
+  color: #c3c8d0;
+  font:
+    400 12px/1.45 Inter,
+    sans-serif;
+}
+.library-pdf-larger-frame {
+  container-type: size;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: black;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.library-pdf-larger-frame .pdf-page {
+  max-width: 100%;
+}
+.library-pdf-larger-frame .pdf-page img {
+  width: 100%;
+  height: auto;
 }

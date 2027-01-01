@@ -7,6 +7,7 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "./library.js";
+import { LibraryImportProvenanceSchema } from "./library-import.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
@@ -163,6 +164,30 @@ export const UserHandleSchema = z
     }
   });
 
+export const DiscordUsernameSchema = z
+  .string()
+  .min(1)
+  .max(160)
+  .refine(
+    (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
+  );
+
+/** Only the admitted account's own available methods, never provider IDs. */
+export const OwnSignInMethodsSchema = z
+  .object({
+    emailPassword: z.boolean(),
+    discordUsername: DiscordUsernameSchema.nullable(),
+    verifiedEmail: z.lazy(() => MemberEmailSchema).optional(),
+  })
+  .strict()
+  .refine(
+    (methods) => methods.emailPassword || methods.discordUsername !== null,
+  )
+  .refine(
+    (methods) => methods.emailPassword || methods.verifiedEmail === undefined,
+  );
+export type OwnSignInMethods = z.infer<typeof OwnSignInMethodsSchema>;
+
 /** Server-verified provider observation; never an HTTP-supplied identity. */
 export const DiscordIdentityObservationSchema = z
   .object({
@@ -173,13 +198,7 @@ export const DiscordIdentityObservationSchema = z
         const id = subject.slice("discord:".length);
         return id.length < 20 || id <= "18446744073709551615";
       }),
-    username: z
-      .string()
-      .min(1)
-      .max(160)
-      .refine(
-        (name) => name.trim() === name && !/[\u0000-\u001f\u007f]/u.test(name),
-      ),
+    username: DiscordUsernameSchema,
     observedAt: z.iso.datetime(),
   })
   .strict();
@@ -281,7 +300,7 @@ const desktopImageUploadPath =
   /^(?:stills\/from-(?:file|page-picture)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36})$/iu;
 const desktopPdfUploadPath = /^pdfs\/from-file$/iu;
 const desktopImageReadPath =
-  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/pages\/[1-9]\d*\/picture|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2})$/iu;
+  /^(?:stills\/[a-f0-9-]{36}\/assets\/(?:thumbnail|display)|library-reference-pictures\/(?:source|quote)\/[a-f0-9-]{36}\/(?:display|thumbnail)|extension-captures\/[a-f0-9-]{36}\/assets\/(?:top|passage)|local-files\/[a-f0-9-]{36}\/thumbnail|pages\/[a-f0-9-]{36}\/(?:revisions\/[1-9]\d*|refresh\/reviews\/[a-f0-9-]{36})\/raster|pdfs\/[a-f0-9-]{36}\/(?:pages\/[1-9]\d*\/picture|thumbnail)|saved-pages\/[a-f0-9-]{36}\/strips\/\d{1,2}|sources\/[a-f0-9-]{36}\/article-images\/[1-9]\d*\/[0-7])$/iu;
 
 export function isDesktopResearchImageRead(path: string) {
   const pathname = path.split("?", 1)[0] ?? "";
@@ -951,8 +970,22 @@ export const RegisterUserRequestSchema = z.strictObject({
 });
 
 /** One rule for a project's name, whether it is being created or renamed. */
-export const ProjectNameSchema = z.string().trim().min(1).max(160);
-const ProjectDescriptionSchema = z.string().trim().max(2_000);
+export const ProjectNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  // Keep the UTF-16 limit used by the form and its maxlength attribute.
+  .refine(
+    (name) => name.length <= 160,
+    "Enter a name of 160 characters or fewer.",
+  );
+const ProjectDescriptionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (description) => description.length <= 2_000,
+    "Enter a description of 2,000 characters or fewer.",
+  );
 
 export const CreateProjectRequestSchema = z
   .object({
@@ -1032,7 +1065,7 @@ export const TransferProjectOwnershipRequestSchema = z.object({
 const ProjectShape = {
   id: IdSchema,
   name: ProjectNameSchema,
-  description: z.string().trim().max(2_000).default(""),
+  description: ProjectDescriptionSchema.default(""),
   kind: ProjectKindSchema,
   visibility: ProjectVisibilitySchema,
   version: z.number().int().positive(),
@@ -1117,6 +1150,13 @@ export type ProjectRelease = z.infer<typeof ProjectReleaseSchema>;
 export type ProjectReleaseCommand = z.infer<typeof ProjectReleaseCommandSchema>;
 export type ProjectReleaseReceipt = z.infer<typeof ProjectReleaseReceiptSchema>;
 
+/** Who VERA's one Administrator is, told to everyone who can open a project.
+ * Absent when no Administrator is configured or their account is disabled. */
+export const VeraAdministratorSchema = z.strictObject({
+  userId: IdSchema,
+  displayName: UserSchema.shape.displayName,
+});
+
 export const ProjectSummarySchema = z
   .object({
     ...ProjectShape,
@@ -1129,6 +1169,13 @@ export const ProjectSummarySchema = z
     archivedByDisplayName: UserSchema.shape.displayName.optional(),
     archivedAt: UtcTimestampSchema.optional(),
     currentUserRole: ProjectRoleSchema,
+    /** Present only for the configured VERA Administrator. The effective
+     * role above governs project actions; this is their real membership. */
+    administratorAccess: z
+      .strictObject({ membershipRole: ProjectRoleSchema.nullable() })
+      .optional(),
+    /** Names their work in a project whose member list they aren't on. */
+    veraAdministrator: VeraAdministratorSchema.optional(),
     memberCount: z.number().int().positive().max(100_000),
   })
   .superRefine(validateProjectKindVisibility);
@@ -1225,6 +1272,48 @@ export const OwnProjectAccessSchema = z.object({
   }),
 });
 
+/** Research project access is not the same thing as project membership.
+ * In particular, the configured VERA Administrator has no admission epoch
+ * or member version when visiting a project they have never joined. Keep the
+ * membership-only contract above for callers that require a real admission. */
+export const ResearchProjectAccessSchema = z
+  .discriminatedUnion("kind", [
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("member"),
+      userId: IdSchema,
+      effectiveRole: ProjectRoleSchema,
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+    OwnProjectAccessSchema.extend({
+      kind: z.literal("vera-administrator"),
+      userId: IdSchema,
+      membership: OwnProjectMembershipSchema.nullable(),
+      effectiveRole: z.literal("owner"),
+      veraAdministrator: VeraAdministratorSchema.optional(),
+    }).strict(),
+  ])
+  .superRefine((access, ctx) => {
+    if (
+      access.membership &&
+      (access.membership.projectId !== access.project.id ||
+        access.membership.userId !== access.userId)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["membership"],
+        message: "Membership must belong to this project and person.",
+      });
+    if (
+      access.kind === "member" &&
+      access.effectiveRole !== access.membership.role
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["effectiveRole"],
+        message: "Member authority must match the stored role.",
+      });
+  });
+
 /** Scoped current membership for an authorized stale role-change conflict. */
 export const ProjectMemberConflictCurrentSchema = ProjectMemberSchema.pick({
   projectId: true,
@@ -1254,6 +1343,7 @@ export const ProjectMemberSummarySchema = ProjectMemberSchema.extend({
 export const ProjectMemberRosterEntrySchema = ProjectMemberDetailsSchema.extend(
   {
     user: ProjectMemberSummarySchema.shape.user,
+    discordUsername: DiscordUsernameSchema.optional(),
   },
 );
 
@@ -3764,18 +3854,28 @@ export function encodeCompactClipEvidence(input: PublishedClipEvidenceTracks) {
   const published = PublishedClipEvidenceTracksSchema.parse(
     shared ? withoutOriginal : input,
   );
+  return encodeVerifiedCompactClipEvidence(
+    shared ? { ...published, original: published.english } : published,
+  );
+}
+
+/** Packs a publication whose tracks have already passed schema validation. */
+export function encodeVerifiedCompactClipEvidence({
+  english,
+  original,
+  preferred,
+  ...publication
+}: PublishedClipEvidenceTracks) {
   return {
-    ...published,
+    ...publication,
     form: "compact" as const,
-    english: compactTrack(published.english),
-    ...(shared
+    english: compactTrack(english),
+    ...(original === english
       ? { original: "english" as const }
-      : published.original
-        ? { original: compactTrack(published.original) }
+      : original
+        ? { original: compactTrack(original) }
         : {}),
-    ...(published.preferred
-      ? { preferred: compactTrack(published.preferred) }
-      : {}),
+    ...(preferred ? { preferred: compactTrack(preferred) } : {}),
   };
 }
 
@@ -4605,6 +4705,9 @@ export const CreateTranscriptClipItemRequestSchema = z.strictObject({
     clip: true,
   }).optional(),
 });
+/** `settled` is final for the range, whether or not its words were found. */
+export const ClipWordTimingSchema = z.enum(["waiting", "running", "settled"]);
+export type ClipWordTiming = z.infer<typeof ClipWordTimingSchema>;
 export const ClipCandidateSchema = z.object({
   id: IdSchema,
   projectId: IdSchema,
@@ -4622,13 +4725,22 @@ export const ClipCandidateSchema = z.object({
   version: z.number().int().positive(),
   /** Saved-range counter; absent on pre-revision payloads (read as 1). */
   rangeRevision: z.number().int().positive().optional(),
+  /** Where timing the words of this saved range stands, on the single-clip
+   * read. Absent until a night has looked at it. */
+  wordTiming: ClipWordTimingSchema.optional(),
   createdAt: UtcTimestampSchema,
   updatedAt: UtcTimestampSchema,
 });
 /** Compact, authorized Authoring read; immutable detail is fetched separately. */
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
-}).strict();
+  wordTiming: true,
+})
+  .extend({
+    /** Present only on a copy: the project and clip it was imported from. */
+    importProvenance: LibraryImportProvenanceSchema.optional(),
+  })
+  .strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{10,1024}$/);
@@ -5465,7 +5577,11 @@ function requireSourceRightsSnapshot(
 }
 
 export const CreateClipExportRequestSchema = createExportRequestBaseSchema
-  .safeExtend({ sourceRights: ExportSourceRightsSnapshotSchema })
+  .safeExtend({
+    sourceRights: ExportSourceRightsSnapshotSchema,
+    targetWorkerId: IdSchema.optional(),
+    confirmedCanceledRequestId: IdSchema.optional(),
+  })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
 export const ReexportArtifactVersionRequestSchema =
@@ -5883,8 +5999,6 @@ export const FinalizeTranscriptRequestSchema = z.object({
   uploadId: IdSchema,
   idempotencyKey: z.string().min(1).max(512),
   manifest: FinalizedObjectSchema.extend({ type: z.literal("manifest") }),
-  /** This worker can measure word timing for the transcript once it is live. */
-  wordTiming: z.boolean().optional(),
 });
 
 const WordTimingTokenSchema = z.discriminatedUnion("status", [
@@ -5917,33 +6031,31 @@ export const FailWordTimingRequestSchema = z.strictObject({
   retryable: z.boolean(),
 });
 
+const WordTimingLeaseSecondsSchema = z.number().int().min(15).max(900);
+
 export const ClaimWordTimingRequestSchema = z.strictObject({
-  leaseSeconds: z.number().int().min(15).max(900),
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  /** Only clips last saved by then: the worker times yesterday's at night. */
+  savedBefore: UtcTimestampSchema.optional(),
 });
 
-export const HeartbeatWordTimingRequestSchema =
-  ClaimWordTimingRequestSchema.extend({
-    attempt: z.number().int().positive(),
-  });
+export const HeartbeatWordTimingRequestSchema = z.strictObject({
+  leaseSeconds: WordTimingLeaseSecondsSchema,
+  attempt: z.number().int().positive(),
+});
 
 export const ClaimedWordTimingJobSchema = z.strictObject({
   jobId: IdSchema,
   attempt: z.number().int().positive(),
   providerMediaId: z.string().min(1).max(64),
   transcript: NormalizedTranscriptSchema,
+  /** The lines logged clips use. Only their words are measured. */
+  segmentIds: z.array(IdSchema).min(1),
 });
 
 export const WordTimingOutcomeSchema = z.strictObject({
-  /** `superseded`: another transcript became active first and was left alone. */
+  /** `superseded`: the job was dropped before its result came in. */
   outcome: z.enum(["published", "superseded"]),
-});
-
-/** Cheap enough to poll: it never carries the transcript itself. */
-export const TranscriptWordTimingStatusSchema = z.strictObject({
-  transcriptVersionId: IdSchema,
-  state: z.enum(["none", "pending", "ready", "unavailable"]),
-  /** How long the current attempt has run; absent while a job waits. */
-  runningMs: z.number().int().nonnegative().optional(),
 });
 
 /** A foreign video's own transcript, saved before anyone asks for English. */
@@ -5973,6 +6085,8 @@ export const VideoTranslationStatusSchema = z.strictObject({
     "offered",
     "waiting",
     "translating",
+    /** Translation requested, but no current worker can report progress. */
+    "paused",
     /** Asked to stop; the worker still has the job. */
     "canceling",
     "failed",
@@ -7877,6 +7991,8 @@ export const CreateTranscriptionBatchRequestSchema =
   BatchPreflightRequestSchema.extend({
     name: z.string().trim().min(1).max(160),
     reviewId: IdSchema.optional(),
+    /** The resolved policy shown in preflight, independent of an override. */
+    reviewedSourcePolicy: BatchSourcePolicySchema.optional(),
     /** Stable for retries of one explicit batch submission. */
     submissionId: IdSchema.optional(),
     /** The estimate the person was shown. Paid work needs it to start. */
@@ -10741,6 +10857,8 @@ export type UpdateSessionProfileRequest = z.infer<
 export type ProjectMember = z.infer<typeof ProjectMemberSchema>;
 export type OwnProjectMembership = z.infer<typeof OwnProjectMembershipSchema>;
 export type OwnProjectAccess = z.infer<typeof OwnProjectAccessSchema>;
+export type ResearchProjectAccess = z.infer<typeof ResearchProjectAccessSchema>;
+export type VeraAdministrator = z.infer<typeof VeraAdministratorSchema>;
 export type ProjectMemberConflictCurrent = z.infer<
   typeof ProjectMemberConflictCurrentSchema
 >;
@@ -11263,9 +11381,6 @@ export type VideoTranslationStatus = z.infer<
 >;
 export type AddEnglishSubtitlesRequest = z.infer<
   typeof AddEnglishSubtitlesRequestSchema
->;
-export type TranscriptWordTimingStatus = z.infer<
-  typeof TranscriptWordTimingStatusSchema
 >;
 export type FinalizeTranscriptRequest = z.infer<
   typeof FinalizeTranscriptRequestSchema
@@ -11889,3 +12004,5 @@ export type HeartbeatExportWorkerRequest = z.infer<
 export type RevokeExportWorkerRequest = z.infer<
   typeof RevokeExportWorkerRequestSchema
 >;
+
+export * from "./youtube-comments.ts";

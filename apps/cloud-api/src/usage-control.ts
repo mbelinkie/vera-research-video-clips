@@ -17,7 +17,6 @@ import {
 } from "@research-video/catalog";
 import type { AuthenticatedActor } from "@research-video/contracts";
 import { LocalTranscriptObjectStore } from "@research-video/storage";
-import { accessIdentity } from "./cloudflare-access.ts";
 import {
   describeWait,
   InFlightLimit,
@@ -26,7 +25,19 @@ import {
   type WriteLimits,
 } from "./usage-limits.ts";
 
+export const libraryImportRoute = "/api/projects/:projectId/library/imports";
+
 const changes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+// Research sends these automatically on visits and refreshes. Keep the
+// same rolling ceilings for them without spending a person's or project's
+// save allowance. Storage and running places stay shared.
+const backgroundPosts = new Set([
+  "/api/projects/:projectId/opened",
+  "/api/projects/:projectId/library/seen",
+]);
+// POST carries the query and known revisions. This is the Sources page read.
+const sourcesList = "/api/projects/:projectId/sources/keyword-hits";
 
 export class UsageLimitError extends Error {
   readonly statusCode = 429;
@@ -88,14 +99,18 @@ type Charge = {
   /** Body bytes already charged that stored bytes may still use. */
   credit: number;
   refusal?: UsageLimitError;
+  deferredImport?: boolean;
 };
 
 export class UsageControl {
   private readonly charges = new WeakMap<FastifyRequest, Charge>();
   private readonly running = new InFlightLimit();
   private readonly counts: Record<"person" | "project", RollingLimit>;
+  private readonly listCounts: Record<"person" | "project", RollingLimit>;
+  private readonly backgroundCounts: Record<"person" | "project", RollingLimit>;
   private readonly bytes: Record<"person" | "project", RollingLimit>;
   private readonly typing: RollingLimit;
+  private readonly importLookups: RollingLimit;
 
   /** A person's key is the account's `externalSubject`: the one name for them
    * that the front door knows before it asks the database anything (#890). */
@@ -108,7 +123,14 @@ export class UsageControl {
       project: new RollingLimit(limit.perProject, limit.windowMs, now),
     });
     this.counts = pair(limits.count);
+    this.backgroundCounts = pair(limits.count);
+    this.listCounts = pair(limits.count);
     this.bytes = pair(limits.bytes);
+    this.importLookups = new RollingLimit(
+      limits.count.perPerson,
+      limits.count.windowMs,
+      now,
+    );
     const { perPerson, windowMs } = limits.typing;
     this.typing = new RollingLimit(perPerson, windowMs, now);
   }
@@ -118,9 +140,16 @@ export class UsageControl {
     key: string,
     writes: number,
     bytes: number,
+    counts = this.counts,
   ) {
     const who = scope === "person" ? "You have" : "This project has";
-    const countWait = this.counts[scope].waitMs(key, writes);
+    const countWait = counts[scope].waitMs(key, writes);
+    if (countWait > 0 && counts === this.listCounts)
+      throw new UsageLimitError(
+        `${scope}_read_limit`,
+        "Too many requests are still running. Try again shortly.",
+        Math.ceil(countWait / 1000),
+      );
     if (countWait > 0)
       throw new UsageLimitError(
         `${scope}_write_limit`,
@@ -161,14 +190,39 @@ export class UsageControl {
   /** Admits one change. `project` must already be proven writable. */
   admit(
     request: FastifyRequest,
-    input: { person: string; project?: string | undefined; bytes?: number },
+    input: {
+      person: string;
+      project?: string | undefined;
+      bytes?: number;
+      deferredImport?: boolean;
+    },
   ) {
+    const { person, project, deferredImport = false } = input;
     const bytes = input.bytes ?? 0;
+    const post =
+      request.method === "POST" ? request.routeOptions.url : undefined;
+    const counts =
+      post === sourcesList
+        ? this.listCounts
+        : post && backgroundPosts.has(post)
+          ? this.backgroundCounts
+          : this.counts;
     const scopes: (readonly ["person" | "project", string])[] = [
-      ["person", input.person],
-      ...(input.project ? [["project", input.project] as const] : []),
+      ["person", person],
+      ...(project ? [["project", project] as const] : []),
     ];
-    for (const [scope, key] of scopes) this.check(scope, key, 1, bytes);
+    if (deferredImport) {
+      const wait = this.importLookups.waitMs(person);
+      if (wait > 0)
+        throw new UsageLimitError(
+          "library_import_lookup_limit",
+          `Too many Library copy requests. Try again in ${describeWait(wait)}.`,
+          Math.ceil(wait / 1000),
+        );
+    } else {
+      for (const [scope, key] of scopes)
+        this.check(scope, key, 1, bytes, counts);
+    }
     this.enter(
       request,
       scopes.filter(
@@ -176,16 +230,19 @@ export class UsageControl {
           scope !== "person" || requestPersonPlace(request) !== key,
       ),
     );
-    for (const [scope, key] of scopes) {
-      this.counts[scope].add(key);
-      this.bytes[scope].add(key, bytes);
-    }
+    if (deferredImport) this.importLookups.add(person);
+    else
+      for (const [scope, key] of scopes) {
+        counts[scope].add(key);
+        this.bytes[scope].add(key, bytes);
+      }
     this.charges.set(request, {
-      person: input.person,
-      ...(input.project ? { project: input.project } : {}),
-      writes: 1,
+      person,
+      ...(project ? { project } : {}),
+      writes: deferredImport ? 0 : 1,
       bodyBytes: bytes,
-      credit: bytes,
+      credit: deferredImport ? 0 : bytes,
+      deferredImport,
     });
   }
 
@@ -292,9 +349,29 @@ export class UsageControl {
   receivedBody(request: FastifyRequest, bytes: number) {
     const charge = this.charges.get(request);
     if (!charge) return;
+    if (charge.deferredImport) {
+      charge.bodyBytes += bytes;
+      return;
+    }
     this.addBytes(charge, bytes);
     charge.bodyBytes += bytes;
     charge.credit += bytes;
+  }
+
+  /** Charges new copies after receipt lookup, then any dependent capture rows. */
+  chargeLibraryImport(request: FastifyRequest, records: number) {
+    const charge = this.charges.get(request);
+    if (!charge) return;
+    const bytes = charge.deferredImport ? charge.bodyBytes : 0;
+    this.check("person", charge.person, records, bytes);
+    if (charge.project) this.check("project", charge.project, records, bytes);
+    this.counts.person.add(charge.person, records);
+    this.bytes.person.add(charge.person, bytes);
+    if (charge.project) {
+      this.counts.project.add(charge.project, records);
+      this.bytes.project.add(charge.project, bytes);
+    }
+    charge.deferredImport = false;
   }
 
   /** Runs a handler so that everything it stores is charged to its request. */
@@ -436,6 +513,8 @@ export function installUsageLimits(
     usage: UsageControl;
     catalog: Pick<SharedProjectCatalog, "authorizeSourceWrite">;
     authenticate(request: FastifyRequest): Promise<AuthenticatedActor>;
+    verifiedSubject?:
+      ((request: FastifyRequest) => Promise<string | undefined>) | undefined;
   },
 ) {
   const { usage, catalog, authenticate } = options;
@@ -454,10 +533,10 @@ export function installUsageLimits(
     } catch (error) {
       if (!(error instanceof AuthenticationError)) throw error;
       // Signed in without a profile yet. The route decides what is allowed.
-      const identity = accessIdentity(request);
+      const identity = await options.verifiedSubject?.(request);
       if (identity)
         usage.admit(request, {
-          person: `access:${identity}`,
+          person: identity,
           bytes: declaredBytes(request) ?? 0,
         });
       return;
@@ -477,6 +556,7 @@ export function installUsageLimits(
       person: actor.externalSubject,
       project,
       bytes: declaredBytes(request) ?? 0,
+      deferredImport: route === libraryImportRoute,
     });
   });
   const counted = new WeakMap<FastifyRequest, { bytes: number }>();

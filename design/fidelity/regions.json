@@ -61,7 +61,8 @@
     {
       "id": "research.sources.row",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -146,7 +147,8 @@
     {
       "id": "research.sources.list",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -2115,7 +2117,8 @@
     {
       "id": "research.sources.hidden-row",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
+      "note": "Not compared for now (#1046). The approved keyword row and Hits column replace what this picture shows. Matthew, December 28, 2026, 1:37 pm, answering To Do rs1046-sources-picture-checks: \"Yes, accept the recommendation.\" The recommendation was to stop comparing exactly three pictures: research.sources.list, research.sources.row and research.sources.hidden-row. A ticket in the polish pass locks them again with the new look. Recorded in https://github.com/mbelinkie/vera-research-video-clips/issues/1046#issuecomment-8161617704",
       "authority": "research-r14",
       "reference": {
         "design": "research-r14",
@@ -2785,9 +2788,9 @@
       "id": "research.frame.account-menu",
       "kind": "region",
       "status": "locked",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r2-research-1170",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-1170",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -3969,7 +3972,7 @@
     {
       "id": "research.account.signin-session-expired",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1104-shell-r2",
       "reference": {
         "design": "tl1104-shell-r2",
@@ -4033,7 +4036,8 @@
         "selector": "[data-notice=\"expired\"]"
       },
       "routes": [],
-      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. What still differs is 92 pixels at the notice's four rounded corners, where the page behind shows through. The lock is #1077."
+      "note": "#772 measures the actual in-project expiry notice on both sides at nominal browser sizes. The box is exactly 560×230. The four Research lines the Producer approved on #903 are accepted by session-expired-research-words. The 92 corner pixels previously differed because the page behind shows through. #1077 approved blanking only the page behind the notice on both sides, without masking its border or corners; measured 0 changed pixels and 0 structural differences at both nominal sizes before locking.",
+      "plainBackdrop": true
     },
     {
       "id": "research.account.signin-unavailable",
@@ -4108,10 +4112,10 @@
     {
       "id": "research.account.onb-new-account",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-516",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-516",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4138,7 +4142,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-name]" } }
           ],
           "1024x768": [
             {
@@ -4163,7 +4168,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-name]" } }
           ]
         }
       },
@@ -4182,15 +4188,15 @@
         }
       },
       "routes": [],
-      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
+      "note": "#516: locked at both sizes against the first sign-in revision, which draws the app's general welcome and Sign out, with the name field focused as in the app. Only the drawn window's lower corners are excepted."
     },
     {
       "id": "research.account.onb-empty-name",
       "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "status": "locked",
+      "authority": "tl1104-shell-r2-research-516",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r2-research-516",
         "entry": "default"
       },
       "viewports": ["1280x800", "1024x768"],
@@ -4217,7 +4223,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-go]" } }
           ],
           "1024x768": [
             {
@@ -4242,7 +4249,8 @@
               "target": {
                 "selector": "[data-hstate]"
               }
-            }
+            },
+            { "action": "click", "target": { "selector": "[data-onb-go]" } }
           ]
         }
       },
@@ -4261,7 +4269,7 @@
         }
       },
       "routes": [],
-      "note": "#516, re-measured at both sizes: about 5-7% of pixels. Not worth fixing: sign-up does not know who invited the person or to which project, so the welcome is general, and the real Sign out moves the form up about 10px. The keyboard focus ring on the name field stays. A lock needs the Producer to accept that."
+      "note": "#516: locked at both sizes against the first sign-in revision, which draws the app's general welcome and Sign out, with the name field focused as in the app. Only the drawn window's lower corners are excepted."
     },
     {
       "id": "research.account.onb-no-project",
@@ -4547,7 +4555,7 @@
     {
       "id": "research.account.members-editor-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4649,12 +4657,13 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 680 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-researcher-view",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4756,12 +4765,13 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 444 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -4863,7 +4873,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes with the bundled Inter: 220 structure differences. Not worth fixing: these views hide other members' email addresses and give no ⋯ menu on your own row, on purpose. A lock needs the Producer to accept that."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and hidden email addresses and no ⋯ button on your own row."
     },
     {
       "id": "research.account.members-20",
@@ -5240,7 +5251,7 @@
     {
       "id": "research.account.members-invite-sent",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -5744,7 +5755,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 13 structure differences. Not worth fixing: r7 says the invitation was sent, but VERA sends no email. The app also counts the pending invitation, and its time comes from the test clock. A lock needs the Producer to accept those three lines."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “Invitation created”, the pending count and the test clock's time."
     },
     {
       "id": "research.account.members-no-account-admin",
@@ -7249,7 +7261,7 @@
     {
       "id": "research.account.members-conflict",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7365,7 +7377,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 7 structure differences. Not worth fixing: r7 names who changed the role, which VERA does not know. The role menu now points to the message for screen readers, as r7 does. A lock needs the Producer to accept that line."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “changed in another session”."
     },
     {
       "id": "research.account.members-first-invite",
@@ -7646,7 +7659,7 @@
     {
       "id": "research.account.members-open-to-join",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7744,7 +7757,8 @@
         }
       },
       "routes": [],
-      "note": "#516, measured against r7 at both sizes: 8 structure differences. Not worth fixing: r7 describes what a Researcher can do with the script, and leaves out that they can add and change Research items. A lock needs the Producer to accept that line."
+      "plainBackdrop": true,
+      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “Researchers can read and write Research items.”."
     },
     {
       "id": "research.home.home-few",

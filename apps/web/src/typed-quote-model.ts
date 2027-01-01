@@ -176,6 +176,7 @@ export function updateTypedQuoteRequest(
     location: _location,
     citationOverride: _citationOverride,
     latestDisplayText: _latestDisplayText,
+    pdfTypedPage: _pdfTypedPage,
     ...retainedContent
   } = item.content;
   return UpdateItemRequestSchema.parse({
@@ -195,6 +196,7 @@ export function updateTypedQuotePersonRequest(
     speaker: _speaker,
     speakerTitle: _title,
     latestDisplayText: _display,
+    pdfTypedPage: _pdfTypedPage,
     ...content
   } = item.content;
   return UpdateItemRequestSchema.parse({
@@ -227,4 +229,17 @@ export function verifyTypedQuoteUpdate(
       "Updated quote did not match the edited record and version.",
     );
   return saved;
+}
+
+export function emptyOfflineDraft(): OfflineSourceDraft {
+  return {
+    subtype: "print_article",
+    title: "",
+    authors: "",
+    publication: "",
+    publisher: "",
+    date: "",
+    url: "",
+    notes: "",
+  };
 }

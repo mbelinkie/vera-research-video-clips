@@ -45,7 +45,10 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
   it("renders a Discord-only member's name with truthful contact visibility", () => {
     const members = [
       ...HARBOR,
-      member("discord", "new.name", "researcher", null),
+      {
+        ...member("discord", "new.name", "researcher", null),
+        discordUsername: "verified.discord",
+      },
     ];
     const row = (selfUserId: string) =>
       projectSettingsValues(input({ members, selfUserId }))
@@ -53,7 +56,7 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
         .find((r) => r.k === "discord");
     expect(row("alex")).toMatchObject({
       n: "new.name",
-      e: "Verified email unavailable",
+      e: "verified.discord on Discord",
       roleAria: "Role for new.name",
     });
     expect(row("wren")).toMatchObject({ n: "new.name", e: "" });
@@ -116,6 +119,32 @@ describe("projectSettingsValues (TL1104 r2 Project settings on Members)", () => 
       expect(render(over)).not.toContain('aria-describedby="mem-conflict"');
     }
   });
+
+  it.each([
+    ["alex", false, "Turn on"],
+    ["alex", true, "Turn off"],
+    ["mira", true, "Turn off"],
+  ] as const)(
+    "labels the Open to join confirmation for %s (currently open: %s)",
+    (selfUserId, openToJoin, label) => {
+      const onUi = vi.fn();
+      const start = input({ selfUserId, openToJoin, onUi, projectVersion: 1 });
+      projectSettingsValues(start).otjToggle?.({} as never);
+      const markup = renderToStaticMarkup(
+        createElement(
+          LiftedVeraProjectMembers,
+          projectSettingsValues({
+            ...start,
+            ui: { ...start.ui, ...onUi.mock.calls[0]?.[0] },
+          }),
+        ),
+      );
+      const confirmButton = markup.match(
+        /data-otj-ok="1"[^>]*>(.*?)<\/button>/,
+      )?.[1];
+      expect(confirmButton).toBe(label);
+    },
+  );
 
   it("opens on Members with the design's three sections", () => {
     const v = projectSettingsValues(input());
@@ -1120,5 +1149,70 @@ describe("#632 Members target presentation contracts", () => {
         ),
       ).not.toContain("data-mem-confirm=");
     },
+  );
+});
+
+it("973 Administrator manages real members and transfers the actual owner's membership", () => {
+  for (const selfUserId of ["nonmember", "dana"]) {
+    const onUi = vi.fn();
+    const v = projectSettingsValues(
+      input({ selfUserId, veraAdministrator: true, onUi }),
+    );
+    expect(v.youRole).toBe("Administrator");
+    expect(v.canManage).toBe(true);
+    expect(v.ownCan).toBe(true);
+    expect(
+      v.memGroups
+        .flatMap((g) => g.rows)
+        .map((r) => r.k)
+        .sort(),
+    ).toEqual(HARBOR.map((m) => m.userId).sort());
+    v.ownGo?.({} as never);
+    expect(onUi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirm: expect.objectContaining({
+          command: expect.objectContaining({
+            kind: "transfer",
+            userId: "mira",
+            ownerVersion: 1,
+          }),
+          text: expect.stringContaining("Alex Rivera stays a Producer"),
+        }),
+      }),
+    );
+  }
+  const archived = projectSettingsValues(
+    input({ selfUserId: "nonmember", veraAdministrator: true, readOnly: true }),
+  );
+  expect(archived.canManage).toBe(false);
+  expect(archived.ownCan).toBe(false);
+});
+
+it("keeps Administrator visibility controls within the shared-project rule", () => {
+  const onUi = vi.fn();
+  const base = {
+    selfUserId: "nonmember",
+    veraAdministrator: true,
+    onUi,
+    projectVersion: 1,
+  };
+  const personal = projectSettingsValues(
+    input({ ...base, projectKind: "personal" }),
+  );
+  expect(personal.otjRO).toBe(true);
+  expect(personal.otjText).toBe("Only shared projects can be open to join.");
+  personal.otjToggle?.({} as never);
+  expect(onUi).not.toHaveBeenCalled();
+  const shared = projectSettingsValues(
+    input({ ...base, projectKind: "shared" }),
+  );
+  expect(shared.otjRO).toBe(false);
+  shared.otjToggle?.({} as never);
+  expect(onUi).toHaveBeenCalledWith(
+    expect.objectContaining({
+      confirm: expect.objectContaining({
+        command: expect.objectContaining({ kind: "visibility" }),
+      }),
+    }),
   );
 });

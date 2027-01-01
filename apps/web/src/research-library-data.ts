@@ -5,6 +5,7 @@ import {
   DeleteQuoteRequestSchema,
   LibraryEntrySchema,
   LibraryItemSchema,
+  LibraryImportOriginSchema,
   SetItemHiddenReceiptSchema,
   libraryPageSize,
   LibrarySeenResponseSchema,
@@ -13,13 +14,22 @@ import {
   ItemSnapshotRowSchema,
   ItemCountSchema,
   SourceCountsSchema,
+  sourceKeywordPageAgrees,
+  SourceKeywordHitsDeltaSchema,
+  type SourceKeywordHitsPage,
+  SourceKeywordHitsQuerySchema,
+  type SourceKeywordHitsQuery,
   type SourceLoggedCounts,
   type LibraryEntry,
   type LibraryItem,
   type LibrarySource,
 } from "@research-video/contracts";
 import { apiFetch, isDesktopRuntime } from "./api-client.ts";
-import { cloudFetch, requireCurrentResponse } from "./browser-api.ts";
+import {
+  cloudFetch,
+  openingBodyFailure,
+  requireCurrentResponse,
+} from "./browser-api.ts";
 import { verifyHiddenReceipt } from "./source-action-guards.ts";
 
 export type ResearchAuth = Parameters<typeof cloudFetch>[2];
@@ -62,9 +72,20 @@ export class ResearchRequestError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
+}
+
+function retryAfterMs(header: string | null) {
+  if (!header) return undefined;
+  const wait = /^\d+$/u.test(header)
+    ? Number(header) * 1000
+    : Date.parse(header) - Date.now();
+  return Number.isFinite(wait) && wait > 0
+    ? Math.min(wait, 2_147_483_647)
+    : undefined;
 }
 
 export class ResearchScopeError extends Error {}
@@ -83,7 +104,10 @@ export async function readResearch<T>(
   const response = await request(path, init, target);
   if (read) init?.signal?.throwIfAborted();
   requireCurrentResponse(response);
-  const payload: unknown = await response.json().catch(() => undefined);
+  const payload: unknown = await response.json().catch((error: unknown) => {
+    if (response.ok && init?.signal) openingBodyFailure(init.signal, error);
+    return undefined;
+  });
   requireCurrentResponse(response);
   if (read) init?.signal?.throwIfAborted();
   if (!response.ok) {
@@ -94,6 +118,7 @@ export async function readResearch<T>(
         ? error.data.error.message
         : "Research could not complete this request.",
       error.success ? error.data.error.code : undefined,
+      retryAfterMs(response.headers.get("retry-after")),
     );
   }
   return schema.parse(payload);
@@ -130,6 +155,36 @@ export const includePages: [string, string] = ["includePages", "true"];
 
 export function projectPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}`;
+}
+
+/** Resolve only the selected copy, never an arbitrary origin supplied by the caller.
+ * Callers must discard the reader on request/admission or selection change. */
+export async function readImportOrigin(
+  request: ResearchRequest,
+  projectId: string,
+  item: LibraryItem,
+  signal: AbortSignal,
+) {
+  const provenance = item.importProvenance;
+  if (item.projectId !== projectId || !provenance)
+    throw new ResearchScopeError("No imported item in this project.");
+  const origin = await readResearch(
+    request,
+    `${projectPath(projectId)}/items/${encodeURIComponent(item.id)}/import-origin`,
+    LibraryImportOriginSchema,
+    { signal },
+  );
+  if (
+    origin.projectId !== projectId ||
+    origin.itemId !== item.id ||
+    origin.originProjectId !== provenance.originProjectId ||
+    origin.originItemId !== provenance.originItemId ||
+    origin.originVersion !== provenance.originVersion
+  )
+    throw new ResearchScopeError(
+      "Import origin did not match this Library item.",
+    );
+  return origin;
 }
 
 /** One write per Library visit; do not poll or retry an ambiguous receipt. */
@@ -192,6 +247,73 @@ function verifySnapshot<T extends { id: string; projectId: string }>(
     ids.add(row.id);
   }
   return rows;
+}
+
+/** A display-page reader is owned by one request, project and exact query.
+ * The server always returns current order and metadata; only identical row
+ * bodies may be omitted. Refusals clear the cache; aborted reads never install it. */
+export function keywordPageReader(
+  request: ResearchRequest,
+  projectId: string,
+  query: SourceKeywordHitsQuery,
+) {
+  const expected = SourceKeywordHitsQuerySchema.parse(query);
+  type Row = SourceKeywordHitsPage["rows"][number];
+  let cache = new Map<string, { revision: string; row: Row }>();
+  return async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    try {
+      const response = await readResearch(
+        request,
+        `${projectPath(projectId)}/sources/keyword-hits`,
+        SourceKeywordHitsDeltaSchema,
+        {
+          ...jsonWrite("POST", {
+            ...expected,
+            known: [...cache.values()].map(({ revision }) => revision),
+          }),
+          signal,
+        },
+      );
+      signal.throwIfAborted();
+      if (
+        response.projectId !== projectId ||
+        JSON.stringify(response.query) !== JSON.stringify(expected)
+      )
+        throw new ResearchScopeError(
+          "Sources keyword response does not match the current view.",
+        );
+      const next = new Map<string, { revision: string; row: Row }>();
+      const rows = response.rows.map(({ id, revision, row }) => {
+        const prior = cache.get(id);
+        const body =
+          row ?? (prior?.revision === revision ? prior.row : undefined);
+        if (!body || body.source.id !== id || next.has(id))
+          throw new ResearchScopeError("Invalid Sources keyword row revision.");
+        next.set(id, { revision, row: body });
+        return body;
+      });
+      // Every row was checked as it arrived. Checking them all again would
+      // slow the first list.
+      const page: SourceKeywordHitsPage = { ...response, rows };
+      if (!sourceKeywordPageAgrees(page))
+        throw new ResearchScopeError("Invalid Sources keyword response.");
+      const verified = {
+        ...page,
+        rows: page.rows.map(({ source, hits }) => ({
+          source: withLoggedCounts(verifySource(source, projectId)),
+          hits,
+        })),
+      };
+      cache = next;
+      return verified;
+    } catch (error) {
+      if (!signal.aborted) cache.clear();
+      if (error instanceof z.ZodError)
+        throw new ResearchScopeError("Invalid Sources keyword response.");
+      throw error;
+    }
+  };
 }
 
 export async function readSourceSnapshot(
@@ -333,6 +455,65 @@ export function catalogPageReader(
   );
 }
 
+/** A contradictory fresh count must not send the current page backwards. */
+export function lastMatchingLibraryPage(
+  requestedPage: number,
+  matched: number,
+): number | undefined {
+  const last = Math.max(0, Math.ceil(matched / researchPageSize) - 1);
+  return requestedPage > last ? last : undefined;
+}
+
+/** Keep the ordinary reader's revision cache and offset. Only an empty
+ * nonfirst Library page needs a fresh, identically filtered identity snapshot. */
+export function catalogPageWithRecoveryReader(
+  request: ResearchRequest,
+  projectId: string,
+  filterKey: string,
+  sources: boolean,
+  currentRecoveryScope: () => object | undefined,
+  requestedPage: number,
+) {
+  const read = catalogPageReader(request, projectId, filterKey, sources);
+  const matchQuery = new URLSearchParams(filterKey);
+  matchQuery.delete("limit");
+  matchQuery.delete("offset");
+  return async (
+    signal: AbortSignal,
+  ): Promise<{
+    rows: CountedSource[] | LibraryEntry[];
+    recoveryPage?: number;
+    recoveryScope?: object;
+  }> => {
+    const recoveryScope = currentRecoveryScope();
+    const rows = await read(signal);
+    signal.throwIfAborted();
+    if (
+      sources ||
+      !recoveryScope ||
+      currentRecoveryScope() !== recoveryScope ||
+      requestedPage === 0 ||
+      rows.length
+    )
+      return { rows };
+    const matching = await readItemSnapshot(
+      request,
+      projectId,
+      signal,
+      matchQuery,
+    );
+    signal.throwIfAborted();
+    const recoveryPage = lastMatchingLibraryPage(
+      requestedPage,
+      matching.length,
+    );
+    return recoveryPage === undefined ||
+      currentRecoveryScope() !== recoveryScope
+      ? { rows }
+      : { rows, recoveryPage, recoveryScope };
+  };
+}
+
 export function catalogDetailReader(
   request: ResearchRequest,
   projectId: string,
@@ -367,7 +548,7 @@ export type CountedSource = LibrarySource & {
   loggedCounts: SourceLoggedCounts;
 };
 
-function withLoggedCounts(row: LibrarySource): CountedSource {
+export function withLoggedCounts(row: LibrarySource): CountedSource {
   if (row.loggedCounts === undefined)
     throw new Error("Logged counts were missing from the Sources response.");
   return { ...row, loggedCounts: row.loggedCounts };
@@ -465,14 +646,28 @@ export async function setSourceHidden(
   );
 }
 
-/** Delete only a logged quote, at the exact version the user confirmed. */
-export async function deleteLibraryQuote(
+/** Why the server kept an item: hiding it still works (#1058). */
+const keptReasons: Record<string, (noun: string) => string> = {
+  library_item_in_use: (noun) =>
+    `A script uses this ${noun}, so it can’t be deleted.`,
+  library_item_exported: (noun) =>
+    `This ${noun} has been exported, so its record is kept and it can’t be deleted.`,
+  library_item_use_unknown: (noun) =>
+    `VERA couldn’t check whether a script uses this ${noun}, so it wasn’t deleted.`,
+};
+export function keptItemReason(caught: unknown, noun: string) {
+  return caught instanceof ResearchRequestError && caught.code
+    ? keptReasons[caught.code]?.(noun)
+    : undefined;
+}
+
+/** Delete one logged item, at the exact version the user confirmed. */
+export async function deleteLibraryItem(
   request: ResearchRequest,
   item: LibraryItem,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
-  if (item.kind !== "quote") throw new Error("Only quotes can be deleted.");
   let status = 0;
   await readResearch(
     async (...args) => {
@@ -490,7 +685,7 @@ export async function deleteLibraryQuote(
       signal,
     },
   );
-  if (status !== 204) throw new Error("Unexpected quote deletion status.");
+  if (status !== 204) throw new Error("Unexpected item deletion status.");
 }
 
 /** Hide an item from the default Library view for the whole project, or show it. */
@@ -531,6 +726,7 @@ export async function getResearchSource(
 
 export const CaptureReceiptSchema = z.object({
   captureId: z.uuid(),
+  notes: z.string().optional(),
   itemId: z.uuid().optional(),
   sourceId: z.uuid(),
   assets: z.array(

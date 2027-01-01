@@ -349,7 +349,8 @@
         "narrow-large-text"
       ],
       "existingBehaviorEvidence": [
-        "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members"
+        "tests/e2e/browser-auth.spec.ts — RS-DF-10 dialog Project settings keyboard and delayed members",
+        "apps/web/src/project-countdown-card.test.tsx — Wall of Text countdown card wiring (https://github.com/mbelinkie/vera-research-video-clips/issues/1232)"
       ]
     }
   ],
@@ -539,42 +540,10 @@
         {
           "file": "lifted/vera-home-values.ts",
           "text": "not available yet"
-        }
-      ]
-    },
-    {
-      "id": "header.view-settings",
-      "area": "header",
-      "control": "View settings",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
+        },
         {
-          "file": "lifted/vera-header-values.ts",
-          "text": "control === \"view\""
-        }
-      ]
-    },
-    {
-      "id": "source-article.show-images",
-      "area": "source-article",
-      "control": "Show images",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "web-page-body.tsx",
-          "text": "Coming later"
-        }
-      ]
-    },
-    {
-      "id": "source-failed.read-again",
-      "area": "source-failed",
-      "control": "Try reading it again",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/267",
-      "sites": [
-        {
-          "file": "lifted/web-page-failed-values.ts",
-          "text": "No same-source extraction retry is available."
+          "file": "research-account-pages.tsx",
+          "text": "row.aNA ? \"Not available yet\""
         }
       ]
     },
@@ -619,106 +588,14 @@
       ]
     },
     {
-      "id": "library-detail.delete",
-      "area": "library-detail",
-      "control": "⋯ menu: Delete…, for a clip, still or audio item",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1058",
-      "sites": [
-        {
-          "file": "lifted/library-view-values.ts",
-          "text": "Deleting this item type is not supported."
-        }
-      ]
-    },
-    {
-      "id": "library-detail.export-destination",
-      "area": "library-detail",
-      "control": "Export on Desktop: Change…, beside the destination",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1059",
-      "sites": [
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "The local export location is configured outside this sheet."
-        },
-        {
-          "file": "library-detail-export.tsx",
-          "text": "Destination is configured outside this sheet."
-        },
-        {
-          "file": "lifted/library-detail-values.ts",
-          "text": "exDestDisabled: true"
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-asr",
-      "area": "settings",
-      "control": "Project settings: Online transcription",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-asr\", \"Online transcription\""
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-mt",
-      "area": "settings",
-      "control": "Project settings: Online translation",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-mt\", \"Online translation\""
-        }
-      ]
-    },
-    {
-      "id": "settings.svc-tts",
-      "area": "settings",
-      "control": "Project settings: Narration voices",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"svc-tts\", \"Narration voices\""
-        }
-      ]
-    },
-    {
-      "id": "settings.limit",
-      "area": "settings",
-      "control": "Project settings: Monthly limit",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"limit\", \"Monthly limit\""
-        }
-      ]
-    },
-    {
       "id": "settings.presenter",
       "area": "settings",
       "control": "Project settings: Presenter image",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1234",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"presenter\", \"Presenter image\""
-        }
-      ]
-    },
-    {
-      "id": "settings.pace",
-      "area": "settings",
-      "control": "Project settings: Narration pace",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"pace\", \"Narration pace\""
         }
       ]
     },
@@ -738,7 +615,7 @@
       "id": "settings.fmt",
       "area": "settings",
       "control": "Project settings: Video format",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -750,7 +627,7 @@
       "id": "settings.voice",
       "area": "settings",
       "control": "Project settings: Narrator voice",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -762,7 +639,7 @@
       "id": "settings.trlist",
       "area": "settings",
       "control": "Project settings: Transitions",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -774,7 +651,7 @@
       "id": "settings.trans",
       "area": "settings",
       "control": "Project settings: Default transitions",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -786,7 +663,7 @@
       "id": "settings.tpl",
       "area": "settings",
       "control": "Project settings: Graphics templates",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -803,66 +680,6 @@
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"tplfile\", \"Add a template from a file\""
-        }
-      ]
-    },
-    {
-      "id": "settings.wot",
-      "area": "settings",
-      "control": "Project settings: Wall of Text countdown",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"wot\", \"Wall of Text countdown\""
-        }
-      ]
-    },
-    {
-      "id": "settings.still",
-      "area": "settings",
-      "control": "Project settings: Still length",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"still\", \"Still length\""
-        }
-      ]
-    },
-    {
-      "id": "settings.motion",
-      "area": "settings",
-      "control": "Project settings: Image motion",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"motion\", \"Image motion\""
-        }
-      ]
-    },
-    {
-      "id": "settings.bg",
-      "area": "settings",
-      "control": "Project settings: Background behind images",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"bg\", \"Background behind images\""
-        }
-      ]
-    },
-    {
-      "id": "settings.bars",
-      "area": "settings",
-      "control": "Project settings: Hide black bars in footage",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
-      "sites": [
-        {
-          "file": "research-settings-r7.tsx",
-          "text": "[\"bars\", \"Hide black bars in footage\""
         }
       ]
     },
@@ -894,7 +711,7 @@
       "id": "settings.drive",
       "area": "settings",
       "control": "Project settings: Drive uploads",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2253",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
@@ -906,11 +723,27 @@
       "id": "settings.presets",
       "area": "settings",
       "control": "Project settings: Render presets",
-      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/735",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1319",
       "sites": [
         {
           "file": "research-settings-r7.tsx",
           "text": "[\"presets\", \"Render presets\""
+        }
+      ]
+    },
+    {
+      "id": "source-pdf.recognize-text",
+      "area": "source-pdf",
+      "control": "Recognize text",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/1233",
+      "sites": [
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "aria-disabled=\"true\""
+        },
+        {
+          "file": "pdf-reader-controls.tsx",
+          "text": "Not available yet"
         }
       ]
     }

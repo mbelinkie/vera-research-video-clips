@@ -16,9 +16,12 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
 import type { SavedPage, SavedPageWordRange } from "@research-video/contracts";
+import {
+  canRevealSavedPage,
+  type SavedPageRevealTarget,
+} from "./saved-page-reveal.ts";
 import { PdfHighlights } from "./pdf-highlights.tsx";
 import { useResearchImage } from "./research-catalog.tsx";
 import { projectPath, type ResearchRequest } from "./research-library-data.ts";
@@ -104,45 +107,44 @@ const PageText = memo(function PageText({
   return paragraphs;
 });
 
+type StripState = "loading" | "settled";
+
 function Strip({
   request,
   path,
+  index,
   top,
   height,
-  load,
-  scroller,
+  state,
   onDone,
+  onRetry,
 }: {
   request: ResearchRequest;
   path: string;
+  index: number;
   top: number;
   height: number;
-  /** Its turn has come, whether or not it is in view. */
-  load: boolean;
-  scroller: RefObject<HTMLDivElement | null>;
-  onDone(): void;
+  state: StripState | undefined;
+  onDone(index: number): void;
+  onRetry(index: number): void;
 }) {
-  const place = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const wanted = near || load;
+  const image = useResearchImage(
+    request,
+    state ? path : undefined,
+    attempt,
+    undefined,
+    {
+      retryBusy: true,
+    },
+  );
+  // An exhausted 429 still owns the queue's turn. Try again restarts it.
+  const settled = !!image && !image.busy;
   useEffect(() => {
-    if (wanted) return;
-    const observer = new IntersectionObserver(
-      (entries) => entries.some((e) => e.isIntersecting) && setNear(true),
-      { root: scroller.current, rootMargin: "100% 0px" },
-    );
-    observer.observe(place.current!);
-    return () => observer.disconnect();
-  }, [wanted, scroller]);
-  const image = useResearchImage(request, wanted ? path : undefined, attempt);
-  const settled = !!image;
-  useEffect(() => {
-    if (settled) onDone();
-  }, [settled, onDone]);
+    if (state === "loading" && settled) onDone(index);
+  }, [state, settled, index, onDone]);
   return (
     <div
-      ref={place}
       style={{
         position: "absolute",
         insetInline: 0,
@@ -169,7 +171,10 @@ function Strip({
           <button
             type="button"
             onMouseDown={(event) => event.stopPropagation()}
-            onClick={() => setAttempt((n) => n + 1)}
+            onClick={() => {
+              if (image.busy) setAttempt((n) => n + 1);
+              else onRetry(index);
+            }}
           >
             Try again
           </button>
@@ -191,9 +196,12 @@ export function SavedPageView({
   zoom,
   selection,
   mark,
+  keywordReveal,
   locked,
   focusTurn,
   hidden = false,
+  revealTarget,
+  onRevealConsumed,
   onSelect,
 }: {
   request: ResearchRequest;
@@ -204,21 +212,32 @@ export function SavedPageView({
   selection: WordSelection | undefined;
   /** A saved quote's words, or the ones being logged. */
   mark: SavedPageWordRange | undefined;
+  keywordReveal?: { intentId: string; word: number } | undefined;
   /** A quote is being logged, so its words stay as they are. */
   locked: boolean;
   /** Goes up when the page should take the keyboard back from a closed form. */
   focusTurn: number;
   hidden?: boolean;
+  /** Explicit quote navigation, consumed once by the reader. */
+  revealTarget: SavedPageRevealTarget | undefined;
+  onRevealConsumed(target: SavedPageRevealTarget): void;
   onSelect(selection: WordSelection | undefined): void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const { width } = viewport;
   const [caret, setCaret] = useState<number>();
   const [focused, setFocused] = useState(false);
   const [said, setSaid] = useState("");
-  const [stripsDone, setStripsDone] = useState(0);
+  const [stripQueue, setStripQueue] = useState(() => ({
+    request,
+    strips: new Map<number, StripState>(),
+  }));
+  // A change in session invalidates the loaded pictures and starts a fresh queue.
+  if (stripQueue.request !== request)
+    setStripQueue({ request, strips: new Map() });
   // Handlers run between renders, so they read and write the latest here.
   const latest = useRef(selection);
   useLayoutEffect(() => {
@@ -229,7 +248,15 @@ export function SavedPageView({
 
   useLayoutEffect(() => {
     const element = scroller.current!;
-    const measure = () => element.clientWidth && setWidth(element.clientWidth);
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setViewport((current) =>
+        current.width === (width || current.width) && current.height === height
+          ? current
+          : // Keep the last fitted width while hidden; do not reset the zoom/place.
+            { width: width || current.width, height },
+      );
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -301,15 +328,57 @@ export function SavedPageView({
     },
     [index, scale],
   );
-  // Show a saved quote when it opens, not each time the zoom changes.
-  const markStart = mark?.start;
-  const shown = useRef<number | undefined>(undefined);
+  // A new mark is not navigation: refreshes can move it while someone reads.
+  // The owner clears the request after a visible, measured reveal. Remember
+  // handled turns here too, including repeated layout effects before that clear.
+  const handled = useRef<
+    Partial<Record<SavedPageRevealTarget["kind"], number>>
+  >({});
   useLayoutEffect(() => {
-    if (hidden || markStart === shown.current || !scale) return;
-    shown.current = markStart;
-    if (markStart === undefined) return;
-    reveal(markStart, scroller.current!.clientHeight / 4);
-  }, [hidden, markStart, reveal, scale]);
+    const element = scroller.current;
+    if (
+      !element ||
+      !canRevealSavedPage(
+        revealTarget,
+        page.id,
+        index.words.length,
+        {
+          hidden,
+          scale,
+          measuredWidth: width,
+          width: element.clientWidth,
+          height: element.clientHeight,
+        },
+        handled.current,
+      )
+    )
+      return;
+    reveal(revealTarget.start, element.clientHeight / 4);
+    handled.current[revealTarget.kind] = revealTarget.sequence;
+    onRevealConsumed(revealTarget);
+  }, [
+    hidden,
+    revealTarget,
+    page.id,
+    index,
+    reveal,
+    scale,
+    width,
+    viewport.height,
+    onRevealConsumed,
+  ]);
+
+  const shownKeyword = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (
+      !keywordReveal ||
+      !scale ||
+      shownKeyword.current === keywordReveal.intentId
+    )
+      return;
+    shownKeyword.current = keywordReveal.intentId;
+    reveal(keywordReveal.word, scroller.current!.clientHeight / 4);
+  }, [keywordReveal, scale, reveal]);
 
   const lines = useMemo(() => textLines(index), [index]);
   /** The browser's own selection follows, for its menu and screen readers. */
@@ -578,7 +647,44 @@ export function SavedPageView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [index, markFrom, markTo],
   );
-  const oneMoreDone = useCallback(() => setStripsDone((n) => n + 1), []);
+  const stripDone = useCallback((index: number) => {
+    setStripQueue((queue) => {
+      if (queue.strips.get(index) !== "loading") return queue;
+      return { ...queue, strips: new Map(queue.strips).set(index, "settled") };
+    });
+  }, []);
+  const retryStrip = useCallback((index: number) => {
+    setStripQueue((queue) => {
+      const strips = new Map(queue.strips);
+      strips.delete(index);
+      return { ...queue, strips };
+    });
+  }, []);
+  useEffect(() => {
+    if (hidden || !scale || !viewport.height) return;
+    const { scrollTop, clientHeight } = scroller.current!;
+    const bottom = scrollTop + clientHeight;
+    const rasterScale = scale / page.scale;
+    setStripQueue((queue) => {
+      if ([...queue.strips.values()].includes("loading")) return queue;
+      let next: number | undefined;
+      let closest = Infinity;
+      for (const strip of page.strips) {
+        if (queue.strips.has(strip.index)) continue;
+        const distance = Math.max(
+          0,
+          strip.top * rasterScale - bottom,
+          scrollTop - (strip.top + strip.height) * rasterScale,
+        );
+        if (distance < closest) {
+          next = strip.index;
+          closest = distance;
+        }
+      }
+      if (next === undefined) return queue;
+      return { ...queue, strips: new Map(queue.strips).set(next, "loading") };
+    });
+  }, [hidden, scale, viewport.height, page.scale, page.strips, stripQueue]);
   const typing =
     focused && !range && caret !== undefined ? index.words[caret] : undefined;
   const base = `${projectPath(page.projectId)}/saved-pages/${page.id}`;
@@ -609,9 +715,10 @@ export function SavedPageView({
                 path={`${base}/strips/${strip.index}`}
                 top={snap(strip.top)}
                 height={snap(strip.top + strip.height) - snap(strip.top)}
-                load={strip.index <= stripsDone}
-                scroller={scroller}
-                onDone={oneMoreDone}
+                index={strip.index}
+                state={stripQueue.strips.get(strip.index)}
+                onDone={stripDone}
+                onRetry={retryStrip}
               />
             ))}
           <PdfHighlights highlight={marked} />

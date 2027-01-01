@@ -551,32 +551,286 @@ it("still serves the website's files from the same listener", async () => {
   }
 });
 
+async function chromeHeaders(person: Person) {
+  const key = randomBytes(32).toString("hex");
+  const origin = "chrome-extension://" + "a".repeat(32);
+  await catalog.connectChrome(person, {
+    id: randomUUID(),
+    digest: createHash("sha256").update(key, "hex").digest("hex"),
+    origin,
+    expiresAt: new Date(Date.now() + minute),
+  });
+  return { origin, "x-vera-capture-key": key };
+}
+
 it("counts Chrome captures against the paired person and project", async () => {
   const f = setup({ count: { perPerson: 3, perProject: 9, windowMs: minute } });
-  const pair = async (person: Person) => {
-    const key = randomUUID().replaceAll("-", "").repeat(2);
-    const origin = "chrome-extension://" + "a".repeat(32);
-    await catalog.connectChrome(person, {
-      id: randomUUID(),
-      digest: createHash("sha256").update(key, "hex").digest("hex"),
-      origin,
-      expiresAt: new Date(Date.now() + minute),
-    });
+  const paired = async (person: Person) => {
+    const headers = await chromeHeaders(person);
     return () =>
       f.app.inject({
         method: "POST",
         url: `/extension/v1/projects/${shared}/captures`,
-        headers: { origin, "x-vera-capture-key": key },
+        headers,
         payload: {},
       });
   };
-  const aliceCapture = await pair(alice);
-  const bobCapture = await pair(bob);
+  const aliceCapture = await paired(alice);
+  const bobCapture = await paired(bob);
   expect((await f.note(alice, shared)).statusCode).toBe(201);
   expect((await aliceCapture()).statusCode).toBe(400);
   expect((await aliceCapture()).statusCode).toBe(400);
   expect(refusal(await aliceCapture()).code).toBe("person_write_limit");
   expect((await bobCapture()).statusCode).toBe(400);
+});
+
+it("shares daily picture bytes across the browser and paired Chrome", async () => {
+  const picture = () => ({
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://example.org/byte-budget",
+    metadata: { title: "Picture byte budget" },
+    top: { data: png.toString("base64"), width: 2, height: 2 },
+  });
+  const bytes = Buffer.byteLength(JSON.stringify(picture()));
+  const windowMs = 24 * 60 * minute;
+  const f = setup({ bytes: { perPerson: bytes, perProject: bytes, windowMs } });
+  const aliceHeaders = await chromeHeaders(alice);
+  const bobHeaders = await chromeHeaders(bob);
+  const send = (headers: typeof bobHeaders, project: string) =>
+    f.app.inject({
+      method: "POST",
+      url: `/extension/v1/projects/${project}/captures`,
+      headers,
+      payload: picture(),
+    });
+  const startingFiles = await objects();
+  const browser = await f.post(
+    alice,
+    `/api/projects/${shared}/extension-captures`,
+    picture(),
+  );
+  expect(browser.statusCode, browser.body).toBe(201);
+  expect(refusal(await send(aliceHeaders, shared))).toEqual({
+    status: 429,
+    code: "person_storage_limit",
+  });
+  expect(refusal(await send(bobHeaders, shared))).toEqual({
+    status: 429,
+    code: "project_storage_limit",
+  });
+  expect(await objects()).toBe(startingFiles + 1);
+  const allowed = await send(bobHeaders, other);
+  expect(allowed.statusCode, allowed.body).toBe(201);
+  f.advance(windowMs);
+  const retry = await send(aliceHeaders, shared);
+  expect(retry.statusCode, retry.body).toBe(201);
+});
+
+it("shares picture upload slots between the browser and paired Chrome", async () => {
+  const f = setup();
+  const headers = await chromeHeaders(alice);
+  const picture = () => ({
+    kind: "page",
+    requestId: randomUUID(),
+    url: "https://example.org/picture-slots",
+    metadata: { title: "Picture slots" },
+    top: { data: png.toString("base64"), width: 2, height: 2 },
+  });
+  const chrome = () =>
+    f.app.inject({
+      method: "POST",
+      url: `/extension/v1/projects/${shared}/captures`,
+      headers,
+      payload: picture(),
+    });
+  const publish = catalog.library.createExtensionCapture.bind(catalog.library);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const upload = vi.spyOn(catalog.library, "createExtensionCapture");
+  let started = 0;
+  upload.mockImplementation(async (...args) => {
+    if (++started <= usageLimits.media.perPerson) await held;
+    return publish(...args);
+  });
+  const uploads = Array.from({ length: usageLimits.media.perPerson }, () =>
+    f.post(alice, `/api/projects/${shared}/extension-captures`, picture()),
+  );
+  try {
+    await expect.poll(() => started).toBe(usageLimits.media.perPerson);
+    const busy = await chrome();
+    expect(busy.statusCode, busy.body).toBe(429);
+    expect(refusal(busy)).toEqual({
+      status: 429,
+      code: "chrome_capture_refused",
+    });
+  } finally {
+    release();
+    await Promise.all(uploads);
+    upload.mockRestore();
+  }
+  for (const response of await Promise.all(uploads))
+    expect(response.statusCode, response.body).toBe(201);
+  const retry = await chrome();
+  expect(retry.statusCode, retry.body).toBe(201);
+});
+
+it("returns the original Library receipt after the write allowance is used", async () => {
+  const f = setup({ count: { perPerson: 3, perProject: 9, windowMs: minute } });
+  const source = await catalog.library.createSource(bob, shared, {
+    kind: "offline",
+    bibliography: { title: { value: "Receipt fixture", state: "confirmed" } },
+    details: { subtype: "book" },
+  });
+  const items = await Promise.all(
+    ["first", "second"].map(async (text) => {
+      const { id, version } = await catalog.library.createItem(bob, shared, {
+        kind: "quote",
+        sourceId: source.id,
+        content: { text },
+        notes: "",
+        topics: [],
+      });
+      return { itemId: id, version };
+    }),
+  );
+  const payload = { originProjectId: shared, operationId: randomUUID(), items };
+  const send = () =>
+    f.post(bob, `/api/projects/${other}/library/imports`, payload);
+  const original = await send();
+  expect(original.statusCode, original.body).toBe(200);
+  expect(original.json().imported).toBe(2);
+  expect((await f.note(bob, other)).statusCode).toBe(201);
+  const retry = await send();
+  expect(retry.statusCode, retry.body).toBe(200);
+  expect(retry.json()).toEqual(original.json());
+  expect((await send()).statusCode).toBe(200);
+  expect(refusal(await send())).toEqual({
+    status: 429,
+    code: "library_import_lookup_limit",
+  });
+});
+
+it("charges attached capture and asset rows before copying them", async () => {
+  const f = setup({ count: { perPerson: 4, perProject: 9, windowMs: minute } });
+  const url = `https://example.org/${randomUUID()}`;
+  const picture = () => ({
+    kind: "page",
+    requestId: randomUUID(),
+    url,
+    metadata: { title: "Source with capture history" },
+    top: { data: png.toString("base64"), width: 2, height: 2 },
+  });
+  const captureUrl = `/api/projects/${shared}/extension-captures`;
+  const first = await f.post(alice, captureUrl, picture());
+  expect(first.statusCode, first.body).toBe(201);
+  const second = await f.post(alice, captureUrl, picture());
+  expect(second.statusCode, second.body).toBe(201);
+  const { id, version } = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: first.json().sourceId,
+    content: { text: "A quote" },
+    notes: "",
+    topics: [],
+  });
+  const destination = (await catalog.createProject(bob, { name: "Empty" })).id;
+  const importUrl = `/api/projects/${destination}/library/imports`;
+  const payload = {
+    originProjectId: shared,
+    operationId: randomUUID(),
+    items: [{ itemId: id, version }],
+  };
+  const response = await f.post(bob, importUrl, payload);
+  expect(response.statusCode, response.body).toBe(429);
+  expect(refusal(response)).toEqual({
+    status: 429,
+    code: "person_write_limit",
+  });
+  const assertEmpty = async () => {
+    for (const table of [
+      "library_sources",
+      "library_items",
+      "extension_captures",
+      "extension_capture_assets",
+      "library_import_receipts",
+      "library_import_provenance",
+    ]) {
+      const { rows } = await db.query(
+        `SELECT 1 FROM ${table} WHERE project_id=$1`,
+        [destination],
+      );
+      expect(rows, table).toEqual([]);
+    }
+  };
+  await assertEmpty();
+
+  // Each retained picture requires both a capture and an asset row.
+  await db.query(
+    `WITH added AS (
+      INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,page_url)
+      SELECT project_id,gen_random_uuid(),actor_id,kind,request_fingerprint,source_id,page_url
+      FROM extension_captures CROSS JOIN generate_series(1,249)
+      WHERE project_id=$1 AND capture_id=$2
+      RETURNING capture_id
+    )
+    INSERT INTO extension_capture_assets(project_id,capture_id,role,source_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,provenance)
+    SELECT project_id,added.capture_id,role,source_id,object_key || added.capture_id::text,object_version_id,sha256,byte_size,mime_type,width,height,provenance
+    FROM extension_capture_assets CROSS JOIN added
+    WHERE project_id=$1 AND extension_capture_assets.capture_id=$2`,
+    [shared, first.json().captureId],
+  );
+  const uncrowded = setup({
+    count: { perPerson: 1_000, perProject: 2_000, windowMs: minute },
+  });
+  const capped = await uncrowded.post(bob, importUrl, payload);
+  expect(capped.statusCode, capped.body).toBe(409);
+  await assertEmpty();
+});
+
+it("counts each selected Library item toward the write limit before copying", async () => {
+  const f = setup({ count: { perPerson: 2, perProject: 9, windowMs: minute } });
+  const source = await catalog.library.createSource(bob, shared, {
+    kind: "offline",
+    bibliography: { title: { value: "Book", state: "confirmed" } },
+    details: { subtype: "book" },
+  });
+  const item = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "A quote" },
+    notes: "",
+    topics: [],
+  });
+  const second = await catalog.library.createItem(bob, shared, {
+    kind: "quote",
+    sourceId: source.id,
+    content: { text: "Another quote" },
+    notes: "",
+    topics: [],
+  });
+  const payload = {
+    originProjectId: shared,
+    operationId: randomUUID(),
+    items: [item, second].map(({ id, version }) => ({ itemId: id, version })),
+  };
+  const send = () =>
+    f.post(bob, `/api/projects/${other}/library/imports`, payload);
+  const copied = () =>
+    db.query(
+      "SELECT target_item_id FROM library_import_provenance WHERE project_id=$1 AND operation_id=$2",
+      [other, payload.operationId],
+    );
+  expect((await f.note(bob, other)).statusCode).toBe(201);
+  const refused = await send();
+  expect(refused.statusCode, refused.body).toBe(429);
+  expect(refusal(refused)).toEqual({
+    status: 429,
+    code: "person_write_limit",
+  });
+  expect((await copied()).rows).toHaveLength(0);
+  f.advance(minute);
+  expect((await send()).statusCode).toBe(200);
+  expect((await copied()).rows).toHaveLength(2);
 });
 
 it("keeps browser listeners limited by default and one member below a project's share", async () => {
@@ -642,3 +896,65 @@ it("286 lets an archived project be restored and deleted, still charging its mem
   expect((await state(alice, "archive")).statusCode).toBe(200);
   expect((await state(alice, "delete")).statusCode).toBe(200);
 });
+
+it.each([
+  ["person", 3, 9],
+  ["project", 9, 3],
+] as const)(
+  "keeps background POSTs out of the %s allowance for Library saves and edits",
+  async (scope, perPerson, perProject) => {
+    const f = setup({ count: { perPerson, perProject, windowMs: minute } });
+    const project = (await catalog.createProject(alice, { name: randomUUID() }))
+      .id;
+    const source = await catalog.library.createSource(alice, project, {
+      kind: "offline",
+      bibliography: { title: { value: "Fixture", state: "confirmed" } },
+      details: { subtype: "book" },
+    });
+    const base = "/api/projects/" + project;
+    const { admissionEpoch } = await catalog.getOwnMembership(alice, project);
+    const open = () =>
+      f.post(alice, base + "/opened", { mode: "research", admissionEpoch });
+    const seen = () => f.post(alice, base + "/library/seen", {});
+    const hits = () => f.post(alice, base + "/sources/keyword-hits", {});
+    expect((await open()).statusCode).toBe(204);
+    expect((await seen()).statusCode).toBe(200);
+    expect((await hits()).statusCode).toBe(200);
+    const limited = { status: 429, code: scope + "_write_limit" };
+    expect((await seen()).statusCode).toBe(200);
+    expect(refusal(await open())).toEqual(limited);
+    expect(refusal(await seen())).toEqual(limited);
+
+    // Quotes and clips use the same POST and PATCH routes.
+    const save = () =>
+      f.post(alice, base + "/items", {
+        sourceId: source.id,
+        kind: "quote",
+        content: { text: "Saved text" },
+      });
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(201);
+    const edit = await f.app.inject({
+      method: "PATCH",
+      url: base + "/items/" + saved.json().id,
+      headers: alice.headers,
+      payload: { expectedVersion: 1, notes: "Edited" },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await save()).statusCode).toBe(201);
+    expect(refusal(await save())).toEqual(limited);
+    // Both change allowances are full. Listing still has its own two reads.
+    expect((await hits()).statusCode).toBe(200);
+    expect((await hits()).statusCode).toBe(200);
+    const refused = await hits();
+    expect(refusal(refused)).toEqual({
+      status: 429,
+      code: scope + "_read_limit",
+    });
+    expect(refused.headers["retry-after"]).toBe("60");
+    f.advance(minute);
+    expect((await hits()).statusCode).toBe(200);
+    expect((await open()).statusCode).toBe(204);
+    expect((await save()).statusCode).toBe(201);
+  },
+);

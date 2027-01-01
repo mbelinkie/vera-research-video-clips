@@ -10,6 +10,11 @@ import {
 
 type Session = Pick<SqlDatabase, "query">;
 
+export type CaptureCopyBudget = {
+  remaining: number;
+  chargeWrites: ((records: number) => void) | undefined;
+};
+
 // Compare content identities, not mutable citation metadata or storage-owner
 // IDs. Existing source evidence is never overwritten. All queries are scoped
 // to the two already-authorized, locked projects.
@@ -59,6 +64,7 @@ export async function copySourceEvidence(
   target: string,
   targetId: string,
   actorId: string,
+  captures: CaptureCopyBudget,
 ) {
   const args = [target, targetId, origin, originId];
   // Copy completed evidence, not another project's transient recognition lease
@@ -99,6 +105,7 @@ export async function copySourceEvidence(
     null,
     null,
     actorId,
+    captures,
   );
 }
 
@@ -127,28 +134,44 @@ async function copyExtensionCaptures(
   originItem: string | null,
   targetItem: string | null,
   actorId: string,
+  budget: CaptureCopyBudget,
 ) {
-  const { rows } = await tx.query<{ capture_id: string }>(
-    `SELECT c.capture_id FROM extension_captures c
-      WHERE c.project_id=$1 AND c.source_id=$2 AND c.item_id IS NOT DISTINCT FROM $3::uuid
-      AND EXISTS (SELECT 1 FROM extension_capture_assets a WHERE a.project_id=c.project_id AND a.capture_id=c.capture_id)
-      ORDER BY c.created_at,c.capture_id FOR SHARE`,
-    [origin, originSource, originItem],
+  // Start with assets so old receipts without pictures do not add copy work.
+  // Copy exactly these roles, even if a repair adds an asset concurrently.
+  const { rows } = await tx.query<{ capture_id: string; role: string }>(
+    `SELECT a.capture_id,a.role FROM extension_capture_assets a
+      JOIN extension_captures c USING (project_id,capture_id)
+      WHERE a.project_id=$1 AND a.source_id=$2 AND a.item_id IS NOT DISTINCT FROM $3::uuid
+      LIMIT $4 FOR SHARE OF c,a`,
+    [origin, originSource, originItem, budget.remaining + 1],
   );
+  const rolesByCapture = new Map<string, string[]>();
+  for (const { capture_id, role } of rows) {
+    const roles = rolesByCapture.get(capture_id) ?? [];
+    roles.push(role);
+    rolesByCapture.set(capture_id, roles);
+  }
+  const records = rows.length + rolesByCapture.size;
+  if (records > budget.remaining)
+    throw new CatalogConflictError(
+      "This Library copy includes too many saved pictures.",
+    );
+  if (records > 0) budget.chargeWrites?.(records);
+  budget.remaining -= records;
   // Copies keep the time they were captured, because the newest page picture is
   // the one shown for an article.
-  for (const { capture_id } of rows) {
+  for (const [captureId, roles] of rolesByCapture) {
     const capture = randomUUID();
     await tx.query(
-      `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at)
-      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,created_at FROM extension_captures WHERE project_id=$6 AND capture_id=$7`,
-      [target, capture, actorId, targetSource, targetItem, origin, capture_id],
+      `INSERT INTO extension_captures(project_id,capture_id,actor_id,kind,request_fingerprint,source_id,item_id,page_url,created_at,page_note)
+      SELECT $1,$2,$3,kind,request_fingerprint,$4,$5,page_url,created_at,page_note FROM extension_captures WHERE project_id=$6 AND capture_id=$7`,
+      [target, capture, actorId, targetSource, targetItem, origin, captureId],
     );
     await tx.query(
       `INSERT INTO extension_capture_assets(project_id,capture_id,role,source_id,item_id,revision_id,object_key,object_version_id,sha256,byte_size,mime_type,width,height,normalized_rectangles,pixel_rectangles,provenance,published_project_id,published_owner_id)
       SELECT $1,$2,role,$3,$4,gen_random_uuid(),object_key,object_version_id,sha256,byte_size,mime_type,width,height,normalized_rectangles,pixel_rectangles,provenance,coalesce(published_project_id,project_id),coalesce(published_owner_id,capture_id)
-      FROM extension_capture_assets WHERE project_id=$5 AND capture_id=$6`,
-      [target, capture, targetSource, targetItem, origin, capture_id],
+      FROM extension_capture_assets WHERE project_id=$5 AND capture_id=$6 AND role=ANY($7::text[])`,
+      [target, capture, targetSource, targetItem, origin, captureId, roles],
     );
   }
 }
@@ -162,7 +185,11 @@ export async function preparePdfQuoteCopy(
   itemId: string,
 ) {
   const { rows } = await tx.query<{ pdf_page_number: number | null }>(
-    "SELECT pdf_page_number FROM library_items WHERE project_id=$1 AND id=$2",
+    `SELECT coalesce(i.pdf_page_number,i.pdf_typed_page_number,
+      CASE WHEN a.provenance->>'kind'='pdf_page_crop' THEN (a.provenance #>> '{pdfPage,page}')::integer END) AS pdf_page_number
+      FROM library_items i LEFT JOIN library_still_assets a
+      ON a.project_id=i.project_id AND a.item_id=i.id AND a.role='original'
+      WHERE i.project_id=$1 AND i.id=$2`,
     [origin, itemId],
   );
   const page = rows[0]?.pdf_page_number;
@@ -211,6 +238,7 @@ export async function copyItemEvidence(
   targetItem: string,
   actorId: string,
   now: string,
+  captures: CaptureCopyBudget,
 ) {
   await tx.query(
     `INSERT INTO library_still_assets(project_id,item_id,role,object_key,object_version_id,sha256,byte_size,mime_type,width,height,provenance,published_project_id,published_owner_id)
@@ -235,6 +263,7 @@ export async function copyItemEvidence(
     originItem,
     targetItem,
     actorId,
+    captures,
   );
   const { rows } = await tx.query<{ content: unknown; notes: string }>(
     `SELECT i.content,i.notes FROM library_pdf_quote_revisions r

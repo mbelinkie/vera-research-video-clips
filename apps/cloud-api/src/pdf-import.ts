@@ -7,6 +7,9 @@ import {
   PdfFileImportSchema,
   PdfPageNumberSchema,
   PdfQuoteRequestSchema,
+  PdfTypedQuoteRequestSchema,
+  PdfCropRequestSchema,
+  PdfPreparationActionSchema,
   PdfUrlImportSchema,
   type AuthenticatedActor,
 } from "@research-video/contracts";
@@ -18,10 +21,17 @@ import {
   SystemDnsResolver,
 } from "@research-video/providers/public-egress";
 import type { CloudApiDependencies } from "./app.ts";
+import { publishKeptStill } from "./still-import.ts";
 import { mediaSlots } from "./usage-control.ts";
 import { downloadSlots } from "./usage-limits.ts";
 
 const base = "/api/projects/:projectId/pdfs";
+export const pdfPagePicturePath = base + "/:sourceId/pages/:page/picture";
+export const QuotePicturePin = z.strictObject({
+  quoteId: z.uuid(),
+  versionId: z.string().min(1).max(1024),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+});
 const ProjectParams = z.object({ projectId: z.uuid() });
 const SourceParams = ProjectParams.extend({ sourceId: z.uuid() });
 const PageParams = SourceParams.extend({
@@ -152,12 +162,16 @@ export function createPdfImporter({
       bytes,
       url,
       reuseUrl = false,
+      topics = [],
+      savedAt,
     }: {
       title?: string;
       idempotencyKey: string;
       bytes: Uint8Array;
       url?: string;
       reuseUrl?: boolean;
+      topics?: readonly string[];
+      savedAt?: string;
     },
   ) {
     if (bytes.byteLength > MaxPdfBytes)
@@ -176,6 +190,8 @@ export function createPdfImporter({
         pageCount,
         bytes,
         reuseUrl,
+        topics,
+        savedAt,
       );
     const source = CreateSourceRequestSchema.parse({
       kind: "pdf",
@@ -202,6 +218,8 @@ export function createPdfImporter({
     projectId: string,
     input: unknown,
     reuseUrl = false,
+    topics: readonly string[] = [],
+    savedAt?: string,
   ) {
     const { url, idempotencyKey } = PdfUrlImportSchema.parse(input);
     const address = new URL(url);
@@ -217,6 +235,7 @@ export function createPdfImporter({
           projectId,
           address.href,
           idempotencyKey,
+          topics,
         )
       : await catalog.library.replayPdfUrlImport(
           actor,
@@ -231,6 +250,8 @@ export function createPdfImporter({
       idempotencyKey,
       bytes,
       reuseUrl,
+      topics,
+      ...(savedAt && { savedAt }),
     });
   }
   return { publish, fromUrl, enterSlot };
@@ -243,6 +264,7 @@ export function registerPdfRoutes(
   {
     catalog,
     authenticate,
+    authoringPassagePictures,
     pdfProcessor: processor = pdfProcessor,
   }: CloudApiDependencies,
   importer: PdfImporter,
@@ -308,6 +330,70 @@ export function registerPdfRoutes(
     return reply.code(201).send(source);
   });
 
+  app.get(base + "/:sourceId/preparation", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfPreparation(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.post(
+    base + "/:sourceId/pages/:page/preparation",
+    async (request, reply) => {
+      const { projectId, sourceId, page } = PageParams.parse(request.params);
+      return reply.send(
+        await catalog.library.changePdfPreparation(
+          writer(request),
+          projectId,
+          sourceId,
+          page,
+          PdfPreparationActionSchema.parse(request.body),
+        ),
+      );
+    },
+  );
+
+  app.post(base + "/:sourceId/remove-unused", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.removeUnusedPdf(
+        writer(request),
+        projectId,
+        sourceId,
+        request.body,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/quote-pages", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    return reply.send(
+      await catalog.library.getPdfQuotePageSummary(
+        await authenticate(request),
+        projectId,
+        sourceId,
+      ),
+    );
+  });
+
+  app.get(base + "/:sourceId/thumbnail", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const thumbnail = await catalog.library.getPdfThumbnail(
+      await authenticate(request),
+      projectId,
+      sourceId,
+    );
+    return reply
+      .type(thumbnail.contentType)
+      .header("etag", `"${thumbnail.sha256}"`)
+      .header("x-content-type-options", "nosniff")
+      .send(thumbnail.bytes);
+  });
+
   app.get(base + "/:sourceId/document", async (request, reply) => {
     const { projectId, sourceId } = SourceParams.parse(request.params);
     const object = await catalog.library.getPdfDocument(
@@ -337,6 +423,54 @@ export function registerPdfRoutes(
     return reply.code(201).send(quote);
   });
 
+  app.post(base + "/:sourceId/typed-quotes", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const quote = await catalog.library.capturePdfQuote(
+      writer(request),
+      projectId,
+      sourceId,
+      PdfTypedQuoteRequestSchema.parse(request.body),
+      (bytes, page) => processor.renderPage(bytes, page),
+      processor.inspectPage
+        ? (bytes, page) => processor.inspectPage!(bytes, page)
+        : undefined,
+    );
+    return reply.code(201).send(quote);
+  });
+
+  app.post(base + "/:sourceId/stills", async (request, reply) => {
+    const { projectId, sourceId } = SourceParams.parse(request.params);
+    const { page, documentSha256, crop, ...metadata } =
+      PdfCropRequestSchema.parse(request.body);
+    const actor = writer(request);
+    const kept = await catalog.library.preparePdfCropPage(
+      actor,
+      projectId,
+      sourceId,
+      page,
+      documentSha256,
+      (bytes, n) => processor.renderPage(bytes, n),
+      processor.inspectPage
+        ? (bytes, n) => processor.inspectPage!(bytes, n)
+        : undefined,
+    );
+    const still = await publishKeptStill(
+      catalog,
+      actor,
+      projectId,
+      metadata,
+      Buffer.from(kept.bytes),
+      {
+        kind: "pdf_page_crop",
+        crop,
+        pdfPage: { page, documentSha256 },
+      },
+      sourceId,
+      kept,
+    );
+    return reply.code(201).send(still);
+  });
+
   // Discover a pin from an explicitly selected native PDF quote. This does
   // not change the legacy quote payload, nor create a representation on read.
   app.get(
@@ -356,13 +490,18 @@ export function registerPdfRoutes(
     },
   );
 
-  app.get(base + "/:sourceId/pages/:page/picture", async (request, reply) => {
+  app.get(pdfPagePicturePath, async (request, reply) => {
     const { projectId, sourceId, page } = PageParams.parse(request.params);
+    const query = request.query as Record<string, unknown>;
+    const pin = authoringPassagePictures
+      ? QuotePicturePin.parse(query)
+      : undefined;
     const object = await catalog.library.getPdfPagePicture(
       await authenticate(request),
       projectId,
       sourceId,
       page,
+      pin,
     );
     return reply
       .type(object.contentType)

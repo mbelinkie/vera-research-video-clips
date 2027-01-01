@@ -133,7 +133,7 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
       );
       const rows = async () =>
         (
-          await db.query(
+          await db.query<{ captures: object[]; sources: object[] }>(
             "SELECT (SELECT jsonb_agg(to_jsonb(c)) FROM extension_captures c) AS captures,(SELECT jsonb_agg(to_jsonb(s)) FROM library_sources s) AS sources",
           )
         ).rows;
@@ -155,9 +155,32 @@ describe.skipIf(!adminUrl || !pgBin)("saved pages on real PostgreSQL", () => {
         "0118_discord_account_identities",
         "0118_project_rights_basis",
         "0119_role_change_member_version",
+        "0119_translation_estimate_acceptance",
         "0121_project_creation_permission",
+        "0122_pdf_preparation",
+        "0123_pdf_typed_quote",
+        "0124_export_target_worker",
+        "0125_capture_topics",
+        "0126_source_keyword_text_hits",
+        "0127_account_registration_requests",
+        "0128_youtube_comments",
+        "0129_provider_reservation_pricing",
+        "0130_registration_mail_attempts",
+        "0131_registration_approval_revision",
+        "0135_library_import_attribution",
+        "0136_extension_page_notes",
+        "0137_clip_footage_confirmations",
       ]);
-      expect(await rows()).toEqual(before);
+      // 0136 gives every capture an empty note. Nothing else may differ.
+      expect(await rows()).toEqual(
+        before.map((row) => ({
+          ...row,
+          captures: row.captures.map((saved) => ({
+            ...saved,
+            page_note: null,
+          })),
+        })),
+      );
       const receipt = await catalog.library.getExtensionCapture(
         actor,
         project.id,

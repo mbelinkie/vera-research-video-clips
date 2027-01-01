@@ -15,22 +15,31 @@ export class InvalidPdf extends Error {
 export interface PdfProcessor {
   validate(bytes: Uint8Array): Promise<number>;
   renderPage(bytes: Uint8Array, page: number): Promise<Uint8Array>;
+  preparePage?(bytes: Uint8Array, page: number): Promise<PreparedPdfPage>;
   inspectPage?(
     bytes: Uint8Array,
     page: number,
   ): Promise<QualifiedPdfPageGeometry | null>;
 }
 
+export type PreparedPdfPage = {
+  hasText: boolean;
+  label: string | null;
+  thumbnail: Uint8Array | null;
+};
+
 type PdfResult =
+  | { preparation: PreparedPdfPage }
   | { pageCount: number }
   | { picture: Uint8Array }
+  | { textPages: string[] }
   | { geometry: QualifiedPdfPageGeometry | null }
   | { pageBox: PdfPageRepresentationV1["pageBox"] };
 
 async function processPdf(
   bytes: Uint8Array,
   page?: number,
-  inspection?: "native-page" | "capture",
+  inspection?: "native-page" | "capture" | "text" | "prepare",
 ): Promise<PdfResult> {
   if (
     bytes.byteLength > MaxPdfBytes ||
@@ -93,8 +102,23 @@ export async function inspectCapturePdf(bytes: Uint8Array) {
   return result.pageBox;
 }
 
+export async function preparePdfPage(bytes: Uint8Array, page: number) {
+  PdfPageNumberSchema.parse(page);
+  const result = await processPdf(bytes, page, "prepare");
+  if (!("preparation" in result)) throw new Error("Missing PDF preparation.");
+  return result.preparation;
+}
+
 export const pdfProcessor: PdfProcessor = {
   validate: validatePdf,
   renderPage: renderPdfPage,
   inspectPage: inspectPdfPage,
+  preparePage: preparePdfPage,
 };
+
+/** Read only retained text, in page order; no OCR, rendering or live fetch. */
+export async function extractPdfText(bytes: Uint8Array): Promise<string[]> {
+  const result = await processPdf(bytes, undefined, "text");
+  if (!("textPages" in result)) throw new Error("Missing PDF text result.");
+  return result.textPages;
+}

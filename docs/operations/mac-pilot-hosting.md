@@ -1,4 +1,4 @@
-# VERA Research #53: friends-only hosting on the Producer's MacBook
+# VERA Research #53: VERA-account pilot hosting on the Producer's MacBook
 
 **What this is.** A few invited friends can use the Research website while the
 Producer's MacBook is awake and online. There is **no uptime guarantee** and
@@ -8,23 +8,20 @@ offline, friends see a Cloudflare error page and an open tab shows
 saved work is safe."
 
 **What is not switched on by this work.** No tunnel, domain, Cloudflare
-Access application, Cognito pool, metered storage or real Research data was
+configuration, Cognito pool, metered storage or real Research data was
 created, bought or exposed. Going live is the separate Producer-approved
 checklist below.
 
 ## How it fits together
 
 ```
-friend's browser ──HTTPS──► Cloudflare Access (invite list: emails)
-                               │  signed Cf-Access-Jwt-Assertion
-                               ▼
-                         Cloudflare Tunnel (outbound-only from the Mac;
+Browser / Chrome extension ──HTTPS──► Cloudflare Tunnel (outbound-only from the Mac;
                                │            no router ports are opened)
                                ▼
   Mac: cloudflared ──► 127.0.0.1:43211  Research API + built website
-                        │   1. verifies the Access token again (fails closed)
-                        │   2. Cognito browser session (#51)
-                        │   3. project membership on every request (#49/#52)
+                        │   1. Cognito browser session or separately paired Chrome key
+                        │   2. VERA account admission and project membership
+                        │   3. bounded login, pairing, write and storage limits
                         ├──► PostgreSQL on 127.0.0.1 only (#50), never tunnelled
                         └──► private transcript folder (#50)
        127.0.0.1:43212  optional Producer website + Chrome capture, never tunnelled
@@ -32,25 +29,28 @@ friend's browser ──HTTPS──► Cloudflare Access (invite list: emails)
                         Never tunnelled; refuses any proxy/Cloudflare header.
 ```
 
-Defense in depth on the public path: Cloudflare Access at the edge,
-`cloudflared` itself validating the Access token (`originRequest.access`),
-the API validating it again with the Access signing keys, then Cognito and
-project permissions. Removing or misconfiguring the Access application
-therefore locks everyone out instead of exposing the sign-in page.
+The public sign-in shell is reachable without an email invitation at Cloudflare
+(#979). VERA's Cognito account admission, session/CSRF checks, separately
+revocable Chrome pairing keys and project membership protect private data.
+Public sign-up remains disabled. No Access JWT or email header authenticates
+a VERA actor. The network-key limiter trusts a single validated connecting-IP
+header only from the configured proxy peer, with a shared fallback and global
+caps; verify Cloudflare's header overwrite behavior during authorized cutover.
+The independent public-path security review (#278) must cover this boundary
+before outsiders are invited. The separate account request page (#875) stays
+disabled until its own approval.
 
-**Discord sign-in (#1047) is not an alternative to Cloudflare Access.**
+**Discord sign-in (#1047) remains separately gated.**
 The server foundation is disabled by default (`DISCORD_SIGN_IN_ENABLED` is
-off unless exactly `true`); the current explicit-email Access policy,
-Cognito pool, People operator and origin checks remain unchanged. Do not
-enable it on the pilot: email-free users still cannot traverse today's
-edge. The separate ingress decision, screens #1045 and security review #278
-are release prerequisites. See [the gate decision](../research/discord-sign-in.md).
+off unless exactly `true`); the Cognito pool, People operator and origin checks remain required. Do not
+enable it on the pilot until the approved ingress cutover, screens #1045 and
+security review #278 are complete. See [the gate decision](../research/discord-sign-in.md).
 No public bypass, real Discord credentials or additional service is approved.
 
 The pilot uses its own port (`CLOUD_API_PORT=43211`); the tools refuse the
 development default 43111. The tunnel runs under a supervisor that starts
 `cloudflared` only after confirming, on the operator port, that the pilot API
-(with the expected public origin) is what's running, and stops it within
+(with the expected public origin, dedicated port and explicit VERA mode) is what's running, and stops it within
 about a minute if that stops being true. The development bearer API also
 refuses any request carrying Cloudflare tunnel headers. Together these mean a
 development server can never end up behind the tunnel.
@@ -63,14 +63,16 @@ moved to the separate operator port, why the public port no longer serves
 ## Open Research offline on the Producer’s Mac
 
 The pilot API, local PostgreSQL and transcript folder must be running.
-Keep the existing production Cognito and Cloudflare configuration. The API
+Keep the existing production Cognito and outbound tunnel configuration. The API
 still protects the public website when the tunnel reconnects. Local sign-in
 uses the existing catalog account without contacting either provider.
 
-1. After registering the Producer once through hosted sign-in, set
-   `PILOT_PEOPLE_PRODUCER_SUBJECT` in the private `pilot.env` to that account’s
-   exact `cognito:<configured issuer>#<immutable sub>`. No People operator
-   token or management permissions are needed for local sign-in.
+1. Set `PILOT_PEOPLE_PRODUCER_SUBJECT` in the private `pilot.env` before the
+   Producer’s first hosted sign-in. Use the exact
+   `cognito:<configured issuer>#<immutable sub>` from the Producer’s Cognito
+   account. Sign in through the hosted site and save the Producer’s profile
+   once before using the local launcher. No People operator token or
+   management permissions are needed for local sign-in.
 2. Set `PILOT_OWNER_PORT=43212` in the same file and restart the pilot API.
    Use a dedicated unused port distinct from the public and operator ports.
    **Never add this port to the tunnel.** Leave this setting absent to disable
@@ -117,24 +119,21 @@ operator's explicit approval. Do not create new credentials or broaden the
 existing pilot permissions just to make this panel work.
 
 The existing private `pilot.env` must identify the same Cognito issuer,
-HTTPS public origin and Cloudflare Access audience as the running browser
-service. The following additional settings are opt-in; values below are
+HTTPS public origin and exact Producer subject as the running browser
+service, with `PILOT_PUBLIC_AUTH_MODE=vera`. Both the People and queue private
+operator clients require protocol 2; mixed versions refuse operations. The following additional settings are opt-in; values below are
 descriptions, not credentials.
 
 | Private setting                 | Meaning                                                                                                                                                                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact existing Producer subject, `cognito:<configured issuer>#<immutable sub>`, owning the selected shared project.                                                                                                          |
+| `PILOT_PEOPLE_PRODUCER_SUBJECT` | Exact Producer subject, `cognito:<configured issuer>#<immutable sub>`. Set it before the first hosted sign-in. People operations require the Producer to own the selected shared project.                                    |
 | `PILOT_PEOPLE_TOKEN_FILE`       | Absolute path to a separate owner-private regular file (0600), containing a random base64url token of 43–128 characters. The service and controls read it independently; never use a browser token or Cognito client secret. |
 | `PILOT_PEOPLE_AWS_ACCOUNT`      | Expected 12-digit AWS account for the configured Cognito pool.                                                                                                                                                               |
 | `PILOT_PEOPLE_AWS_PROFILE`      | Existing named, authorized AWS CLI profile on the Mac. The profile must be usable from the Finder-launched process; no automatic login or credential discovery.                                                              |
+| `PILOT_PEOPLE_SOLE_WRITER`      | Set to `yes` only when the Producer confirms no other operator changes the same account or membership during People operations. Otherwise mutations are refused.                                                             |
 | `PILOT_PEOPLE_AWS_CLI`          | Absolute path to the installed AWS CLI v2 executable.                                                                                                                                                                        |
-| `PILOT_PEOPLE_CF_ACCOUNT`       | Expected Cloudflare account ID.                                                                                                                                                                                              |
-| `PILOT_PEOPLE_CF_APP`           | Exact self-hosted Access application ID matching the HTTPS hostname and configured audience.                                                                                                                                 |
-| `PILOT_PEOPLE_CF_POLICY`        | Existing single application-specific explicit-email Allow policy ID.                                                                                                                                                         |
-| `PILOT_PEOPLE_CF_TOKEN_FILE`    | Absolute path to an owner-private regular file (0600) holding the existing scoped management API token. This is not the tunnel credential.                                                                                   |
-| `PILOT_PEOPLE_SOLE_WRITER`      | Set to `yes` only when the Producer agrees that no other panel, console, automation or operator edits this policy during People operations. Otherwise the panel refuses mutations.                                           |
 
-Leave both token files outside the repository, and do not paste their contents
+Leave the private token file outside the repository, and do not paste their contents
 into the panel, issue, acceptance comment, logs or shell arguments. The local
 operator endpoint is separately authenticated on the existing loopback operator
 port (default 43114); never tunnel it. The private token and Producer subject
@@ -144,33 +143,24 @@ deployment.
 
 The AWS profile must already have the appropriate authority for the exact
 pool: identity/pool and user reads, admin-create, enable/disable and global
-sign-out. The Cloudflare token must already be authorized to read the exact
-application and its policies and update the designated application-specific
-policy. Incomplete pagination, malformed results, conflicting identities,
-unknown policy fields, alternate Allow/Bypass/service-token rules, missing
-credentials and provider failures fail closed. Consult the current provider
+sign-out. Incomplete pagination, malformed results, conflicting identities,
+missing credentials and provider failures fail closed. Consult the current provider
 documentation before configuring:
 
 - [AWS Cognito admin-create-user](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-create-user.html)
 - [AWS Cognito admin-user-global-sign-out](https://docs.aws.amazon.com/cli/latest/reference/cognito-idp/admin-user-global-sign-out.html)
-- [Cloudflare list application policies](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/list/)
-- [Cloudflare update application policy](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/update/)
-
-The application-specific policy update API is deprecated and updates the
-whole policy rather than a conditional email patch. The panel rereads and
-compares before and after each write, preserves the other policy fields and
-email ordering, and refuses ambiguous or unsupported topology. There is no
-provider atomic compare-and-swap guarantee. Do not edit the policy concurrently.
-If the API no longer supports the designated application-specific policy,
-stop and reconcile it manually rather than adapting a broader reusable policy.
+  No Cloudflare management token or policy-writing authority is needed.
+  Compare-before-write and journal exclusion remain required for the account
+  and catalog; do not concurrently change the same account or membership
+  through another console.
 
 Open People, press **Refresh** to load the eligible shared projects, choose
-one, then refresh its roster. Ordinary status polling does not contact either
-management provider. The roster is a dated private observation, not an
+one, then refresh its roster. Ordinary status polling does not contact the
+management providers. The roster is a dated private observation, not an
 authorization token. Unknown is not absent; a mismatch is not proof that a
 grant should be created or removed. Choose the exact email and role, check
 the project and deployment in the confirmation, then Invite or Remove.
-Editor and Researcher both currently store Researcher; Viewer is read-only.
+Editor and Researcher currently have the same Research permissions; Viewer is read-only.
 No owner/admin invitation, password reset, automatic resend or self-sign-up
 is offered. The initial Cognito account may require an initial password
 change; the panel does not claim that the invitation email was received.
@@ -200,16 +190,12 @@ way never leaves a project without an owner:
   be invited again until **Retry** has finished.
 
 Retry works from any shared project you own. After the catalog, removal disables
-the Cognito account, confirms its global sign-out and removes the exact Access
-email. Research history and the account's identity are kept. Invitations the
+the Cognito account, confirms its global sign-out. Research history and the account's identity are kept. Invitations the
 person sent are revoked. Transcriptions they queued stay in the queue, where you
 can cancel them.
 
 A pending invitation or an ambiguous identity is still refused. If somebody
-else's project has invited the person, ask its Producer to withdraw that first. The panel never revokes all
-Cloudflare application tokens or all user sessions across unrelated
-applications. An existing edge token may remain valid until expiry; the VERA
-catalog/session fence is what rejects the removed subject on its next request.
+else's project has invited the person, ask its Producer to withdraw that first. The VERA catalog/session fence rejects the removed subject on its next request.
 Already admitted work is not promised to be cancelled mid-request.
 
 A failed operation stops at the recorded layer. Refresh and inspect the
@@ -229,10 +215,10 @@ but no credentials or raw responses. Do not share it or copy it into an
 acceptance report. If a process crashes while holding `state/people/operation.lock`,
 close the controls and establish that no People operation is still running
 before removing **only the empty lock directory**. Do not delete or rewrite the
-journal to clear a conflict; inspect the three providers and retain the evidence.
+journal to clear a conflict; inspect both providers and retain the evidence.
 If a record is corrupt, missing required evidence or the journal is full,
 stop for operator reconciliation. The demo has an in-memory roster and
-journal only; `partial@example.test` simulates a one-time account failure,
+journal only; `partial@example.test` simulates a one-time membership failure,
 `unknown@example.test` is refused as unknown, and
 `producer@example.test` is protected.
 
@@ -246,6 +232,28 @@ Do not use an owner, existing collaborator, or account with other project
 grants. The automated tests use synthetic providers and do not establish
 live credentials, provider availability or real invitation delivery.
 
+## Account request email
+
+1. On the VERA Google account, use [2-Step Verification and create an app
+   password](https://support.google.com/accounts/answer/185833) for VERA.
+2. Add `VERA_SMTP_ADDRESS` and `VERA_SMTP_APP_PASSWORD` to the Mac’s private
+   mode-0600 `pilot.env`, one `KEY=VALUE` per line. Use the full Gmail
+   address and the generated app password. Research reads them at API
+   startup. Keep both values in that file.
+3. When the account owner is ready to check delivery, run
+   `npm run pilot -- test-email` on the Mac and enter their email address
+   at the hidden prompt. It submits one message from VERA. Check the inbox
+   and spam folder to confirm it arrived. This command works with registration off.
+
+Research uses the VERA Administrator’s verified sign-in address for new
+account request alerts. If SMTP refuses a message before accepting it,
+Research retries after 30 seconds, then doubles the delay up to an hour.
+If Research stops after recording the attempt, or loses the SMTP reply after
+transmitting the message, it holds that attempt to avoid a duplicate.
+An approval link that arrived still works for seven days. With email delivery
+configured, the owner can see approval delivery problems in **Review**, even
+while new account requests are turned off.
+
 ## Commands (`npm run pilot -- <command>`)
 
 With the shared catalog switched on (`PILOT_SHARED_CATALOG=on`, off today), several of
@@ -256,22 +264,22 @@ All commands read the private env file at
 `PILOT_ENV_FILE`). It must be `chmod 600`; secrets never go in a plist,
 command line or log.
 
-| Command                                | What it does                                                                                                                                                                                                                          |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                                          |
-| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, worker and queue, tunnel, restarts in 24h, Access/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
-| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the pilot LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                                              |
-| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                                              |
-| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                                           |
-| `stop` / `start`                       | Stops the tunnel, worker and API / starts the API and configured worker. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                |
-| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                                                 |
-| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                                               |
-| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                                            |
-| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                                        |
-| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                                         |
-| `install [--load\|--dry-run]`          | Writes the pilot LaunchAgents. `--load` starts the API and configured worker and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                |
-| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                                               |
-| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                                         |
+| Command                                | What it does                                                                                                                                                                                                                             |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`                                | Preflight: settings valid, website built, PostgreSQL tools present, backup key private, destination present.                                                                                                                             |
+| `status` (`--json`)                    | Friends can reach it now? API, PostgreSQL, worker and queue, tunnel, restarts in 24h, admission/sign-in failure counts, last good backup and drill, free disk, and a "Needs attention" list. Exit code 2 when something needs attention. |
+| `update` (`--recover`)                 | Builds fetched `main` in a release folder and updates the pilot LaunchAgents. A failed startup restores the previous release and its catalog. `--recover` resumes an interrupted update.                                                 |
+| `connect`                              | Saves open-access intent and requests the tunnel (requires the exact pilot API). Check status for observed reachability.                                                                                                                 |
+| `disconnect`                           | **Stops outside access immediately**, and confirms the tunnel job is gone before saying so. Research keeps running locally.                                                                                                              |
+| `stop` / `start`                       | Stops the tunnel, worker and API / starts the API and configured worker. Remote access follows saved consent; a stopped or paused tunnel stays closed.                                                                                   |
+| `list-projects`                        | Lists local project names and UUIDs for an explicit export selection.                                                                                                                                                                    |
+| `export-project PROJECT_UUID DIR`      | Exports one project to a new dated folder inside an existing absolute parent directory.                                                                                                                                                  |
+| `backup`                               | Takes a consistent backup now (see below).                                                                                                                                                                                               |
+| `drill`                                | Restores the newest off-device backup into a throwaway database and checks it.                                                                                                                                                           |
+| `recover FILE DIR`                     | Disaster recovery into a new database and folder (see below).                                                                                                                                                                            |
+| `install [--load\|--dry-run]`          | Writes the pilot LaunchAgents. `--load` starts the API and configured worker and schedules backup/drill. Remote access follows saved consent; never implicitly adopts a legacy tunnel.                                                   |
+| `tunnel-config`                        | Writes the validated `cloudflared.yml`.                                                                                                                                                                                                  |
+| `backup-key create\|show\|fingerprint` | Creates the backup key or shows it for your password manager.                                                                                                                                                                            |
 
 ## Portable project export (#272)
 
@@ -525,9 +533,9 @@ or opening access requires separate authorization.
    available, selectable transcript. If language confirmation is required,
    confirm it in Research. Log a short clip, restart the approved installation
    and reopen the same project. Check the saved range and transcript.
-3. With a second job processing, start a backup. Check that publication
-   waits while writes drain. After the barrier clears, verify a single
-   finished transcript. Restore the backup into an isolated drill database
+3. With a second job processing, start a backup. Check that saving and
+   publication carry on while it runs, and that there is a single finished
+   transcript. Restore the backup into an isolated drill database
    and verify all referenced objects. Never restore over the running pilot
    for this check.
 4. In a disposable configuration with the required tool absent, verify
@@ -563,8 +571,8 @@ reinstalled from the durable checkout.
 
 Configure two distinct Healthchecks.io checks on an approved free account:
 reachability, with a 60-second period and 900-second grace and **manual
-resume / sticky pause enabled**; backup, on the nightly schedule with a
-stale threshold consistent with the 36-hour warning. Use one phone
+resume / sticky pause enabled**; backup, with a 1-hour period and 2-hour grace
+to match the `status` warning (daily and 36 hours with the shared catalog). Use one phone
 integration per check (ntfy if supported, otherwise an approved push
 integration), down/recovery transitions only, no periodic success reminders.
 No monitoring account or subscription is created by the application.
@@ -576,11 +584,9 @@ into chat, logs, plists or command lines:
   check UUIDs, not URLs.
 - `PILOT_MONITOR_MANAGEMENT_KEY`: the check-management API key for that
   dedicated monitor project.
-- `PILOT_MONITOR_ACCESS_CLIENT_ID` and
-  `PILOT_MONITOR_ACCESS_CLIENT_SECRET`: an approved narrow Cloudflare Access
-  service identity for the existing protected application; no user/project
-  grants. If the identity cannot traverse all existing Access/BFF guards,
-  do not weaken them. Public proof remains unavailable.
+  No Cloudflare service token, browser cookie or pairing key is needed. Remove
+  the former `PILOT_MONITOR_ACCESS_CLIENT_ID` and
+  `PILOT_MONITOR_ACCESS_CLIENT_SECRET` from the active private file.
 
 After setting up the checks, explicitly `connect` to arm the reachability
 monitor (including when access was already open). `disconnect` / `stop`
@@ -588,10 +594,14 @@ close access independently of the monitor and request sticky pause. If status
 shows an unconfirmed command, verify the provider dashboard and correct
 the monitor there; never reopen access just to silence an alert. A positive
 heartbeat requires saved consent, exact origin **and** port, healthy
-operator database, ready tunnel and a noncached protected HTTPS anonymous
-session response. The external service detects loss of these heartbeats
+operator database, ready tunnel and a fresh, noncached HTTPS anonymous VERA session response
+(`/cloud-api/api/session` returns both `authenticated: false` and
+`registered: false`, with `Cache-Control: no-store`; redirects and cached
+responses are refused). The external service detects loss of these heartbeats
 even when the Mac is dead; it does not independently test each friend's
-network, sign-in or permissions. Status shows last proof and acknowledged
+network, sign-in or permissions. The public observation is separate from alert configuration: a healthy
+local API or tunnel alone never establishes public proof, even when no
+alert monitor is configured. Status shows last proof and acknowledged
 receipts, not proof of phone delivery. On battery or with the lid closed,
 access is best effort. A backup alert follows only a recorded terminal
 failure after the existing retry policy, or a missed backup; a later
@@ -667,11 +677,18 @@ acceptance or an uptime promise.
 
 ## Backups
 
-Nightly at `PILOT_BACKUP_HOUR` (default 3 am), with reduced CPU/disk priority:
+Every hour at quarter past, with reduced CPU/disk priority. If the Mac slept
+through it, launchd runs one backup on wake; after a restart the next one is at
+the next quarter past. With the shared catalog on, the backup closes both
+services while it runs, so it stays nightly at `PILOT_BACKUP_HOUR` (default
+3 am).
 
-1. #50 consistent backup: the write gate pauses saves (they return "try again
-   shortly"), in-flight writes drain via the operator port, then a PostgreSQL
-   dump plus the exact transcript object versions and a checksummed manifest.
+1. A PostgreSQL dump plus the exact transcript object versions and a
+   checksummed manifest, copied **while people keep saving**: the dump and the
+   inventory share one snapshot, and stored versions never change. If something
+   is deleted before it is copied, the backup fails and is retried. Only the
+   backup taken during `update`, when the services are stopped, takes the
+   write gate.
 2. Packed and **encrypted on the Mac** (AES-256-GCM, 1 MB authenticated chunks,
    per-file key from the master key). Tampering, truncation, reordering or the
    wrong key is detected; nothing is restored from a damaged file.
@@ -680,9 +697,13 @@ Nightly at `PILOT_BACKUP_HOUR` (default 3 am), with reduced CPU/disk priority:
    replacing an existing file, with the folder entry flushed to disk, then
    **re-read and fully verified** at the destination before anything is
    pruned.
-4. Retention: newest 3, plus one per day for 14 days, one per ISO week for 8
-   weeks and one per month for 12 months. Only exact backup file names are
-   ever deleted.
+4. Retention: the newest 24, plus the newest of each of the last 24 hours, 30
+   days, 8 ISO weeks and 12 months that have a backup. Time asleep does not
+   shorten that history. Known limit (#1256): a manual backup made before that
+   hour's scheduled one counts as that hour's backup, so the oldest hourly
+   backup can be deleted early, normally less than an hour before the next
+   scheduled run would delete it. The daily, weekly and monthly backups are not
+   shortened. Only exact backup file names are ever deleted.
 5. A failure is recorded, shown first in `status`, and pops a macOS
    notification. Nothing fails silently.
 
@@ -692,7 +713,23 @@ the newest off-device backup, restores it into a brand-new
 (dump checksum, every pinned object hash, table counts and digests), then
 deletes both. The drill reports the number of Library audio files verified,
 and `status` retains that number in the last successful drill record.
-`status` flags a backup older than 36 h or a drill older than 8 days.
+`status` flags a backup older than 3 h (36 h with the shared catalog) or a drill
+older than 8 days.
+
+**Space:** about 70 files are kept, so allow 70 times the newest backup's size in
+the destination (9.4 MB each on December 29, 2026: about 0.7 GB). Each hourly
+upload is a full copy, about 0.23 GB a day at that size.
+
+An install made before hourly backups stays nightly until `update` installs a
+release that has this change. `install` checks the installed release, not the
+checkout: an older one pauses saving for each backup, so `install` keeps it
+nightly and says so. Until then `status` may report the nightly backup as old.
+`install` without `--load` only rewrites the files, and `install --load` never
+stops a restore drill.
+If a backup is running it leaves that backup and its old schedule alone and says
+so: run it again when the backup finishes. The drill's newest restored backup is
+never pruned. Check the schedule with
+`launchctl print gui/$(id -u)/com.vera-research.pilot.backup`.
 
 ### The backup key (Producer action)
 
@@ -738,21 +775,108 @@ None of these were done by #53. Each needs your explicit go-ahead.
    role with `CREATEDB` only.
 3. **Domain:** a domain you own on Cloudflare (free plan), for example
    `research.<your-domain>`. Buying a domain costs money and needs approval.
-4. **Cloudflare Zero Trust** (free for up to 50 users): create a self-hosted
-   Access application for that exact hostname with an Allow policy listing
-   your friends' emails. Copy the team name and the application's audience tag.
+4. **Public boundary:** keep the exact hostname free of an Access email
+   gate; require cache bypass for private and API responses. The public
+   shell is anonymous; Cognito remains admin-create-only. Confirm the new
+   boundary in Producer Controls only after #278 and explicit approval.
 5. **Cloudflare Tunnel:** `cloudflared tunnel login`, `cloudflared tunnel create vera-research`,
    `cloudflared tunnel route dns vera-research research.<your-domain>`.
 6. **Cognito** (#51): admin-create-only user pool and a web client whose
    callback is exactly `https://research.<your-domain>/cloud-api/auth/callback`
    and logout `https://research.<your-domain>/`. Never a desktop custom scheme.
-7. Fill in `pilot.env`, then `npm run build:web`, `npm run pilot -- backup-key create`,
-   `backup-key show` (save it), `check`, `tunnel-config`, `install --load`.
-8. Take a first `backup` and `drill`, then `connect`.
+   Create the Producer’s account and copy its immutable `sub` from Cognito.
+7. Fill in `pilot.env`, including `PILOT_PEOPLE_PRODUCER_SUBJECT` set to
+   `cognito:<configured issuer>#<immutable sub>`. Run `npm run build:web`,
+   `npm run pilot -- backup-key create`, `backup-key show` (save it), `check`,
+   `tunnel-config`, then `install --load`.
+8. Take a first `backup` and `drill`. While paused, Check again verifies
+   local configuration and Cognito URLs, not public availability. Only
+   with explicit Producer approval, run `connect`. It checks the actual
+   anonymous public session response and pauses again if that fails.
 9. **Acceptance test with two friends** on their own networks and devices:
-   each signs in and sees only their projects; an uninvited email is refused by
-   Access; you close the lid and they see the unavailable message; on wake it
+   first sign in as the Producer and save the profile. Once admitted, each
+   friend signs in and sees only their projects. An anonymous visitor can reach
+   sign-in but cannot read protected data, and an unapproved account cannot
+   sign in; pair Chrome and save a synthetic quote; you close the lid and they see the unavailable message; on wake it
    recovers. Then `disconnect` and confirm they're cut off.
+
+## Cutover from the old email gate (#979)
+
+This is a separate operator-authorized migration, not a deployment performed
+by this ticket. Keep outside access paused throughout preparation. Do not
+remove the live Access application or expose the public shell without
+Matthew's explicit approval and the #278 review of the new boundary.
+
+1. Record the currently installed release, exact origin, tunnel route,
+   account pool and Producer identity. Run the existing release's
+   `disconnect` and verify saved intent is closed and the tunnel is unloaded.
+   Stop Producer Controls and any People/queue operations; confirm no owner
+   is active. Make a verified backup and a private copy of the old environment
+   and People journal (never put them in Git, logs or shared storage).
+2. Prepare a separate mode-0600 new environment. Set
+   `PILOT_PUBLIC_AUTH_MODE=vera`; remove `CF_ACCESS_TEAM_DOMAIN`,
+   `CF_ACCESS_AUD`, the retired `PILOT_PEOPLE_CF_*` settings,
+   and `PILOT_MONITOR_ACCESS_CLIENT_*`. Retain the explicit
+   `PILOT_PEOPLE_SOLE_WRITER=yes` attestation only when the sole-writer
+   prerequisite remains satisfied.
+   Keep the outbound tunnel identity/credential, exact origin, ports,
+   Cognito client/pool, immutable Producer identity, private operator token,
+   AWS account/profile, backups and monitoring check IDs/management key.
+3. If a v1 People journal exists, migrate it **offline** from the matching
+   new release, with both private env files and the original journal intact.
+   The old settings are required to prove the legacy deployment binding,
+   not to contact Cloudflare. Use the following helper from the repository
+   root; replace the example absolute paths with the private files. The
+   pilot home must be the real journal's home.
+
+   ```sh
+   node --import tsx --input-type=module <<'TS'
+   import { join } from "node:path";
+   import { readPrivateEnvFile } from "./scripts/pilot-host/files.ts";
+   import { FilePeopleJournal } from "./scripts/producer-controls/people-journal.ts";
+   import { migrateLegacyPeopleJournal } from "./scripts/producer-controls/people-providers.ts";
+   const oldEnv = await readPrivateEnvFile("/private/old-pilot.env");
+   const newEnv = await readPrivateEnvFile("/private/new-pilot.env");
+   const pilotHome = "/private/pilot-home";
+   await migrateLegacyPeopleJournal(
+     new FilePeopleJournal(join(pilotHome, "state", "people")),
+     oldEnv,
+     newEnv,
+   );
+   TS
+   ```
+
+   Only completed/undone v1 records with matching deployment and receipts
+   migrate. Pending/undoing operations or mismatched identities/revisions
+   require manual private reconciliation before retry. The helper archives
+   original bytes as owner-private `journal.v1.json` before atomically
+   writing v2. Do not delete the archive or journal to resolve a refusal.
+   No provider calls or policy replay are made. Retain the old private
+   configuration until reconciliation is complete.
+
+4. Install matching API and Producer Controls from the reviewed release
+   while closed; do not adopt old open consent. Generate the tunnel config
+   anew and validate its one exact hostname, dedicated loopback API target,
+   private-path refusal and catch-all 404. Confirm the private diagnostics
+   report `pilotPublicAuthMode: "vera"` with exact origin and port.
+   The old invite-list confirmation, old reachability sample and old #48
+   walkthrough cannot certify the new boundary. Reconfirm the new checklist;
+   keep historical evidence private.
+5. With separate authorization, remove the exact site's edge Access gate,
+   retain cache bypass and verify the proxy overwrites connecting-IP headers.
+   Explicitly open access and check the real anonymous HTTPS response;
+   failure pauses the tunnel. Verify anonymous protected-route refusal,
+   private operator/owner/worker route denial, Cognito unapproved-account
+   rejection, approved reviewer sign-in and Chrome pairing/quote save with
+   synthetic data. #874's store submission and #875's request-page enablement
+   remain separate. Pause access after testing unless separately approved.
+   Revoke retired scoped management/service credentials only when approved.
+6. On failure keep the tunnel paused. Reconcile the exact release, private
+   settings and journal with the operator; do not restore old public consent,
+   downgrade authentication, blindly replay an old journal, or reuse the
+   retired Access approval. A rollback must use the matching old release,
+   old private configuration and reconciled original journal; never discard
+   new operations or their receipts.
 
 ## Security boundaries (unchanged guarantees)
 
@@ -762,8 +886,8 @@ None of these were done by #53. Each needs your explicit go-ahead.
   through the tunnel. Forwarded headers are only accepted from loopback
   (#51), and the operator port refuses them entirely.
 - No development bearer tokens in browser mode (#51). Production config
-  refuses to start without browser auth, Mac-pilot mode and Cloudflare Access
-  settings.
+  refuses to start without browser auth, Mac-pilot mode and explicit `PILOT_PUBLIC_AUTH_MODE=vera` with no
+  contradictory Access settings.
 - Diagnostics counters keep no emails, IDs, URLs or tokens.
 
 See `managed-migration.md` for moving off the laptop later.
@@ -781,7 +905,6 @@ that file, not a Mac account that can also read `pilot.env`.
 - The file is deliberately not backed up, so everyone signs in again after a
   move to another Mac.
 - `BROWSER_SESSION_IDLE_MS` and `BROWSER_SESSION_ABSOLUTE_MS` can shorten it.
-- Cloudflare Access has its own session length, set in Cloudflare.
 - The Mac-only launcher keeps its limits: 30 minutes idle, 8 hours in total.
 
 Each time a supervisor stops its service, `logs/*.log` has a `stopping` line with

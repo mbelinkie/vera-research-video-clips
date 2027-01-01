@@ -17,17 +17,19 @@ import {
   admittedSingleVideoInput,
   canOpenQuoteSourceChooser,
   dispatchAddAction,
-  emptyOfflineDraft,
   linkAction,
   linkHandoffUrl,
   openSingleYouTube,
   resolveAddedVideo,
   verifyAdmittedYouTubeIdentity,
-  saveAddTyped,
   type AddAction,
 } from "./add-source-dialog.tsx";
 import { SourceBulkIntakePanel } from "./source-bulk-intake-panel.tsx";
-import { emptyTypedQuoteDraft } from "./typed-quote-model.ts";
+import {
+  emptyOfflineDraft,
+  emptyTypedQuoteDraft,
+} from "./typed-quote-model.ts";
+import { saveAddTyped } from "./typed-quote-write.ts";
 import type { CreateTranscriptionBatchResponse } from "@research-video/contracts";
 import {
   ResearchScopeError,
@@ -991,7 +993,33 @@ describe("direct Link admission and recovery", () => {
       retryable: false,
     },
   };
-  it("lets a typed atomic metadata refusal retry with the original Why", async () => {
+  it("opens a source added by a teammate after the first metadata refusal", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json(typedRefusal, { status: 422 }))
+      .mockImplementation(async (_path, init) =>
+        init?.method === "POST"
+          ? Response.json(typedRefusal, { status: 422 })
+          : Response.json([video]),
+      );
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).resolves.toMatchObject({
+      kind: "source",
+      source: { id: sourceId },
+    });
+    const lookup = `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`;
+    expect(
+      request.mock.calls.map(([path, init]) => [path, init?.method]),
+    ).toEqual([
+      [lookup, undefined],
+      [`/api/projects/${projectId}/transcription-batches`, "POST"],
+      [lookup, undefined],
+    ]);
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+  });
+  it("automatically retries a typed metadata refusal with the original Why", async () => {
     const request = vi
       .fn<ResearchRequest>()
       .mockResolvedValueOnce(Response.json([]))
@@ -1001,12 +1029,6 @@ describe("direct Link admission and recovery", () => {
       .mockResolvedValueOnce(Response.json(video))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }));
     const input = { ...direct(request), why: "Keep this draft" };
-    await expect(openSingleYouTube(input)).rejects.toThrow(
-      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
-    );
-    expect(input.singleAdmission.current).toBeUndefined();
-    expect(input.onBatchCreated).not.toHaveBeenCalled();
-    expect(request).toHaveBeenCalledTimes(2);
     await expect(openSingleYouTube(input)).resolves.toMatchObject({
       kind: "source",
       identity: { sourceId },
@@ -1024,6 +1046,27 @@ describe("direct Link admission and recovery", () => {
     expect(request.mock.calls.at(-1)?.[0]).toBe(
       `/api/projects/${projectId}/sources/${sourceId}/reason`,
     );
+  });
+  it("shows the YouTube error after two typed metadata refusals", async () => {
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async (_path, init) =>
+        init?.method === "POST"
+          ? Response.json(typedRefusal, { status: 422 })
+          : Response.json([]),
+      );
+    const input = direct(request);
+    await expect(openSingleYouTube(input)).rejects.toThrow(
+      "YouTube did not return this video. Try again. If it keeps happening, check the link.",
+    );
+    expect(input.singleAdmission.current).toBeUndefined();
+    expect(input.onBatchCreated).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+      undefined,
+      "POST",
+      undefined,
+      "POST",
+    ]);
   });
   it("does not retry a legacy successful receipt containing a failed item", async () => {
     const { catalogVideoId: _none, ...item } = receipt.items[0]!;

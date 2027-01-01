@@ -42,10 +42,12 @@ export const namedChecks = Object.freeze([
   descriptor({
     id: "session-expiry",
     config: auth,
-    grep: "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
+    grep: "RS-DF-22 rebuilt Capture Frame|#1025|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
     expected: expected(authProject, authFile, [
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses different account",
       "RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses revoked access",
+      "#1025 expiry timing and replaced transcript recovery at 1280x800",
+      "#1025 expiry timing and replaced transcript recovery at 1024x768",
       "RS-772 fresh sign-in, no-draft Library renewal, and source input recovery stay scoped to the original tab",
       "RS-772 an unsaved Library clip note and Topics edit come back after signing in again",
       "RS-772 a different person finds nothing of the earlier person's project on the page, in the address, in storage or in memory",
@@ -63,11 +65,30 @@ export const namedChecks = Object.freeze([
     ]),
   }),
   descriptor({
+    id: "research-293",
+    config: auth,
+    grep: "Research #293 imported provenance and exact origin navigation",
+    workers: 1,
+    expected: expected(authProject, authFile, [
+      "Research #293 imported provenance and exact origin navigation at 1280x800",
+      "Research #293 imported provenance and exact origin navigation at 1024x768",
+    ]),
+  }),
+  descriptor({
     id: "attribution",
     config: "playwright.attribution.config.ts",
     // The config's grep remains the selection authority.
     expected: [
       ...expected(attributionProject, catalogFile, [
+        "#1217 project drafts follow verified membership and stay private across accounts",
+        "#1217 downtime notice warns for either changed field until cancelled",
+        "#1217 warns on reload and keeps the note when I stay",
+        "#1217 warns on tab close and keeps the note when I stay",
+        "#1217 Back to Sources keeps a note until saved, then reload is quiet",
+        "#1217 switching quote editors keeps both drafts",
+        "#1217 saving a citation preserves the new quote draft",
+        "#1217 saving a citation preserves the existing quote draft",
+        "#1217 a newer quote requires review before saving a returning draft",
         "Sources creator attribution and scoped roster at 1280x800",
         "Sources creator attribution and scoped roster at 1024x768",
         "notices a newly arrived source and dates it today for a signed-in member",

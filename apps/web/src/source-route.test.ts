@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { LibrarySourceSchema } from "@research-video/contracts";
+import { SourceKeywordResolveRequestSchema } from "@research-video/contracts/source-keyword-target";
 import type { ResearchRequest } from "./research-library-data.ts";
-import { findYouTubeSource, matchingYouTubeSource } from "./source-route.ts";
+import {
+  findYouTubeSource,
+  matchingYouTubeSource,
+  keywordWordIndex,
+  keywordTimedSegment,
+} from "./source-route.ts";
+import {
+  readFirstKeywordTarget,
+  revalidateFirstKeywordTarget,
+} from "./keyword-target-read.ts";
 
 const projectId = "019fbb95-cd76-7920-93fa-e23ba755ee41";
 const otherProject = "019fbb95-cd76-7920-93fa-e23ba755ee42";
@@ -333,4 +343,174 @@ it("keeps exact lookup receipts separate from rebuilt target authority", async (
       `/api/projects/${projectId}/sources/youtube-lookup?videoId=M7lc1UVf-VE`,
     ),
   );
+});
+
+describe("exact Sources keyword target", () => {
+  it("maps normalized terms, not substring or raw offsets", () => {
+    expect(
+      keywordWordIndex(
+        ["Ｆｉｎｄ ", "finding, ", "Ｆｉｎｄ ", "café"],
+        2,
+        "find café",
+      ),
+    ).toBe(2);
+    expect(keywordWordIndex(["finding "], 0, "find")).toBeUndefined();
+    expect(keywordWordIndex(["one ", "two"], 1, "two one")).toBeUndefined();
+    const cues = [
+      { text: "first", startMs: 0, id: "a" },
+      { text: "second match", startMs: 0, id: "b" },
+    ];
+    expect(
+      keywordTimedSegment(cues, {
+        firstTerm: 2,
+        aliasPhrase: "match",
+        seekMs: 0,
+      })?.id,
+    ).toBe("b");
+    expect(
+      keywordTimedSegment(cues, {
+        firstTerm: 2,
+        aliasPhrase: "match",
+        seekMs: 1,
+      }),
+    ).toBeUndefined();
+  });
+  it("rejects foreign, mismatched and cancelled responses and rechecks current identity", async () => {
+    const input = SourceKeywordResolveRequestSchema.parse({
+      sourceId,
+      keywordSetVersion: 1,
+      query: {},
+      identity: {
+        kind: "web_page",
+        contentKey: "a".repeat(64),
+        matcherVersion: 1,
+      },
+    });
+    const target = {
+      kind: "web_keyword",
+      projectId,
+      sourceId,
+      aliasPhrase: "match",
+      firstTerm: 2,
+      textSha256: "b".repeat(64),
+    };
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockResolvedValueOnce(
+        Response.json({ target: { ...target, projectId: otherProject } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ target: { ...target, sourceId: otherId } }),
+      )
+      .mockResolvedValueOnce(Response.json({ target }))
+      .mockResolvedValueOnce(Response.json({ target: null }));
+    const signal = new AbortController().signal;
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, signal),
+    ).rejects.toThrow();
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, signal),
+    ).rejects.toThrow();
+    const accepted = await readFirstKeywordTarget(
+      request,
+      projectId,
+      input,
+      signal,
+    );
+    expect(accepted).toMatchObject({ ...target, resolution: input });
+    if (!accepted || accepted.kind === "clip") throw new Error("Missing hit");
+    await expect(
+      revalidateFirstKeywordTarget(request, accepted, signal),
+    ).resolves.toBe(false);
+    const stopped = new AbortController();
+    stopped.abort();
+    await expect(
+      readFirstKeywordTarget(request, projectId, input, stopped.signal),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("exact PDF navigation", () => {
+  it("binds a typed item to its exact physical page, document and item/source version", async () => {
+    const { LibraryItemSchema } = await import("@research-video/contracts");
+    const { matchesPdfTarget, readExactPdfTarget } =
+      await import("./pdf-source-target.ts");
+    const pdf = LibrarySourceSchema.parse({
+      projectId,
+      id: sourceId,
+      kind: "pdf",
+      version: 3,
+      bibliography: {},
+      details: { pageCount: 5 },
+    });
+    const item = LibraryItemSchema.parse({
+      id: otherId,
+      projectId,
+      sourceId,
+      kind: "quote",
+      createdBy: otherProject,
+      version: 2,
+      notes: "",
+      topics: [],
+      content: { text: "Typed words", pdfTypedPage: { page: 3, label: "i" } },
+      createdAt: "2026-11-19T12:00:00.000Z",
+      updatedAt: "2026-11-19T12:00:00.000Z",
+    });
+    const digest = "a".repeat(64);
+    const target = {
+      kind: "pdf_page" as const,
+      intentId: "intent",
+      projectId,
+      sourceId,
+      sourceVersion: 3,
+      itemId: otherId,
+      itemVersion: 2,
+      itemKind: "quote" as const,
+      page: 3,
+      documentSha256: digest,
+    };
+    expect(matchesPdfTarget(target, pdf, item, digest)).toBe(true);
+    for (const patch of [
+      { page: 2 },
+      { itemId: sourceId },
+      { itemVersion: 3 },
+      { sourceVersion: 4 },
+      { projectId: otherProject },
+      { sourceId: otherId },
+      { documentSha256: "b".repeat(64) },
+    ])
+      expect(matchesPdfTarget({ ...target, ...patch }, pdf, item, digest)).toBe(
+        false,
+      );
+    const request = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json(item));
+    const signal = new AbortController().signal;
+    await expect(
+      readExactPdfTarget(request, target, pdf, digest, signal),
+    ).resolves.toEqual(item);
+    await expect(
+      readExactPdfTarget(
+        request,
+        { ...target, projectId: otherProject },
+        pdf,
+        digest,
+        signal,
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+    const refused = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json({}, { status: 403 }));
+    await expect(
+      readExactPdfTarget(refused, target, pdf, digest, signal),
+    ).rejects.toMatchObject({ status: 403 });
+    const stale = vi
+      .fn<ResearchRequest>()
+      .mockImplementation(async () => Response.json({ ...item, version: 3 }));
+    await expect(
+      readExactPdfTarget(stale, target, pdf, digest, signal),
+    ).rejects.toThrow();
+  });
 });

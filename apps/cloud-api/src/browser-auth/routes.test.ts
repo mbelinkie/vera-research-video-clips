@@ -1,3 +1,6 @@
+import { publicClientKey } from "../public-client-limit.ts";
+import { UsageControl } from "../usage-control.ts";
+import { usageLimits } from "../usage-limits.ts";
 import { inviteAndAcceptFixtureMember } from "../../../../tests/fixtures/project-membership.ts";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,6 +83,8 @@ async function setup(
   pilotQuota = false,
   sourceLanguage?: string,
   accountCreator = false,
+  publicPilot = false,
+  smallWriteLimit = false,
   discordEnabled = false,
 ) {
   let now = 1000;
@@ -110,7 +115,12 @@ async function setup(
         }
       : undefined,
   );
+  const publicNetwork = publicPilot
+    ? publicClientKey(["127.0.0.1"])
+    : undefined;
   const auth = createBrowserAuth({
+    publicClientKey: publicNetwork,
+    ...(accountCreator ? { producerSubject: identitySubject("alice") } : {}),
     publicOrigin: origin,
     trustedProxyPeers: ["127.0.0.1"],
     catalog,
@@ -148,11 +158,32 @@ async function setup(
     sessionIdleMs: 1_800_000,
     sessionAbsoluteMs: 28_800_000,
   });
-  function makeGateway() {
+  function makeGateway(people?: readonly string[]) {
     const app = createCloudApi({
       catalog,
       authenticate: (request) => auth.authenticate(request),
       browserAuth: auth,
+      ...(people && {
+        authoring: {
+          port: 1,
+          secret: randomBytes(32).toString("base64url"),
+          throughTunnel: false,
+          sessions: auth.frontDoor,
+          people,
+        },
+      }),
+      publicClientKey: publicNetwork,
+      ...(smallWriteLimit
+        ? {
+            usage: new UsageControl(
+              {
+                ...usageLimits.writes,
+                count: { ...usageLimits.writes.count, perPerson: 2 },
+              },
+              () => now,
+            ),
+          }
+        : {}),
       ...(accountCreator
         ? { accountCreatorSubject: identitySubject("alice") }
         : {}),
@@ -211,6 +242,7 @@ async function setup(
       headers: { cookie: `${bindingName}=${binding}` },
     });
     expect(completed.statusCode).toBe(303);
+    expect(completed.headers.location).toBe("/");
     const session = completed.cookies.find(
       (cookie) => cookie.name === SESSION_COOKIE,
     )!;
@@ -249,6 +281,91 @@ async function setup(
     },
   };
 }
+
+it("1191 projects the registered account rather than a subject or claimed identity, and retains API mutation checks", async () => {
+  const { login, inject, makeGateway } = await setup();
+  const alice = await login("alice");
+  const bob = await login("bob");
+  const headers = (who: typeof alice) => ({
+    cookie: who.cookie,
+    origin,
+    "x-vera-csrf": who.csrf,
+  });
+  const register = async (who: typeof alice, displayName: string) => {
+    const result = await inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: headers(who),
+      payload: { displayName },
+    });
+    expect(result.statusCode).toBe(200);
+    return result.json<{ id: string }>().id;
+  };
+  const aliceId = await register(alice, "Alice");
+  await register(bob, "Bob");
+  const named = makeGateway([aliceId]).inject;
+  const session = (who: typeof alice) =>
+    named({
+      method: "GET",
+      url: "/cloud-api/api/session",
+      headers: { ...headers(who), "x-user-id": aliceId },
+    });
+  expect((await session(alice)).json()).toMatchObject({
+    authoringGated: false,
+    namedAuthoringAccess: true,
+    user: { id: aliceId },
+  });
+  const other = await session(bob);
+  expect(other.json()).toMatchObject({ authoringGated: true });
+  expect(other.json()).not.toHaveProperty("namedAuthoringAccess");
+  expect(
+    (
+      await inject({
+        method: "GET",
+        url: "/cloud-api/api/session",
+        headers: headers(alice),
+      })
+    ).json(),
+  ).not.toHaveProperty("namedAuthoringAccess");
+  expect(other.body).not.toContain(aliceId);
+  const report = (h: Record<string, string>) =>
+    named({
+      method: "POST",
+      url: "/cloud-api/api/problem-reports",
+      headers: h,
+      payload: {},
+    });
+  for (const h of [
+    { origin, "x-vera-csrf": "x" },
+    { ...headers(bob), "x-user-id": aliceId },
+  ]) {
+    const refused = await report(h);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.code).toBe("authoring_not_available");
+  }
+  for (const h of [
+    { ...headers(alice), "x-vera-csrf": "x" },
+    { ...headers(alice), origin: "https://other.example" },
+    { ...headers(alice), host: "other.example" },
+  ]) {
+    const refused = await report(h);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.code).not.toBe("authoring_not_available");
+  }
+  const logout = await named({
+    method: "POST",
+    url: "/cloud-api/auth/logout",
+    headers: headers(alice),
+  });
+  expect(logout.statusCode).toBe(200);
+  expect((await session(alice)).json()).toMatchObject({
+    authenticated: false,
+    registered: false,
+  });
+  expect((await report(headers(alice))).json().error.code).toBe(
+    "authoring_not_available",
+  );
+});
 
 it("disables by-reference registration and Relink in the pilot while rejecting bearer credentials", async () => {
   const { login, inject } = await setup();
@@ -447,8 +564,44 @@ describe("browser BFF and catalog authorization", () => {
     ).toBe(201);
   });
 
-  it("#307 People-panel invitee completes their profile once before entering the project", async () => {
-    const { catalog, login, inject } = await setup();
+  it("lets the configured Producer save their first profile in public mode", async () => {
+    const { db, login, inject } = await setup(
+      undefined,
+      false,
+      undefined,
+      true,
+      true,
+    );
+    expect((await db.query("SELECT id FROM users")).rows).toEqual([]);
+    const producer = await login("alice");
+    expect(producer.state).toMatchObject({ registered: false, user: null });
+    expect((await db.query("SELECT id FROM users")).rows).toEqual([]);
+    const saved = await inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: {
+        cookie: producer.cookie,
+        origin,
+        "x-vera-csrf": producer.csrf,
+      },
+      payload: { displayName: "Producer" },
+    });
+    expect(saved.statusCode).toBe(200);
+    const { id } = saved.json<{ id: string }>();
+    expect((await login("alice")).state).toMatchObject({
+      registered: true,
+      user: { id },
+    });
+  });
+
+  it("#307 a public People-panel invitee completes their recorded profile", async () => {
+    const { catalog, login, inject } = await setup(
+      undefined,
+      false,
+      undefined,
+      false,
+      true,
+    );
     const producerSubject = identitySubject("alice");
     const subject = identitySubject("bob");
     const producer = await catalog.registerVerifiedSubject(
@@ -484,7 +637,27 @@ describe("browser BFF and catalog authorization", () => {
         payload: { displayName },
       });
     expect((await register("   ")).statusCode).toBe(400);
+    await expect(
+      catalog.registerVerifiedSubject(
+        identitySubject("carol"),
+        "Awaiting Approval",
+        { email: null, observedAt: new Date() },
+        0,
+        { requireAdmission: true },
+      ),
+    ).rejects.toMatchObject({ statusCode: 401 });
+    expect(
+      await catalog.findUserByVerifiedSubject(identitySubject("carol")),
+    ).toBeUndefined();
+    const saveProfile = vi.spyOn(catalog, "registerVerifiedSubject");
     const saved = await register("  Guest Name  ");
+    expect(saveProfile).toHaveBeenCalledWith(
+      subject,
+      "Guest Name",
+      expect.anything(),
+      expect.any(Number),
+      { requireAdmission: true },
+    );
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toMatchObject({
       id: grant.userId,
@@ -1489,7 +1662,17 @@ describe("browser BFF and catalog authorization", () => {
 });
 
 it("pairs once with same-origin consent, then queues an attributed video from Chrome with no VERA cookie", async () => {
-  const { db, login, inject } = await setup(undefined, true);
+  const { db, login, inject } = await setup(
+    undefined,
+    true,
+    undefined,
+    false,
+    true,
+  );
+  await db.query(
+    "INSERT INTO users (id,external_subject,handle,normalized_handle,display_name,profile_pending) VALUES ($1,$2,'alice','alice','Invited member',true)",
+    [randomUUID(), identitySubject("alice")],
+  );
   const alice = await login("alice");
   const web = { origin, cookie: alice.cookie, "x-vera-csrf": alice.csrf };
   const post = (
@@ -1646,6 +1829,13 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
         comment.sourceId === items[0].catalogVideoId,
     ),
   ).toBe(true);
+  // The catalog fixture clock is fixed at 1970-01-01T00:00:01Z.
+  // Ordinary (non-offline) submissions retain the database clock.
+  expect(
+    comments.every(
+      (comment: { createdAt: string }) => Date.parse(comment.createdAt) > 1000,
+    ),
+  ).toBe(true);
   expect(await read(commentsPath + "?offset=2")).toEqual(comments.slice(2));
   const videoPath = base + "/videos/" + items[0].catalogVideoId;
   const gate = await read(videoPath + "/language-gate");
@@ -1711,12 +1901,34 @@ it("pairs once with same-origin consent, then queues an attributed video from Ch
   expect(
     entry.videoComments.map((comment: { id: string }) => comment.id),
   ).toEqual(comments.map((comment: { id: string }) => comment.id));
+  const quote = {
+    kind: "quote",
+    requestId: randomUUID(),
+    url: "https://fixture.example/story",
+    metadata: { title: "Synthetic story" },
+    quote: { text: "A synthetic quote from the paired extension." },
+  };
+  const savedQuote = await post(path, client, quote);
+  expect(savedQuote.statusCode, savedQuote.body).toBe(201);
+  expect(savedQuote.json()).toMatchObject({
+    captureId: quote.requestId,
+    kind: "quote",
+  });
+  expect(await read(base + "/items/" + savedQuote.json().itemId)).toMatchObject(
+    {
+      content: { text: quote.quote.text },
+    },
+  );
   await db.query(
     "UPDATE project_members SET role='viewer' WHERE project_id=$1",
     [project.id],
   );
   expect((await post(projects, client)).json()).toEqual([]);
   expect((await post(path, client, video)).statusCode).toBe(403);
+  expect(
+    (await post(path, client, { ...quote, requestId: randomUUID() }))
+      .statusCode,
+  ).toBe(403);
   expect((await post("/extension/v1/disconnect", client)).statusCode).toBe(200);
   expect((await post(projects, client)).statusCode).toBe(401);
 }, 60_000);
@@ -2979,6 +3191,8 @@ it("isolates the Mac launcher, hosted identity and paired Chrome access from tun
   expect(opened.statusCode, opened.body).toBe(303);
   const cookie = opened.headers["set-cookie"]!.toString().split(";")[0]!;
   const state = (await get({ cookie })).json();
+  expect(state).not.toHaveProperty("authoringAvailable");
+  expect(state.authoringGated).toBe(true);
   expect(state).toMatchObject({
     authenticated: true,
     registered: true,
@@ -3516,11 +3730,51 @@ it("owner session logs a published English clip and reads the same Library item 
   ).toEqual([]);
 }, 45_000);
 
+it("charges pre-profile writes to the verified account across browser sessions, not visitor headers", async () => {
+  const { db, login, inject } = await setup(
+    undefined,
+    false,
+    undefined,
+    false,
+    true,
+    true,
+  );
+  for (const name of ["alice", "bob"] as const)
+    await db.query(
+      "INSERT INTO users (id,external_subject,handle,normalized_handle,display_name,profile_pending) VALUES ($1,$2,$3,$3,'Invited member',true)",
+      [randomUUID(), identitySubject(name), name],
+    );
+  const first = await login("alice");
+  const second = await login("alice");
+  const other = await login("bob");
+  const register = (session: typeof first, ip: string, displayName: string) =>
+    inject({
+      method: "POST",
+      url: "/cloud-api/api/session/register",
+      headers: {
+        origin,
+        cookie: session.cookie,
+        "x-vera-csrf": session.csrf,
+        "cf-connecting-ip": ip,
+      },
+      payload: { displayName },
+    });
+  expect(first.state.registered).toBe(false);
+  expect((await register(first, "203.0.113.1", " ")).statusCode).toBe(400);
+  expect((await register(second, "203.0.113.2", " ")).statusCode).toBe(400);
+  const refused = await register(first, "203.0.113.3", "Alice");
+  expect(refused.statusCode).toBe(429);
+  expect(refused.json().error.code).toBe("person_write_limit");
+  expect((await register(other, "203.0.113.1", "Bob")).statusCode).toBe(200);
+});
+
 it("denies an unknown Discord identity at real catalog endpoints and fences approved sessions across removal and regrant", async () => {
   const { db, catalog, inject } = await setup(
     undefined,
     false,
     undefined,
+    false,
+    false,
     false,
     true,
   );

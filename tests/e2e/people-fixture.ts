@@ -2,7 +2,7 @@
 export const peopleFixture = {
   issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Test",
   publicOrigin: "https://127.0.0.1:43177",
-  audience: "b".repeat(64),
+  protocol: 2,
   operatorToken: "synthetic-fixture-token-".padEnd(43, "x"),
   operatorPort: 43178,
   subjects: {
@@ -29,3 +29,24 @@ export const members632Codes = [
   "producer632",
   "editor632",
 ] as const;
+
+// The settings matrix exercises the real invitation rate limit independently.
+export const settings735Codes = {
+  owner: "settings735owner",
+  administrator: "settings735producer",
+  editor: "settings735editor",
+  researcher: "settings735researcher",
+  viewer: "settings735viewer",
+  invitee: "settings735invitee",
+} as const;
+
+// The roster mutation journey is isolated from the settings inventory so
+// both viewport pairs retain their own real invitation rate-limit budget.
+export const settings735RosterCodes = {
+  owner: "settings735rosterowner",
+  administrator: "settings735rosterproducer",
+  editor: "settings735rostereditor",
+  researcher: "settings735rosterresearcher",
+  viewer: "settings735rosterviewer",
+  invitee: "settings735rosterinvitee",
+} as const;

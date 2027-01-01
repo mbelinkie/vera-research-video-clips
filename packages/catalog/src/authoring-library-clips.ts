@@ -6,6 +6,7 @@ import {
   CatalogConflictError,
   CatalogNotFoundError,
 } from "./catalog-errors.ts";
+import { importProvenanceOf } from "./library-queries.ts";
 
 type Row = Record<string, unknown>;
 interface QueryDatabase {
@@ -71,6 +72,9 @@ function mapLibraryClip(row: Row): AuthoringLibraryClip {
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    ...(row.import_provenance
+      ? { importProvenance: row.import_provenance }
+      : {}),
   });
 }
 
@@ -85,6 +89,7 @@ export async function readAuthoringLibraryClips(
     `SELECT i.id, i.project_id, i.version, i.content, i.notes, i.created_by,
        i.created_at, i.updated_at, i.source_id, s.kind AS source_kind,
        s.version AS source_version, s.source_identity, s.bibliography, s.details,
+       ${importProvenanceOf("i")} AS import_provenance,
        ARRAY(
          SELECT t.name FROM library_item_topics it
          JOIN clip_tags t ON t.id = it.tag_id AND t.project_id = i.project_id

@@ -1,3 +1,8 @@
+// scripts/package-chrome-extension.py replaces these two lines in the Chrome
+// Web Store copy, which connects only to VERA's own address.
+export const DEFAULT_VERA_ORIGIN = "http://127.0.0.1:43112";
+export const OTHER_SERVERS_ALLOWED = true;
+
 export function veraOrigin(value) {
   const url = new URL(value);
   const loopback = ["localhost", "127.0.0.1"].includes(url.hostname);
@@ -18,6 +23,13 @@ export async function connection() {
   });
   return (await chrome.storage.local.get("connection")).connection;
 }
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
 export async function gateway(origin, path, body, key) {
   const response = await fetch(veraOrigin(origin) + "/extension/v1/" + path, {
     method: "POST",
@@ -30,7 +42,21 @@ export async function gateway(origin, path, body, key) {
       ...(key && { "x-vera-capture-key": key }),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90_000),
+    // Read-only admission and source lookups should not hold the capture
+    // window open for a full upload timeout when the server is asleep.
+    signal: AbortSignal.timeout(
+      /(?:^|\/)(?:connection-info|projects|capture-source|capture-topics|youtube-source)$/.test(
+        path,
+      )
+        ? 5_000
+        : 90_000,
+    ),
+  }).catch(() => {
+    // Chrome's own words ("Failed to fetch") say nothing a person can use.
+    throw Object.assign(
+      new Error("VERA can’t be reached. Check your connection."),
+      { temporary: true },
+    );
   });
   if (!response.ok) {
     // Preserve actionable, authorized Why conflicts from the catalog.
@@ -42,11 +68,31 @@ export async function gateway(origin, path, body, key) {
         typeof message === "string" &&
         (message === "Your Why changed; reload to see it before saving." ||
           message.startsWith("Why changed by ") ||
-          message === "Reload the saved Why before editing it.")
+          message === "Reload the saved Why before editing it." ||
+          message === "The saved note changed. Reload it before editing.")
       )
         throw new Error(message);
+      if (payload?.error?.code === "project_busy")
+        throw Object.assign(new Error("VERA is busy. Try again shortly."), {
+          temporary: true,
+        });
+      // An archived project is closed to this save, as a lost one is.
+      if (payload?.error?.code === "project_archived")
+        throw Object.assign(
+          new Error("This project is no longer open. Pick another project."),
+          { status: 403 },
+        );
     }
+    // VERA itself answers 504 only when the website holding the file was too
+    // slow, and says so in its own JSON. A gateway's 504 page has none, and
+    // means VERA could not be reached.
+    const slowSite =
+      response.status === 504 &&
+      typeof (await readJson(response))?.error?.code === "string";
     const pdf = path.endsWith("/pdf");
+    const audio = body?.kind === "audio";
+    const web =
+      path.endsWith("/saved-page") || ["page", "quote"].includes(body?.kind);
     const messages = {
       401: "Connect the extension to VERA in Settings.",
       403: "You do not have permission for this action.",
@@ -56,7 +102,11 @@ export async function gateway(origin, path, body, key) {
         : "This capture exceeds the upload size limit.",
       422: pdf
         ? "VERA couldn't open this PDF. Download it, then add the file in Research."
-        : "The video details are unavailable. Try again later.",
+        : audio
+          ? "VERA couldn’t import this public audio. Try again or remove its topics to save just the link."
+          : web
+            ? "VERA could not save this request. Check the server and try again."
+            : "The video details are unavailable. Try again later.",
       ...(pdf && {
         400: "VERA couldn't open this PDF. Download it, then add the file in Research.",
         504: "VERA couldn't open this PDF. Download it, then add the file in Research.",
@@ -68,8 +118,210 @@ export async function gateway(origin, path, body, key) {
         messages[response.status] ??
           "VERA could not save this request. Check the server and try again.",
       ),
-      { status: response.status },
+      { status: response.status, ...(slowSite && { slowSite }) },
     );
   }
-  return response.json();
+  return response.json().catch(() => {
+    throw Object.assign(
+      new Error("VERA can’t be reached. Check your connection."),
+      { temporary: true },
+    );
+  });
+}
+
+// Scope this convenience preference to the paired server and installation key.
+// Never copy the key itself into preferences, and never trust a preference as
+// authorization: callers must resolve the ID in the current writable list.
+export async function preferenceScope(paired) {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(paired.key)),
+  );
+  return (
+    paired.origin +
+    ":" +
+    Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+export async function rememberedProject(paired, list) {
+  try {
+    const scope = await preferenceScope(paired);
+    const { lastCaptureProject } =
+      await chrome.storage.local.get("lastCaptureProject");
+    if (
+      lastCaptureProject?.scope === scope &&
+      list.some((project) => project.id === lastCaptureProject.id)
+    )
+      return lastCaptureProject.id;
+  } catch {
+    // Storage is a convenience only.
+  }
+  return "";
+}
+
+export async function rememberProject(paired, id) {
+  if (!id) return;
+  try {
+    const scope = await preferenceScope(paired);
+    const current = await connection();
+    if (current?.origin === paired.origin && current?.key === paired.key)
+      await chrome.storage.local.set({ lastCaptureProject: { scope, id } });
+  } catch {
+    // Do not prevent a save if preferences cannot be written.
+  }
+}
+
+export async function verifiedConnection(paired) {
+  const info = await gateway(paired.origin, "connection-info", {}, paired.key);
+  if (
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(
+      info?.accountId ?? "",
+    ) ||
+    typeof info.account !== "string" ||
+    !Number.isFinite(Date.parse(info.expiresAt))
+  )
+    throw new Error("The connected account could not be verified.");
+  const current = await connection();
+  if (current?.origin !== paired.origin || current?.key !== paired.key)
+    throw new Error("The connection changed. Try again.");
+  // Preserve the last known verified identity for an expired connection.
+  const updated = {
+    ...paired,
+    accountId: info.accountId,
+    account: info.account,
+    expiresAt: info.expiresAt,
+  };
+  // Do not rewrite the actual credential after an asynchronous response:
+  // disconnect or another pairing may already have replaced it.
+  const scope = await preferenceScope(paired);
+  await chrome.storage.local.set({
+    captureAccount: {
+      scope,
+      accountId: info.accountId,
+      account: info.account,
+      expiresAt: info.expiresAt,
+    },
+  });
+  return updated;
+}
+
+export async function captureBinding(paired) {
+  if (!paired) return null;
+  const keyScope = await preferenceScope(paired);
+  const { captureAccount } = await chrome.storage.local.get("captureAccount");
+  return {
+    origin: paired.origin,
+    keyScope,
+    accountId:
+      paired.accountId ||
+      (captureAccount?.scope === keyScope ? captureAccount.accountId : null),
+  };
+}
+
+export async function sameCaptureAccount(binding, verified) {
+  if (!binding) return true;
+  if (binding.origin !== verified.origin) return false;
+  return binding.accountId
+    ? binding.accountId === verified.accountId
+    : binding.keyScope === (await preferenceScope(verified));
+}
+
+// An unreachable server is not a reason to abandon a previously verified
+// account. The cached identity is only a destination for durable local saves;
+// all actual writes still authenticate and reauthorize on the server.
+export function isTemporary(error) {
+  // VERA answered: it is another website that is slow. Waiting for VERA would
+  // not help, and the person can do something about it now.
+  if (error?.slowSite) return false;
+  return (
+    error?.temporary === true ||
+    error?.status === 408 ||
+    error?.status === 429 ||
+    (error?.status >= 500 && error?.status <= 599)
+  );
+}
+
+export async function captureConnection(paired) {
+  try {
+    return await verifiedConnection(paired);
+  } catch (error) {
+    if (!isTemporary(error) && error.status !== 401) throw error;
+    const scope = await preferenceScope(paired);
+    const { captureAccount } = await chrome.storage.local.get("captureAccount");
+    if (captureAccount?.scope !== scope || !captureAccount.accountId)
+      throw error;
+    const current = await connection();
+    if (current?.origin !== paired.origin || current?.key !== paired.key)
+      throw new Error("The connection changed. Try again.");
+    return {
+      ...paired,
+      ...captureAccount,
+      offline: true,
+      expired:
+        error.status === 401 ||
+        Date.parse(captureAccount.expiresAt) <= Date.now(),
+    };
+  }
+}
+
+export async function captureProjects(paired, onCached = () => {}) {
+  const scope = await preferenceScope(paired);
+  try {
+    if (paired.offline) throw { temporary: true };
+    const list = await gateway(paired.origin, "projects", {}, paired.key);
+    // No keys or cross-account lists are stored. The last list is a convenience,
+    // not authorization: every queued write must be checked by VERA again.
+    const current = await connection();
+    if (current?.origin === paired.origin && current?.key === paired.key)
+      await chrome.storage.local
+        .set({ captureProjects: { scope, list } })
+        .catch(() => {});
+    return list;
+  } catch (error) {
+    if (!isTemporary(error) && error.status !== 401) throw error;
+    const { captureProjects } =
+      await chrome.storage.local.get("captureProjects");
+    if (captureProjects?.scope !== scope) throw error;
+    onCached(error);
+    return captureProjects.list;
+  }
+}
+
+// A fresh installation has no host permission or pairing key. Only the public
+// boolean capability is requested, via exact-origin CORS with no credentials.
+export async function registrationLink(
+  origin = DEFAULT_VERA_ORIGIN,
+  fetcher = fetch,
+) {
+  try {
+    const address = veraOrigin(origin);
+    const response = await fetcher(
+      address + "/cloud-api/auth/registration-capability",
+      {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (response.ok && (await response.json())?.enabled === true)
+      return address + "/?account-request";
+  } catch {
+    // An unreachable or disabled server never exposes an Ask link.
+  }
+}
+export async function showRegistrationLink(
+  element,
+  origin = DEFAULT_VERA_ORIGIN,
+) {
+  element.hidden = true;
+  element.removeAttribute("href");
+  const href = await registrationLink(origin);
+  if (href) {
+    element.href = href;
+    element.hidden = false;
+  }
 }

@@ -1,6 +1,9 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectRole } from "@research-video/contracts";
+import {
+  SourceKeywordHitsQuerySchema,
+  type ProjectRole,
+} from "@research-video/contracts";
 import { R7_SECTIONS, ResearchSettingsR7 } from "./research-settings-r7.tsx";
 import { keywordCatalogFixture } from "./test-support/keyword-fixtures.ts";
 import { renderPanel, deferredResponse } from "./test-support/render-panel.ts";
@@ -38,6 +41,18 @@ const emptyKeywords = {
   projectId,
   currentUserId: source().selfUserId,
 };
+const emptyKeywordProjection = (init?: RequestInit) => ({
+  projectId,
+  keywordSetVersion: 1,
+  query: SourceKeywordHitsQuerySchema.parse(JSON.parse(String(init?.body))),
+  revision: "0".repeat(64),
+  visibleSourceCount: 0,
+  visiblePendingSourceCount: 0,
+  visibleErrorSourceCount: 0,
+  matchedSourceCount: 0,
+  totals: [],
+  rows: [],
+});
 const render = (role: ProjectRole, id = projectId) => (
   <ResearchSettingsR7
     key={id}
@@ -45,6 +60,7 @@ const render = (role: ProjectRole, id = projectId) => (
     role={role}
     members={<span>Verified Members</span>}
     onClose={vi.fn()}
+    onProjectSaved={vi.fn()}
   />
 );
 let panel: Awaited<ReturnType<typeof renderPanel>> | undefined;
@@ -53,6 +69,30 @@ afterEach(async () => {
   panel = undefined;
   vi.unstubAllGlobals();
 });
+// Paid settings are fetched alongside captions. Keep existing captions
+// fixtures and call assertions focused on their own endpoint.
+function stubCaptionsFetch(
+  fetch: (path: string, init?: RequestInit) => Promise<Response>,
+) {
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+    path.endsWith("/paid-services")
+      ? Promise.resolve(
+          Response.json({
+            canEdit: false,
+            services: ["transcription", "translation", "narration"].map(
+              (service) => ({
+                service,
+                policy: "off",
+                version: 0,
+                provider: null,
+                forYou: "not_set_up",
+              }),
+            ),
+          }),
+        )
+      : fetch(path, init),
+  );
+}
 const select = async (id: string) => {
   const p = panel!;
   await act(async () => p.click(p.find(`[data-set-nav="${id}"]`)));
@@ -72,7 +112,11 @@ describe("mounted r7 settings first slice", () => {
   it("shows all six approved sections, retains Members, and refuses unconnected settings", async () => {
     const fetch = vi.fn(async (path: string, _init?: RequestInit) =>
       Response.json(
-        path.endsWith("/rights-basis") ? unconfirmedRights : emptyKeywords,
+        path.endsWith("/rights-basis")
+          ? unconfirmedRights
+          : path.endsWith("/sources/keyword-hits")
+            ? emptyKeywordProjection(_init)
+            : emptyKeywords,
       ),
     );
     vi.stubGlobal("fetch", fetch);
@@ -119,7 +163,21 @@ describe("mounted r7 settings first slice", () => {
     }
     await select("members");
     expect(panel.host.textContent).toContain("Verified Members");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledWith(
+      `/cloud-api/api/projects/${projectId}/sources/keyword-hits`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          limit: 1,
+          offset: 0,
+          hidden: "exclude",
+          selectedKeywordIds: [],
+          sort: "date",
+          direction: "desc",
+        }),
+      }),
+    );
     expect(fetch.mock.calls.map(([path]) => path)).toContain(
       `/cloud-api/api/projects/${projectId}/keywords`,
     );
@@ -136,15 +194,16 @@ describe("mounted r7 settings first slice", () => {
     "researcher",
     "viewer",
   ] as const)("speaks plainly to a %s in every section", async (role) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
+    stubCaptionsFetch(
+      vi.fn(async (url: string, init?: RequestInit) =>
         Response.json(
-          url.endsWith("/rights-basis")
-            ? unconfirmedRights
-            : url.endsWith("/keywords")
-              ? emptyKeywords
-              : { preferred: true, version: 1 },
+          url.endsWith("/sources/keyword-hits")
+            ? emptyKeywordProjection(init)
+            : url.endsWith("/rights-basis")
+              ? unconfirmedRights
+              : url.endsWith("/keywords")
+                ? emptyKeywords
+                : { preferred: true, version: 1 },
         ),
       ),
     );
@@ -189,7 +248,7 @@ describe("mounted r7 settings first slice", () => {
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 2 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("owner"));
     await select("paid");
     expect(captions().checked).toBe(true);
@@ -235,7 +294,7 @@ describe("mounted r7 settings first slice", () => {
       .mockResolvedValueOnce(Response.json({ preferred: true, version: 3 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 4 }))
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 4 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("administrator"));
     await select("paid");
     await toggle(false);
@@ -259,7 +318,7 @@ describe("mounted r7 settings first slice", () => {
       .fn()
       .mockReturnValueOnce(late.promise)
       .mockResolvedValueOnce(Response.json({ preferred: false, version: 6 }));
-    vi.stubGlobal("fetch", fetch);
+    stubCaptionsFetch(fetch);
     panel = await renderPanel(render("owner"));
     await select("paid");
     expect(panel.host.textContent).toContain("Reading captions preference");
@@ -289,6 +348,30 @@ describe("r7 Rights basis", () => {
     radio.checked = true;
     await act(async () => panel!.click(radio));
   };
+
+  it("moves focus when the change form opens and closes without waiting for a frame", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(confirmedRights)),
+    );
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    panel = await renderPanel(render("owner"));
+    await select("general");
+    const focus = vi.spyOn(window.HTMLElement.prototype, "focus");
+    try {
+      await clickButton("Change basis…");
+      const firstChoice = panel.find<HTMLInputElement>(
+        '[data-rt-opt="licensed_or_public_domain"] input',
+      );
+      expect(firstChoice.disabled).toBe(false);
+      expect(focus.mock.contexts.at(-1)).toBe(firstChoice);
+
+      await clickButton("Cancel");
+      expect(focus.mock.contexts.at(-1)).toBe(panel.button("Change basis…"));
+    } finally {
+      focus.mockRestore();
+    }
+  });
 
   it("confirms a selected basis and asks before a later change", async () => {
     const fetch = vi

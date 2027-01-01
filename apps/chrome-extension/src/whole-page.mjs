@@ -1,15 +1,23 @@
-import { gateway } from "../connect.js";
+import { holder, isRefused, sendPage } from "./held-page.mjs";
 import { LongPageStopped, captureLongPage, within } from "./long-page.mjs";
 
 /** Every new word this puts on screen. docs/prototypes/issue-905 shows them. */
 export const WORDS = {
   saving: [
     "Saving the whole page…",
-    "Keep the page in front. You can fill in the rest and save.",
+    "Keep the page in front. You can fill in the rest and save now.",
   ],
-  sending: ["Sending the whole page…", "Keep this window open."],
-  ready: ["Whole page ready", "It’s added when you save."],
-  saved: ["✓ Whole page saved", ""],
+  sending: ["Adding the whole page…", "Keep this window open."],
+  /** The page is back with the reader. */
+  free: "Page captured. You can use your tab again.",
+  uploading: [
+    "Adding the whole page…",
+    "Page captured. You can use your tab again. Keep this window open.",
+  ],
+  ready: ["✓ Whole page captured", ""],
+  saved: ["✓ Whole page captured", ""],
+  /** After saving, while part of the page can still be tried again. */
+  keep: "Try again, or choose Close to keep this part.",
   switched: [
     "The whole page wasn’t saved",
     "You switched tabs or covered the window. Your quick picture is kept.",
@@ -60,6 +68,16 @@ export const PARTS = [
   ],
   ["page_longer_than_capture", "Top of the page", "The rest is too long."],
 ];
+
+/**
+ * Trying again can't change these: the length of the page, and a picture that
+ * never began to arrive, which has been waited for already.
+ */
+const LASTING = new Set([
+  "page_longer_than_capture",
+  "quote_below_capture",
+  "pictures_loading",
+]);
 
 /** Connects the page being saved to `captureLongPage`. */
 export async function openPage(target) {
@@ -136,7 +154,8 @@ export async function openPage(target) {
         return value;
       },
     },
-    async photograph() {
+    /** `taken` is called once Chrome has the picture, before it is decoded. */
+    async photograph(taken = () => {}) {
       for (let attempt = 0; ; attempt++) {
         await inFront();
         let url;
@@ -153,6 +172,7 @@ export async function openPage(target) {
         }
         // The tab in front could have changed while Chrome took the picture.
         await inFront();
+        taken();
         return createImageBitmap(await (await fetch(url)).blob());
       }
     },
@@ -182,15 +202,16 @@ export class WholePage {
   constructor(document, target, tools = {}) {
     this.target = target;
     this.open = tools.open ?? openPage;
-    this.send = tools.send ?? gateway;
-    this.pause =
-      tools.pause ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+    this.sending = { send: tools.send, pause: tools.pause };
+    this.held = tools.held ?? holder();
     const byId = (id) => document.getElementById(id);
     this.section = byId("whole-page");
     this.title = byId("whole-page-title");
     this.progress = byId("whole-page-progress");
     this.detail = byId("whole-page-detail");
     this.again = byId("whole-page-again");
+    this.stop = byId("whole-page-stop");
+    this.stop.onclick = () => void this.stopKeepingQuick();
     this.section.hidden = false;
     this.closers = [];
     // A new save of the same page needs it back as the reader left it.
@@ -221,20 +242,57 @@ export class WholePage {
   }
 
   async capture() {
+    if (this.capturing || this.uploading || this.stopped) return;
+    this.capturing = true;
     this.result = undefined;
-    this.say(WORDS.saving, { progress: 0 });
+    this.timeLimited = false;
+    this.quoteMoved = false;
+    this.picturesComing = false;
+    this.freed = false;
+    const timings = {};
+    this.stop.hidden = !this.save;
+    this.say(this.save ? WORDS.sending : WORDS.saving, { progress: 0 });
     let opened;
     this.released = false;
     try {
       opened = await this.open(this.target);
       this.opened = opened;
-      this.result = await captureLongPage({
+      if (this.stopped || this.closing) {
+        await opened.release();
+        return;
+      }
+      const result = await captureLongPage({
         page: opened.page,
-        photograph: () => opened.photograph(),
+        photograph: (taken) => opened.photograph(taken),
         quote: this.target.quote,
-        onProgress: (progress) => this.say(WORDS.saving, { progress }),
+        onProgress: (progress) => {
+          if (!this.stopped && !this.closing)
+            this.say(this.save ? WORDS.sending : WORDS.saving, { progress });
+        },
+        onTimeLimit: () => {
+          this.timeLimited = true;
+        },
+        onQuoteMoved: () => {
+          this.quoteMoved = true;
+        },
+        onPicturesComing: () => {
+          this.picturesComing = true;
+        },
+        onRestored: () => {
+          if (this.stopped || this.closing) return;
+          this.freed = true;
+          this.say(
+            this.save ? WORDS.uploading : [WORDS.saving[0], WORDS.free],
+            { progress: null },
+          );
+        },
+        timings,
       });
+      if (this.stopped || this.closing) return;
+      this.result = result;
+      if (this.worthRetrying()) this.part = result;
     } catch (error) {
+      if (this.stopped || this.closing) return;
       const reason = this.released
         ? "again"
         : error instanceof LongPageStopped
@@ -246,18 +304,67 @@ export class WholePage {
       });
       return;
     } finally {
+      // Numbers only: never the page's words or address.
+      if (opened) console.info("VERA whole page timings (ms)", timings);
+      this.capturing = false;
       this.opened = undefined;
+      this.stop.hidden = true;
       opened?.close();
     }
-    if (this.save) await this.upload();
-    else this.report(WORDS.ready);
+    if (!this.result || this.stopped || this.closing) return;
+    if (this.report(WORDS.ready)) {
+      if (this.save) await this.upload();
+    } else if (this.save) void this.held.hold(this.save, this.part);
   }
 
   /** The quick picture is saved: the whole page can be added to it. */
   attach(save) {
     if (!save.captureId) return;
     this.save = save;
-    if (this.result) void this.upload();
+    this.stop.hidden = !this.capturing;
+    if (this.capturing)
+      this.say(this.freed ? WORDS.uploading : WORDS.sending, {
+        progress: null,
+      });
+    if (!this.result) return;
+    if (this.report(WORDS.ready)) void this.upload();
+    else {
+      this.part = this.result;
+      void this.held.hold(save, this.part);
+    }
+  }
+
+  /**
+   * A saved whole page can't be replaced. So part of one waits here, with Try
+   * again beside it, and is saved when the person chooses Close. If the window
+   * closes any other way, the service worker saves it. Answers whether the
+   * window can close.
+   */
+  async keepPart() {
+    if (this.closing) return false;
+    const whole = this.result && !this.result.warnings.length;
+    if (!this.save || !this.part || whole || this.finished || this.gaveUp)
+      return true;
+    this.closing = true;
+    this.result = this.part;
+    await this.opened?.release();
+    await this.upload();
+    this.closing = false;
+    // If VERA couldn't take it, say so once. Closing again then closes.
+    this.gaveUp = !this.finished;
+    return this.finished === true;
+  }
+
+  async stopKeepingQuick() {
+    if (!this.save || this.uploading || this.stopped) return;
+    this.stopped = true;
+    this.result = undefined;
+    this.stop.hidden = true;
+    this.say(["✓ Quick picture saved", ""]);
+    void this.held.drop(this.save);
+    if (this.opened) await this.opened.release();
+    this.finished = true;
+    if (this.closers.length) this.closeSoon();
   }
 
   /** Runs `close` once the whole page is safely saved with nothing to add. */
@@ -270,38 +377,73 @@ export class WholePage {
     setTimeout(() => this.closers.forEach((close) => close()), 900);
   }
 
+  /** Whether another try could save more than this one did. */
+  worthRetrying() {
+    return (
+      this.timeLimited ||
+      this.quoteMoved ||
+      this.picturesComing ||
+      this.result.warnings.some(({ code }) => !LASTING.has(code))
+    );
+  }
+
   /** Says what was left out, if anything was. */
   report([title, detail]) {
     const codes = new Set(this.result.warnings.map(({ code }) => code));
-    const part = PARTS.find(([code]) => codes.has(code));
+    if (this.timeLimited) codes.delete("page_longer_than_capture");
+    const retry = this.worthRetrying();
+    const held = retry && this.save && !this.finished;
+    const notice = PARTS.find(([code]) => codes.has(code));
+    const part = this.timeLimited
+      ? [null, "Part of the page", notice?.[2] ?? ""]
+      : notice;
+    // Not saved yet, and nothing to try again for: say the tab is free.
+    const after = this.save || retry ? detail : WORDS.free;
     this.say(
       part
-        ? [title.replace("Whole page", part[1]), `${part[2]} ${detail}`.trim()]
-        : [title, detail],
-      { careful: part !== undefined },
+        ? [
+            title.replace("Whole page", part[1]),
+            [part[2], held ? WORDS.keep : after].join(" ").trim(),
+          ]
+        : [title, after],
+      {
+        careful: part !== undefined,
+        again:
+          part && retry && !this.finished
+            ? () => void this.capture()
+            : undefined,
+      },
     );
-    return part === undefined;
+    // Nothing to try again for, so it is saved like a whole page.
+    return part === undefined || !retry;
   }
 
   async upload() {
-    if (this.uploading) return;
+    if (this.uploading || this.stopped) return;
     this.uploading = true;
-    this.say(WORDS.sending, { progress: null });
-    const { origin, key, projectId, captureId } = this.save;
-    const path = `projects/${encodeURIComponent(projectId)}/captures/${encodeURIComponent(captureId)}/saved-page`;
+    this.say(WORDS.uploading, { progress: null });
+    const from = Date.now();
+    // Replaces any part held before, in case the window closes meanwhile.
+    void this.held.hold(this.save, this.result);
+    // So Close can't go back to an older part while this one is on its way.
+    this.part = undefined;
     try {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await this.send(origin, path, this.result, key);
-          break;
-        } catch (error) {
-          // Another page of theirs is still being stored.
-          if (error?.status !== 429 || attempt >= 4) throw error;
-          await this.pause(5_000);
-        }
+      const receipt = await sendPage(this.save, this.result, this.sending);
+      void this.held.drop(this.save);
+      if (receipt?.problem === "picture") {
+        this.finished = true;
+        this.say(
+          [
+            "The whole picture could not be kept",
+            "Its words are kept in Settings.",
+          ],
+          { careful: true },
+        );
+        return;
       }
     } catch (error) {
-      const refused = [400, 403, 404, 409, 413, 422].includes(error?.status);
+      const refused = isRefused(error);
+      if (refused) void this.held.drop(this.save);
       this.say(refused ? WORDS.refused : WORDS.unsent, {
         careful: true,
         again: refused ? undefined : () => void this.upload(),
@@ -309,10 +451,13 @@ export class WholePage {
       return;
     } finally {
       this.uploading = false;
+      console.info("VERA whole page timings (ms)", {
+        upload: Date.now() - from,
+      });
     }
-    if (this.report(WORDS.saved)) {
-      this.finished = true;
-      if (this.closers.length) this.closeSoon();
-    }
+    this.finished = true;
+    if (this.closing) return;
+    this.report(WORDS.saved);
+    if (this.closers.length) this.closeSoon();
   }
 }

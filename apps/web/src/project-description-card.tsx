@@ -9,6 +9,7 @@ import {
   ProjectSummarySchema,
   UpdateProjectDescriptionRequestSchema,
   type ProjectRole,
+  type ProjectSummary,
   type UpdateProjectDescriptionRequest,
 } from "@research-video/contracts";
 import { offReason } from "./off-reason.ts";
@@ -28,7 +29,7 @@ type SaveStatus =
 type DescriptionDraft = { text: string; version: number };
 type PendingDescription = {
   draft: DescriptionDraft;
-  request: UpdateProjectDescriptionRequest;
+  request?: UpdateProjectDescriptionRequest;
 };
 
 const descriptionNote =
@@ -37,9 +38,11 @@ const descriptionNote =
 export function ProjectDescriptionCard({
   source,
   role,
+  onSaved,
 }: {
   source: ProjectSettingsSource;
   role: ProjectRole | undefined;
+  onSaved?: (summary: ProjectSummary) => void;
 }) {
   const latest = useRef({ source, role });
   latest.current = { source, role };
@@ -62,7 +65,8 @@ export function ProjectDescriptionCard({
     )?.value;
     if (recovered) {
       setDraft(recovered.draft);
-      setStatus({ kind: "retry", request: recovered.request });
+      if (recovered.request)
+        setStatus({ kind: "retry", request: recovered.request });
     }
   }, [registry, canEdit]);
   useLayoutEffect(() => {
@@ -72,9 +76,11 @@ export function ProjectDescriptionCard({
       if (!operation.current) release.current?.();
     };
   }, []);
+  // Absent until the page has confirmed membership, which can come later.
+  const canRefresh = Boolean(source.onDescriptionOpen);
   useEffect(() => {
     latest.current.source.onDescriptionOpen?.();
-  }, [source.projectId, source.selfUserId]);
+  }, [source.projectId, source.selfUserId, canRefresh]);
 
   const listed = {
     description: source.projectDescription ?? "",
@@ -101,6 +107,24 @@ export function ProjectDescriptionCard({
     conflict &&
     current.version !== undefined &&
     current.version > conflict.version;
+
+  useLayoutEffect(() => {
+    if (
+      !canEdit ||
+      !draft ||
+      busy ||
+      operation.current ||
+      status?.kind === "retry"
+    )
+      return;
+    registry?.consume(DESCRIPTION_SAVE_DRAFT);
+    if (changed)
+      return registry?.bind(
+        DESCRIPTION_SAVE_DRAFT,
+        { draft },
+        "Project description",
+      );
+  }, [canEdit, registry, draft, changed, busy, status]);
 
   async function send(request: UpdateProjectDescriptionRequest) {
     const active = () =>
@@ -149,9 +173,11 @@ export function ProjectDescriptionCard({
         answer.version < request.expectedVersion
       )
         throw new Error("The answer was about another change.");
+      registry?.consume(DESCRIPTION_SAVE_DRAFT);
       setReceipt({ description: answer.description, version: answer.version });
       setDraft(undefined);
       setStatus({ kind: "saved" });
+      onSaved?.(answer);
       latest.current.source.onChanged?.();
     } catch (error) {
       if (!active()) return;

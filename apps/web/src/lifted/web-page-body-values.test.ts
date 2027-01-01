@@ -225,7 +225,7 @@ describe("web page body values", () => {
     });
     expect(v.logged).toEqual([]);
     expect(renderToStaticMarkup(v.showImgsLabel)).toBe("Show images");
-    expect(v.toggleImgs).not.toBe(actions.toggleImgs);
+    expect(v.toggleImgs).toBe(actions.toggleImgs);
     expect(renderToStaticMarkup(v.picsHead)).toBe("Pictures");
     expect(v.pics).toEqual([]);
   });
@@ -236,4 +236,40 @@ describe("web page body values", () => {
     );
     expect(values({ compact: true }).bodyGrid).toMatch(/ 340px$/);
   });
+});
+
+it("reveals saved article images without changing the text runs", () => {
+  const withImages = {
+    ...source,
+    details: {
+      extraction: {
+        status: "ready",
+        text,
+        images: [
+          { url: "https://example.org/a.png", caption: "Shelter", after: 10 },
+        ],
+      },
+    },
+  } as LibrarySource;
+  const input = {
+    source: withImages,
+    text,
+    words: articleWords(text),
+    quotes: [],
+    keywords: [],
+    compact: false,
+    memberName: () => "",
+  };
+  const before = webPageBodyValues(input, initialArticle, actions);
+  const after = webPageBodyValues(
+    input,
+    { ...initialArticle, showImgs: true },
+    actions,
+  );
+  expect(before.blocks.every((block) => !block.isFig)).toBe(true);
+  expect(
+    after.blocks.filter((block) => block.isFig).map((block) => block.cap),
+  ).toEqual(["Shelter"]);
+  expect(after.blocks.filter((block) => block.isP)).toEqual(before.blocks);
+  expect(after.showImgs).toBe(true);
 });

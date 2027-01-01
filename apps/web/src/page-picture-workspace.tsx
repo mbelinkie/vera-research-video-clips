@@ -1,4 +1,6 @@
+import { ProjectDraftContext } from "./project-expiry-drafts.tsx";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -344,6 +346,22 @@ export function PagePictureWorkspace({
         adopted = true;
         setRefused(false);
         setDisplayed({ page: target, url: candidateUrl });
+        // A lost edit reply can leave a new draft whose region is already
+        // saved. Only the adopted newer pin proves it; an existing region's
+        // identity says nothing about whether its geometry edit was saved.
+        if (pinned && hasNewerSavedPage(pinned, target)) {
+          setBoxDraft((current) =>
+            current &&
+            !current.editing &&
+            target.revision.groups.some((group) =>
+              group.regions.some(
+                (region) => region.kind === "box" && region.id === current.id,
+              ),
+            )
+              ? undefined
+              : current,
+          );
+        }
         setRename(undefined);
         setEditError(undefined);
         if (
@@ -441,7 +459,7 @@ export function PagePictureWorkspace({
   });
   const reviewing = !!review.view?.entered;
   // A newer revision of this same Page is not a new draft scope. Keep the
-  // unsaved coordinates and destination until the editor confirms or cancels.
+  // unsaved coordinates and destination until confirmed, reconciled or canceled.
   useLayoutEffect(() => {
     setBoxDraft(undefined);
   }, [
@@ -495,6 +513,34 @@ export function PagePictureWorkspace({
     !failure &&
     !headReadFailed &&
     (!latest || !hasConflictingSavedHead(active, latest));
+  const registry = useContext(ProjectDraftContext);
+  const groupKey =
+    active && `groups:${active.sourceId}:${active.id}:${active.head.revision}`;
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canEditGroups) return;
+    const saved = registry.peek<{
+      rename?: typeof rename;
+      box?: typeof boxDraft;
+    }>(groupKey)?.value;
+    if (!saved) return;
+    registry.consume(groupKey);
+    setBoxDraft(saved.box);
+    setRename(saved.rename);
+  }, [registry, groupKey, canEditGroups]);
+  useLayoutEffect(() => {
+    if (!registry || !groupKey || !canWrite) return;
+    if (
+      boxDraft?.newName ||
+      (rename &&
+        rename.name !==
+          active?.revision.groups.find((g) => g.id === rename.groupId)?.name)
+    )
+      return registry.bind(
+        groupKey,
+        { rename, box: boxDraft },
+        "Highlight group name",
+      );
+  }, [registry, groupKey, canWrite, active, rename, boxDraft]);
   const boxEdits =
     active?.revision.groups.flatMap((g) =>
       g.regions
@@ -626,7 +672,10 @@ export function PagePictureWorkspace({
   }
 
   function cancelBox() {
-    if (!editing.current) setBoxDraft(undefined);
+    if (editing.current) return;
+    setBoxDraft(undefined);
+    // The focused field goes with the draft, so keep the person's place.
+    root.current?.querySelector<HTMLElement>('[data-f="m-box"]')?.focus();
   }
 
   function revealRegion(rect: { x: number; y: number } | undefined) {

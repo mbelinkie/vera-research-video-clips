@@ -21,12 +21,12 @@ cost estimate and Producer approval.
 
 ## Likely target (low cost)
 
-| Today (Mac)                           | Later (managed)                                                                                             |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| PostgreSQL 18 in Postgres.app         | Amazon RDS for PostgreSQL (same major) or Aurora Serverless v2                                              |
-| Local transcript folder               | Private, versioned S3 bucket (the existing `OBJECT_STORE_MODE=s3` path)                                     |
-| API under launchd + Cloudflare Tunnel | Small container (ECS/Fargate or App Runner) behind Cloudflare, keeping Access if it should stay invite-only |
-| Encrypted iCloud backups              | RDS automated backups + S3 versioning/replication                                                           |
+| Today (Mac)                           | Later (managed)                                                                                                         |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL 18 in Postgres.app         | Amazon RDS for PostgreSQL (same major) or Aurora Serverless v2                                                          |
+| Local transcript folder               | Private, versioned S3 bucket (the existing `OBJECT_STORE_MODE=s3` path)                                                 |
+| API under launchd + Cloudflare Tunnel | Small container (ECS/Fargate or App Runner) behind Cloudflare, retaining VERA account admission and project permissions |
+| Encrypted iCloud backups              | RDS automated backups + S3 versioning/replication                                                                       |
 
 ## Outline
 

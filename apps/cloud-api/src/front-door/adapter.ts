@@ -22,14 +22,15 @@ import type {
 } from "../browser-auth/routes.ts";
 import { isResearchPageFile } from "./web-app.ts";
 import { accessIdentity } from "../cloudflare-access.ts";
+import type { PublicClientKey } from "../public-client-limit.ts";
+import { isSavedPageDownload } from "../saved-pages.ts";
 import { endTurn, type UsageControl } from "../usage-control.ts";
 import {
   isLookup,
   matchAuthoringAddress,
-  type AuthoringAddressKind,
   type MatchedAddress,
 } from "./addresses.ts";
-import { isAuthoringGated } from "./gate.ts";
+import { isAuthoringGated, needsNamedAuthoringSession } from "./gate.ts";
 import {
   ANSWER_HEADER,
   authoringSessionId,
@@ -50,8 +51,11 @@ export type AuthoringFrontDoorOptions = {
   secret: string;
   /** Q6: off until milestone 5. */
   throughTunnel: boolean;
+  /** #1191: immutable startup list of canonical catalog account IDs. */
+  people?: readonly string[];
   sessions: FrontDoorSessions;
   sharedSignOut?: SignOutHandler;
+  sharedAdmission?: SharedProcessAdmission;
   catalog: Pick<SharedProjectCatalog, "getOwnMembership">;
   /** The same per-person and per-project budget as Research. */
   usage?: UsageControl;
@@ -118,8 +122,17 @@ const signedOut = () =>
   refusal(401, "authentication_required", "Sign in to continue.");
 const unavailable = () =>
   refusal(503, "authoring_unavailable", "Authoring is unavailable.");
+export const authoringNotAvailable = () =>
+  refusal(
+    403,
+    "authoring_not_available",
+    "Authoring is not available here yet.",
+  );
+// This one Authoring address also falls under Research's /api mutation rules.
+export const isAuthoringProblemReport = (request: FastifyRequest) =>
+  request.method === "POST" && request.routeOptions.url === PROBLEM_REPORTS;
 
-/** A page file holds nobody's data, so it takes no lease and no database read. */
+/** A page file holds nobody's data; legacy admission needs no database read. */
 export const isAuthoringPageFile = (request: FastifyRequest) =>
   matchAuthoringAddress(request.raw.method ?? "", request.raw.url ?? "")
     ?.kind === "asset";
@@ -142,13 +155,23 @@ const researchOriginals = new Set([
 
 /**
  * Takes a running place before the request reaches the maintenance lock.
- * Memory and the verified Access identity tell us whom to count, never who
- * may enter. The same places serve Research and Authoring (#890, #1052).
+ * Memory, the network address and a legacy Access identity tell us whom to
+ * count, never who may enter. The same places serve Research and Authoring (#890, #1052).
  */
 export function authoringPlaces(
   usage: UsageControl,
   sessions: Pick<FrontDoorSessions, "known"> | undefined,
-  { authoring, shared }: { authoring: boolean; shared: boolean },
+  {
+    authoring,
+    shared,
+    publicClientKey,
+  }: {
+    authoring:
+      | Pick<AuthoringFrontDoorOptions, "throughTunnel" | "sessions" | "people">
+      | undefined;
+    shared: boolean;
+    publicClientKey?: PublicClientKey | undefined;
+  },
 ) {
   const place = (request: FastifyRequest) => {
     const route = request.routeOptions.url ?? "";
@@ -156,7 +179,9 @@ export function authoringPlaces(
       authoring && frontDoorRoutes.includes(route) && route !== PROBLEM_REPORTS;
     if (
       isResearchPageFile(request) ||
-      (authoringRoute && isAuthoringPageFile(request))
+      (authoringRoute &&
+        isAuthoringPageFile(request) &&
+        !needsNamedAuthoringSession(authoring, request))
     )
       return;
     if (
@@ -170,11 +195,23 @@ export function authoringPlaces(
     const known = sessions?.known(request);
     const access = shared && !known ? accessIdentity(request) : undefined;
     if (access) return { person: `access:${access}`, scope: "access" } as const;
+    // The public site has no Access identity, so strangers share by network.
+    // A paired Chrome signs in with its own key later and saves for longer, so
+    // it gets a person's places and can't hold up the sign-in page.
+    if (shared && !known && publicClientKey)
+      return {
+        person: publicClientKey(request),
+        scope:
+          route.startsWith("/extension/v1/") && route !== "/extension/v1/pair"
+            ? "person"
+            : "access",
+      } as const;
 
     const read = request.method === "GET" || request.method === "HEAD";
     const download =
       read &&
-      (researchDownloads.has(route) ||
+      (isSavedPageDownload(request) ||
+        researchDownloads.has(route) ||
         (researchOriginals.has(route) &&
           (request.params as { role: string }).role === "original"));
     const researchRoute =
@@ -302,8 +339,18 @@ const csrfMatches = (request: FastifyRequest, expected: string) => {
 };
 
 /** Reads never extend a session by themselves when the page makes them unasked. */
-const countsAsActivity = (kind: AuthoringAddressKind, target: string) =>
-  kind === "page" || (kind === "data" && !/\/access(?:\?|$)/u.test(target));
+const countsAsActivity = (
+  method: string,
+  { kind, path, project }: MatchedAddress,
+  target: string,
+) =>
+  kind === "page" ||
+  (kind === "data" &&
+    !/\/access(?:\?|$)/u.test(target) &&
+    !(
+      method === "GET" &&
+      path === `/authoring/projects/${project}/contributions`
+    ));
 
 async function wholeBody(request: FastifyRequest): Promise<Buffer> {
   const parts: Buffer[] = [];
@@ -446,17 +493,44 @@ export function registerAuthoringFrontDoor(
     }
   };
 
+  // Named-only sign-out is exempt from the ordinary request lease, just like
+  // Research logout. Bound the additional verified lookup before taking its
+  // own lease; release it before the existing durable revocation takes one.
+  const signOutLookups = new InFlightLimit();
+  async function findNamedSession(request: FastifyRequest) {
+    if (!isSharedSignOut(request)) return sessions.find(request);
+    const known = sessions.known(request);
+    if (!known) return undefined;
+    const release = signOutLookups.enter([
+      [known.subject, usageLimits.ingress.signOut],
+    ]);
+    if (typeof release !== "function")
+      throw refusal(429, "sign_out_busy", "Please try signing out again.");
+    try {
+      const lease = options.sharedAdmission
+        ? await enterSharedHttp(options.sharedAdmission)
+        : undefined;
+      try {
+        return await sessions.find(request);
+      } finally {
+        await lease?.complete();
+      }
+    } finally {
+      release();
+    }
+  }
+
   /** Checks 4–9 of the design. The app's own hooks have already done 1–3. */
   async function admit(request: FastifyRequest): Promise<Admitted> {
     const method = request.raw.method ?? "";
     const upgrade = (request.raw as Raw)[upgradeKey];
-    if (isAuthoringGated(options, request))
-      throw refusal(
-        403,
-        "authoring_not_available",
-        "Authoring is not available here yet.",
-      );
-    const address = matchAuthoringAddress(method, request.raw.url ?? "");
+    const named = needsNamedAuthoringSession(options, request)
+      ? await findNamedSession(request)
+      : undefined;
+    if (isAuthoringGated(options, request, named?.actor.userId))
+      throw authoringNotAvailable();
+    const target = request.raw.url ?? "";
+    const address = matchAuthoringAddress(method, target);
     if (!address || (address.kind === "live") !== Boolean(upgrade))
       throw notFound();
     const { origin } = request.headers;
@@ -466,18 +540,19 @@ export function registerAuthoringFrontDoor(
     )
       throw forbidden();
     if (address.kind === "asset") {
-      const known = sessions.known(request);
+      const known = named ?? sessions.known(request);
       if (!known) throw signedOut();
       return { ...address, known };
     }
-    // Signing out only ends access, so it never waits for a check that may fail.
+    // Legacy sign-out only ends access and does not wait for a provider check.
+    // The named exception above must first establish the actual catalog actor.
     if (address.kind === "sign-out") {
-      const known = sessions.known(request);
+      const known = named ?? sessions.known(request);
       if (!known) throw signedOut();
       if (!csrfMatches(request, known.csrf)) throw forbidden();
       return { ...address, known };
     }
-    const session = await sessions.find(request);
+    const session = named ?? (await sessions.find(request));
     if (!session) throw signedOut();
     if (method !== "GET" && !csrfMatches(request, session.csrf))
       throw forbidden();
@@ -494,7 +569,7 @@ export function registerAuthoringFrontDoor(
         bytes: Number(request.headers["content-length"] ?? 0),
       });
     }
-    if (countsAsActivity(address.kind, request.raw.url ?? "")) session.active();
+    if (countsAsActivity(method, address, target)) session.active();
     return { ...address, known: session, session };
   }
 

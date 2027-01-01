@@ -262,11 +262,12 @@ describe("video rail list model", () => {
   });
 
   it("starts the exact moment and highlights only the active draft moment without claiming a linked clip", () => {
-    const exact = moment({ timecodeMs: 103123 });
+    const exact = moment({ timecodeMs: 103123, topics: ["Climate", "Cities"] });
     const { values: list, actions } = values({
       moments: [exact, moment({ id: "m2", timecodeMs: exact.timecodeMs })],
       activeMomentId: exact.id,
     });
+    expect(list.moments[0]?.meta).toContain("Climate · Cities");
     list.moments[0]?.start?.({} as never);
     expect(actions.start).toHaveBeenCalledWith(exact);
     expect(actions.cue).not.toHaveBeenCalled();
@@ -323,4 +324,19 @@ describe("video rail list model", () => {
       "Logged clip",
     );
   });
+});
+
+it("formats a long rail without a locale lookup for every clip", () => {
+  const format = vi.spyOn(Date.prototype, "toLocaleString");
+  try {
+    const list = values({
+      clips: Array.from({ length: 400 }, (_, index) =>
+        clip({ id: String(index) }),
+      ),
+    });
+    expect(list.values.logged).toHaveLength(400);
+    expect(format.mock.calls.length).toBeLessThan(2);
+  } finally {
+    format.mockRestore();
+  }
 });

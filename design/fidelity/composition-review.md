@@ -97,9 +97,10 @@ BLOCKED, record the prerequisite and next action; for explicitly deferred
 work, link the issue and authorized scope decision. Those states are not
 PASS. Do not claim a comprehensive review from this initial inventory.
 
-The reviewer runs the verifier by hand after the pictures are available.
-#798 still owns merge enforcement, receipt storage and authentication of the
-reviewer.
+A missing look is a reminder, never a block (Matthew, December 27, 2026).
+[Recording that you looked](#recording-that-you-looked) says what runs. The
+reviewer still runs the full verifier below by hand, after the pictures are
+available.
 
 The verifier's interface:
 
@@ -153,9 +154,57 @@ identity and actual artifact linkage; JSON assertions alone do not prove
 independence.
 
 Do not grant the protected review status for affected UI based solely on
-the automatic geometry gate. #798 decides where the verifier is called before
-that status is granted. This repository does not install or mutate the live
-Conductor.
+the automatic geometry gate. Nothing in this repository calls the verifier
+before that status is granted, and a missing receipt does not hold it back.
+This repository does not install or mutate the live Conductor.
+
+## Recording that you looked
+
+When a pull request changes a screen and nobody but its author has recorded
+looking at it, one comment on the pull request says so and names the affected
+areas. It is not a required check, sets no status and never holds a merge.
+
+The receipt is a comment on the pull request's **Conversation** tab, not a review
+summary or a comment on a line. Post it from your own GitHub account, with
+nothing before or after it:
+
+````md
+<!-- vera-visual-receipt -->
+
+```json
+{
+  "sha": "FULL_HEAD_SHA",
+  "reviewer": "YOUR_LOGIN",
+  "imageCapable": true,
+  "cases": [
+    { "area": "sources", "visual": "PASS" },
+    { "area": "sources-toolbar", "visual": "PASS" }
+  ]
+}
+```
+````
+
+The full receipt for the verifier works here too, if it fits in one comment.
+A receipt counts when:
+
+- the account that posted it is not the pull request's author, matches
+  `reviewer`, and is an owner, member or collaborator of this repository;
+- `sha` is the pull request's current head commit, so a new push needs a new
+  receipt;
+- the area has a case with `"visual": "PASS"`. Several receipts add up.
+
+The reminder checks who posted, the commit and the areas. It does **not** check
+picture hashes, window sizes or controls; only the verifier does that. Agents
+that post through the author's GitHub account count as the author, because
+GitHub cannot tell them apart. It is a reminder, not proof: anyone with write
+access can edit or delete comments.
+
+`scripts/visual-receipt-warning.mjs` does the work. It runs in the "Docs-only
+review status" job of `test.yml` on each push, and in `visual-receipt.yml` when
+someone else posts, edits or deletes a receipt or the target branch changes. Both use `main`'s copy of the
+script, never the pull request's. The affected areas come from the changed
+files; if GitHub cannot list them all, every area is named. Pull requests from
+forks get no reminder.
 
 ## Who owns the rest
 
@@ -176,7 +225,7 @@ the same screens next: #768, #769 or #770.
 | Add a source                                      | Empty Link tab; 21 states by their own script                          | #796                                 |
 | Project settings                                  | Members                                                                | #735                                 |
 | Sign-in, first visit, Home, no access             | 28 states, by their own script                                         | #797                                 |
-| Receipt enforced before merge                     | Verifier runs by hand                                                  | #798                                 |
+| Someone other than the author looked              | Reminder on the pull request, never a block; verifier runs by hand     | #798                                 |
 | Controls hidden behind another part of the screen | Checked in every area, since #792                                      | #792                                 |
 
 Paid or live providers, native Resolve and real data need their own scoped
@@ -244,6 +293,11 @@ takes their pictures by hand; the required Check does not run it.
 | Desktop: Active project, Connect, Sign in, Sign out                | Tested | WS "Desktop says the project list failed", RC "RS-DF-24 Desktop Home"                                                   |
 | Desktop: Personal and local setup, first profile and first project | Tested | WS "onboards a first Cognito desktop user"; WS "803 Desktop with no project" (#803)                                     |
 
+For Home’s Research and Authoring activity times, Matthew approved 12-hour
+times with lowercase am/pm on December 29, 2026. In the TL1104 r2 comparison,
+“Today 09:42” reads “Today 9:42 am” in the app. The date wording stays the same.
+[Matthew’s approval on #1103](https://github.com/mbelinkie/vera-research-video-clips/issues/1103#issuecomment-8208469689)
+
 ### Project settings: #735
 
 | Entry                                                              | State      | Evidence or gap                                                                      |
@@ -301,6 +355,9 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 
 ### Video source and new clip: #794
 
+Every row was used in the running app, last on December 28, 2026. Results are
+in `docs/evidence/recheck-794.md`.
+
 | Entry                                                             | State  | Evidence or gap                                                      |
 | ----------------------------------------------------------------- | ------ | -------------------------------------------------------------------- |
 | ← Sources; Why this?: Edit, Save, Cancel                          | Tested | RC "Add existing Why retains a refused draft"                        |
@@ -315,27 +372,29 @@ recheck" is `scripts/capture-library-recheck.mjs`, run by hand and not in CI.
 
 ### Other sources: #795
 
-Every row was used in the running app on December 22, 2026. Results are in
-`docs/evidence/recheck-795.md`.
+Every row was used in the running app, last on December 28, 2026. Results are
+in `docs/evidence/recheck-795.md`.
 
-| Entry                                                                 | State  | Evidence or gap                                                                                                   |
-| --------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| Web page: Text, Page picture, Details & citation, Comments, New quote | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                                 |
-| Web page: Show images                                                 | Off    | "Coming later"; #267                                                                                              |
-| Page: Fit, 100%                                                       | Tested | RC "RS-DF-23 Page picture layout"                                                                                 |
-| Page: Select words, Draw box                                          | Gap    | Both do nothing, yet the hint says to use them; what is missing is written on #267                                |
-| Page: Spotlight preview                                               | Tested | RC "Research #574"; Off until a group is chosen                                                                   |
-| Page group: choose, Rename, Remove group                              | Tested | RC "Page group controls write the displayed head"                                                                 |
-| Page region: Move to… (each group, New group…), Remove                | Tested | RC "Page group controls write the displayed head"                                                                 |
-| Page region: Edit                                                     | Gap    | Off outside recapture review; #267                                                                                |
-| Page: Add Page to Library                                             | Tested | Off, and says the Page is already in the Library, which lists it since #808; RC "#808 a saved Page is in Library" |
-| Unreadable page: Type a quote instead                                 | Tested | RC "failed article keeps manual quote bound"                                                                      |
-| Unreadable page: Try reading it again, Open original                  | Off    | Each says why; "Opening the original is not wired in this view." #267                                             |
-| Audio: play, In and Out, role, Topics, Save selection                 | Tested | RC "audio saves inherited and explicit-none role snapshots", "audio playback unavailable and retry"               |
-| PDF: page, zoom (75% to 200%), Log selected text                      | Tested | PDF "adds a file in Sources"; every zoom used in #795. Desktop cannot add or quote a PDF; #804                    |
-| Image: open, Crop, Edit metadata                                      | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                                   |
-| Typed source: Type a quote, Edit quoted person, View in Library       | Tested | RC "Offline source Type a quote", TQ                                                                              |
-| Location type: Page, Section, Paragraph, Other                        | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                                   |
+| Entry                                                                                   | State  | Evidence or gap                                                                                                          |
+| --------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Web page: Text, Page picture, Source details, Comments, New quote                       | Tested | RC "logs the exact article selection", "RS-DF-23"; type size #771                                                        |
+| Web page: Show images                                                                   | Tested | Works since #1143; used in the #795 recheck                                                                              |
+| Page: Fit, 100%                                                                         | Tested | RC "RS-DF-23 Page picture layout"                                                                                        |
+| Page: Select words, Draw box                                                            | Tested | `saved-page-words.spec.ts` "a saved Page offers both"; Select words is Off, with a reason, on a page saved without words |
+| Page: Spotlight preview                                                                 | Tested | RC "Research #574"; Off until a group is chosen                                                                          |
+| Page group: choose, Rename, Remove group                                                | Tested | RC "Page group controls write the displayed head"                                                                        |
+| Page region: Move to… (each group, New group…), Remove                                  | Tested | RC "Page group controls write the displayed head"                                                                        |
+| Page region: Edit                                                                       | Tested | A drawn box: used and reopened in #795. A region of selected words is Off; #267                                          |
+| Page: Add Page to Library                                                               | Tested | Off, and says the Page is already in the Library, which lists it since #808; RC "#808 a saved Page is in Library"        |
+| Page: Review recapture (Redraw as box, Remove, Use as revision, Discard recapture)      | Tested | RC "RS-615 scoped replacement review"; used as Web Producer in #795. Desktop page and other roles still open there       |
+| Unreadable page: Type a quote instead                                                   | Tested | RC "failed article keeps manual quote bound"                                                                             |
+| Unreadable page: Try reading it again, Open original                                    | Tested | RC "failed article keeps manual quote bound"                                                                             |
+| Audio: play, In and Out, handles, Name, Topics, Note, Log clip; words, search, keywords | Tested | RC "1006 every Sound control works"; by keyboard alone in #795                                                           |
+| PDF: page, zoom, Find, keywords, Log quote, Copy with citation, Box a still             | Tested | PDF "adds a file in Sources", "search hits, light keywords"; by keyboard alone in #795, Desktop page too                 |
+| PDF: Recognize text                                                                     | Off    | #1005                                                                                                                    |
+| Image: open, Crop, Edit metadata                                                        | Tested | RC "RS-DF-17", `stills.spec.ts`                                                                                          |
+| Typed source: Type a quote, Edit quoted person, View in Library                         | Tested | RC "Offline source Type a quote", TQ                                                                                     |
+| Location type: Page, Section, Paragraph, Other                                          | Tested | RC "#806 a typed page reads p. 12"; all four saved and reloaded                                                          |
 
 ### Add a source: #796
 
@@ -366,24 +425,24 @@ Web, Producer role, synthetic Urban Heat Research project), plus 760px. This
 is the builder's own reading, not the independent review above.
 Before and after pictures are in `docs/evidence/r-734-*.png`.
 
-| Finding                                                                                                              | Status    | Owner                                                                                                                                         |
-| -------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Page 804px wide in a 760px window; account menu off screen                                                           | Fixed     | This change; gate: page width, cut-off                                                                                                        |
-| Clip, audio and quote detail headings read "Clip Clip"                                                               | Fixed     | This change; heading kept for screen readers                                                                                                  |
-| A still's detail heading still reads "Still Still"                                                                   | FAIL      | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision                                        |
-| 8px indent before the name in every Library row                                                                      | Fixed     | This change                                                                                                                                   |
-| Item codes (Q-0010, RC-0131) missing from the catalog                                                                | FAIL      | #769; needs a catalog field, so a scope decision first                                                                                        |
-| Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                                                        |
-| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it                                           |
-| Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                                                        |
-| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | Fixed     | The r7 panel (#735). The Check found none of it on December 26                                                                                |
-| "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                                                         |
-| "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                                                          |
-| Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                                                          |
-| No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                                                                    |
-| Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                                                          |
-| Page picture says to select words or draw a box, but both tools are switched off                                     | FAIL      | #267                                                                                                                                          |
-| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. Since #819 the Desktop app itself shows Sync failed, and it fits at every size                                                |
-| Web page at 760px with 125% zoom: next match and keywords are under the side rail                                    | Fixed     | #807: RC "#807 nothing in a web page's text column is under the rail" checks what is on top                                                   |
-| Image and typed sources open on the citation form; the content is below the window                                   | Fixed     | #805: the citation is r14's one line. On an image source it comes after the picture                                                           |
-| Other roles and Desktop                                                                                              | Part seen | #791 to #793 and #795 are recorded, #795 except real Electron; #794, #796 and #797 follow, each for its own family; #735 for Project settings |
+| Finding                                                                                                              | Status    | Owner                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| Page 804px wide in a 760px window; account menu off screen                                                           | Fixed     | This change; gate: page width, cut-off                                                                 |
+| Clip, audio and quote detail headings read "Clip Clip"                                                               | Fixed     | This change; heading kept for screen readers                                                           |
+| A still's detail heading still reads "Still Still"                                                                   | FAIL      | #769; that region is locked with the title as an accepted exception, so changing it is a lock decision |
+| 8px indent before the name in every Library row                                                                      | Fixed     | This change                                                                                            |
+| Item codes (Q-0010, RC-0131) missing from the catalog                                                                | FAIL      | #769; needs a catalog field, so a scope decision first                                                 |
+| Library's first item started at 391px, now 273px (#812); r14 has 199px. Topic, Export status and Logger row above it | BLOCKED   | Producer decides whether those filters stay, then #769                                                 |
+| Sources: two toolbar rows, Search and Topic cut off at the bottom, 16px type                                         | Fixed     | #733. Seen after the merge at all five sizes: one row, nothing cut off, 13px type. #792 rechecks it    |
+| Text size takes its own row above Library and source detail too                                                      | Fixed     | #812; it shares a row in Library and every open source                                                 |
+| Project settings: Invite cut off at every size; at 760px with 125% zoom, Close is out of reach                       | Fixed     | The r7 panel (#735). The Check found none of it on December 26                                         |
+| "Bulk add" in larger type than the rest of Add a source                                                              | FAIL      | #768; r14 has no such button to match                                                                  |
+| "Log to …", Topics and Context below New clip in larger type, tight under the rule                                   | FAIL      | #771                                                                                                   |
+| Page picture: Text / Page picture / Details tabs in larger type than the header below them                           | FAIL      | #771                                                                                                   |
+| No Report a problem button (shell r3)                                                                                | BLOCKED   | mbelinkie/vera-script-to-timeline#1395; this repository's gate is still r2                             |
+| Old "Load video" form and transcript panel still below the Sources list on hosted Web                                | FAIL      | #267                                                                                                   |
+| Page picture says to select words or draw a box, but both tools are switched off                                     | Fixed     | Draw box works, and the hint names only it when a page has no words                                    |
+| Viewer or Sync failed header text at 760px                                                                           | Seen      | #791: both fit. Since #819 the Desktop app itself shows Sync failed, and it fits at every size         |
+| Web page at 760px with 125% zoom: next match and keywords are under the side rail                                    | Fixed     | #807: RC "#807 nothing in a web page's text column is under the rail" checks what is on top            |
+| Image and typed sources open on the citation form; the content is below the window                                   | Fixed     | #805: the citation is r14's one line. On an image source it comes after the picture                    |
+| Other roles and Desktop                                                                                              | Part seen | #791 to #797 are recorded, #794 and #795 except the real Mac app; #735 for Project settings            |

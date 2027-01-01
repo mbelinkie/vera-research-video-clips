@@ -1,3 +1,11 @@
+import { useYouTubeComments } from "./youtube-comment-card.tsx";
+import { createAccountReadingClient } from "./account-reading-settings.ts";
+import type { AccountReadingSource } from "./account-reading-panel.tsx";
+import {
+  FallbackAccountSettings,
+  type DiscordSettingsSource,
+} from "./discord-settings.tsx";
+import { startDiscordLink } from "./browser-api.ts";
 import { css } from "./lifted/lift-runtime.generated.tsx";
 import {
   confirmsPendingSignOut,
@@ -9,6 +17,11 @@ import {
   sessionIdentity,
   signedOutScreen,
   signInValues,
+  discordSignInAvailable,
+  discordResultNotice,
+  showDiscordChoice,
+  hostedLoginUrl,
+  type DiscordResultNotice,
   type AccountScreen,
   type AccountFailure,
   type UnavailableCheck,
@@ -29,9 +42,12 @@ import { memberRequestError } from "./project-settings-command.ts";
 import { canEditSourceCaptions } from "./project-source-captions-settings.ts";
 import {
   DESCRIPTION_SAVE_DRAFT,
+  SOURCE_ADD_OPEN_DRAFT,
+  SOURCE_BULK_DRAFT,
   ProjectDraftContext,
   ProjectDraftRegistry,
   projectDraftLabels,
+  useDraftWarning,
   type ProjectDraftSnapshot,
 } from "./project-expiry-drafts.tsx";
 import {
@@ -45,7 +61,22 @@ import {
   type RetainedOutagePresentation,
 } from "./project-unavailable-strip.tsx";
 import { flushSync } from "react-dom";
-import { LiftedVeraSignin } from "./lifted/vera-signin.generated.tsx";
+import { HostedSignIn, DiscordAccountNotice } from "./hosted-sign-in.tsx";
+import {
+  AccountRegistrationPage,
+  ChooseRegistrationPasswordPage,
+  RegistrationWelcome,
+  useAccountRegistrationCapability,
+  useRegistrationFirstVisit,
+} from "./account-registration.tsx";
+import {
+  AccountRegistrationNotice,
+  AccountRequestsReview,
+  useAccountRequests,
+} from "./account-registration-review.tsx";
+import { accountReviewInAddress } from "./account-registration-address.ts";
+import { help } from "./help/help-state.ts";
+import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
   projectAfterList,
@@ -69,7 +100,7 @@ import {
 import { ProjectLeftNotice } from "./archived-projects.tsx";
 import { reusedBatchSource } from "./transcription-action-batch.ts";
 import {
-  PlannedDowntimeAccount,
+  type PlannedDowntimeSource,
   PlannedDowntimeBanner,
 } from "./planned-downtime.tsx";
 import { useSourceBatchHandoff } from "./source-batch-handoff.ts";
@@ -88,7 +119,14 @@ import {
   ResearchNoAccessPage,
 } from "./research-no-access-page.tsx";
 import {
+  administratorEntry,
+  ownsProject,
+  researchEntry,
+  sameResearchEntry,
+  type ResearchEntry,
+  type ResearchEntryRead,
   linkedProjectAccess,
+  admittedLibraryAddress,
   useProjectAccess,
   type ProjectAccessScope,
 } from "./research-project-access.ts";
@@ -111,6 +149,7 @@ import {
   ProjectSchema,
   OwnHomeStateSchema,
   OwnProjectAccessSchema,
+  ResearchProjectAccessSchema,
   ProjectSummarySchema,
   LibrarySourceSchema,
   PublishedClipEvidenceTracksSchema,
@@ -123,7 +162,6 @@ import {
   type PlannedDowntimeProjection,
   type Project,
   type ProjectSummary,
-  type ProjectRole,
   type TranscriptSelection,
 } from "@research-video/contracts";
 import { normalizeYouTubeUrl } from "@research-video/providers";
@@ -148,6 +186,7 @@ import {
   hostedNativeEnglishTrack,
 } from "./clip-request.ts";
 import { ChromePairing } from "./chrome-pairing.tsx";
+import { VeraAdministratorContext } from "./video-rail-records.ts";
 import { ResearchProject, type ResearchTab } from "./research-project.tsx";
 import type { SourceOpenTarget } from "./source-route.ts";
 import { CaptureExpiryDraft } from "./capture-expiry-draft.ts";
@@ -179,6 +218,11 @@ import {
   type SourceReceipt,
 } from "./youtube-source-view.tsx";
 import {
+  memberProjectId,
+  ownerAuthoringAddress,
+  libraryAddress,
+  libraryInAddress,
+  type LibraryAddress,
   projectAddress,
   projectInAddress,
   signInReturnTo,
@@ -225,13 +269,37 @@ type ExpiredClipDraft = MembershipAdmission & {
 };
 
 function App() {
-  const [researchTab, setResearchTab] = useState<ResearchTab>("sources");
+  const [reviewRequestId] = useState(() =>
+    accountReviewInAddress(window.location),
+  );
+  const [researchTextSize, setResearchTextSize] = useState(100);
+  const [libraryAddressIntent, setLibraryAddressIntent] = useState<
+    LibraryAddress | undefined
+  >(() =>
+    browserMode && !explicitFixture && !reviewRequestId
+      ? libraryInAddress(window.location)
+      : undefined,
+  );
+  const clearLibraryAddress = useCallback(
+    () => setLibraryAddressIntent(undefined),
+    [],
+  );
+  const [researchTab, setResearchTabState] = useState<ResearchTab>(() =>
+    libraryAddressIntent ? "library" : "sources",
+  );
+  const setResearchTab = useCallback(
+    (tab: ResearchTab) => {
+      clearLibraryAddress();
+      setResearchTabState(tab);
+    },
+    [clearLibraryAddress],
+  );
   const [tabCounts, setTabCounts] = useState<{
     projectId: string;
     counts: { sources: number; library: number };
   }>();
   const [sourceReceipt, setSourceReceipt] = useState<SourceReceipt | undefined>(
-    () => sourceInAddress(window.location),
+    () => (reviewRequestId ? undefined : sourceInAddress(window.location)),
   );
   // A saved clip's range, for the one open it was asked for. It never outlives
   // that open: any other receipt, even for the same source, starts without it.
@@ -243,7 +311,9 @@ function App() {
   // navigation already belongs to the selected, listed project.
   const [linkedProjectId, setLinkedProjectId] = useState(() =>
     browserMode && !explicitFixture
-      ? (sourceReceipt?.projectId ?? projectInAddress(window.location))
+      ? reviewRequestId
+        ? undefined
+        : (sourceReceipt?.projectId ?? projectInAddress(window.location))
       : undefined,
   );
   const [linkedBootstrapOwned, setLinkedBootstrapOwned] = useState(() =>
@@ -254,7 +324,11 @@ function App() {
   // session, and only if it is the same person. An open link comes first.
   const placeBeforeReload = useRef(
     useState(() =>
-      browserMode && !explicitFixture && !sourceReceipt
+      browserMode &&
+      !explicitFixture &&
+      !sourceReceipt &&
+      !libraryAddressIntent &&
+      !reviewRequestId
         ? reloadedPlace()
         : undefined,
     )[0],
@@ -334,6 +408,18 @@ function App() {
       }
     | undefined
   >(undefined);
+  // New project can also be edited outside any admitted project.
+  const accountDrafts = useRef<
+    | {
+        userId: string;
+        registry: ProjectDraftRegistry;
+        projects: Map<
+          string,
+          { scope: MembershipAdmission; drafts: ProjectDraftSnapshot }
+        >;
+      }
+    | undefined
+  >(undefined);
   const legacyInputs = useRef({ url, query });
   legacyInputs.current = { url: loadRequest ? "" : url, query };
   const pendingProjectExpiry = useRef<
@@ -388,11 +474,18 @@ function App() {
   const uncertainCreates = useRef(new Set<string>());
   const [session, setSession] = useState<BrowserSession>();
   const [ownerEntry, setOwnerEntry] = useState(false);
+  const [discordEnabled, setDiscordEnabled] = useState(false);
+  const [discordNotice, setDiscordNotice] = useState<DiscordResultNotice>();
   const [sessionIssue, setSessionIssue] = useState<string>();
   // A lost connection replaces the whole page; this is for reads that VERA
   // answers with an error (#819).
   const [projectSync, setProjectSync] = useState<ProjectSync>("synced");
   const [readAgain, setReadAgain] = useState(0);
+  const [keywordSettings, setKeywordSettings] = useState<{
+    projectId: string;
+    generation: number;
+    admissionEpoch?: number | undefined;
+  }>();
   const [keywordSources, setKeywordSources] = useState<{
     projectId: string;
     generation: number;
@@ -428,6 +521,8 @@ function App() {
   ) {
     if (
       !accountScope.current(generation) ||
+      (target &&
+        (target.projectId !== nextProjectId || target.sourceId !== sourceId)) ||
       (browserMode &&
         !explicitFixture &&
         currentSettingsProject.current !== nextProjectId)
@@ -437,7 +532,9 @@ function App() {
       `?projectId=${encodeURIComponent(nextProjectId)}&sourceId=${encodeURIComponent(sourceId)}`,
     );
     if (!receipt) return;
-    draftRegistryRef.current?.registry.discardPending();
+    if (activeReceipt || researchTab === "library")
+      projectDraftRegistry?.retainForNavigation();
+    else projectDraftRegistry?.retainForNavigation("typed-quote:intake:");
     captureExpiry.clear();
     latestCaptureReceipt.current = receipt;
     setResearchTab("sources");
@@ -465,18 +562,20 @@ function App() {
 
   function closeSourceReceipt() {
     if (!accountScope.current(generation)) return;
-    draftRegistryRef.current?.registry.discardPending();
+    projectDraftRegistry?.retainForNavigation();
     captureExpiry.clear();
     latestCaptureReceipt.current = undefined;
     latestLinkedScope.current = undefined;
     setLinkedProjectId(undefined);
     setLinkedBootstrapOwned(false);
     setSourceReceipt(undefined);
+    clearLibraryAddress();
     const next = new URL(window.location.href);
     // The open project's address is written again below while one stays open.
     if (projectInAddress(next)) next.pathname = "/";
     next.searchParams.delete("projectId");
     next.searchParams.delete("sourceId");
+    next.searchParams.delete("libraryItemId");
     window.history.replaceState(
       {},
       "",
@@ -548,9 +647,10 @@ function App() {
       latestActionScope.current = "";
       latestTranscriptScope.current = "";
     },
-    [captureExpiry],
+    [captureExpiry, setResearchTab],
   );
   const discardDrafts = useCallback(() => {
+    accountDrafts.current = undefined;
     pendingProjectExpiry.current = undefined;
     readmittedProjectExpiry.current = undefined;
     draftRegistryRef.current?.registry.discardPending();
@@ -559,6 +659,87 @@ function App() {
     expiredDraft.current = undefined;
     captureExpiry.clear();
   }, [captureExpiry]);
+  const snapshotProjectDrafts = useCallback(
+    (reason?: AccountFailure) => {
+      const previous = previousSession.current;
+      const admitted = activeAdmissionRef.current;
+      const observed = admissionRef.current;
+      const listed = latestProjects.current.find(
+        (project) => project.id === currentSettingsProject.current,
+      );
+      if (
+        browserMode &&
+        !explicitFixture &&
+        previous?.authenticated &&
+        previous.registered &&
+        admitted &&
+        observed?.generation === accountScope.capture() &&
+        sameAdmission(admitted, observed.membership) &&
+        admitted.userId === previous.user.id &&
+        admitted.projectId === currentSettingsProject.current &&
+        observed.role === listed?.currentUserRole
+      ) {
+        const registry = draftRegistryRef.current;
+        let drafts =
+          registry?.generation === accountScope.capture() &&
+          sameAdmission(registry.scope, admitted)
+            ? registry.registry.snapshot()
+            : undefined;
+        if (
+          !reason &&
+          drafts?.has(SOURCE_BULK_DRAFT) &&
+          sameAdmission(modalBulkDraft.current, admitted)
+        ) {
+          // Bulk add already restores its inputs when explicitly reopened.
+          const remaining = new Map(drafts);
+          remaining.delete(SOURCE_BULK_DRAFT);
+          remaining.delete(SOURCE_ADD_OPEN_DRAFT);
+          drafts = remaining;
+        }
+        let presentation: RetainedPresentation | undefined;
+        let outagePresentation: RetainedOutagePresentation | undefined;
+        try {
+          if (reason === "expired") {
+            presentation = retainProjectPresentation(projectView.current);
+          } else if (reason === "unavailable") {
+            outagePresentation = retainOutagePresentation(projectView.current);
+          }
+        } catch {
+          // A presentation failure must never prevent credential retirement.
+        }
+        pendingProjectExpiry.current = {
+          presentation,
+          outagePresentation,
+          covered: document.visibilityState === "hidden",
+          archived: listed?.state === "archived",
+          signInStarted: false,
+          drafts,
+          ...legacyInputs.current,
+          scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
+          displayName: previous.user.displayName,
+          tab: latestResearchTab.current,
+          source:
+            latestCaptureReceipt.current?.projectId === admitted.projectId
+              ? latestCaptureReceipt.current
+              : undefined,
+        };
+      }
+      if (previous?.authenticated && previous.registered) {
+        captureExpiry.expire(accountScope.capture(), previous.user.id);
+        const home = accountDrafts.current;
+        if (home?.userId === previous.user.id)
+          home.registry = new ProjectDraftRegistry(home.registry.snapshot());
+      }
+      if (
+        previous?.authenticated &&
+        previous.registered &&
+        currentDraft.current?.userId === previous.user.id
+      ) {
+        expiredDraft.current = currentDraft.current;
+      }
+    },
+    [accountScope, captureExpiry],
+  );
   // Both failures hide the page and hold its draft in memory. It returns only
   // to the same account, after a fresh check of its access to the project.
   const failAccount = useCallback(
@@ -567,70 +748,10 @@ function App() {
       failedSessionCheckAt?: number,
       keepDraft = true,
     ) => {
+      help.dismiss();
       readmittedProjectExpiry.current = undefined;
       if (keepDraft) {
-        const previous = previousSession.current;
-        const admitted = activeAdmissionRef.current;
-        const observed = admissionRef.current;
-        const listed = latestProjects.current.find(
-          (project) => project.id === currentSettingsProject.current,
-        );
-        if (
-          browserMode &&
-          !explicitFixture &&
-          previous?.authenticated &&
-          previous.registered &&
-          admitted &&
-          observed?.generation === accountScope.capture() &&
-          sameAdmission(admitted, observed.membership) &&
-          admitted.userId === previous.user.id &&
-          admitted.projectId === currentSettingsProject.current &&
-          observed.role === listed?.currentUserRole
-        ) {
-          const registry = draftRegistryRef.current;
-          let presentation: RetainedPresentation | undefined;
-          let outagePresentation: RetainedOutagePresentation | undefined;
-          try {
-            if (reason === "expired") {
-              presentation = retainProjectPresentation(projectView.current);
-            } else {
-              outagePresentation = retainOutagePresentation(
-                projectView.current,
-              );
-            }
-          } catch {
-            // A presentation failure must never prevent credential retirement.
-          }
-          pendingProjectExpiry.current = {
-            presentation,
-            outagePresentation,
-            covered: document.visibilityState === "hidden",
-            archived: listed?.state === "archived",
-            signInStarted: false,
-            drafts:
-              registry?.generation === accountScope.capture() &&
-              sameAdmission(registry.scope, admitted)
-                ? registry.registry.snapshot()
-                : undefined,
-            ...legacyInputs.current,
-            scope: { ...admitted, hadWritableRole: observed.role !== "viewer" },
-            displayName: previous.user.displayName,
-            tab: latestResearchTab.current,
-            source:
-              latestCaptureReceipt.current?.projectId === admitted.projectId
-                ? latestCaptureReceipt.current
-                : undefined,
-          };
-        }
-        if (previous?.authenticated && previous.registered)
-          captureExpiry.expire(accountScope.capture(), previous.user.id);
-        if (
-          previous?.authenticated &&
-          previous.registered &&
-          currentDraft.current?.userId === previous.user.id
-        ) {
-          expiredDraft.current = currentDraft.current;
-        }
+        snapshotProjectDrafts(reason);
         if (pendingProjectExpiry.current) {
           if (reason !== "expired")
             pendingProjectExpiry.current.presentation = undefined;
@@ -667,6 +788,7 @@ function App() {
         if (projectInAddress(next)) next.pathname = "/";
         next.searchParams.delete("projectId");
         next.searchParams.delete("sourceId");
+        next.searchParams.delete("libraryItemId");
         window.history.replaceState(
           {},
           "",
@@ -674,6 +796,8 @@ function App() {
         );
       }
       setSession(undefined);
+      setDiscordEnabled(false);
+      setDiscordNotice(undefined);
       setSessionBusy(false);
       setSessionIssue(undefined);
       setSignInPaused(false);
@@ -689,7 +813,7 @@ function App() {
       );
       setAccountScreen(reason);
     },
-    [accountScope, captureExpiry, clearPrivateState, discardDrafts],
+    [accountScope, clearPrivateState, discardDrafts, snapshotProjectDrafts],
   );
   const attemptedCredential = useRef<string | undefined>(undefined);
   const loseManagedConnection = useCallback(() => {
@@ -729,7 +853,9 @@ function App() {
         if (!active()) return;
         // The owner launcher marks its session replies; a signed-out owner
         // reopens VERA from the launcher instead of the invited sign-in page.
-        setOwnerEntry(response.headers.get("x-vera-session-entry") === "owner");
+        const isOwnerEntry =
+          response.headers.get("x-vera-session-entry") === "owner";
+        setOwnerEntry(isOwnerEntry);
         // A refused recheck is an expiry only while an open project waits
         // behind its notice. Otherwise it stays the generic failure (#514).
         if (
@@ -753,6 +879,24 @@ function App() {
         if (!response.ok) throw new Error();
         unanswered = false;
         const loaded = BrowserSessionSchema.parse(payload);
+        const enabled =
+          !explicitFixture && discordSignInAvailable(loaded, isOwnerEntry);
+        const callback = takeDiscordResult(new URL(window.location.href));
+        if (callback.result)
+          window.history.replaceState({}, "", callback.clean);
+        const updateDiscordPresentation = () => {
+          setDiscordEnabled(enabled);
+          setDiscordNotice((prior) =>
+            enabled
+              ? discordResultNotice(
+                  loaded,
+                  isOwnerEntry,
+                  callback.result,
+                  prior,
+                )
+              : undefined,
+          );
+        };
         setUnavailableCheck(undefined);
         setSignInPaused(false);
         if (
@@ -773,6 +917,7 @@ function App() {
         }
         if (!loaded.authenticated && previous?.authenticated) {
           failAccount("expired", undefined, !confirmedSignOut);
+          updateDiscordPresentation();
           return;
         }
         const retained = pendingProjectExpiry.current;
@@ -807,6 +952,18 @@ function App() {
           captureExpiry.acceptAccount(
             loaded.registered ? loaded.user.id : undefined,
           );
+        const sameAccountRenewal =
+          previous?.authenticated &&
+          previous.registered &&
+          loaded.authenticated &&
+          loaded.registered &&
+          previous.user.id === loaded.user.id &&
+          previous.csrfToken !== loaded.csrfToken;
+        if (sameAccountRenewal) {
+          // Snapshot with the old generation still current. The new one
+          // reopens a project only through the existing admission checks.
+          snapshotProjectDrafts();
+        }
         previousSession.current = loaded;
         const changed = accountScope.replace(sessionIdentity(loaded));
         if (changed) {
@@ -820,23 +977,18 @@ function App() {
             loaded.authenticated &&
             previous.csrfToken === loaded.csrfToken;
           if (previous?.authenticated && !sameRegistration) {
-            // A renewed cookie for the same registered account invalidates
-            // every old response, but not its explicit URL link intent. Run
-            // both membership and list checks again under the new admission.
-            const sameAccount =
-              previous.registered &&
-              loaded.authenticated &&
-              loaded.registered &&
-              previous.user.id === loaded.user.id;
-            const link = sameAccount
-              ? sourceInAddress(window.location)
-              : undefined;
+            if (!sameAccountRenewal) discardDrafts();
+            const link =
+              sameAccountRenewal && !pendingProjectExpiry.current
+                ? sourceInAddress(window.location)
+                : undefined;
             clearPrivateState(
               link?.projectId === latestLinkedScope.current?.projectId
                 ? link
                 : undefined,
-              sameAccount,
+              sameAccountRenewal,
             );
+            currentDraft.current = undefined;
           }
           accountOperation.current = false;
           setSessionBusy(false);
@@ -844,6 +996,13 @@ function App() {
           setProfileInvalid(false);
         }
         if (loaded.authenticated) {
+          if (!loaded.registered) accountDrafts.current = undefined;
+          else if (accountDrafts.current?.userId !== loaded.user.id)
+            accountDrafts.current = {
+              userId: loaded.user.id,
+              registry: new ProjectDraftRegistry(),
+              projects: new Map(),
+            };
           const place = placeBeforeReload.current;
           placeBeforeReload.current = undefined;
           const left = leftInTab.current;
@@ -901,6 +1060,7 @@ function App() {
             signedOutScreen(previouslyKnown, previous),
           );
         }
+        updateDiscordPresentation();
         setSession(loaded);
         setSessionIssue(undefined);
       } catch {
@@ -913,6 +1073,7 @@ function App() {
       clearPrivateState,
       discardDrafts,
       failAccount,
+      snapshotProjectDrafts,
     ],
   );
   // Someone else may have signed in from another tab. Coming back to this one
@@ -1040,6 +1201,7 @@ function App() {
         failAccount,
         discardDrafts,
         confirmed: (logoutUrl) => {
+          help.dismiss();
           signOutUnconfirmed.current = false;
           knownSession.current = false;
           keepReloadPlace(undefined);
@@ -1048,6 +1210,8 @@ function App() {
           sessionRead.current++;
           clearPrivateState();
           setSession({ authenticated: false, registered: false });
+          setDiscordEnabled(false);
+          setDiscordNotice(undefined);
           setUnavailableCheck(undefined);
           setAccountScreen("welcome");
           accountOperation.current = false;
@@ -1067,7 +1231,13 @@ function App() {
       Partial<
         Pick<
           ProjectSummary,
-          "currentUserRole" | "memberCount" | "state" | "archivedByDisplayName"
+          | "currentUserRole"
+          | "memberCount"
+          | "state"
+          | "archivedByDisplayName"
+          | "administratorAccess"
+          | "veraAdministrator"
+          | "ownerDisplayName"
         >
       >)[]
   >([]);
@@ -1075,7 +1245,8 @@ function App() {
   // it the page works as before, and the server decides about a name anyway.
   const [homeState, setHomeState] = useState<{
     generation: number;
-    own: OwnHomeState;
+    own: OwnHomeState | null;
+    settledFor: typeof projects | undefined;
   }>();
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
@@ -1099,28 +1270,29 @@ function App() {
     (session?.authenticated === true &&
       session.registered &&
       session.canStartProjects === true);
-  const [admission, setAdmission] = useState<{
-    generation: number;
-    membership: MembershipAdmission;
-    role: ProjectRole;
-  }>();
+  const [admission, setAdmission] = useState<ResearchEntry>();
   const [admissionFailure, setAdmissionFailure] = useState<{
     generation: number;
     projectId: string;
     userId: string;
   }>();
   const [admissionRetry, setAdmissionRetry] = useState(0);
-  const knownAdmission =
+  const entryScope = admission?.membership ?? admission?.visit;
+  const knownEntry =
     admission?.generation === generation &&
-    admission.membership.projectId === projectId &&
-    admission.membership.userId === sessionUserId
-      ? admission.membership
+    entryScope?.projectId === projectId &&
+    entryScope?.userId === sessionUserId
+      ? admission
       : undefined;
+  const knownAdmission = knownEntry?.membership;
   const admissionUnavailable =
     admissionFailure?.generation === generation &&
     admissionFailure.projectId === projectId &&
     admissionFailure.userId === sessionUserId;
-  const activeAdmission = admissionUnavailable ? undefined : knownAdmission;
+  const activeEntry = admissionUnavailable ? undefined : knownEntry;
+  const activeEntryRef = useRef(activeEntry);
+  activeEntryRef.current = activeEntry;
+  const activeAdmission = activeEntry?.membership;
   const openedEpoch = activeAdmission?.admissionEpoch;
   const activeAdmissionRef = useRef(activeAdmission);
   activeAdmissionRef.current = activeAdmission;
@@ -1163,14 +1335,25 @@ function App() {
     },
     [accountScope, generation, authorization, csrfToken, loseSession],
   );
-  const own = homeState?.generation === generation ? homeState.own : undefined;
+  const youtubeComments = useYouTubeComments(
+    browserMode &&
+      session?.authenticated &&
+      session.registered &&
+      session.youtubeComments
+      ? sessionUserId
+      : undefined,
+    // A failed optional notification read must not take the signed-in
+    // workspace offline. An actual expired session still follows the
+    // normal account boundary.
+    (path, init) => accountRequest(path, init, true),
+  );
+  const currentHome =
+    homeState?.generation === generation ? homeState : undefined;
+  const own = currentHome?.own ?? undefined;
   const ownProjectNames =
     own?.ownProjectNames ??
     projects
-      .filter(
-        (project) =>
-          "currentUserRole" in project && project.currentUserRole === "owner",
-      )
+      .filter((project) => "currentUserRole" in project && ownsProject(project))
       .map((project) => project.name);
   const projectsLoaded =
     projectLoad?.generation === generation && projectLoad.status === "loaded";
@@ -1185,13 +1368,27 @@ function App() {
     )
       return;
     const controller = new AbortController();
+    setHomeState((current) =>
+      current ? { ...current, settledFor: undefined } : current,
+    );
     // `true`: losing only this request must not take the page away.
     void accountRequest("/api/home", { signal: controller.signal }, true)
       .then((payload) => {
         if (!controller.signal.aborted)
-          setHomeState({ generation, own: OwnHomeStateSchema.parse(payload) });
+          setHomeState({
+            generation,
+            own: OwnHomeStateSchema.parse(payload),
+            settledFor: projects,
+          });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setHomeState((current) => ({
+            generation,
+            own: current?.generation === generation ? current.own : null,
+            settledFor: projects,
+          }));
+      });
     return () => controller.abort();
   }, [
     accountRequest,
@@ -1226,18 +1423,28 @@ function App() {
       true,
     ).catch(() => undefined);
   }, [accountRequest, projectId, openedEpoch, reportsOpened]);
-  const readOwnAdmission = useCallback(
+  const readEntry = useCallback(
     async (
       id: string,
       userId: string,
       signal?: AbortSignal,
-    ): Promise<AdmissionRead> => {
+    ): Promise<ResearchEntryRead> => {
       try {
+        const administrator = Boolean(
+          latestProjects.current.find((row) => row.id === id)
+            ?.administratorAccess,
+        );
         const payload = await accountRequest(
-          `/api/projects/${encodeURIComponent(id)}/my-membership`,
+          `/api/projects/${encodeURIComponent(id)}/${administrator ? "research-access" : "my-membership"}`,
           signal ? { signal } : {},
           true,
         );
+        if (administrator)
+          return administratorEntry(payload, {
+            projectId: id,
+            userId,
+            administrator,
+          });
         const membership = membershipAdmission(payload, id, userId);
         const row =
           payload && typeof payload === "object" && "membership" in payload
@@ -1256,6 +1463,17 @@ function App() {
     },
     [accountRequest],
   );
+  const readOwnAdmission = useCallback(
+    async (
+      id: string,
+      userId: string,
+      signal?: AbortSignal,
+    ): Promise<AdmissionRead> => {
+      const result = await readEntry(id, userId, signal);
+      return result.status === "administrator" ? { status: "denied" } : result;
+    },
+    [readEntry],
+  );
   // Counts what was opened or left, so that a late reason is not shown after it.
   const leftRead = useRef(0);
   /** Says why a project is not open here, once the server has confirmed it. */
@@ -1264,12 +1482,18 @@ function App() {
       const own = ++leftRead.current;
       let left: ProjectLeft | undefined;
       try {
+        const administrator = Boolean(
+          latestProjects.current.find((row) => row.id === id)
+            ?.administratorAccess,
+        );
         const payload = await accountRequest(
-          `/api/projects/${encodeURIComponent(id)}/my-membership`,
+          `/api/projects/${encodeURIComponent(id)}/${administrator ? "research-access" : "my-membership"}`,
           {},
           true,
         );
-        const project = OwnProjectAccessSchema.safeParse(payload).data?.project;
+        const project = administrator
+          ? ResearchProjectAccessSchema.safeParse(payload).data?.project
+          : OwnProjectAccessSchema.safeParse(payload).data?.project;
         if (project?.state === "archived")
           left = { kind: "archived", name: project.name, interrupted };
       } catch (error) {
@@ -1316,6 +1540,12 @@ function App() {
         () => accountRequest("/api/projects?state=archived"),
       );
       if (!active()) return;
+      const savedProjects = accountDrafts.current?.projects;
+      for (const id of savedProjects?.keys() ?? []) {
+        const listed = loaded.find((project) => project.id === id);
+        if (!listed || listed.currentUserRole === "viewer")
+          savedProjects?.delete(id);
+      }
       const leaving = open?.name;
       latestProjects.current = loaded;
       setProjects(loaded);
@@ -1398,6 +1628,18 @@ function App() {
         }
         pendingProjectExpiry.current = undefined;
         if (disposition === "discard") {
+          // A fresh grant can reopen the selected project after renewal.
+          // Any drafts from the retired grant are discarded below.
+          if (retainedAdmission?.status !== "admitted")
+            renewalSelection.current = "";
+          if (retainedAdmission?.status === "denied") {
+            // Membership can be revoked after the list response arrives.
+            const accessible = loaded.filter(
+              (project) => project.id !== retained.scope.projectId,
+            );
+            latestProjects.current = accessible;
+            setProjects(accessible);
+          }
           currentSettingsProject.current = "";
           setProjectId("");
           setAdmission(undefined);
@@ -1657,24 +1899,49 @@ function App() {
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (projectId) {
-      const next = projectAddress(projectId, openSourceId);
+      const next =
+        libraryAddressIntent?.projectId === projectId &&
+        researchTab === "library"
+          ? libraryAddress(libraryAddressIntent)
+          : projectAddress(projectId, openSourceId);
       if (window.location.pathname + window.location.search !== next)
         window.history.replaceState({}, "", next);
     } else if (projectInAddress(window.location))
       window.history.replaceState({}, "", "/");
-  }, [projectId, openSourceId, sessionUserId]);
+  }, [
+    projectId,
+    openSourceId,
+    sessionUserId,
+    libraryAddressIntent,
+    researchTab,
+  ]);
   useEffect(() => {
     if (browserMode && !linkedBootstrapOwned) void refreshAccountProjects();
     return () => {
       projectRead.current++;
     };
   }, [refreshAccountProjects, linkedBootstrapOwned]);
+  const linkedAdministrator = Boolean(
+    projects.find((project) => project.id === linkedProjectId)
+      ?.administratorAccess,
+  );
   const linkedScope = useMemo<ProjectAccessScope | undefined>(
     () =>
       linkedProjectId && sessionUserId && authorization
-        ? { projectId: linkedProjectId, userId: sessionUserId }
+        ? {
+            projectId: linkedProjectId,
+            userId: sessionUserId,
+            administrator: linkedAdministrator,
+          }
         : undefined,
-    [linkedProjectId, sessionUserId, authorization, csrfToken, linkedRetry],
+    [
+      linkedProjectId,
+      sessionUserId,
+      authorization,
+      csrfToken,
+      linkedRetry,
+      linkedAdministrator,
+    ],
   );
   const latestLinkedScope = useRef(linkedScope);
   latestLinkedScope.current = linkedScope;
@@ -1737,6 +2004,9 @@ function App() {
         projects.some((project) => project.id === linkedScope.projectId),
       )
     : "unknown";
+  useLayoutEffect(() => {
+    if (projectAccess === "denied") help.dismiss();
+  }, [projectAccess]);
   const unresolvedLinkedProject = Boolean(
     linkedProjectId && projectAccess !== "member",
   );
@@ -1800,7 +2070,7 @@ function App() {
       homeOpen.current === navigation &&
       currentSettingsProject.current === projectId;
     void (async () => {
-      const result = await readOwnAdmission(
+      const result = await readEntry(
         projectId,
         sessionUserId,
         controller.signal,
@@ -1822,6 +2092,7 @@ function App() {
         // The kept draft wins over reopening the clip's saved range.
         setSourceTarget(undefined);
         activeAdmissionRef.current = undefined;
+        activeEntryRef.current = undefined;
         latestActionScope.current = "";
         setAdmissionFailure({ generation, projectId, userId: sessionUserId });
         setClipActionBusy(false);
@@ -1830,14 +2101,24 @@ function App() {
       }
       const fresh =
         result.status === "admitted" ? result.membership : undefined;
+      if (!fresh || (result.status === "admitted" && result.role === "viewer"))
+        accountDrafts.current?.projects.delete(projectId);
       const previous = admissionRef.current?.membership;
       const saved = expiredDraft.current;
-      const changed = [previous, saved].some(
-        (entry) =>
-          entry?.projectId === projectId &&
-          entry.userId === sessionUserId &&
-          !sameAdmission(entry, fresh),
-      );
+      const nextEntry = researchEntry(result, generation);
+      const priorVisit = admissionRef.current?.visit;
+      const changed =
+        Boolean(
+          priorVisit?.projectId === projectId &&
+          priorVisit.userId === sessionUserId &&
+          !nextEntry?.visit,
+        ) ||
+        [previous, saved].some(
+          (entry) =>
+            entry?.projectId === projectId &&
+            entry.userId === sessionUserId &&
+            !sameAdmission(entry, fresh),
+        );
       for (const ref of [bulkDraft, modalBulkDraft, expiredDraft]) {
         if (
           ref.current?.projectId === projectId &&
@@ -1877,25 +2158,18 @@ function App() {
       const observed = admissionRef.current;
       const unchangedActiveAdmission =
         !changed &&
-        result.status === "admitted" &&
-        observed?.generation === generation &&
-        observed.role === result.role &&
-        activeAdmissionRef.current === observed.membership &&
-        sameAdmission(observed.membership, result.membership);
-      // The list/recovery path may already have admitted this exact scope.
-      // An equivalent verification is not a retirement: clearing the live
-      // ref until React renders would reject in-flight scoped source reads.
-      // Denial, unavailability and any identity/role change still retire it.
+        activeEntryRef.current === observed &&
+        sameResearchEntry(observed, nextEntry);
+      // Retire the scope on denial, change of role, membership, or account.
       if (!unchangedActiveAdmission) {
         activeAdmissionRef.current = undefined;
-        setAdmission(
-          result.status === "admitted"
-            ? { generation, membership: result.membership, role: result.role }
-            : undefined,
-        );
+        activeEntryRef.current = undefined;
+        setAdmission(nextEntry);
       }
       setAdmissionFailure(
-        fresh ? undefined : { generation, projectId, userId: sessionUserId },
+        nextEntry
+          ? undefined
+          : { generation, projectId, userId: sessionUserId },
       );
     })();
     return () => controller.abort();
@@ -1903,7 +2177,7 @@ function App() {
     generation,
     projectId,
     sessionUserId,
-    readOwnAdmission,
+    readEntry,
     projectLoad,
     unresolvedLinkedProject,
     admissionRetry,
@@ -1971,6 +2245,7 @@ function App() {
     authorization,
     browserMode && session?.authenticated ? session.user?.id : undefined,
     knownAdmission?.admissionEpoch,
+    knownEntry?.visit ? "administrator-visit" : undefined,
   ]);
   const transcriptScope = JSON.stringify([
     videoScope,
@@ -1981,7 +2256,7 @@ function App() {
   latestTranscriptScope.current = transcriptScope;
   const actionScope = JSON.stringify([transcriptScope, selectionCommandId]);
   const latestActionScope = useRef(actionScope);
-  latestActionScope.current = hosted && !activeAdmission ? "" : actionScope;
+  latestActionScope.current = hosted && !activeEntry ? "" : actionScope;
   const selectedScope = useRef<string | undefined>(undefined);
   const published =
     resolvedTranscript?.scope === transcriptScope
@@ -2029,8 +2304,7 @@ function App() {
       explicitFixture ||
       unresolvedLinkedProject ||
       (hosted &&
-        (!activeAdmission ||
-          resolvedTranscriptScope.current === transcriptScope))
+        (!activeEntry || resolvedTranscriptScope.current === transcriptScope))
     )
       return;
     if (!authorization || !projectId) {
@@ -2213,6 +2487,7 @@ function App() {
     transcriptScope,
     unresolvedLinkedProject,
     activeAdmission?.admissionEpoch,
+    activeEntry?.visit,
   ]);
   currentDraft.current =
     hosted &&
@@ -2558,8 +2833,8 @@ function App() {
       return undefined;
     if (
       hosted &&
-      (!activeAdmission ||
-        activeAdmissionRef.current !== activeAdmission ||
+      (!activeEntry ||
+        activeEntryRef.current !== activeEntry ||
         selectedScope.current !== transcriptScope)
     )
       return undefined;
@@ -2813,8 +3088,7 @@ function App() {
     if (
       !selection ||
       !accountScope.current(generation) ||
-      (hosted &&
-        (!activeAdmission || activeAdmissionRef.current !== activeAdmission))
+      (hosted && (!activeEntry || activeEntryRef.current !== activeEntry))
     )
       return;
     try {
@@ -2878,6 +3152,15 @@ function App() {
     authorization && !unresolvedLinkedProject
       ? projects.find((project) => project.id === projectId)
       : undefined;
+  useEffect(() => {
+    if (
+      libraryAddressIntent &&
+      (projectId !== libraryAddressIntent.projectId ||
+        (activeProject?.id === libraryAddressIntent.projectId &&
+          activeProject.state !== undefined))
+    )
+      clearLibraryAddress();
+  }, [libraryAddressIntent, activeProject, projectId, clearLibraryAddress]);
   const handoff = useSourceBatchHandoff(
     projectId,
     authorization,
@@ -2893,7 +3176,7 @@ function App() {
     sourceReceipt?.projectId === projectId ? sourceReceipt : undefined;
   const onUnavailable = managedResearch ? loseManagedConnection : loseSession;
   const requestAdmissionEpoch = activeAdmission?.admissionEpoch;
-  const requestAdmissionRole = activeAdmission ? admission?.role : undefined;
+  const requestAdmissionRole = activeEntry?.role;
   const listedProjectRole = activeProject?.currentUserRole;
   const roleMismatch = Boolean(
     browserMode &&
@@ -2912,14 +3195,25 @@ function App() {
     listedProjectRole,
     refreshAccountProjects,
   ]);
+  const parked = accountDrafts.current?.projects;
   const projectDraftRegistry = useMemo(() => {
-    if (!browserMode || !activeAdmission) return;
+    if (!browserMode)
+      return projectId && authorization
+        ? new ProjectDraftRegistry()
+        : undefined;
+    if (!activeAdmission) return;
+    const returning = parked?.get(projectId);
     const recovered = readmittedProjectExpiry.current;
     const registry = new ProjectDraftRegistry(
       recovered?.generation === generation &&
         sameAdmission(recovered.scope, activeAdmission)
         ? recovered.drafts
-        : undefined,
+        : returning &&
+            sameAdmission(returning.scope, activeAdmission) &&
+            requestAdmissionRole !== "viewer" &&
+            requestAdmissionRole === listedProjectRole
+          ? returning.drafts
+          : undefined,
     );
     if (!canEditSourceCaptions(requestAdmissionRole))
       registry.consume(DESCRIPTION_SAVE_DRAFT);
@@ -2931,8 +3225,35 @@ function App() {
     sessionUserId,
     requestAdmissionEpoch,
     requestAdmissionRole,
+    listedProjectRole,
+    authorization,
+    managedCsrf,
   ]);
+  // The legacy transcript editor already handles selection recovery on
+  // sign-in. Advertise only the unsaved fields to the common leave guard.
   useLayoutEffect(() => {
+    if (selection && !loggedClipId && (clipNotes || clipTags))
+      return projectDraftRegistry?.bind(
+        "transcript:metadata",
+        { clipNotes, clipTags },
+        "Clip draft",
+      );
+  }, [projectDraftRegistry, selection, loggedClipId, clipNotes, clipTags]);
+  useDraftWarning(
+    projectDraftRegistry,
+    projectDraftLabels(pendingProjectExpiry.current?.drafts).length > 0 ||
+      Array.from(parked?.keys() ?? []).some(
+        (id) =>
+          id !== projectId ||
+          !activeAdmission ||
+          !listedProjectRole ||
+          roleMismatch,
+      ),
+  );
+  useDraftWarning(accountDrafts.current?.registry, false);
+  useLayoutEffect(() => {
+    if (activeAdmission && !roleMismatch && listedProjectRole)
+      parked?.delete(projectId);
     if (
       projectDraftRegistry &&
       readmittedProjectExpiry.current?.generation === generation &&
@@ -2948,10 +3269,8 @@ function App() {
     () =>
       accountScope.current(generation) &&
       currentSettingsProject.current === projectId &&
-      requestAdmissionEpoch !== undefined &&
-      activeAdmissionRef.current?.projectId === projectId &&
-      activeAdmissionRef.current?.userId === sessionUserId &&
-      activeAdmissionRef.current?.admissionEpoch === requestAdmissionEpoch &&
+      activeEntry !== undefined &&
+      activeEntryRef.current === activeEntry &&
       admissionRef.current?.role === requestAdmissionRole &&
       listedProjectRole === requestAdmissionRole &&
       latestProjects.current.find((project) => project.id === projectId)
@@ -2961,7 +3280,7 @@ function App() {
       generation,
       projectId,
       sessionUserId,
-      requestAdmissionEpoch,
+      activeEntry,
       requestAdmissionRole,
       listedProjectRole,
     ],
@@ -3013,7 +3332,27 @@ function App() {
     if (browserMode && activeProject && frameRole === "viewer")
       captureExpiry.clear();
   }, [activeProject, frameRole, captureExpiry]);
+  function switchProject(nextProjectId: string) {
+    const current = draftRegistryRef.current;
+    if (
+      current &&
+      current.generation === generation &&
+      sameAdmission(current.scope, activeAdmission) &&
+      current.scope.userId === accountDrafts.current?.userId &&
+      requestAdmissionRole &&
+      requestAdmissionRole !== "viewer" &&
+      requestAdmissionRole === listedProjectRole &&
+      current.registry.hasUnsaved()
+    ) {
+      accountDrafts.current.projects.set(current.scope.projectId, {
+        scope: current.scope,
+        drafts: current.registry.snapshot(),
+      });
+    }
+    openFreshProject(nextProjectId);
+  }
   function openFreshProject(nextProjectId: string) {
+    clearLibraryAddress();
     draftRegistryRef.current?.registry.discardPending();
     pendingProjectExpiry.current = undefined;
     readmittedProjectExpiry.current = undefined;
@@ -3023,6 +3362,8 @@ function App() {
     // legacy selection or issue an implicit source request there.
     homeOpen.current++;
     setAdmission(undefined);
+    activeEntryRef.current = undefined;
+    activeAdmissionRef.current = undefined;
     setAdmissionFailure(undefined);
     expiredDraft.current = undefined;
     captureExpiry.clear();
@@ -3067,6 +3408,7 @@ function App() {
       currentSettingsProject.current !== id
     )
       return;
+    help.dismiss();
     setResearchTab("sources");
     openFreshProject("");
     for (const ref of [bulkDraft, modalBulkDraft])
@@ -3090,7 +3432,7 @@ function App() {
     archived: activeProject?.state === "archived",
     read: async (id, signal) => {
       const answer = await accountRequest(
-        `/api/projects/${encodeURIComponent(id)}/my-membership`,
+        `/api/projects/${encodeURIComponent(id)}/${latestProjects.current.find((row) => row.id === id)?.administratorAccess ? "research-access" : "my-membership"}`,
         { signal },
         true,
       );
@@ -3129,6 +3471,22 @@ function App() {
     (!activeProject || homeStatus !== "ready");
   const openProjectId = activeProject?.id;
   const homeShown = atHome && homeStatus === "ready";
+  const homeSession =
+    atHome && session?.authenticated && session.registered
+      ? session.csrfToken
+      : undefined;
+  const registration = useAccountRegistrationCapability(
+    homeSession !== undefined,
+  );
+  const registrationVisit = useRegistrationFirstVisit(
+    registration?.enabled,
+    homeSession,
+  );
+  const accountRequests = useAccountRequests(
+    registration?.reviewEnabled,
+    homeSession,
+    reviewRequestId,
+  );
   useEffect(() => {
     if (!browserMode || explicitFixture || !sessionUserId) return;
     if (openProjectId)
@@ -3172,33 +3530,45 @@ function App() {
       return;
     }
     try {
-      const payload = await accountRequest(
-        `/api/projects/${encodeURIComponent(id)}/my-membership`,
-      );
-      if (!active()) return;
       const listed = latestProjects.current.find(
         (project) => project.id === id,
       );
+      const administrator = Boolean(listed?.administratorAccess);
+      const payload = await accountRequest(
+        `/api/projects/${encodeURIComponent(id)}/${administrator ? "research-access" : "my-membership"}`,
+      );
+      if (!active()) return;
       if (archivedIn(payload)) {
-        // The row was from before it was archived.
         void explainLeaving(id);
         await refreshAccountProjects();
         return;
       }
-      if (
-        !homeMemberAdmitted(payload, id, sessionUserId, listed?.currentUserRole)
-      )
+      const fresh = latestProjects.current.find((project) => project.id === id);
+      if (!fresh || Boolean(fresh.administratorAccess) !== administrator)
         throw new Error("Project access could not be verified.");
-      const admitted = membershipAdmission(payload, id, sessionUserId);
-      if (!admitted || !listed?.currentUserRole)
+      const result = administrator
+        ? administratorEntry(payload, {
+            projectId: id,
+            userId: sessionUserId,
+            administrator,
+          })
+        : undefined;
+      const entry = result ? researchEntry(result, generation) : undefined;
+      const admitted =
+        !administrator &&
+        homeMemberAdmitted(payload, id, sessionUserId, fresh.currentUserRole)
+          ? membershipAdmission(payload, id, sessionUserId)
+          : undefined;
+      const verified =
+        entry ??
+        (admitted && fresh.currentUserRole
+          ? { generation, membership: admitted, role: fresh.currentUserRole }
+          : undefined);
+      if (!verified || verified.role !== fresh.currentUserRole)
         throw new Error("Project admission could not be verified.");
       setResearchTab("sources");
       openFreshProject(id);
-      setAdmission({
-        generation,
-        membership: admitted,
-        role: listed.currentUserRole,
-      });
+      setAdmission(verified);
     } catch (error) {
       if (!active()) return;
       const name = latestProjects.current.find(
@@ -3214,10 +3584,126 @@ function App() {
   );
   const activeProjectActionScope = useRef(projectActionScope);
   activeProjectActionScope.current = projectActionScope;
+  const accountReading: AccountReadingSource | undefined =
+    browserMode && !explicitFixture && !signInPaused && sessionUserId
+      ? {
+          scopeKey: JSON.stringify([generation, sessionUserId]),
+          client: createAccountReadingClient(
+            accountRequest,
+            sessionUserId,
+            () => {
+              const confirmed = previousSession.current;
+              return (
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.user.id === sessionUserId
+              );
+            },
+          ),
+        }
+      : undefined;
+  const discordSettings: DiscordSettingsSource | undefined =
+    browserMode &&
+    !explicitFixture &&
+    !ownerEntry &&
+    !signInPaused &&
+    discordEnabled &&
+    session?.authenticated &&
+    session.registered &&
+    session.ownSignInMethods
+      ? {
+          scopeKey: String(generation),
+          methods: session.ownSignInMethods,
+          connect: async (signal, isCurrent) => {
+            const active = () => {
+              const confirmed = previousSession.current;
+              return (
+                isCurrent() &&
+                accountScope.current(generation) &&
+                !accountOperation.current &&
+                confirmed?.authenticated === true &&
+                confirmed.registered &&
+                confirmed.discordSignInEnabled === true &&
+                confirmed.ownSignInMethods?.emailPassword === true &&
+                confirmed.ownSignInMethods.discordUsername === null
+              );
+            };
+            const url = await startDiscordLink(
+              {
+                authorization,
+                csrfToken,
+                isCurrent: active,
+                onUnavailable: (reason) => {
+                  if (active()) loseSession(reason);
+                },
+              },
+              signal,
+            );
+            if (active()) window.location.assign(url);
+          },
+        }
+      : undefined;
+  const downtimeAuth = {
+    authorization,
+    csrfToken,
+    onUnavailable: (reason?: AccountFailure) => {
+      if (accountScope.current(generation)) loseSession(reason);
+    },
+  };
+  const showDowntime = (updated: PlannedDowntimeProjection) => {
+    if (!accountScope.current(generation)) return;
+    sessionRead.current++;
+    setSession((current) =>
+      current?.authenticated &&
+      session?.authenticated &&
+      current.user?.id === session.user?.id &&
+      current.csrfToken === session.csrfToken
+        ? { ...current, plannedDowntime: updated }
+        : current,
+    );
+  };
+  const plannedDowntime: PlannedDowntimeSource | undefined =
+    session?.authenticated && session.registered && session.plannedDowntime
+      ? {
+          scopeKey: JSON.stringify([
+            generation,
+            session.user.id,
+            session.csrfToken,
+          ]),
+          drafts: accountDrafts.current?.registry,
+          projection: session.plannedDowntime,
+          save: async (command) => {
+            if (!accountScope.current(generation))
+              throw new Error("Account changed.");
+            showDowntime(await savePlannedDowntime(command, downtimeAuth));
+          },
+        }
+      : undefined;
+  const authoringHref = activeProject
+    ? ownerAuthoringAddress(
+        ownerEntry,
+        session,
+        !explicitFixture && !signInPaused && projectRequestCurrent()
+          ? memberProjectId(activeProject)
+          : undefined,
+      )
+    : undefined;
   const frameHeader =
     browserMode && session?.authenticated && session.user && activeProject ? (
       <ResearchFrameHeader
+        keywordSettingsIntent={
+          keywordSettings?.projectId === activeProject.id &&
+          keywordSettings.generation === generation &&
+          keywordSettings.admissionEpoch === activeAdmission?.admissionEpoch
+            ? keywordSettings
+            : undefined
+        }
+        viewSettings={{ size: researchTextSize, onSize: setResearchTextSize }}
+        plannedDowntime={plannedDowntime}
         projectName={activeProject.name}
+        authoringHref={authoringHref}
         projectSwitcher={{
           currentId: activeProject.id,
           projects,
@@ -3228,7 +3714,7 @@ function App() {
               !admittedProject(latestProjects.current, nextProjectId)
             )
               return;
-            openFreshProject(nextProjectId);
+            switchProject(nextProjectId);
           },
           actions: {
             canStartProjects,
@@ -3245,6 +3731,9 @@ function App() {
           },
         }}
         role={frameRole}
+        veraAdministrator={Boolean(
+          activeEntry && activeProject.administratorAccess,
+        )}
         authoringGated={session.registered && session.authoringGated}
         ownProjectNames={ownProjectNames}
         // All registered project members may read the scoped roster.
@@ -3252,7 +3741,13 @@ function App() {
           projectId: activeProject.id,
           projectName: activeProject.name,
           projectDescription: activeProject.description,
+          projectKind: activeProject.kind,
           selfUserId: session.user.id,
+          veraAdministrator: Boolean(
+            activeEntry && activeProject.administratorAccess,
+          ),
+          discordContact: Boolean(discordSettings),
+          authoringSettings: authoringHref !== undefined,
           openToJoin: activeProject.visibility === "open_to_join",
           projectVersion: activeProject.version,
           archived: activeProject.state === "archived",
@@ -3282,10 +3777,16 @@ function App() {
             )
               setReadAgain((value) => value + 1);
           },
-          onDescriptionOpen: () =>
-            void refreshDescriptionSummary(activeProject),
+          // Without this membership the read would be dropped, not delayed.
+          onDescriptionOpen:
+            requestAdmissionRole && requestAdmissionRole === listedProjectRole
+              ? () => void refreshDescriptionSummary(activeProject)
+              : undefined,
           auth: { authorization, csrfToken, onUnavailable: loseSession },
         }}
+        personalSettings={youtubeComments.settings}
+        discordSettings={discordSettings}
+        accountReading={accountReading}
         account={{
           name: session.user.displayName,
         }}
@@ -3296,7 +3797,7 @@ function App() {
         sync={signInPaused ? "failed" : projectSync}
         signOutBusy={sessionBusy}
         onTab={(tab) => {
-          draftRegistryRef.current?.registry.discardPending();
+          if (tab !== researchTab) projectDraftRegistry?.retainForNavigation();
           setKeywordSources(undefined);
           // The Sources tab returns to the list, even from an open source.
           if (tab === "sources" && sourceReceipt) closeSourceReceipt();
@@ -3311,7 +3812,7 @@ function App() {
                   currentSettingsProject.current === activeProject.id
                 ) {
                   setResearchTab("sources");
-                  openFreshProject("");
+                  switchProject("");
                   void refreshAccountProjects();
                 }
               },
@@ -3369,9 +3870,7 @@ function App() {
         }
         if (!active()) throw new ProjectCreationError("unknown");
         // A project this lost request did create belongs to this person.
-        const owned = listed
-          .filter((project) => project.currentUserRole === "owner")
-          .map((project) => project.name);
+        const owned = listed.filter(ownsProject).map((project) => project.name);
         if (newProjectCheck(parsed.name, owned) === "taken") {
           throw new ProjectCreationError("taken");
         }
@@ -3443,42 +3942,13 @@ function App() {
       latestProjects.current = next;
       setProjects(next);
       setResearchTab("sources");
-      openFreshProject(project.id);
+      switchProject(project.id);
     } finally {
       if (projectCreate.current.get(sessionUserId) === operation)
         projectCreate.current.delete(sessionUserId);
     }
   }
 
-  const downtimeAuth = {
-    authorization,
-    csrfToken,
-    onUnavailable: (reason?: AccountFailure) => {
-      if (accountScope.current(generation)) loseSession(reason);
-    },
-  };
-  const showDowntime = (updated: PlannedDowntimeProjection) => {
-    if (!accountScope.current(generation)) return;
-    sessionRead.current++;
-    setSession((current) =>
-      current?.authenticated &&
-      session?.authenticated &&
-      current.user?.id === session.user?.id &&
-      current.csrfToken === session.csrfToken
-        ? { ...current, plannedDowntime: updated }
-        : current,
-    );
-  };
-  const plannedDowntimeAccount =
-    session?.authenticated && session.user && session.plannedDowntime ? (
-      <PlannedDowntimeAccount
-        key={session.user.id}
-        projection={session.plannedDowntime}
-        save={async (command) =>
-          showDowntime(await savePlannedDowntime(command, downtimeAuth))
-        }
-      />
-    ) : null;
   const plannedDowntimeBanner =
     session?.authenticated && session.user && session.plannedDowntime ? (
       <PlannedDowntimeBanner
@@ -3490,7 +3960,43 @@ function App() {
       />
     ) : null;
 
+  const discordAccountNotice =
+    browserMode &&
+    !explicitFixture &&
+    discordEnabled &&
+    !ownerEntry &&
+    session?.authenticated &&
+    session.registered &&
+    discordNotice &&
+    discordNotice.identity === sessionIdentity(session) ? (
+      <DiscordAccountNotice message={discordNotice.message} />
+    ) : null;
   if (browserMode && !session?.authenticated) {
+    const alternate = showDiscordChoice(
+      discordEnabled,
+      accountScreen,
+      ownerEntry,
+    );
+    const signIn = (provider: "email" | "discord") => {
+      if (accountScreen === "unavailable") {
+        void loadSession();
+        return;
+      }
+      const loginUrl = hostedLoginUrl(
+        provider,
+        signInReturnTo(window.location),
+      );
+      if (
+        accountScreen === "expired" &&
+        (pendingProjectExpiry.current ||
+          expiredDraft.current ||
+          captureExpiry.hasPending)
+      ) {
+        window.open(loginUrl, "_blank", "noopener,noreferrer");
+      } else {
+        window.location.assign(loginUrl);
+      }
+    };
     const retained = pendingProjectExpiry.current;
     if (retained && accountScreen === "unavailable" && !ownerEntry) {
       return (
@@ -3513,29 +4019,29 @@ function App() {
       if (bulkDraft.current?.text.trim() || modalBulkDraft.current?.text.trim())
         drafts.push("Bulk source inputs");
       if (retained.url.trim()) drafts.push("Source address");
+      const renew = (provider: "email" | "discord") => {
+        if (pendingProjectExpiry.current !== retained) return;
+        // Retire the backdrop before opening a new tab; never navigate away
+        // from the in-memory draft or guess whether the pop-up succeeded.
+        flushSync(() => {
+          retained.presentation = undefined;
+          retained.signInStarted = true;
+          refreshExpiryNotice((value) => value + 1);
+        });
+        window.open(
+          hostedLoginUrl(provider, window.location.pathname),
+          "_blank",
+          "noopener,noreferrer",
+        );
+      };
       return (
         <ProjectExpiryNotice
           presentation={retained.covered ? undefined : retained.presentation}
           displayName={retained.displayName}
           drafts={[...new Set(drafts)]}
           started={retained.signInStarted}
-          onSignIn={() => {
-            if (pendingProjectExpiry.current !== retained) return;
-            // Synchronously retire the backdrop before handing the browser
-            // to the provider. With noopener a successful open may also
-            // return null, so the retry instructions don't guess its result.
-            flushSync(() => {
-              retained.presentation = undefined;
-              retained.signInStarted = true;
-              refreshExpiryNotice((value) => value + 1);
-            });
-            window.open(
-              "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(window.location.pathname),
-              "_blank",
-              "noopener,noreferrer",
-            );
-          }}
+          onSignIn={() => renew("email")}
+          onDiscordSignIn={alternate ? () => renew("discord") : undefined}
         />
       );
     }
@@ -3553,52 +4059,40 @@ function App() {
             : "research-frame-page"
         }
       >
-        <LiftedVeraSignin
-          {...signInValues(
-            accountScreen,
-            () => {
-              if (accountScreen === "unavailable") {
-                void loadSession();
-                return;
-              }
-              const loginUrl =
-                "/cloud-api/auth/login?returnTo=" +
-                encodeURIComponent(signInReturnTo(window.location));
-              if (
-                accountScreen === "expired" &&
-                (pendingProjectExpiry.current ||
-                  expiredDraft.current ||
-                  captureExpiry.hasPending)
-              ) {
-                // Navigating this tab would destroy the memory-only draft.
-                // The regular focus/poll session check admits the new cookie.
-                window.open(loginUrl, "_blank", "noopener,noreferrer");
-              } else {
-                window.location.assign(loginUrl);
-              }
-            },
-            unavailableCheck,
-          )}
-          {...((accountScreen === "expired" ||
-            accountScreen === "unavailable") &&
-          (expiredDraft.current || captureExpiry.hasPending)
-            ? {
-                siBody:
-                  accountScreen === "expired"
-                    ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
-                    : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
-              }
-            : {})}
-          {...(ownerEntry &&
-          accountScreen !== "unavailable" &&
-          accountScreen !== "checking"
-            ? {
-                siBody:
-                  "Your session ended. Reopen VERA Research from the launcher.",
-                siBtnOn: false,
-                siFootOn: false,
-              }
-            : {})}
+        <HostedSignIn
+          values={{
+            ...signInValues(
+              accountScreen,
+              () => signIn("email"),
+              unavailableCheck,
+            ),
+            ...((accountScreen === "expired" ||
+              accountScreen === "unavailable") &&
+            (expiredDraft.current || captureExpiry.hasPending)
+              ? {
+                  siBody:
+                    accountScreen === "expired"
+                      ? "Your unsaved clip edits are kept in this tab. Sign in again in the new tab, then return here."
+                      : "Your unsaved clip edits are kept in this tab. This page checks again by itself, so leave it open.",
+                }
+              : {}),
+            ...(ownerEntry &&
+            accountScreen !== "unavailable" &&
+            accountScreen !== "checking"
+              ? {
+                  siBody:
+                    "Your session ended. Reopen VERA Research from the launcher.",
+                  siBtnOn: false,
+                  siFootOn: false,
+                }
+              : {}),
+          }}
+          onDiscord={alternate ? () => signIn("discord") : undefined}
+          notice={
+            discordNotice?.identity === undefined
+              ? discordNotice?.message
+              : undefined
+          }
         />
       </div>
     );
@@ -3624,21 +4118,56 @@ function App() {
     return (
       <FirstProjectPage
         canStartProjects={canStartProjects}
+        renderInstead={
+          accountRequests.reviewing
+            ? () => (
+                <AccountRequestsReview
+                  requests={accountRequests.requests}
+                  projects={accountRequests.projects}
+                  csrf={session.csrfToken}
+                  onRefresh={accountRequests.refresh}
+                  onClose={accountRequests.close}
+                />
+              )
+            : registrationVisit.firstVisit
+              ? ({ openNew }) => (
+                  <RegistrationWelcome
+                    name={session.user!.displayName}
+                    addedBy={registrationVisit.addedBy}
+                    projects={homeProjects}
+                    status={homeStatus}
+                    canStartProjects={canStartProjects}
+                    onOpen={(id) => {
+                      registrationVisit.finish();
+                      void openHomeProject(id);
+                    }}
+                    onNew={openNew}
+                    onRetry={() => void refreshAccountProjects()}
+                  />
+                )
+              : undefined
+        }
         key={generation}
+        drafts={accountDrafts.current?.registry}
         name={session.user.displayName}
         userId={sessionUserId}
+        plannedDowntime={plannedDowntime}
+        discordSettings={discordSettings}
+        accountReading={accountReading}
         busy={sessionBusy}
         onSignOut={() => void signOut()}
-        onCreate={(command) =>
-          createProjectFromHeader(
+        onCreate={async (command) => {
+          await createProjectFromHeader(
             command,
             () => !currentSettingsProject.current && !latestLinkedScope.current,
-          )
-        }
+          );
+          if (registrationVisit.firstVisit) registrationVisit.finish();
+        }}
         request={accountRequest}
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
         status={homeStatus}
+        activityPending={currentHome?.settledFor !== projects}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}
@@ -3646,9 +4175,19 @@ function App() {
         onBeginCreate={() => {
           homeOpen.current++;
         }}
+        personalSettings={youtubeComments.settings}
         accountNotice={
           <>
+            {youtubeComments.overlay}
+            {!accountRequests.reviewing && (
+              <AccountRegistrationNotice
+                count={accountRequests.waitingCount}
+                mailProblem={accountRequests.mailProblem}
+                onReview={accountRequests.review}
+              />
+            )}
             {plannedDowntimeBanner}
+            {discordAccountNotice}
             {projectLeft && homeStatus === "ready" && (
               <ProjectLeftNotice
                 left={projectLeft}
@@ -3665,9 +4204,8 @@ function App() {
           </>
         }
         accountControls={
-          session.plannedDowntime?.canManage || sessionIssue ? (
+          sessionIssue ? (
             <div className="session-panel" role="status">
-              {plannedDowntimeAccount}
               {sessionIssue && <p role="alert">{sessionIssue}</p>}
             </div>
           ) : null
@@ -3684,7 +4222,10 @@ function App() {
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
+        discordSettings={discordSettings}
+        accountReading={accountReading}
         failed={projectAccess !== "pending"}
+        accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}
         onGoHome={() => {
@@ -3703,8 +4244,19 @@ function App() {
     return (
       <ResearchNoAccessPage
         canStartProjects={canStartProjects}
+        key={generation}
+        drafts={accountDrafts.current?.registry}
         account={{ name: session.user.displayName }}
-        accountNotice={browserMode ? plannedDowntimeBanner : null}
+        discordSettings={discordSettings}
+        accountReading={accountReading}
+        accountNotice={
+          browserMode ? (
+            <>
+              {plannedDowntimeBanner}
+              {discordAccountNotice}
+            </>
+          ) : null
+        }
         auth={{
           authorization,
           csrfToken,
@@ -3734,10 +4286,11 @@ function App() {
         onCreateProject={createProjectFromHeader}
       />
     );
-  if (hosted && activeProject && !activeAdmission && admissionUnavailable)
+  if (hosted && activeProject && !activeEntry && admissionUnavailable)
     return (
       <main className="shell">
         {frameHeader}
+        {discordAccountNotice}
         <div role="alert">
           Unable to check project access.{" "}
           <button
@@ -3759,18 +4312,25 @@ function App() {
     );
   return (
     <main className="shell" ref={projectView}>
+      {youtubeComments.overlay}
       <ProjectDraftContext.Provider value={projectDraftRegistry}>
         {frameHeader}
       </ProjectDraftContext.Provider>
       {browserMode &&
         session?.authenticated &&
-        (!frameHeader ||
-          (session.user && session.plannedDowntime?.canManage) ||
-          sessionIssue) && (
+        (!frameHeader || sessionIssue) && (
           <div className="session-panel" role="status">
             {!frameHeader && (
               <>
                 Signed in as {session.user?.displayName ?? "Invited member"}.
+                {accountReading && (
+                  <FallbackAccountSettings
+                    key={accountReading.scopeKey}
+                    reading={accountReading}
+                    source={discordSettings}
+                    name={session.user?.displayName ?? ""}
+                  />
+                )}
                 <button
                   type="button"
                   disabled={sessionBusy}
@@ -3780,7 +4340,6 @@ function App() {
                 </button>
               </>
             )}
-            {plannedDowntimeAccount}
             {sessionIssue && <p role="alert">{sessionIssue}</p>}
           </div>
         )}
@@ -3794,6 +4353,7 @@ function App() {
         </header>
       )}
       {browserMode && plannedDowntimeBanner}
+      {discordAccountNotice}
       {activeProject?.state === "archived" && (
         <p
           style={css(
@@ -3843,7 +4403,10 @@ function App() {
           <button
             type="button"
             aria-current={researchTab === "sources" ? "page" : undefined}
-            onClick={() => setResearchTab("sources")}
+            onClick={() => {
+              projectDraftRegistry?.retainForNavigation();
+              setResearchTab("sources");
+            }}
           >
             Sources
           </button>
@@ -3851,157 +4414,199 @@ function App() {
             type="button"
             disabled={!activeProject}
             aria-current={researchTab === "library" ? "page" : undefined}
-            onClick={() => setResearchTab("library")}
+            onClick={() => {
+              projectDraftRegistry?.retainForNavigation();
+              setResearchTab("library");
+            }}
           >
             Library
           </button>
         </nav>
       )}
-      {activeProject && hosted && !activeAdmission && (
+      {activeProject && hosted && !activeEntry && (
         <p role="status">Checking project access…</p>
       )}
-      {activeProject && (!hosted || activeAdmission) && (
+      {activeProject && (!hosted || activeEntry) && (
         <ProjectDraftContext.Provider value={projectDraftRegistry}>
-          <ResearchProject
-            key={JSON.stringify([
-              generation,
-              projectId,
-              authorization,
-              csrfToken,
-              activeAdmission?.admissionEpoch,
-            ])}
-            project={activeProject}
-            userId={session?.authenticated ? session.user?.id : undefined}
-            onCounts={(counts) => {
-              if (accountScope.current(generation))
-                setTabCounts({ projectId, counts });
-            }}
-            onSync={(sync) => {
-              if (accountScope.current(generation)) setProjectSync(sync);
-            }}
-            readAgain={readAgain}
-            keywordSources={
-              keywordSources?.projectId === projectId &&
-              keywordSources.generation === generation
-                ? keywordSources
-                : undefined
-            }
-            onClearKeywordSources={() => setKeywordSources(undefined)}
-            viewer={frameRole === "viewer"}
-            auth={{
-              authorization,
-              csrfToken,
-              onUnavailable,
-              isCurrent: hosted ? projectRequestCurrent : undefined,
-            }}
-            browserSession={browserMode || managedResearch}
-            localImport={managedResearch}
-            canWrite={
-              frameRole !== "viewer" &&
-              (!hosted || admission?.role === frameRole)
-            }
-            canHide={
-              (frameRole === "owner" || frameRole === "administrator") &&
-              (!hosted || admission?.role === frameRole)
-            }
-            tab={researchTab}
-            sourceId={activeReceipt?.sourceId}
-            sourceTarget={
-              activeReceipt && sourceTarget?.receipt === activeReceipt
-                ? sourceTarget.target
-                : undefined
-            }
-            captureRecovery={
-              browserMode &&
-              sessionUserId &&
-              activeAdmission &&
-              activeReceipt &&
-              researchTab === "sources" &&
-              frameRole !== "viewer" &&
-              admission?.role === frameRole &&
-              projectLoad?.generation === generation &&
-              projectLoad.status === "loaded"
-                ? {
-                    record(draft) {
+          <VeraAdministratorContext.Provider
+            value={activeProject.veraAdministrator}
+          >
+            <ResearchProject
+              viewSettings={{
+                size: researchTextSize,
+                onSize: setResearchTextSize,
+              }}
+              key={JSON.stringify([
+                generation,
+                projectId,
+                authorization,
+                csrfToken,
+                activeAdmission?.admissionEpoch,
+                activeEntry?.visit ? "administrator-visit" : undefined,
+              ])}
+              project={activeProject}
+              personalMarkers={!hosted || Boolean(activeAdmission)}
+              userId={session?.authenticated ? session.user?.id : undefined}
+              onCounts={(counts) => {
+                if (accountScope.current(generation))
+                  setTabCounts({ projectId, counts });
+              }}
+              onSync={(sync) => {
+                if (accountScope.current(generation)) setProjectSync(sync);
+              }}
+              readAgain={readAgain}
+              keywordSources={
+                keywordSources?.projectId === projectId &&
+                keywordSources.generation === generation
+                  ? keywordSources
+                  : undefined
+              }
+              onClearKeywordSources={() => setKeywordSources(undefined)}
+              onEditKeywords={
+                activeProject.state === "archived"
+                  ? undefined
+                  : () => {
                       if (
-                        accountScope.current(generation) &&
-                        activeAdmissionRef.current === activeAdmission &&
-                        currentSettingsProject.current === projectId &&
-                        latestCaptureReceipt.current?.projectId === projectId &&
-                        latestCaptureReceipt.current?.sourceId ===
-                          activeReceipt.sourceId &&
-                        (!draft ||
-                          (draft.projectId === projectId &&
-                            draft.sourceId === activeReceipt.sourceId))
+                        !accountScope.current(generation) ||
+                        currentSettingsProject.current !== activeProject.id ||
+                        activeProject.state === "archived" ||
+                        !["owner", "administrator"].includes(frameRole) ||
+                        (hosted && admission?.role !== frameRole)
                       )
-                        captureExpiry.record(
-                          generation,
-                          sessionUserId,
-                          draft,
-                          activeAdmission.admissionEpoch,
-                        );
-                    },
-                    take(identity) {
-                      if (
-                        accountScope.current(generation) &&
-                        activeAdmissionRef.current === activeAdmission &&
-                        currentSettingsProject.current === projectId &&
-                        latestCaptureReceipt.current?.projectId === projectId &&
-                        latestCaptureReceipt.current?.sourceId ===
-                          activeReceipt.sourceId
-                      )
-                        return captureExpiry.take(
-                          generation,
-                          sessionUserId,
-                          identity,
-                          activeAdmission.admissionEpoch,
-                        );
-                      return undefined;
-                    },
-                    discard() {
-                      if (
-                        accountScope.current(generation) &&
-                        activeAdmissionRef.current === activeAdmission &&
-                        currentSettingsProject.current === projectId &&
-                        latestCaptureReceipt.current?.sourceId ===
-                          activeReceipt.sourceId
-                      )
-                        captureExpiry.clear();
-                    },
-                  }
-                : undefined
-            }
-            onOpenSource={(id, target) =>
-              openSourceReceipt(projectId, id, target)
-            }
-            onCloseSource={closeSourceReceipt}
-            onOpenLibrary={() => {
-              if (!accountScope.current(generation)) return;
-              closeSourceReceipt();
-              setResearchTab("library");
-            }}
-            onOpenSources={() => {
-              if (!accountScope.current(generation)) return;
-              closeSourceReceipt();
-              setResearchTab("sources");
-            }}
-            bulkDraft={
-              modalBulkDraft.current &&
-              sameAdmission(modalBulkDraft.current, activeAdmission)
-                ? modalBulkDraft.current.text
-                : ""
-            }
-            onBulkDraftChange={(text) => {
-              if (
+                        return;
+                      setKeywordSettings({
+                        projectId: activeProject.id,
+                        generation,
+                        admissionEpoch: activeAdmission?.admissionEpoch,
+                      });
+                    }
+              }
+              viewer={frameRole === "viewer"}
+              auth={{
+                authorization,
+                csrfToken,
+                onUnavailable,
+                isCurrent: hosted ? projectRequestCurrent : undefined,
+              }}
+              browserSession={browserMode || managedResearch}
+              localImport={managedResearch}
+              canWrite={
+                frameRole !== "viewer" &&
+                (!hosted || admission?.role === frameRole)
+              }
+              canHide={
+                (frameRole === "owner" || frameRole === "administrator") &&
+                (!hosted || admission?.role === frameRole)
+              }
+              tab={researchTab}
+              libraryAddressIntent={admittedLibraryAddress(
+                libraryAddressIntent,
+                activeProject,
+                activeAdmission,
+                sessionUserId,
+                projectRequestCurrent(),
+              )}
+              onLibraryAddressHandled={clearLibraryAddress}
+              sourceId={activeReceipt?.sourceId}
+              sourceTarget={
+                activeReceipt && sourceTarget?.receipt === activeReceipt
+                  ? sourceTarget.target
+                  : undefined
+              }
+              captureRecovery={
+                browserMode &&
+                sessionUserId &&
                 activeAdmission &&
-                accountScope.current(generation) &&
-                currentSettingsProject.current === projectId &&
-                admissionRef.current === admission &&
-                activeAdmissionRef.current === activeAdmission
-              )
-                modalBulkDraft.current = { ...activeAdmission, text };
-            }}
-          />
+                activeReceipt &&
+                researchTab === "sources" &&
+                frameRole !== "viewer" &&
+                admission?.role === frameRole &&
+                projectLoad?.generation === generation &&
+                projectLoad.status === "loaded"
+                  ? {
+                      record(draft) {
+                        if (
+                          accountScope.current(generation) &&
+                          activeAdmissionRef.current === activeAdmission &&
+                          currentSettingsProject.current === projectId &&
+                          latestCaptureReceipt.current?.projectId ===
+                            projectId &&
+                          latestCaptureReceipt.current?.sourceId ===
+                            activeReceipt.sourceId &&
+                          (!draft ||
+                            (draft.projectId === projectId &&
+                              draft.sourceId === activeReceipt.sourceId))
+                        )
+                          captureExpiry.record(
+                            generation,
+                            sessionUserId,
+                            draft,
+                            activeAdmission.admissionEpoch,
+                          );
+                      },
+                      take(identity) {
+                        if (
+                          accountScope.current(generation) &&
+                          activeAdmissionRef.current === activeAdmission &&
+                          currentSettingsProject.current === projectId &&
+                          latestCaptureReceipt.current?.projectId ===
+                            projectId &&
+                          latestCaptureReceipt.current?.sourceId ===
+                            activeReceipt.sourceId
+                        )
+                          return captureExpiry.take(
+                            generation,
+                            sessionUserId,
+                            identity,
+                            activeAdmission.admissionEpoch,
+                          );
+                        return undefined;
+                      },
+                      discard() {
+                        if (
+                          accountScope.current(generation) &&
+                          activeAdmissionRef.current === activeAdmission &&
+                          currentSettingsProject.current === projectId &&
+                          latestCaptureReceipt.current?.sourceId ===
+                            activeReceipt.sourceId
+                        )
+                          captureExpiry.clear();
+                      },
+                    }
+                  : undefined
+              }
+              onOpenSource={(id, target) =>
+                openSourceReceipt(projectId, id, target)
+              }
+              onCloseSource={closeSourceReceipt}
+              onOpenLibrary={() => {
+                if (!accountScope.current(generation)) return;
+                closeSourceReceipt();
+                setResearchTab("library");
+              }}
+              onOpenSources={() => {
+                if (!accountScope.current(generation)) return;
+                closeSourceReceipt();
+                setResearchTab("sources");
+              }}
+              bulkDraft={
+                modalBulkDraft.current &&
+                sameAdmission(modalBulkDraft.current, activeAdmission)
+                  ? modalBulkDraft.current.text
+                  : ""
+              }
+              onBulkDraftChange={(text) => {
+                if (
+                  activeAdmission &&
+                  accountScope.current(generation) &&
+                  currentSettingsProject.current === projectId &&
+                  admissionRef.current === admission &&
+                  activeAdmissionRef.current === activeAdmission
+                )
+                  modalBulkDraft.current = { ...activeAdmission, text };
+              }}
+            />
+          </VeraAdministratorContext.Provider>
         </ProjectDraftContext.Provider>
       )}
       {!frameHeader && activeProject && researchTab === "library" && (
@@ -4157,7 +4762,7 @@ function App() {
                   onSeek={seekTo}
                   onActivateToken={playFromToken}
                   onSelect={(anchor, focus) => {
-                    if (hosted && !activeAdmission) return;
+                    if (hosted && !activeEntry) return;
                     const nextSelection = deriveTranscriptSelection({
                       transcript,
                       anchor,
@@ -4686,116 +5291,122 @@ function App() {
           ) : null}
         </aside>
       </section>
-      {!frameHeader && (
-        <BatchWorkspace
-          key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
-          initialInputs={
-            bulkDraft.current &&
-            sameAdmission(bulkDraft.current, activeAdmission)
-              ? bulkDraft.current.text
-              : ""
-          }
-          onDraftChange={(text) => {
-            if (
-              activeAdmission &&
-              accountScope.current(generation) &&
-              currentSettingsProject.current === projectId &&
-              admissionRef.current === admission &&
-              activeAdmissionRef.current === activeAdmission
-            )
-              bulkDraft.current = { ...activeAdmission, text };
-          }}
-          hidden={hideResearchTools}
-          batchScope={handoff.scope}
-          bulkAddRequest={bulkAddRequest}
-          {...(handoff.request
-            ? { externalInputsRequest: handoff.request }
-            : {})}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          canStartProjects={canStartProjects}
-          autoConnect={!browserMode && !linkedBootstrapOwned}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          onAuthorizationChange={(value) => {
-            setDevAuthorization(value);
-            setProjects([]);
-            setProjectId(sourceReceipt?.projectId ?? "");
-            setProjectMessage(undefined);
-          }}
-          onOpenSource={(sourceId) => {
-            if (accountScope.current(generation))
-              openSourceReceipt(projectId, sourceId);
-          }}
-          onOpenVideo={(canonicalUrl) => {
-            if (!accountScope.current(generation)) return;
-            if (sourceReceipt) closeSourceReceipt();
-            loadVideoUrl(canonicalUrl);
-            window.scrollTo({ top: 0, behavior: "smooth" });
-          }}
-          onProjectChange={(nextProjectId) => {
-            if (!accountScope.current(generation)) return;
-            if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
-              closeSourceReceipt();
-            setProjectId(nextProjectId);
-          }}
-          onProjectsChange={(next) => {
-            if (accountScope.current(generation)) setProjects(next);
-          }}
-          projectId={projectId}
-          projects={projects}
-          hideProjectPicker={Boolean(projects.length)}
-          membersInHeader={Boolean(frameHeader)}
-        />
-      )}
-      {!frameHeader && (
-        <StillsWorkspace
-          canWrite={Boolean(activeProject && frameRole !== "viewer")}
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "stills",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-      )}
-      {!frameHeader && (
-        <TypedQuotesWorkspace
-          hidden={hideResearchTools}
-          key={JSON.stringify([
-            "quotes",
-            projectId,
-            authorization,
-            session?.authenticated ? session.user?.id : null,
-          ])}
-          authorization={authorization}
-          browserSession={browserMode || managedResearch}
-          csrfToken={csrfToken}
-          onAuthUnavailable={
-            managedResearch ? loseManagedConnection : loseSession
-          }
-          projectId={projectId}
-          projects={projects}
-        />
-      )}
+      <ProjectDraftContext.Provider value={projectDraftRegistry}>
+        {!frameHeader && (
+          <BatchWorkspace
+            key={JSON.stringify([generation, activeAdmission?.admissionEpoch])}
+            initialInputs={
+              bulkDraft.current &&
+              sameAdmission(bulkDraft.current, activeAdmission)
+                ? bulkDraft.current.text
+                : ""
+            }
+            onDraftChange={(text) => {
+              if (
+                activeAdmission &&
+                accountScope.current(generation) &&
+                currentSettingsProject.current === projectId &&
+                admissionRef.current === admission &&
+                activeAdmissionRef.current === activeAdmission
+              )
+                bulkDraft.current = { ...activeAdmission, text };
+            }}
+            hidden={hideResearchTools}
+            batchScope={handoff.scope}
+            bulkAddRequest={bulkAddRequest}
+            {...(handoff.request
+              ? { externalInputsRequest: handoff.request }
+              : {})}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            canStartProjects={canStartProjects}
+            autoConnect={!browserMode && !linkedBootstrapOwned}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            onAuthorizationChange={(value) => {
+              setDevAuthorization(value);
+              setProjects([]);
+              setProjectId(sourceReceipt?.projectId ?? "");
+              setProjectMessage(undefined);
+            }}
+            onOpenSource={(sourceId) => {
+              if (accountScope.current(generation))
+                openSourceReceipt(projectId, sourceId);
+            }}
+            onOpenVideo={(canonicalUrl) => {
+              if (!accountScope.current(generation)) return;
+              if (sourceReceipt) closeSourceReceipt();
+              loadVideoUrl(canonicalUrl);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            onProjectChange={(nextProjectId) => {
+              if (!accountScope.current(generation)) return;
+              if (sourceReceipt && sourceReceipt.projectId !== nextProjectId)
+                closeSourceReceipt();
+              setProjectId(nextProjectId);
+            }}
+            onProjectsChange={(next) => {
+              if (accountScope.current(generation)) setProjects(next);
+            }}
+            projectId={projectId}
+            projects={projects}
+            hideProjectPicker={Boolean(projects.length)}
+            membersInHeader={Boolean(frameHeader)}
+          />
+        )}
+        {!frameHeader && (
+          <StillsWorkspace
+            canWrite={Boolean(activeProject && frameRole !== "viewer")}
+            hidden={hideResearchTools}
+            key={JSON.stringify([
+              "stills",
+              projectId,
+              authorization,
+              session?.authenticated ? session.user?.id : null,
+            ])}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            projectId={projectId}
+            projects={projects}
+          />
+        )}
+        {!frameHeader && (
+          <TypedQuotesWorkspace
+            hidden={hideResearchTools}
+            key={JSON.stringify([
+              "quotes",
+              projectId,
+              authorization,
+              session?.authenticated ? session.user?.id : null,
+            ])}
+            authorization={authorization}
+            browserSession={browserMode || managedResearch}
+            csrfToken={csrfToken}
+            onAuthUnavailable={
+              managedResearch ? loseManagedConnection : loseSession
+            }
+            projectId={projectId}
+            projects={projects}
+          />
+        )}
+      </ProjectDraftContext.Provider>
     </main>
   );
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
+    {location.search === "?account-request" ? (
+      <AccountRegistrationPage />
+    ) : location.search === "?choose-registration-password" ? (
+      <ChooseRegistrationPasswordPage />
+    ) : ["?chrome-pair", "?chrome-connections"].includes(location.search) ? (
       <ChromePairing />
     ) : (
       <App />

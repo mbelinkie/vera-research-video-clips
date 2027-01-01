@@ -467,6 +467,7 @@ it.skipIf(!enabled)(
           other.id,
           copied.id,
           owner.userId,
+          { remaining: 0, chargeWrites: undefined },
         ),
       );
       expect(

@@ -40,3 +40,40 @@ export function pdfQuoteRailSelection({
   if (!readable) return;
   return (canWrite ? pending : undefined) ?? selected;
 }
+
+export type PdfCrossPageIntent = {
+  action: "log" | "copy";
+  content: Content;
+  lastPage: number;
+  scope: string;
+  anchor: Node;
+  focus: Node;
+  anchorOffset: number;
+  focusOffset: number;
+};
+
+export function pdfCrossPageIntentIsCurrent(
+  intent: PdfCrossPageIntent,
+  scope: string,
+  canWrite: boolean,
+  actual: import("./pdf-selection.ts").PdfSelectionOutcome | undefined,
+  native:
+    | Pick<
+        Selection,
+        "anchorNode" | "focusNode" | "anchorOffset" | "focusOffset"
+      >
+    | null
+    | undefined,
+) {
+  return (
+    intent.scope === scope &&
+    (intent.action === "copy" || canWrite) &&
+    actual?.kind === "cross-page" &&
+    actual.lastPage === intent.lastPage &&
+    JSON.stringify(actual.content) === JSON.stringify(intent.content) &&
+    native?.anchorNode === intent.anchor &&
+    native.focusNode === intent.focus &&
+    native.anchorOffset === intent.anchorOffset &&
+    native.focusOffset === intent.focusOffset
+  );
+}

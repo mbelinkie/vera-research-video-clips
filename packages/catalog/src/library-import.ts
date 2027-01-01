@@ -20,12 +20,17 @@ import {
   copySourceEvidence,
   preparePdfQuoteCopy,
   copyItemEvidence,
+  type CaptureCopyBudget,
 } from "./library-import-evidence.ts";
 import { readLibraryItemRow } from "./library-queries.ts";
 import {
   CatalogIdempotencyConflictError,
   CatalogInvalidRequestError,
 } from "./index.ts";
+
+// A batch can copy up to 500 selected items, plus this many historical
+// capture receipts and their asset rows across all selected sources and items.
+const maxCaptureRowsPerImport = 500;
 
 type Session = Pick<SqlDatabase, "query">;
 type Row = Record<string, unknown>;
@@ -86,6 +91,7 @@ async function attachSource(
   now: string,
   legacy: boolean,
   scanKeywords: KeywordScan,
+  captures: CaptureCopyBudget,
 ): Promise<string> {
   const source = (
     await tx.query<Row>(
@@ -198,7 +204,15 @@ async function attachSource(
       [target, targetId, video ?? null, now, actorId, origin, sourceId],
     );
     if (inserted.rows.length)
-      await copySourceEvidence(tx, origin, sourceId, target, targetId, actorId);
+      await copySourceEvidence(
+        tx,
+        origin,
+        sourceId,
+        target,
+        targetId,
+        actorId,
+        captures,
+      );
   }
   if (video) {
     if (targetId !== video)
@@ -247,6 +261,37 @@ async function copyActiveTranscript(
     (row) => row.project_id === origin,
   )?.active_transcript_version_id;
   if (!original) return;
+  const id = await copyTranscriptVersion(
+    tx,
+    origin,
+    target,
+    video,
+    original,
+    now,
+  );
+  await tx.query(
+    `UPDATE project_videos SET active_transcript_version_id=$1,version=version+1,updated_at=$2
+     WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
+    [id, now, target, video],
+  );
+  await scanKeywords(target, video, id);
+  await tx.query(
+    `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
+     VALUES($1,'transcript.activated',$2,1,$3,$4)`,
+    [target, id, JSON.stringify({ videoId: video }), now],
+  );
+}
+
+async function copyTranscriptVersion(
+  tx: Session,
+  origin: string,
+  target: string,
+  video: string,
+  original: string,
+  now: string,
+  /** Its own lineage, unless the target already uses the number there. */
+  lineageId: string | null = null,
+): Promise<string> {
   const version = await tx.query<{ id: string }>(
     `SELECT id FROM transcript_versions WHERE project_id=$1 AND video_id=$2 AND id=$3 AND finalized_at IS NOT NULL FOR SHARE`,
     [origin, video, original],
@@ -258,10 +303,10 @@ async function copyActiveTranscript(
   let id: string = randomUUID();
   const inserted = await tx.query<{ id: string }>(
     `INSERT INTO transcript_versions(id,project_id,video_id,lineage_id,version,schema_version,source_language,target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,idempotency_key,finalized_at,created_at,published_project_id,published_version_id)
-     SELECT $1,$2,video_id,lineage_id,version,schema_version,source_language,target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,NULL,finalized_at,$3,coalesce(published_project_id,project_id),coalesce(published_version_id,id)
+     SELECT $1,$2,video_id,coalesce($7::uuid,lineage_id),version,schema_version,source_language,target_language,timing_precision,manifest_object_key,manifest_object_version_id,manifest_sha256,NULL,finalized_at,$3,coalesce(published_project_id,project_id),coalesce(published_version_id,id)
      FROM transcript_versions WHERE project_id=$4 AND video_id=$5 AND id=$6
      ON CONFLICT(project_id,video_id,lineage_id,version) DO NOTHING RETURNING id`,
-    [id, target, now, origin, video, original],
+    [id, target, now, origin, video, original, lineageId],
   );
   if (inserted.rows.length) {
     await tx.query(
@@ -295,17 +340,52 @@ async function copyActiveTranscript(
     throw new CatalogConflictError(
       "The active transcript has no retained manifest.",
     );
-  await tx.query(
-    `UPDATE project_videos SET active_transcript_version_id=$1,version=version+1,updated_at=$2
-     WHERE project_id=$3 AND video_id=$4 AND active_transcript_version_id IS NULL`,
-    [id, now, target, video],
+  return id;
+}
+
+/** A clip whose words were timed names its own transcript version, which is
+ * never the current one, so it has to come along for the clip to be cut. */
+async function copyClipTranscript(
+  tx: Session,
+  origin: string,
+  target: string,
+  clipId: string,
+  now: string,
+) {
+  const timed = await tx.query<{
+    id: string;
+    video_id: string;
+    taken: boolean;
+  }>(
+    // The target may have used this number for its own timing already. Readers
+    // tell versions with one number apart by their track.
+    `SELECT tv.id, tv.video_id, EXISTS (SELECT 1 FROM transcript_versions own
+         WHERE own.project_id=$3 AND own.video_id=tv.video_id
+           AND own.lineage_id=tv.lineage_id AND own.version=tv.version) AS taken
+     FROM clip_candidates c
+     JOIN transcript_versions tv ON tv.project_id=c.project_id AND tv.video_id=c.video_id
+       AND tv.version=COALESCE(c.transcript_version,
+         (c.selection_snapshot->'transcriptAttachment'->>'transcriptVersion')::integer)
+     JOIN project_videos pv ON pv.project_id=tv.project_id AND pv.video_id=tv.video_id
+     WHERE c.project_id=$1 AND c.id=$2
+       AND tv.id IS DISTINCT FROM pv.active_transcript_version_id
+       -- Another clip, or an earlier import, may have brought it already.
+       AND NOT EXISTS (SELECT 1 FROM transcript_versions own
+         WHERE own.project_id=$3 AND own.video_id=tv.video_id
+           AND coalesce(own.published_project_id,own.project_id)=coalesce(tv.published_project_id,tv.project_id)
+           AND coalesce(own.published_version_id,own.id)=coalesce(tv.published_version_id,tv.id))`,
+    [origin, clipId, target],
   );
-  await scanKeywords(target, video, id);
-  await tx.query(
-    `INSERT INTO sync_events(project_id,event_type,entity_id,server_version,payload,created_at)
-     VALUES($1,'transcript.activated',$2,1,$3,$4)`,
-    [target, id, JSON.stringify({ videoId: video }), now],
-  );
+  for (const { id, video_id, taken } of timed.rows)
+    await copyTranscriptVersion(
+      tx,
+      origin,
+      target,
+      video_id,
+      id,
+      now,
+      taken ? randomUUID() : null,
+    );
 }
 
 async function copyRecord(
@@ -318,6 +398,7 @@ async function copyRecord(
   actor: AuthenticatedActor,
   now: string,
   readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
+  captures: CaptureCopyBudget,
 ) {
   const original = (await readLibraryItemRow(tx, origin, item.id)).item;
   if (item.legacy) {
@@ -354,6 +435,7 @@ async function copyRecord(
       FROM clip_language_evidence WHERE clip_id=$2`,
       [targetId, item.id],
     );
+    await copyClipTranscript(tx, origin, target, item.id, now);
     await tx.query(
       `INSERT INTO clip_follows(project_id,clip_id,user_id,following,version,updated_at)
       VALUES($1,$2,$3,true,1,$4)`,
@@ -384,8 +466,8 @@ async function copyRecord(
       item.id,
     );
     await tx.query(
-      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at,pdf_page_number)
-      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5,pdf_page_number FROM library_items WHERE project_id=$6 AND id=$7`,
+      `INSERT INTO library_items(id,project_id,source_id,kind,content,notes,created_by,version,created_at,updated_at,pdf_page_number,pdf_typed_page_number)
+      SELECT $1,$2,$3,kind,content,notes,$4,1,$5,$5,pdf_page_number,pdf_typed_page_number FROM library_items WHERE project_id=$6 AND id=$7`,
       [targetId, target, sourceId, actor.userId, now, origin, item.id],
     );
     await copyItemEvidence(
@@ -398,9 +480,62 @@ async function copyRecord(
       targetId,
       actor.userId,
       now,
+      captures,
     );
   }
   await addTopics(tx, item.legacy, target, targetId, original.topics, now);
+}
+
+/** Shared by all import variants, after copying the exact locked original. */
+async function recordImportProvenance(
+  tx: Session,
+  actor: AuthenticatedActor,
+  target: string,
+  origin: string,
+  name: string,
+  item: ItemRow,
+  targetId: string,
+  now: string,
+  operationId: string,
+) {
+  const original = (await readLibraryItemRow(tx, origin, item.id)).item;
+  const {
+    rows: [names],
+  } = await tx.query<{
+    importer: string | null;
+    logger: string | null;
+  }>(
+    `SELECT NULLIF(btrim(importer.display_name), '') AS importer,
+      NULLIF(btrim(logger.display_name), '') AS logger
+      FROM users importer LEFT JOIN users logger ON logger.id=$2
+      WHERE importer.id=$1`,
+    [actor.userId, original.createdBy],
+  );
+  await tx.query(
+    `INSERT INTO library_import_provenance(
+      project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,
+      imported_by,imported_at,operation_id,importer_display_name,original_logger_display_name,original_logged_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
+      origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
+      imported_at=excluded.imported_at,operation_id=excluded.operation_id,
+      importer_display_name=excluded.importer_display_name,
+      original_logger_display_name=excluded.original_logger_display_name,original_logged_at=excluded.original_logged_at`,
+    [
+      target,
+      origin,
+      name,
+      item.id,
+      item.version,
+      targetId,
+      actor.userId,
+      now,
+      operationId,
+      names?.importer ?? null,
+      names?.logger ?? null,
+      names?.logger ? original.createdAt : null,
+    ],
+  );
 }
 
 /** Caller owns the connection-affine transaction and both membership locks. */
@@ -413,6 +548,7 @@ export async function importLibraryRecords(
   authorizeLocked: (projectId: string) => Promise<void>,
   readClip: (projectId: string, id: string) => Promise<ClipCandidate>,
   scanKeywords: KeywordScan,
+  chargeWrites?: (records: number) => void,
 ): Promise<LibraryImportReceipt> {
   const request = LibraryImportRequestSchema.parse(input);
   const target = targetProjectId.toLowerCase();
@@ -442,6 +578,11 @@ export async function importLibraryRecords(
       );
     return LibraryImportReceiptSchema.parse(replay.receipt);
   }
+  chargeWrites?.(canonical.items.length);
+  const captures: CaptureCopyBudget = {
+    remaining: maxCaptureRowsPerImport,
+    chargeWrites,
+  };
   const name = (
     await tx.query<{ name: string }>(
       "SELECT name FROM projects WHERE id=$1 FOR SHARE",
@@ -499,6 +640,7 @@ export async function importLibraryRecords(
         now,
         item.legacy,
         scanKeywords,
+        captures,
       );
       attached.set(item.sourceId, sourceId);
     }
@@ -513,24 +655,18 @@ export async function importLibraryRecords(
       actor,
       now,
       readClip,
+      captures,
     );
-    await tx.query(
-      `INSERT INTO library_import_provenance(project_id,origin_project_id,origin_project_name,origin_item_id,origin_version,target_item_id,imported_by,imported_at,operation_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      ON CONFLICT(project_id,origin_project_id,origin_item_id,origin_version) DO UPDATE SET
-      origin_project_name=excluded.origin_project_name,target_item_id=excluded.target_item_id,imported_by=excluded.imported_by,
-      imported_at=excluded.imported_at,operation_id=excluded.operation_id`,
-      [
-        target,
-        origin,
-        name,
-        item.id,
-        item.version,
-        targetId,
-        actor.userId,
-        now,
-        operationId,
-      ],
+    await recordImportProvenance(
+      tx,
+      actor,
+      target,
+      origin,
+      name,
+      item,
+      targetId,
+      now,
+      operationId,
     );
     receipt.imported++;
     receipt.items.push({

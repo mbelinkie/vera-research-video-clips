@@ -6,8 +6,8 @@ import { MemberEmailSchema } from "../../packages/contracts/src/index.ts";
 
 export const inviteRoles = ["editor", "researcher", "viewer"] as const;
 export type InviteRole = (typeof inviteRoles)[number];
-export const inviteOrder = ["access", "account", "membership"] as const;
-export const removeOrder = ["membership", "account", "access"] as const;
+export const inviteOrder = ["account", "membership"] as const;
+export const removeOrder = ["membership", "account"] as const;
 export type Layer = (typeof inviteOrder)[number];
 export type Goal = "invite" | "remove";
 export type Presence = "present" | "absent" | "unknown";
@@ -79,7 +79,6 @@ const observationSchema = z.strictObject({
   authority: z.enum(["eligible", "protected", "conflict", "unknown"]),
   otherMemberships: z.number().int().nonnegative(),
   layers: z.strictObject({
-    access: layerSchema,
     account: layerSchema,
     membership: layerSchema,
   }),
@@ -105,7 +104,7 @@ type Step = {
   confirmed: KnownLayer | null;
 };
 export type PeopleRecord = {
-  version: 1;
+  version: 2;
   target: SubjectTarget;
   goal: Goal;
   baseline: Record<Layer, KnownLayer>;
@@ -204,9 +203,7 @@ function validateObservation(
     if (v.state === "unknown") return fail("unverified", layer);
     if (v.state === "present" && (v.removalConfirmed || !v.identity))
       return fail("conflict", layer);
-    if (layer === "access" && (v.subject !== null || v.role !== null))
-      return fail("conflict", layer);
-    if (layer !== "access" && (v.identity === null) !== (v.subject === null))
+    if ((v.identity === null) !== (v.subject === null))
       return fail("conflict", layer);
     if (layer === "account" && v.role !== null) return fail("conflict", layer);
     if (layer === "membership") {
@@ -242,16 +239,14 @@ const stepSchema = z.strictObject({
   confirmed: known.nullable(),
 });
 const stepsSchema = z.strictObject({
-  access: stepSchema.optional(),
   account: stepSchema.optional(),
   membership: stepSchema.optional(),
 });
 const recordSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   target: targetSchema,
   goal: z.enum(["invite", "remove"]),
   baseline: z.strictObject({
-    access: known,
     account: known,
     membership: known,
   }),
@@ -259,12 +254,28 @@ const recordSchema = z.strictObject({
   undo: stepsSchema,
   status: z.enum(["pending", "complete", "undoing", "undone"]),
 });
+// The old shape is accepted only by the explicit, offline journal migration.
+const legacyRecordSchema = recordSchema.extend({
+  version: z.literal(1),
+  baseline: recordSchema.shape.baseline.extend({ access: known }),
+  steps: stepsSchema.extend({ access: stepSchema.optional() }),
+  undo: stepsSchema.extend({ access: stepSchema.optional() }),
+});
+type LegacyLayer = Layer | "access";
+type ValidationRecord = Omit<
+  PeopleRecord,
+  "version" | "baseline" | "steps" | "undo"
+> & {
+  baseline: Record<Layer, KnownLayer> & Partial<Record<"access", KnownLayer>>;
+  steps: Partial<Record<LegacyLayer, Step>>;
+  undo: Partial<Record<LegacyLayer, Step>>;
+};
 /** Validate persisted data before resuming, including invariants that a JSON
  * schema alone cannot check. Never overwrite an invalid record. */
 // If this invite created/re-enabled an account but never established a
 // membership, undo still needs to durably fence the account in the catalog.
 // This is not removal of a pre-existing entitlement.
-function needsUndoFence(r: PeopleRecord, layer: Layer): boolean {
+function needsUndoFence(r: ValidationRecord, layer: LegacyLayer): boolean {
   return (
     layer === "membership" &&
     r.goal === "invite" &&
@@ -284,12 +295,23 @@ export function validateRecord(
   if (!parsed.success) return fail("journal");
   const r = parsed.data as PeopleRecord;
   if (!sameTarget(r.target, target) || r.goal !== goal) return fail("conflict");
-  for (const layer of inviteOrder) {
+  validateRecordInvariants(r, inviteOrder, removeOrder);
+  return r;
+}
+function validateRecordInvariants(
+  r: ValidationRecord,
+  forwardOrder: readonly LegacyLayer[],
+  reverseOrder: readonly LegacyLayer[],
+) {
+  const goal = r.goal;
+  for (const layer of forwardOrder) {
+    const baseline = r.baseline[layer];
+    if (!baseline) return fail("journal");
     const s = r.steps[layer];
     const u = r.undo[layer];
     if (
       s &&
-      (!same(s.before, r.baseline[layer]) ||
+      (!same(s.before, baseline) ||
         s.desired !== (goal === "invite" ? "present" : "absent") ||
         settled(s.before, s.desired) ||
         (s.intermediate &&
@@ -305,7 +327,7 @@ export function validateRecord(
         (!s?.confirmed ||
           s.before.state !== "absent" ||
           !same(u.before, s.confirmed))) ||
-        (needsUndoFence(r, layer) && !same(u.before, r.baseline[layer])) ||
+        (needsUndoFence(r, layer) && !same(u.before, baseline)) ||
         goal !== "invite" ||
         u.desired !== "absent" ||
         (u.intermediate &&
@@ -333,15 +355,15 @@ export function validateRecord(
   }
   const desired = goal === "invite" ? "present" : "absent";
   let incomplete = false;
-  for (const layer of goal === "invite" ? inviteOrder : removeOrder) {
+  for (const layer of goal === "invite" ? forwardOrder : reverseOrder) {
     const step = r.steps[layer];
     if (incomplete && step) return fail("journal");
-    if (!settled(r.baseline[layer], desired) && !step?.confirmed)
+    if (!settled(r.baseline[layer]!, desired) && !step?.confirmed)
       incomplete = true;
   }
   if (r.status === "complete" && incomplete) return fail("journal");
   incomplete = false;
-  for (const layer of removeOrder) {
+  for (const layer of reverseOrder) {
     const forward = r.steps[layer];
     if (
       !needsUndoFence(r, layer) &&
@@ -358,10 +380,39 @@ export function validateRecord(
   } else if (goal !== "invite") return fail("journal");
   if (
     r.status === "complete" &&
-    inviteOrder.some((l) => r.steps[l] && !r.steps[l]?.confirmed)
+    forwardOrder.some((l) => r.steps[l] && !r.steps[l]?.confirmed)
   )
     return fail("journal");
-  return r;
+}
+// Legacy pending/undoing operations require an operator to reconcile the exact
+// account and catalog state while paused. Never infer ownership from email or
+// silently drop a pending Access intent. Resolved records retain the original
+// account/membership identities and revisions, not synthetic proof.
+export function migrateLegacyRecord(
+  value: unknown,
+  oldDeployment: string,
+  newDeployment: string,
+): PeopleRecord {
+  const legacy = legacyRecordSchema.parse(value);
+  if (
+    legacy.target.deployment !== oldDeployment ||
+    (legacy.status !== "complete" && legacy.status !== "undone")
+  )
+    return fail("journal");
+  validateRecordInvariants(
+    legacy as ValidationRecord,
+    ["access", "account", "membership"],
+    ["membership", "account", "access"],
+  );
+  const { access: _baseline, ...baseline } = legacy.baseline;
+  const { access: _step, ...steps } = legacy.steps;
+  const { access: _undo, ...undo } = legacy.undo;
+  const target = { ...legacy.target, deployment: newDeployment };
+  return validateRecord(
+    { ...legacy, version: 2, target, baseline, steps, undo },
+    target,
+    legacy.goal,
+  );
 }
 function expectedLayer(record: PeopleRecord, layer: Layer): KnownLayer {
   return (
@@ -376,7 +427,7 @@ function checkTransition(
   before: KnownLayer,
   after: KnownLayer,
   desired: "present" | "absent",
-  layer: Layer,
+  layer: LegacyLayer,
 ) {
   if (
     after.state !== desired ||
@@ -387,7 +438,7 @@ function checkTransition(
       before.identity !== after.identity) ||
     (before.subject !== null && before.subject !== after.subject)
   )
-    return fail("conflict", layer);
+    return fail("conflict", layer === "access" ? undefined : layer);
 }
 
 export async function runPeopleSteps(
@@ -440,7 +491,7 @@ export async function runPeopleSteps(
         if (mode === "undo") return fail("conflict");
         const initial = await observe();
         record = {
-          version: 1,
+          version: 2,
           target,
           goal,
           baseline: initial.layers,
@@ -463,7 +514,6 @@ export async function runPeopleSteps(
         if (same(actual, seen)) return;
         const gone = step !== undefined && actual.state === "absent";
         if (
-          layer !== "access" &&
           (seen.subject !== actual.subject ||
             seen.identity !== actual.identity) &&
           !(gone && seen.subject === null)
@@ -612,7 +662,6 @@ export async function runPeopleSteps(
  * memberships join by immutable subject, never by cached email. A failed or
  * incomplete list is unknown for every otherwise missing row. */
 export type RosterList<T> = { complete: boolean; rows: readonly T[] };
-export type AccessRow = { email: string; identity: string };
 export type AccountRow = {
   email: string;
   identity: string;
@@ -626,6 +675,7 @@ export type MembershipRow = {
   role: z.infer<typeof roleSchema>;
   version: number;
 };
+type RemovalProject = { name: string; private: boolean };
 export type RosterRow = {
   email: string | null;
   subject: string | null;
@@ -640,13 +690,21 @@ export type RosterRow = {
   canStartProjects?: boolean;
   permissionRevision?: string | undefined;
   /** What removing this account would do, as of `revision` (#944). */
-  removal?: { revision: string; takeOver: string[]; leave: string[] };
+  removal?: {
+    revision: string;
+    takeOver: RemovalProject[];
+    /** Already the Administrator's, from a removal that stopped part way. */
+    takenOver?: RemovalProject[];
+    leave: RemovalProject[];
+  };
+  /** Why there is no `removal`: an invitation they haven't answered (#1114). */
+  pendingInvitation?: true;
 };
-const accessRowSchema = z.strictObject({
+const emailIdentitySchema = z.strictObject({
   email: MemberEmailSchema,
   identity: opaque,
 });
-const accountRowSchema = accessRowSchema.extend({
+const accountRowSchema = emailIdentitySchema.extend({
   subject: opaque,
   enabled: z.boolean(),
   pendingPassword: z.boolean().optional(),
@@ -668,22 +726,16 @@ function safeRows<T>(list: RosterList<T>, schema: z.ZodType<T>): RosterList<T> {
   return { complete, rows };
 }
 export function reconcileRoster(
-  access: RosterList<AccessRow>,
   accounts: RosterList<AccountRow>,
   memberships: RosterList<MembershipRow>,
 ): { rows: RosterRow[]; complete: Record<Layer, boolean> } {
-  const a = safeRows(access, accessRowSchema);
   const c = safeRows(accounts, accountRowSchema);
   const m = safeRows(memberships, membershipRowSchema);
-  const emails = new Set([
-    ...a.rows.map((r) => r.email),
-    ...c.rows.map((r) => r.email),
-  ]);
+  const emails = new Set(c.rows.map((r) => r.email));
   const rows: RosterRow[] = [];
   const presence = (complete: boolean, count: number): Presence =>
     !complete || count > 1 ? "unknown" : count === 1 ? "present" : "absent";
   for (const email of [...emails].sort()) {
-    const aa = a.rows.filter((r) => r.email === email);
     const cc = c.rows.filter((r) => r.email === email);
     const account = cc.length === 1 ? cc[0]! : null;
     const duplicate =
@@ -693,9 +745,6 @@ export function reconcileRoster(
           r !== account &&
           (r.subject === account.subject || r.identity === account.identity),
       );
-    const accessDuplicate = aa.some((row) =>
-      a.rows.some((r) => r !== row && r.identity === row.identity),
-    );
     const mm =
       account && !duplicate
         ? m.rows.filter((r) => r.subject === account.subject)
@@ -704,14 +753,8 @@ export function reconcileRoster(
       m.rows.some((r) => r !== row && r.identity === row.identity),
     );
     const conflict =
-      aa.length > 1 ||
-      cc.length > 1 ||
-      duplicate ||
-      accessDuplicate ||
-      mm.length > 1 ||
-      memberDuplicate;
+      cc.length > 1 || duplicate || mm.length > 1 || memberDuplicate;
     const layers: Record<Layer, Presence> = {
-      access: accessDuplicate ? "unknown" : presence(a.complete, aa.length),
       account: duplicate ? "unknown" : presence(c.complete, cc.length),
       membership:
         !c.complete || cc.length > 1 || duplicate || memberDuplicate
@@ -748,7 +791,6 @@ export function reconcileRoster(
     if (rows.some((r) => r.subject === subject)) continue;
     const mm = m.rows.filter((r) => r.subject === subject);
     const layers: Record<Layer, Presence> = {
-      access: "unknown",
       account: "unknown",
       membership: mm.some((row) =>
         m.rows.some((r) => r !== row && r.identity === row.identity),
@@ -774,7 +816,6 @@ export function reconcileRoster(
   return {
     rows,
     complete: {
-      access: a.complete,
       account: c.complete,
       membership: m.complete,
     },

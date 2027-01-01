@@ -3,6 +3,43 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "./index.ts";
 
 describe("configuration", () => {
+  it("validates the entire named Authoring list and counts distinct account IDs", () => {
+    const a = "123e4567-e89b-42d3-a456-426614174000";
+    const b = "123e4567-e89b-42d3-a456-426614174001";
+    for (const value of [undefined, "", "  "])
+      expect(loadConfig({ AUTHORING_PEOPLE: value }).authoringPeople).toEqual(
+        [],
+      );
+    expect(
+      loadConfig({ AUTHORING_PEOPLE: ` ${a.toUpperCase()}, ${b},${a} ` })
+        .authoringPeople,
+    ).toEqual([a, b]);
+    for (const value of [
+      "foo@example.com",
+      `${a},bad`,
+      `${a},`,
+      `,${a}`,
+      ",",
+      "00000000-0000-4000-0000-000000000001",
+    ]) {
+      for (const throughTunnel of ["false", "true"]) {
+        const read = () =>
+          loadConfig({
+            AUTHORING_PEOPLE: value,
+            AUTHORING_THROUGH_TUNNEL: throughTunnel,
+          });
+        expect(read).toThrow(
+          "AUTHORING_PEOPLE must contain only VERA account UUIDs",
+        );
+        try {
+          read();
+        } catch (error) {
+          expect(String(error)).not.toContain(value);
+        }
+      }
+    }
+  });
+
   it("uses loopback-only local defaults", () => {
     const config = loadConfig({ NODE_ENV: "test" });
 
@@ -277,6 +314,7 @@ describe("configuration", () => {
 describe("browser BFF configuration boundary", () => {
   const valid = {
     NODE_ENV: "production",
+    CLOUD_API_PORT: "43211",
     // A production browser BFF also needs the durable, loopback Mac-pilot
     // foundation; neither PR's safety prerequisites can be optional.
     VERA_RUNTIME_MODE: "mac-pilot",
@@ -296,8 +334,7 @@ describe("browser BFF configuration boundary", () => {
     COGNITO_DOMAIN: "https://vera.auth.us-east-1.amazoncognito.com",
     COGNITO_CLIENT_ID: "test-client",
     COGNITO_CLIENT_SECRET: "test-only-not-real",
-    CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a".repeat(64),
+    PILOT_PUBLIC_AUTH_MODE: "vera",
   };
   it("keeps Discord sign-in disabled without credentials and ignores nonexact flags", () => {
     expect(loadConfig({}).discordSignInEnabled).toBe(false);
@@ -402,29 +439,87 @@ describe("browser BFF configuration boundary", () => {
       }),
     ).toThrow("browser sign-in");
   });
-  it("requires Cloudflare Access verification for a friend-facing pilot", () => {
-    const withoutAccess: Record<string, string> = { ...valid };
-    delete withoutAccess.CF_ACCESS_TEAM_DOMAIN;
-    delete withoutAccess.CF_ACCESS_AUD;
-    expect(() => loadConfig(withoutAccess)).toThrow(
-      "requires CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
-    );
-    for (const team of [
-      "http://vera-test.cloudflareaccess.com",
-      "https://vera-test.cloudflareaccess.com/",
-      "https://*.cloudflareaccess.com",
-      "https://evil.example",
-      "https://vera-test.cloudflareaccess.com.evil.example",
+  it("configures the private Research listener only on its own opt-in port", () => {
+    const frontDoor = {
+      ...valid,
+      AUTHORING_PORT: "43310",
+      AUTHORING_FRONT_DOOR_SECRET_FILE: "/private/front-door.secret",
+    };
+    expect(loadConfig(frontDoor).authoringResearchPort).toBeUndefined();
+    expect(
+      loadConfig({ ...frontDoor, AUTHORING_RESEARCH_PORT: "43320" })
+        .authoringResearchPort,
+    ).toBe(43_320);
+    expect(() =>
+      loadConfig({ ...valid, AUTHORING_RESEARCH_PORT: "43320" }),
+    ).toThrow("requires AUTHORING_PORT");
+    for (const port of [
+      100,
+      43_310,
+      loadConfig(valid).cloudApiPort,
+      loadConfig(valid).operatorPort,
     ])
       expect(() =>
-        loadConfig({ ...valid, CF_ACCESS_TEAM_DOMAIN: team }),
-      ).toThrow("CF_ACCESS_TEAM_DOMAIN");
-    expect(() => loadConfig({ ...valid, CF_ACCESS_AUD: "short" })).toThrow(
-      "CF_ACCESS_AUD",
+        loadConfig({ ...frontDoor, AUTHORING_RESEARCH_PORT: String(port) }),
+      ).toThrow();
+    const privateOn = { ...frontDoor, AUTHORING_RESEARCH_PORT: "43320" };
+    for (const name of [
+      "PILOT_OWNER_PORT",
+      "CLOUD_API_PORT",
+      "OPERATOR_PORT",
+      "AUTHORING_PORT",
+    ])
+      expect(() => loadConfig({ ...privateOn, [name]: "43320" }), name).toThrow(
+        `AUTHORING_RESEARCH_PORT must be a separate port: it is the same as ${name}`,
+      );
+    expect(
+      loadConfig({ ...privateOn, PILOT_OWNER_PORT: "43212" })
+        .authoringResearchPort,
+    ).toBe(43_320);
+  });
+  it("requires explicit VERA mode and rejects stale Access configuration", () => {
+    expect(loadConfig(valid).pilotPublicAuthMode).toBe("vera");
+    expect(() =>
+      loadConfig({ ...valid, PILOT_PUBLIC_AUTH_MODE: undefined }),
+    ).toThrow("PILOT_PUBLIC_AUTH_MODE=vera");
+    expect(() =>
+      loadConfig({ ...valid, PILOT_PUBLIC_AUTH_MODE: "access" }),
+    ).toThrow();
+    for (const old of [
+      { CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com" },
+      { CF_ACCESS_AUD: "a".repeat(64) },
+      {
+        CF_ACCESS_TEAM_DOMAIN: "https://vera-test.cloudflareaccess.com",
+        CF_ACCESS_AUD: "a".repeat(64),
+      },
+    ])
+      expect(() => loadConfig({ ...valid, ...old })).toThrow(
+        "Remove CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD",
+      );
+    expect(() => loadConfig({ ...valid, CLOUD_API_PORT: "43111" })).toThrow(
+      "dedicated unprivileged pilot port",
     );
-    expect(() => loadConfig({ ...valid, OPERATOR_PORT: "43111" })).toThrow(
+    expect(() => loadConfig({ ...valid, CLOUD_API_PORT: "443" })).toThrow(
+      "dedicated unprivileged pilot port",
+    );
+    expect(() => loadConfig({ ...valid, CLOUD_API_HOST: "::1" })).toThrow(
+      "CLOUD_API_HOST=127.0.0.1",
+    );
+    expect(() => loadConfig({ ...valid, OPERATOR_PORT: "43211" })).toThrow(
       "OPERATOR_PORT must differ",
     );
+    expect(() => loadConfig({ PILOT_PUBLIC_AUTH_MODE: "vera" })).toThrow(
+      "production browser Mac pilot",
+    );
+    const nonstandardOrigin = "https://research.example:8443";
+    expect(() =>
+      loadConfig({
+        ...valid,
+        BROWSER_PUBLIC_ORIGIN: nonstandardOrigin,
+        BROWSER_CALLBACK_URL: `${nonstandardOrigin}/cloud-api/auth/callback`,
+        BROWSER_LOGOUT_URL: `${nonstandardOrigin}/`,
+      }),
+    ).toThrow("standard HTTPS port 443");
     expect(loadConfig(valid).operatorPort).toBe(43_114);
     expect(loadConfig(valid).diskPauseBelowMb).toBe(2_048);
   });

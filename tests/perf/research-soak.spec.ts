@@ -101,7 +101,11 @@ test("one production browser session survives 100 complete Research cycles", asy
         if (method === "GET" && picture && quoteIds.has(picture[1]!))
           return route.fulfill({ contentType: "image/png", body: pixel });
       }
-      const decision = model({ url: request.url(), method });
+      const decision = model({
+        url: request.url(),
+        method,
+        body: request.postData(),
+      });
       if (decision.kind === "asset") return route.continue();
       if (decision.kind === "blocked") {
         blocked.push(`${method} ${request.url()}: ${decision.reason}`);

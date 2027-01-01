@@ -48,7 +48,7 @@ function reportFor(check, cases = check.expected) {
   return { errors: [], suites: [...files.values()] };
 }
 
-test("preflight lists all four sequentially with exact shared selection, isolated reports and bounded time", () => {
+test("preflight lists all five sequentially with exact shared selection, isolated reports and bounded time", () => {
   const paths = [];
   const logs = [];
   const baseEnv = {
@@ -94,7 +94,7 @@ test("preflight lists all four sequentially with exact shared selection, isolate
       return { status: 0 };
     },
   });
-  assert.equal(new Set(paths).size, 4);
+  assert.equal(new Set(paths).size, 5);
   assert.ok(paths.every((p) => !existsSync(dirname(p))));
   assert.equal(baseEnv.VERA274_NATIVE, "1");
   assert.equal(baseEnv.PLAYWRIGHT_JSON_OUTPUT_FILE, "stale.json");
@@ -115,13 +115,13 @@ for (const [name, result, contents, pattern] of [
     "stale selector",
     { status: 1 },
     JSON.stringify(reportFor(expiry, [])),
-    /child exit: 1.*expected 16, discovered 0.*different account.*revoked access/,
+    /child exit: 1.*expected 18, discovered 0.*different account.*revoked access/,
   ],
   [
     "partial match",
     { status: 0 },
     JSON.stringify(reportFor(expiry, expiry.expected.slice(0, 1))),
-    /expected 16, discovered 1.*missing:.*revoked access/,
+    /expected 18, discovered 1.*missing:.*revoked access/,
   ],
   [
     "nonzero even with matching report",
@@ -302,7 +302,7 @@ test("actual session-expiry and attribution preserve defaults, environment and n
         "--config",
         "playwright.auth.config.ts",
         "--grep",
-        "RS-DF-22 rebuilt Capture Frame|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
+        "RS-DF-22 rebuilt Capture Frame|#1025|RS-772|850 a brief connection failure|967 failed sign-out|#1072",
       ],
     ],
     [
@@ -363,6 +363,7 @@ test("required Check wiring preflights before install and preserves all actual s
       "- name: Concurrent contributor adds and source navigation (#275)\n        run: npm run test:source-dedup:browser",
       "- name: Signed-in Research #276 live arrivals (PGlite)\n        run: npm run test:research-276:ci",
       "- name: Session expiry draft recovery (HTTPS BFF)\n        run: node scripts/run-named-browser-check.mjs session-expiry",
+      "- name: Imported Library provenance (#293)\n        run: node scripts/run-named-browser-check.mjs research-293",
       '- name: Signed-in browser session tests (attribution)\n        run: node scripts/run-named-browser-check.mjs attribution\n        env:\n          VITE_MANAGED_RESEARCH: "false"',
     ],
   };

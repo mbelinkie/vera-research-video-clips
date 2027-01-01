@@ -403,6 +403,61 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(nobody.qpStyle).toContain("font-style:italic");
   });
 
+  it("copies a still's credit with one title", () => {
+    const onCopy = vi.fn();
+    const source = {
+      ...video,
+      kind: "image",
+      bibliography: {
+        title: { value: still.content.title, state: "confirmed" },
+      },
+    } as LibrarySource;
+    liftedLibraryDetailValues(
+      state({ item: still, source, sourceTitle: still.content.title!, onCopy }),
+    ).d.copy?.(click);
+    expect(onCopy).toHaveBeenCalledExactlyOnceWith(
+      "Thermal map, Fairmount block, July.png, Photo: Dana Ruiz for Heat Island Weekly",
+    );
+  });
+
+  it("copies a typed quote's source citation and location, and honors an override", () => {
+    const onCopy = vi.fn();
+    const source = {
+      ...video,
+      kind: "offline",
+      bibliography: {
+        title: { value: "Fixture article", state: "confirmed" },
+        authors: { value: ["Dana Ruiz"], state: "confirmed" },
+        publication: { value: "Heat Island Weekly", state: "confirmed" },
+        date: { value: "2026-07-01", state: "confirmed" },
+      },
+      details: { subtype: "print_article" },
+    } as LibrarySource;
+    for (const citationOverride of [undefined, "Researcher's citation"]) {
+      liftedLibraryDetailValues(
+        state({
+          item: {
+            ...quote,
+            content: {
+              ...quote.content,
+              location: "42",
+              ...(citationOverride ? { citationOverride } : {}),
+            },
+          },
+          source,
+          sourceTitle: "Fixture article",
+          onCopy,
+        }),
+      ).d.copy?.(click);
+    }
+    expect(onCopy.mock.calls).toEqual([
+      [
+        "Shade is infrastructure.\nDana Ruiz, “Fixture article”, Heat Island Weekly, 2026-07-01, p. 42",
+      ],
+      ["Shade is infrastructure.\nResearcher's citation, p. 42"],
+    ]);
+  });
+
   it("shows a still's picture, credit, topics and note", () => {
     const d = liftedLibraryDetailValues(
       state({
@@ -522,7 +577,7 @@ describe("Library detail values (r14 detail panel)", () => {
     expect(liftedLibraryDetailValues(viewer).menuAttr).toBe("false");
   });
 
-  it("offers delete only for writable quotes and invokes the delete action", () => {
+  it("offers delete for every item a person may change, but not a saved page (#1058)", () => {
     const onDelete = vi.fn();
     const menu = {
       open: true,
@@ -533,12 +588,14 @@ describe("Library detail values (r14 detail panel)", () => {
       onDelete,
     };
     libraryItemMenuValues(state({ item: quote, menu })).menuDelete();
-    expect(onDelete).toHaveBeenCalledTimes(1);
     libraryItemMenuValues(state({ item: clip, menu })).menuDelete();
+    expect(onDelete).toHaveBeenCalledTimes(2);
+    const page = { ...clip, kind: "page" } as unknown as LibraryEntry;
+    libraryItemMenuValues(state({ item: page, menu })).menuDelete();
     libraryItemMenuValues(
       state({ item: quote, menu: { ...menu, canHide: false } }),
     ).menuDelete();
-    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledTimes(2);
   });
 
   it("moves between menu items with the arrows and closes on Escape", () => {
@@ -591,6 +648,7 @@ describe("Library detail values (r14 detail panel)", () => {
 describe("Library detail Export values", () => {
   const onToggle = vi.fn();
   const onPresetPicker = vi.fn();
+  const onDestinationPicker = vi.fn();
   const onPreset = vi.fn();
   const onStart = vi.fn();
   const onCancel = vi.fn();
@@ -609,6 +667,7 @@ describe("Library detail Export values", () => {
     canStart: false,
     status: "Waiting",
     onToggle,
+    onDestinationPicker,
     onPresetPicker,
     onPreset,
     onStart,
@@ -628,6 +687,7 @@ describe("Library detail Export values", () => {
     d.exPickPreset();
     d.exPresets[1]!.pick();
     expect(onStart).not.toHaveBeenCalled();
+    expect(onDestinationPicker).not.toHaveBeenCalled();
     expect(onPresetPicker).not.toHaveBeenCalled();
     expect(onPreset).not.toHaveBeenCalled();
     d.exToggle();
@@ -642,11 +702,14 @@ describe("Library detail Export values", () => {
     });
     expect(d.exSummary).toBe("");
     expect(d.exPresetPicking).toBe(true);
+    expect(d.exDestDisabled).toBe(false);
+    d.exPickDest();
     expect(d.exPresets.map((o) => o.on)).toEqual(["true", "false"]);
     d.exPresets[1]!.pick();
     d.exportStart();
     d.exportCancel();
     expect(onPreset).toHaveBeenCalledWith("editing");
+    expect(onDestinationPicker).toHaveBeenCalledOnce();
     expect(onStart).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
     const disabled = libraryDetailExportValues({
@@ -658,6 +721,24 @@ describe("Library detail Export values", () => {
     }).d;
     expect(disabled.exStartDisabled).toBe(true);
     expect(disabled.exPresetDisabled).toBe(true);
+  });
+
+  it("keeps Change destination inert while busy, refused or without a picker", () => {
+    onDestinationPicker.mockClear();
+    for (const override of [
+      { busy: true },
+      { unavailable: "Read-only" },
+      { onDestinationPicker: undefined },
+    ]) {
+      const { d } = libraryDetailExportValues({
+        ...state,
+        open: true,
+        ...override,
+      });
+      expect(d.exDestDisabled).toBe(true);
+      d.exPickDest();
+    }
+    expect(onDestinationPicker).not.toHaveBeenCalled();
   });
 });
 

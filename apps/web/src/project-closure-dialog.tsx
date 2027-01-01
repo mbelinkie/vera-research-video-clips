@@ -93,7 +93,12 @@ export function ProjectClosureDialog({
 
   async function read(failure: string) {
     try {
-      const next = await readProjectNow(ask, projectId);
+      const next = await readProjectNow(
+        ask,
+        projectId,
+        undefined,
+        kind === "delete",
+      );
       if (!mounted.current) return;
       // What was typed meanwhile stays: only the exact name counts anyway.
       setNow(next);
@@ -267,6 +272,12 @@ export function ProjectClosureDialog({
               ]}
             />
           </div>
+        )}
+        {kind === "delete" && now?.ownerName && (
+          <p className="ps-about">
+            This project belongs to {now.ownerName}. You are deleting it as
+            Administrator.
+          </p>
         )}
         {kind === "delete" && (
           <label className="ps-field">

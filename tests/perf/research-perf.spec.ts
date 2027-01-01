@@ -290,13 +290,14 @@ test("five isolated production Research browser measurements", async ({
       });
       const blocked: string[] = [];
       const pageErrors: string[] = [];
-      const sourceRequests: string[] = [];
+      const sourceRequests: { url: string; body: string | null }[] = [];
       try {
         await context.route("**/*", async (route) => {
           const request = route.request();
           const decision = routeModel({
             url: request.url(),
             method: request.method(),
+            body: request.postData(),
           });
           if (decision.kind === "asset") return route.continue();
           if (decision.kind === "blocked") {
@@ -306,10 +307,15 @@ test("five isolated production Research browser measurements", async ({
             return route.abort("blockedbyclient");
           }
           if (
-            new URL(request.url()).pathname ===
-            `/cloud-api/api/projects/${projectId}/sources`
+            [
+              `/cloud-api/api/projects/${projectId}/sources`,
+              `/cloud-api/api/projects/${projectId}/sources/keyword-hits`,
+            ].includes(new URL(request.url()).pathname)
           )
-            sourceRequests.push(request.url());
+            sourceRequests.push({
+              url: request.url(),
+              body: request.postData(),
+            });
           return route.fulfill({
             status: decision.status,
             json: decision.json,
@@ -393,7 +399,9 @@ test("five isolated production Research browser measurements", async ({
           () => waitForPaint(page, unfiltered),
         );
         expect(
-          sourceRequests.some((url) => isSourcePageRequest(url, projectId, "")),
+          sourceRequests.some(({ url, body }) =>
+            isSourcePageRequest(url, projectId, "", body),
+          ),
         ).toBe(true);
 
         const catalog = page.getByRole("region", { name: "Research sources" });
@@ -410,7 +418,9 @@ test("five isolated production Research browser measurements", async ({
         expect(
           sourceRequests
             .slice(filterRequestStart)
-            .some((url) => isSourcePageRequest(url, projectId, filterTerm)),
+            .some(({ url, body }) =>
+              isSourcePageRequest(url, projectId, filterTerm, body),
+            ),
         ).toBe(true);
         const clearStart = sourceRequests.length;
         await sourceSearch.fill("");
@@ -418,7 +428,9 @@ test("five isolated production Research browser measurements", async ({
         expect(
           sourceRequests
             .slice(clearStart)
-            .some((url) => isSourcePageRequest(url, projectId, "")),
+            .some(({ url, body }) =>
+              isSourcePageRequest(url, projectId, "", body),
+            ),
         ).toBe(true);
 
         const transcriptOpenMs = await measure(

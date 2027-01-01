@@ -17,7 +17,6 @@ export function immediateBatchRequest(videoUrl: string) {
     inputs: [canonicalUrl],
     targetLanguage: "en",
     transcriptionProfile: "default",
-    sourcePolicy: "prefer-existing",
     executionLocation: "local",
     priority: "high",
   });

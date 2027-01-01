@@ -1,17 +1,29 @@
 {
   "manifest_version": 3,
-  "name": "VERA Research Capture",
+  "name": "VERA",
   "version": "0.1.0",
-  "description": "Send deliberately selected research captures to a signed-in VERA project.",
+  "description": "Save quotes, pages, pictures and video moments to your VERA research project, with the source attached.",
   "action": {
     "default_title": "Capture in VERA",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/vera-16.png",
+      "32": "icons/vera-32.png",
+      "48": "icons/vera-48.png",
+      "128": "icons/vera-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "contextMenus",
+    "scripting",
+    "storage"
+  ],
   "commands": {
     "log-quote": {
       "suggested_key": {
@@ -33,5 +45,11 @@
     "https://*/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
-  ]
+  ],
+  "icons": {
+    "16": "icons/vera-16.png",
+    "32": "icons/vera-32.png",
+    "48": "icons/vera-48.png",
+    "128": "icons/vera-128.png"
+  }
 }

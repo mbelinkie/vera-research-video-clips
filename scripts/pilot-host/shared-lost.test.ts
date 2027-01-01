@@ -86,6 +86,39 @@ describe("who may be named Owner after a lost catalog", () => {
     expect(problems(report(), { ...plain, [id(9)]: ann })).toHaveLength(1);
   });
 
+  it("asks about every account when the journal is only a snapshot, and keeps known removals (#1238)", () => {
+    const old = report(
+      { kind: "user-disable", user: cat, generation: 0, priorDisabled: false },
+      {
+        kind: "member-remove",
+        project: shared,
+        user: ben,
+        generation: 5,
+        priorRole: "editor",
+      },
+    );
+    if (old.journal === "lost") throw new Error();
+    old.journal.snapshot = {
+      file: "vera-journal-x.verabk",
+      madeAt: "2026-12-24T00:00:00.000Z",
+      unfinished: ["vera-journal-y.verabk.partial"],
+    };
+    const owners = { [shared]: ann, [personal]: "nobody" };
+    // Not Cat, whom it knows to be shut out, nor Ann, who is named.
+    expect(problems(old, owners)).toEqual([
+      expect.stringContaining(`ben (${ben}) was shut out`),
+    ]);
+    expect(problems(old, owners, { keep: [ben] })).toEqual([]);
+    for (const user of [ben, cat])
+      expect(
+        problems(old, { ...owners, [shared]: user }, { keep: [ann, ben] }),
+      ).not.toEqual([]);
+    const text = formatLostReport(old);
+    expect(text).toContain("made 2026-12-24T00:00:00.000Z");
+    expect(text).toContain("is UNKNOWN");
+    expect(text).toContain("WARNING: vera-journal-y.verabk.partial");
+  });
+
   it("never gives a private project to somebody else", () => {
     expect(problems(report(), { ...plain, [personal]: ann })).toEqual([
       expect.stringContaining("is private"),
@@ -269,9 +302,13 @@ describe("the restore-lost command line", () => {
       keep: [ann],
       shutOut: [],
     });
+    expect(parseLostArgs(["/b.verabk", "--journal-snapshot"])).toMatchObject({
+      journal: "snapshot",
+    });
     for (const args of [
       [],
       ["/b"],
+      ["/b", "--journal-lost", "--journal-snapshot"],
       ["b", "--journal-lost"],
       ["/b", "--journal", "relative"],
       ["/b", "--journal-lost", "--journal", "/j"],

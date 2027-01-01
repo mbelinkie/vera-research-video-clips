@@ -1,4 +1,6 @@
+import { isKeywordRead } from "../fixtures/keyword-page-delta.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { installDesktopCatalogBridge } from "./fixtures/desktop-catalog-bridge.ts";
 import { createPostgresDatabase } from "@research-video/db-cloud";
 import {
   reconcileLedger,
@@ -21,9 +23,14 @@ import {
   confirmedClipExportSourceRights,
   CreateTranscriptClipItemRequestSchema,
   libraryPageSize,
+  PublishedClipEvidenceTracksSchema,
   type CreateTranscriptClipItemRequest,
   type ExportSettingsPreview,
+  type OwnHomeState,
+  type OwnSignInMethods,
   type ProjectRightsBasis,
+  type ProjectPaidServices,
+  type PaidService,
   type UpdateProjectRightsBasisRequest,
 } from "@research-video/contracts";
 
@@ -31,21 +38,27 @@ import {
   members632Codes,
   peopleFixture,
   role285Codes,
+  settings735Codes,
+  settings735RosterCodes,
 } from "./people-fixture.ts";
 import { DemoProvider } from "../../scripts/producer-controls/demo.ts";
 import { requestPeopleCatalog } from "../../scripts/producer-controls/people-providers.ts";
 import { startControls } from "../../scripts/producer-controls/server.ts";
 import { usageLimits } from "../../apps/cloud-api/src/usage-limits.ts";
 import { unavailablePage } from "../../scripts/pilot-host/off-mac-worker.ts";
+import { immediateBatchRequest } from "../../apps/web/src/immediate-transcript.ts";
 
 type FakeCode =
   | "alice"
   | "bob"
   | "carol"
+  | "renew1054owner"
   | "live276owner"
   | "rights335owner"
   | "expiry622owner"
   | "expiry622editor"
+  | "expiry1025wide"
+  | "expiry1025compact"
   | "expiry772owner"
   | "expiry772other"
   | "onboarding573wide"
@@ -64,6 +77,7 @@ type FakeCode =
   | "reload810owner"
   | "reload810member"
   | "reload810other"
+  | "home1060owner"
   | "home611old"
   | "home611new"
   | "signin850"
@@ -72,7 +86,9 @@ type FakeCode =
   | "shell306editor"
   | keyof typeof peopleFixture.subjects
   | (typeof role285Codes)[number]
-  | (typeof members632Codes)[number];
+  | (typeof members632Codes)[number]
+  | (typeof settings735Codes)[keyof typeof settings735Codes]
+  | (typeof settings735RosterCodes)[keyof typeof settings735RosterCodes];
 
 /** Every opened project notes the person's own last mode (#306). That is never a
  * change to the project, so tests that count changes leave it out. */
@@ -137,7 +153,7 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
   const url = new URL(
     link ? (await response.json()).authorizeUrl : response.headers().location!,
   );
-  expect(url.origin).toBe("https://discord-idp.example");
+  expect(url.origin).toBe("https://discord.com");
   expect(url.searchParams.get("scope")).toBe("identify");
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   expect(url.searchParams.get("code_challenge")?.length).toBe(43);
@@ -146,6 +162,44 @@ async function beginFakeDiscord(context: BrowserContext, link = false) {
     "/cloud-api/auth/discord/callback?state=" +
     encodeURIComponent(url.searchParams.get("state")!)
   );
+}
+
+// Exercise the mounted button and the real server login/callback, without
+// following the external authorization redirect. The synthetic IdP is just
+// the selected callback result; preserve the server's browser-binding cookie.
+async function clickFakeDiscord(page: Page, result: string) {
+  const login = /\/cloud-api\/auth\/discord\/login(?:\?|$)/u;
+  await page
+    .context()
+    .route("https://discord.com/**", (route) => route.abort());
+  await page.route(login, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    expect(response.status()).toBe(303);
+    const url = new URL(response.headers().location!);
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.pathname).toBe("/oauth2/authorize");
+    expect(url.searchParams.get("scope")).toBe("identify");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(url.searchParams.get("state")?.length).toBe(43);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    expect(callback.origin).toBe("https://127.0.0.1:43177");
+    expect(callback.pathname).toBe("/cloud-api/auth/discord/callback");
+    callback.search = `state=${encodeURIComponent(url.searchParams.get("state")!)}&${result}`;
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), location: callback.href },
+    });
+  });
+  try {
+    const callback = page.waitForResponse((response) =>
+      response.url().includes("/cloud-api/auth/discord/callback?"),
+    );
+    await page.getByRole("button", { name: "Continue with Discord" }).click();
+    expect((await callback).status()).toBe(303);
+  } finally {
+    await page.unroute(login);
+  }
 }
 
 test("1047 Discord routes are absent when switched off, with Cognito unchanged", async ({
@@ -171,13 +225,438 @@ test("1047 Discord routes are absent when switched off, with Cognito unchanged",
         expect(response.status()).toBe(404);
       }
     }
-    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(
+      page.getByRole("button", { name: "Continue with Discord" }),
+    ).toHaveCount(0);
+    const signedIn = await signIn(context, "alice");
+    await signedIn.locator("[data-acct-btn]").click();
+    await expect(
+      signedIn.getByRole("menuitem", { name: "Your settings" }),
+    ).toBeVisible();
+    await signedIn.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = signedIn.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByLabel("Preferred transcript language"),
+    ).toBeEnabled();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
-test("1047 synthetic Discord browser admission, names and canonical linking", async ({
+test("1170 Reading settings save the real account language and select or clear a synthetic provider", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+  const providerId = "fixture-translate";
+  const now = "2026-12-28T00:00:00.000Z";
+  let preference:
+    | {
+        service: "translation";
+        providerId: string;
+        version: number;
+        updatedAt: string;
+      }
+    | undefined = {
+    service: "translation",
+    providerId: "retired-translate",
+    version: 3,
+    updatedAt: now,
+  };
+  const writes: string[] = [];
+  let rejectNextSave = false;
+  let original: string | undefined;
+  try {
+    const page = await signIn(context, "alice");
+    async function capture(state: string) {
+      for (const viewport of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        if (state === "account-menu") {
+          await expect(
+            page.getByRole("menuitem", { name: "Your settings" }),
+          ).toBeInViewport();
+        } else {
+          const settings = page.getByRole("dialog", { name: "Your settings" });
+          await expect(
+            settings.getByRole("button", { name: "Close Your settings" }),
+          ).toBeInViewport();
+          if (state !== "discord-you") {
+            await expect(
+              settings.getByLabel("Preferred transcript language"),
+            ).toBeInViewport();
+            await expect(
+              settings.getByLabel("Saved translation provider"),
+            ).toBeInViewport();
+          }
+        }
+        const size = `${viewport.width}x${viewport.height}`;
+        const name = `1170-${state}-${size}`;
+        const path = testInfo.outputPath(`${name}.png`);
+        await page.screenshot({ path, animations: "disabled", caret: "hide" });
+        await testInfo.attach(name, { path, contentType: "image/png" });
+      }
+    }
+    original = (
+      await json<{ preferredLanguage: string }>(
+        await api(context, "/cloud-api/api/session/profile"),
+      )
+    ).preferredLanguage;
+    // Only the provider catalogue and selection are synthetic; the language
+    // uses the real browser session/profile API and survives a genuine reload.
+    await context.route(
+      "**/cloud-api/api/language-service-providers",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              id: providerId,
+              service: "translation",
+              displayName: "Fixture Translate",
+              adapterContractVersion: 1,
+              configurationRevision: "cfg-1",
+              capabilityRevision: "cap-1",
+              supportedLanguages: [
+                {
+                  language: "es",
+                  roles: ["target"],
+                  supportsAutoDetection: false,
+                },
+              ],
+              inputModes: ["text_segments"],
+              state: "enabled",
+              disclosure: {
+                version: 1,
+                title: "Transcript text",
+                summary: "Synthetic",
+                dataCategories: ["transcript_text"],
+                publishedAt: now,
+              },
+              pricing: {
+                currency: "USD",
+                unit: "characters",
+                amountMicros: 1,
+                quantity: 1,
+                effectiveAt: now,
+              },
+            },
+          ],
+        }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences",
+      (route) => route.fulfill({ json: preference ? [preference] : [] }),
+    );
+    await context.route(
+      "**/cloud-api/api/account/cloud-provider-selection-preferences/translation",
+      async (route) => {
+        const method = route.request().method();
+        const command = route.request().postDataJSON();
+        expect(command.expectedVersion).toBe(preference?.version ?? 0);
+        expect(command.idempotencyKey).toEqual(expect.any(String));
+        if (rejectNextSave) {
+          rejectNextSave = false;
+          await route.fulfill({
+            status: 409,
+            json: {
+              error: { code: "conflict", message: "Synthetic conflict" },
+            },
+          });
+          return;
+        }
+        writes.push(method);
+        if (method === "DELETE") {
+          preference = undefined;
+          await route.fulfill({ status: 204 });
+        } else {
+          expect(method).toBe("PUT");
+          expect(command.providerId).toBe(providerId);
+          preference = {
+            service: "translation",
+            providerId,
+            version: (preference?.version ?? 0) + 1,
+            updatedAt: now,
+          };
+          await route.fulfill({ json: preference });
+        }
+      },
+    );
+    const unexpected: string[] = [];
+    page.on("request", (req) => {
+      if (
+        req.method() !== "GET" &&
+        /(?:launch-grant|access-request|translation-jobs|consent|transcription-jobs)/u.test(
+          req.url(),
+        )
+      )
+        unexpected.push(req.url());
+    });
+    const open = async (first = false) => {
+      await page.locator("[data-acct-btn]").click();
+      const item = page.getByRole("menuitem", { name: "Your settings" });
+      await expect(item).toBeVisible();
+      if (first) await capture("account-menu");
+      await item.click();
+      const settings = page.getByRole("dialog", { name: "Your settings" });
+      if (discordFixtureEnabled) {
+        await expect(
+          settings.getByText("Email and password", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          settings.getByRole("button", { name: "Connect Discord" }),
+        ).toBeEnabled();
+        if (first) await capture("discord-you");
+        await settings
+          .getByRole("button", { name: "Reading", exact: true })
+          .click();
+      }
+      return settings;
+    };
+    let dialog = await open(true);
+    const language = () => dialog.getByLabel("Preferred transcript language");
+    const provider = () => dialog.getByLabel("Saved translation provider");
+    await expect(language()).toHaveValue(original);
+    await expect(provider()).toHaveValue("retired-translate");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "retired-translate — saved, unavailable",
+    );
+    // Check the native option property: Playwright's disabled matcher can
+    // report a disabled option inside an enabled select as enabled.
+    await expect(provider().locator("option:checked")).toHaveJSProperty(
+      "disabled",
+      true,
+    );
+    await expect(
+      dialog.getByRole("button", { name: /(?:Request|Withdraw) access/u }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByText(
+        "Saving a provider never starts paid work. You still pick a project, see the estimate and press Start.",
+      ),
+    ).toBeVisible();
+    await capture("unavailable");
+    // A narrow window keeps both settings reachable without sideways scroll.
+    await page.setViewportSize({ width: 480, height: 800 });
+    for (const field of [language(), provider()]) {
+      await field.scrollIntoViewIfNeeded();
+      await expect(field).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const narrow = testInfo.outputPath("1170-narrow-480x800.png");
+    await page.screenshot({ path: narrow, animations: "disabled" });
+    await testInfo.attach("1170-narrow-480x800", {
+      path: narrow,
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const nextLanguage = original === "es" ? "fr" : "es";
+    await language().selectOption(nextLanguage);
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(language()).toBeEnabled();
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await expect(provider().locator("option:checked")).toHaveText(
+      "None (free only)",
+    );
+    await provider().selectOption(providerId);
+    await expect(provider()).toHaveValue(providerId);
+    await expect(provider()).toBeEnabled();
+    await capture("selected");
+    await dialog.getByRole("button", { name: "Close Your settings" }).click();
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
+    await page.reload();
+    dialog = await open();
+    await expect(language()).toHaveValue(nextLanguage);
+    await expect(provider()).toHaveValue(providerId);
+    await provider().selectOption("");
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await capture("cleared");
+    await page.reload();
+    dialog = await open();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await capture("none");
+    rejectNextSave = true;
+    await provider().selectOption(providerId);
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Unable to confirm provider settings",
+    );
+    await expect(provider()).toBeDisabled();
+    await expect(provider()).toHaveValue("");
+    await capture("error");
+    await dialog.getByRole("button", { name: "Retry provider" }).click();
+    await expect(provider()).toBeEnabled();
+    await expect(provider()).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-acct-btn]")).toBeFocused();
+    expect(writes).toEqual(["DELETE", "PUT", "DELETE"]);
+    expect(unexpected).toEqual([]);
+  } finally {
+    if (original)
+      await api(context, "/cloud-api/api/session/profile", "PATCH", {
+        preferredLanguage: original,
+      });
+    await context.close();
+  }
+});
+
+test("981 Your settings has a YouTube comments line only where VERA checks comments", async ({
+  context,
+}, testInfo) => {
+  const page = await signIn(context, "alice");
+  const open = async () => {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    return page.getByRole("dialog", { name: "Your settings" });
+  };
+  let dialog = await open();
+  await expect(dialog.getByRole("button", { name: "Reading" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "YouTube comments" }),
+  ).toHaveCount(0);
+
+  // The fixture has no YouTube key, so say the server checks comments.
+  await page.route("**/cloud-api/api/session", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), youtubeComments: true },
+    });
+  });
+  let enabled = true;
+  await page.route(
+    "**/cloud-api/api/session/youtube-comments",
+    async (route) => {
+      if (route.request().method() === "PATCH")
+        enabled = route.request().postDataJSON().enabled;
+      await route.fulfill({ json: { enabled } });
+    },
+  );
+  await page.route("**/cloud-api/api/session/youtube-comments/claim", (route) =>
+    route.fulfill({ json: { card: null } }),
+  );
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  const choice = dialog.getByRole("switch", { name: "YouTube comments" });
+  await expect(choice).toBeChecked();
+  await expect(choice).toBeEnabled();
+  for (const width of [1280, 1024, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(choice).toBeInViewport({ ratio: 1 });
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    const path = testInfo.outputPath(`981-settings-${width}.png`);
+    await page.screenshot({ path, animations: "disabled" });
+    await testInfo.attach(`981-settings-${width}`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  await choice.click();
+  await expect(choice).not.toBeChecked();
+  expect(enabled).toBe(false);
+  await page.reload();
+  dialog = await open();
+  await dialog.getByRole("button", { name: "YouTube comments" }).click();
+  await expect(choice).not.toBeChecked();
+});
+
+test("1045 Discord-1, Discord-6 and Discord-7 whole-window evidence", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  const options = {
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  };
+  const guest = await browser.newContext(options);
+  const owner = await browser.newContext(options);
+  async function capture(page: Page, screen: string) {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const path = testInfo.outputPath(`${screen}-1280x800.png`);
+    await page.screenshot({ path, animations: "disabled", caret: "hide" });
+    await testInfo.attach(`${screen} whole window (1280x800)`, {
+      path,
+      contentType: "image/png",
+    });
+  }
+  try {
+    const guestPage = await guest.newPage();
+    await guestPage.goto("/");
+    await expect(
+      guestPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      guestPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await capture(guestPage, "Discord-1");
+
+    await clickFakeDiscord(guestPage, "code=approved");
+    await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
+    const ownerPage = await signIn(owner, "alice");
+    const projects = await json<Array<{ id: string; name: string }>>(
+      await api(owner, "/cloud-api/api/projects"),
+    );
+    const shared = projects.find(
+      (project) => project.name === "RS1047 invited",
+    );
+    expect(shared).toBeDefined();
+    await openProjectInUi(ownerPage, shared!.id);
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    for (const name of ["Connect Discord", "Close Your settings"]) {
+      const button = settings.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS("background-color", "rgb(28, 32, 40)");
+      await expect(button).toHaveCSS("color", "rgb(231, 228, 221)");
+    }
+    await expect(
+      settings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await capture(ownerPage, "Discord-7");
+    await settings.getByRole("button", { name: "Close Your settings" }).click();
+
+    const members = await openMembers(ownerPage);
+    await expect(
+      members.getByText("approved.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(members.getByLabel("Role for approved.discord")).toBeVisible();
+    await capture(ownerPage, "Discord-6");
+  } finally {
+    await Promise.all([guest.close(), owner.close()]);
+  }
+});
+
+test("1047 synthetic Discord browser admission, names and canonical linking (#1045 screens)", async ({
   browser,
 }) => {
   test.skip(
@@ -189,8 +668,29 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
   const unknown = await browser.newContext({ ignoreHTTPSErrors: true });
   const linked = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    // Never navigate to either synthetic IdP; the callback is a real HTTPS
-    // navigation using the browser's actual binding and session cookies.
+    // Test-only provider. No browser request may contact the real Discord site.
+    // The initial API login helper never follows the provider redirect.
+    const unknownPage = await unknown.newPage();
+    await unknownPage.goto("/");
+    await expect(
+      unknownPage.getByRole("button", { name: "Continue with Discord" }),
+    ).toBeVisible();
+    await expect(
+      unknownPage.getByRole("button", { name: "Use email and password" }),
+    ).toBeVisible();
+    await clickFakeDiscord(unknownPage, "error=access_denied");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in was cancelled.",
+    );
+    await clickFakeDiscord(unknownPage, "error=temporarily_unavailable");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord sign-in is unavailable. Try again later.",
+    );
+    await clickFakeDiscord(unknownPage, "code=unknown");
+    await expect(unknownPage.getByRole("status")).toHaveText(
+      "Discord account approval is required.",
+    );
+    await expect(unknownPage).not.toHaveURL(/signin=|state=|code=/u);
     const rejected = await unknown.request.get(
       (await beginFakeDiscord(unknown)) + "&code=unknown",
       { maxRedirects: 0, headers: { accept: "application/json" } },
@@ -208,8 +708,14 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       (await unknown.request.get("/cloud-api/api/projects/discover")).status(),
     ).toBe(401);
 
-    await signIn(owner, "alice");
+    const ownerPage = await signIn(owner, "alice");
     const ownerId = (await session(owner)).user!.id;
+    // A forged success query cannot establish a connection.
+    await ownerPage.goto("/?signin=discord_linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await expect(
+      ownerPage.getByText("Discord is connected.", { exact: true }),
+    ).toHaveCount(0);
     const projects = await json<
       Array<{ id: string; name: string; currentUserRole: string }>
     >(await api(owner, "/cloud-api/api/projects"));
@@ -223,7 +729,8 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
     expect(privateProject).toBeDefined();
 
     const guestPage = await guest.newPage();
-    await guestPage.goto((await beginFakeDiscord(guest)) + "&code=approved");
+    await guestPage.goto("/");
+    await clickFakeDiscord(guestPage, "code=approved");
     await expect(signedInAs(guestPage, "approved.discord")).toBeVisible();
     const identity = await session(guest);
     expect(identity).toMatchObject({
@@ -288,12 +795,129 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       role: "viewer",
     });
 
-    const link = await beginFakeDiscord(owner, true);
-    const result = await owner.request.get(link + "&code=linked", {
-      maxRedirects: 0,
+    await guestPage.locator("[data-acct-btn]").click();
+    await guestPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const sole = guestPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      sole
+        .getByRole("region", { name: "How you sign in" })
+        .getByText("renamed.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sole.getByText("Email and password", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      sole.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await expect(sole.getByText(/@example\.test/)).toHaveCount(0);
+    expect(await session(guest)).toMatchObject({
+      ownSignInMethods: {
+        emailPassword: false,
+        discordUsername: "renamed.discord",
+      },
     });
-    expect(result.status()).toBe(303);
-    expect(result.headers().location).toBe("/?signin=discord_linked");
+    expect((await session(guest)).ownSignInMethods).not.toHaveProperty(
+      "verifiedEmail",
+    );
+    await sole.getByRole("button", { name: "Close Your settings" }).click();
+
+    await openProjectInUi(guestPage, shared.id);
+    const readerPanel = await openMembers(guestPage);
+    await expect(
+      readerPanel.getByText("renamed.discord (you)", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      readerPanel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      readerPanel.getByLabel("Role for renamed.discord"),
+    ).toHaveCount(0);
+    await guestPage.keyboard.press("Escape");
+
+    await openProjectInUi(ownerPage, shared.id);
+    const panel = await openMembers(ownerPage);
+    await expect(
+      panel.getByText("renamed.discord on Discord", { exact: true }),
+    ).toBeVisible();
+    await expect(panel.getByLabel("Role for renamed.discord")).toBeVisible();
+    await ownerPage.keyboard.press("Escape");
+
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      settings.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    // The synthetic fixture emits the real allowlisted origin, but intercept
+    // every request before network access; never contact Discord.
+    await owner.route("https://discord.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: "<title>Synthetic Discord</title>",
+      }),
+    );
+    // Refused link initiation keeps the signed-in account and offers retry.
+    const linkRoute = "**/cloud-api/auth/discord/link";
+    await ownerPage.route(linkRoute, (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: "{}",
+      }),
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "That Discord account could not be connected.",
+    );
+    await expect(
+      settings.getByRole("button", { name: "Connect Discord" }),
+    ).toBeEnabled();
+    await ownerPage.unroute(linkRoute);
+    const started = ownerPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/cloud-api/auth/discord/link") &&
+        response.request().method() === "POST",
+    );
+    await settings.getByRole("button", { name: "Connect Discord" }).click();
+    const start = await started;
+    expect(start.status()).toBe(200);
+    expect(start.request().headers()["x-vera-csrf"]).toBe(
+      (await session(owner)).csrfToken,
+    );
+    // Navigation may retire the POST response body before Playwright can
+    // read it. Check the actual intercepted provider navigation instead.
+    await ownerPage.waitForURL("https://discord.com/**");
+    const destination = new URL(ownerPage.url());
+    expect(destination.origin).toBe("https://discord.com");
+    expect(destination.pathname).toBe("/oauth2/authorize");
+    expect(destination.searchParams.get("scope")).toBe("identify");
+    expect(destination.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(destination.searchParams.get("code_challenge")?.length).toBe(43);
+    expect(destination.searchParams.get("state")?.length).toBe(43);
+    const link =
+      "/cloud-api/auth/discord/callback?state=" +
+      encodeURIComponent(destination.searchParams.get("state")!);
+    await ownerPage.goto(link + "&code=linked");
+    await expect(signedInAs(ownerPage, "alice")).toBeVisible();
+    await ownerPage.locator("[data-acct-btn]").click();
+    await ownerPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const confirmed = ownerPage.getByRole("dialog", { name: "Your settings" });
+    await expect(
+      confirmed.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByText("Email and password", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      confirmed.getByRole("button", { name: /Disconnect|Connect Discord/ }),
+    ).toHaveCount(0);
+    await expect(
+      confirmed.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await confirmed
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect((await session(owner)).user!.id).toBe(ownerId);
     expect(
       (
@@ -307,6 +931,28 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       id: ownerId,
       displayName: "alice",
     });
+    expect((await session(linked)).ownSignInMethods).toEqual({
+      emailPassword: true,
+      discordUsername: "linked.discord",
+      verifiedEmail: "alice@example.test",
+    });
+    await linkedPage.locator("[data-acct-btn]").click();
+    await linkedPage.getByRole("menuitem", { name: "Your settings" }).click();
+    const linkedSettings = linkedPage.getByRole("dialog", {
+      name: "Your settings",
+    });
+    await expect(
+      linkedSettings.getByText("alice@example.test", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("linked.discord", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      linkedSettings.getByText("bob@example.test", { exact: true }),
+    ).toHaveCount(0);
+    await linkedSettings
+      .getByRole("button", { name: "Close Your settings" })
+      .click();
     expect(await json(await api(linked, "/cloud-api/api/projects"))).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: shared.id, currentUserRole: "owner" }),
@@ -331,6 +977,99 @@ test("1047 synthetic Discord browser admission, names and canonical linking", as
       unknown.close(),
       linked.close(),
     ]);
+  }
+});
+
+test("1129 mounted sign-in settings show only the current account's verified email", async ({
+  browser,
+}, testInfo) => {
+  test.skip(
+    !discordFixtureEnabled,
+    "Requires explicit synthetic-only Discord fixture",
+  );
+  test.setTimeout(90_000);
+  const alice = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+  const bob = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1024, height: 768 },
+    deviceScaleFactor: 1,
+  });
+  async function openSettings(page: Page, own: string, other: string) {
+    await page.locator("[data-acct-btn]").click();
+    await page.getByRole("menuitem", { name: "Your settings" }).click();
+    const settings = page.getByRole("dialog", { name: "Your settings" });
+    const row = settings.locator(".discord-settings-row").filter({
+      hasText: "Email and password",
+    });
+    await expect(row.locator(":scope > div > span")).toHaveText(own);
+    await expect(row.getByText("On", { exact: true })).toBeVisible();
+    await expect(settings.getByText(other, { exact: true })).toHaveCount(0);
+    return settings;
+  }
+  try {
+    const alicePage = await signIn(alice, "alice");
+    const bobPage = await signIn(bob, "bob");
+    const a = await session(alice);
+    const b = await session(bob);
+    expect(a.user!.id).not.toBe(b.user!.id);
+    for (const [context, own, other] of [
+      [alice, a, b],
+      [bob, b, a],
+    ] as const) {
+      const address = own === a ? "alice@example.test" : "bob@example.test";
+      expect(own.ownSignInMethods).toMatchObject({
+        emailPassword: true,
+        verifiedEmail: address,
+      });
+      const response = await context.request.get(
+        "/cloud-api/api/session?userId=" + encodeURIComponent(other.user!.id),
+      );
+      expect(response.ok()).toBeTruthy();
+      expect(response.headers()["cache-control"]).toContain("no-store");
+      const selected = await response.json();
+      expect(selected.user).toEqual(own.user);
+      expect(selected.ownSignInMethods).toEqual(own.ownSignInMethods);
+    }
+    for (const [page, own, other] of [
+      [alicePage, "alice@example.test", "bob@example.test"],
+      [bobPage, "bob@example.test", "alice@example.test"],
+    ] as const) {
+      const settings = await openSettings(page, own, other);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const size = page.viewportSize()!;
+      const path = testInfo.outputPath(
+        `1129-settings-${size.width}x${size.height}.png`,
+      );
+      await page.screenshot({ path, animations: "disabled", caret: "hide" });
+      await testInfo.attach(`1129 settings (${size.width}x${size.height})`, {
+        path,
+        contentType: "image/png",
+      });
+      await settings
+        .getByRole("button", { name: "Close Your settings" })
+        .click();
+      await page.reload();
+      await expect(signedInAs(page, own.split("@")[0]!)).toBeVisible();
+      await openSettings(page, own, other);
+      await page.keyboard.press("Escape");
+      await expect(settings).toHaveCount(0);
+    }
+    // Replace the admitted account in the same browser context, then reload
+    // the original page: an old own-methods projection must not survive.
+    expect((await api(alice, "/cloud-api/auth/logout", "POST")).ok()).toBe(
+      true,
+    );
+    const replacement = await signIn(alice, "bob");
+    await replacement.close();
+    await alicePage.reload();
+    await expect(signedInAs(alicePage, "bob")).toBeVisible();
+    await openSettings(alicePage, "bob@example.test", "alice@example.test");
+  } finally {
+    await Promise.all([alice.close(), bob.close()]);
   }
 });
 
@@ -1115,6 +1854,7 @@ test("RS-772 fresh sign-in, no-draft Library renewal, and source input recovery 
           "/cloud-api/api/projects/" + id + "/",
         ) &&
         !["GET", "HEAD"].includes(request.method()) &&
+        !isKeywordRead(request.url()) &&
         !isOwnMark(request.url())
       )
         writes.push(request.url());
@@ -1338,6 +2078,235 @@ test("RS-772 a different person finds nothing of the earlier person's project on
   }
 });
 
+/** Flip synthetic evidence only after expiry hides the live source. Auth,
+ * admission, source reads and expiry remain real browser-auth fixture requests.
+ */
+async function expiryPublicationFixture(page: Page, videoId: string) {
+  const ids = Array.from({ length: 3 }, () => ({
+    track: randomUUID(),
+    publication: randomUUID(),
+  }));
+  const segmentIds = [randomUUID(), randomUUID()];
+  const tokenIds = Array.from({ length: 12 }, () => randomUUID());
+  const publication = (version: 1 | 2 | 3) => {
+    const timed = version === 2;
+    const lines = [
+      "This fixture has accurate word timing.",
+      version === 3
+        ? "Click any word to seek now."
+        : "Click any word to seek precisely.",
+    ];
+    const track = {
+      id: ids[version - 1]!.track,
+      videoId,
+      language: "en",
+      kind: "english",
+      source: "youtube-auto",
+      provider: "fixture",
+      timingPrecision: timed ? "word" : "estimated",
+      schemaVersion: 1,
+      contentSha256: ["a", "b", "c"][version - 1]!.repeat(64),
+      version,
+      ...(timed
+        ? {
+            alignment: {
+              artifactId: "vera-word-timing/fixture",
+              fingerprint: "d".repeat(64),
+              sourceContentSha256: "a".repeat(64),
+            },
+          }
+        : {}),
+    };
+    const segments = lines.map((text, i) => ({
+      id: segmentIds[i]!,
+      trackId: track.id,
+      ordinal: i,
+      text,
+      startMs: i === 0 ? 0 : 1800,
+      endMs: i === 0 ? 1800 : 4000,
+    }));
+    const tokens = segments.flatMap((segment, i) =>
+      segment.text.split(" ").map((text, k) => {
+        const span = segment.endMs - segment.startMs;
+        return {
+          id: tokenIds[i * 6 + k]!,
+          segmentId: segment.id,
+          ordinal: i * 6 + k,
+          text,
+          startMs:
+            segment.startMs + Math.floor((span * k) / 6) + (timed ? 100 : 0),
+          endMs:
+            segment.startMs +
+            Math.floor((span * (k + 1)) / 6) -
+            (timed ? 100 : 0),
+          ...(timed
+            ? { alignmentStatus: "acoustic" }
+            : { endTiming: "derived" }),
+        };
+      }),
+    );
+    const english = { track, segments, tokens };
+    return PublishedClipEvidenceTracksSchema.parse({
+      transcriptVersionId: ids[version - 1]!.publication,
+      preferredLanguage: "en",
+      english,
+      original: english,
+    });
+  };
+  const publications = [publication(1), publication(2), publication(3)];
+  let version: 1 | 2 | 3 = 1;
+  await page.route(`**/transcripts/clip-evidence/${videoId}*`, (route) =>
+    route.fulfill({ json: publications[version - 1] }),
+  );
+  return (next: 2 | 3) => {
+    version = next;
+  };
+}
+
+for (const { width, height, code } of [
+  { width: 1280, height: 800, code: "expiry1025wide" },
+  { width: 1024, height: 768, code: "expiry1025compact" },
+] as const) {
+  test(`#1025 expiry timing and replaced transcript recovery at ${width}x${height}`, async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const browserContext = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width, height },
+    });
+    try {
+      const page = await signIn(browserContext, code);
+      const userId = (await session(browserContext)).user!.id;
+      expect(
+        (
+          await api(browserContext, "/cloud-api/api/session/profile", "PATCH", {
+            preferredLanguage: "en",
+          })
+        ).ok(),
+      ).toBe(true);
+      const { id: projectId } = await json<{ id: string }>(
+        await api(browserContext, "/cloud-api/api/projects", "POST", {
+          name: "Expiry publication " + randomUUID(),
+        }),
+      );
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
+        await api(
+          browserContext,
+          `/__fixture/projects/${projectId}/transcript`,
+          "POST",
+        ),
+      );
+      const publish = await expiryPublicationFixture(page, videoId);
+      await openCaptureSource(page, projectId, sourceId);
+      const tools = await selectCaptureRange(page);
+      const context = page.getByLabel("Context (optional)");
+      const topics = page.getByLabel("Topics", { exact: true });
+      const excerpt = tools.getByLabel("Selected text");
+      const inTime = tools.getByRole("textbox", { name: /^In time/ });
+      const outTime = tools.getByRole("textbox", { name: /^Out time/ });
+      const log = tools.getByRole("button", { name: /Log clip/ });
+      const note = "Private unsaved note — café\nSecond line";
+      await context.fill(note);
+      await topics.fill("canopy, timing");
+      await expect(log).toBeEnabled();
+      await expect(page.locator('[data-f="approximate-times"]')).toBeVisible();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname ===
+            `/cloud-api/api/projects/${projectId}/items`
+        )
+          writes.push(request.url());
+      });
+      async function expire() {
+        const { notice } = await expireOpenProject(browserContext, page);
+        await expect(notice.getByRole("listitem")).toContainText([
+          "Clip draft",
+        ]);
+        await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+        await expect(topics).toHaveCount(0);
+      }
+      async function readmit() {
+        await readmitExpiredProject(browserContext, page, code, userId);
+        await expect(page.getByLabel("Target project")).toHaveValue(projectId);
+        await expect(page.getByTestId("youtube-source-view")).toBeVisible();
+      }
+      await expire();
+      publish(2);
+      await readmit();
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek precisely.”",
+      );
+      await expect(inTime).toHaveValue("0:00.1");
+      await expect(outTime).toHaveValue("0:03.9");
+      await expect(page.locator('[data-f="approximate-times"]')).toHaveCount(0);
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(log).toBeEnabled();
+      await page.screenshot({
+        path: testInfo.outputPath("timing-restored.png"),
+      });
+      await expire();
+      publish(3);
+      await readmit();
+      const recovery = page.getByRole("status").filter({
+        hasText: "The previous selection could not be restored.",
+      });
+      await expect(recovery).toBeVisible();
+      await expect(context).toBeVisible();
+      await expect(topics).toBeVisible();
+      await expect(context).toHaveValue(note);
+      await expect(topics).toHaveValue("canopy, timing");
+      await expect(excerpt).toHaveCount(0);
+      await expect(inTime).toHaveCount(0);
+      await expect(outTime).toHaveCount(0);
+      for (const action of ["log", "preview", "copy"])
+        await expect(tools.locator(`[data-f="${action}"]`)).toHaveCount(0);
+      await context.fill(note + " — edited");
+      await topics.fill("edited, retained");
+      await page.screenshot({ path: testInfo.outputPath("metadata-only.png") });
+      await expire();
+      await readmit();
+      await expect(recovery).toBeVisible();
+      await expect(context).toHaveValue(note + " — edited");
+      await expect(topics).toHaveValue("edited, retained");
+      if (width === 1024) {
+        await page
+          .getByRole("button", { name: "Discard recovered text" })
+          .click();
+        await expect(recovery).toHaveCount(0);
+        await expect(context).toHaveCount(0);
+      }
+      const text = page
+        .getByRole("region", { name: "Transcript" })
+        .getByRole("document", { name: /^Transcript\./ });
+      await text.focus();
+      for (let i = 0; i < 16; i++) await text.press("ArrowLeft");
+      for (let i = 0; i < 16; i++) await text.press("Shift+ArrowRight");
+      await expect(excerpt).toHaveText(
+        "“This fixture has accurate word timing. Click any word to seek now.”",
+      );
+      await expect(recovery).toHaveCount(0);
+      await expect(context).toHaveValue(
+        width === 1024 ? "" : note + " — edited",
+      );
+      await expect(topics).toHaveValue(
+        width === 1024 ? "" : "edited, retained",
+      );
+      await expect(log).toBeEnabled();
+      expect(writes).toEqual([]);
+    } finally {
+      await browserContext.close();
+    }
+  });
+}
+
 for (const afterExpiry of ["different account", "revoked access"] as const) {
   test(`RS-DF-22 rebuilt Capture Frame restores same-account edits and refuses ${afterExpiry}`, async ({
     browser,
@@ -1396,7 +2365,10 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
       ).toMatchObject({
         membership: { projectId, userId: editorId, role: "editor" },
       });
-      const { sourceId } = await json<{ sourceId: string }>(
+      const { sourceId, videoId } = await json<{
+        sourceId: string;
+        videoId: string;
+      }>(
         await api(
           ownerContext,
           `/__fixture/projects/${projectId}/transcript`,
@@ -1511,6 +2483,8 @@ for (const afterExpiry of ["different account", "revoked access"] as const) {
         tools.getByRole("button", { name: /Log clip/ }),
       ).toBeEnabled();
       await expire();
+      // #1025: publication mismatch must not weaken the existing auth guard.
+      await expiryPublicationFixture(page, videoId);
       if (afterExpiry === "revoked access") {
         expect(
           (
@@ -2077,6 +3051,51 @@ test("538 unregistered profile can sign out without creating a profile", async (
   }
 });
 
+test("1205 Home opens approval email problems while account requests are off", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await context.route("**/cloud-api/auth/registration-capability", (route) =>
+      route.fulfill({ json: { enabled: false, reviewEnabled: true } }),
+    );
+    await context.route("**/cloud-api/api/account-requests", (route) =>
+      route.fulfill({
+        json: {
+          requests: [
+            {
+              id: randomUUID(),
+              displayName: "Example Applicant",
+              email: "applicant@example.test",
+              note: "",
+              createdAt: "2026-12-28T14:15:00Z",
+              state: "approved",
+              approval: { projects: [], canStartProjects: true },
+              approvalMailProblem: "unconfirmed",
+            },
+          ],
+          projects: [],
+        },
+      }),
+    );
+    const page = await signIn(context, "alice");
+    await expect(
+      page.getByText("There’s a problem with an approval email."),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "Check with the person you approved." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Approve", exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("HTTPS BFF supports two independent invited actors, CSRF and signout without browser tokens", async ({
   browser,
 }) => {
@@ -2235,7 +3254,11 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       (url) => url.pathname.startsWith(base + "/"),
       async (route) => {
         const path = new URL(route.request().url()).pathname;
-        if (route.request().method() === "POST" && !isOwnMark(path))
+        if (
+          route.request().method() === "POST" &&
+          !isKeywordRead(path) &&
+          !isOwnMark(path)
+        )
           writes.push(path);
         if (
           route.request().method() === "GET" &&
@@ -2279,6 +3302,9 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
     expect(item.youtubeVideoId).toBe("VERA275fake");
     expect(item.catalogVideoId).toBeTruthy();
     expect(item.jobId).toBeTruthy();
+    await page
+      .locator(`[data-srow="${item.catalogVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect
       .poll(() => readPaths.includes(base + "/sources/" + item.catalogVideoId))
       .toBe(true);
@@ -2332,6 +3358,10 @@ test("R715 invited hosted single pasted YouTube uses the real BFF admission and 
       .getByLabel("Link", { exact: true })
       .fill("https://www.youtube.com/watch?v=VERA275fake");
     await add.getByRole("button", { name: "Add source", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await page
+      .locator(`[data-srow="${item.catalogVideoId}"] [data-f="stitle"]`)
+      .click();
     await expect(page.locator(".video-rail-embed")).toHaveAttribute(
       "data-player-state",
       "ready",
@@ -2431,19 +3461,38 @@ test("signed-in project actions live in the title switcher", async ({
 test("the account menu closes when Tab leaves it, and arrows stay in it (#791)", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  // Bob has the menu everyone gets: Your settings and Sign out (#1170). Alice
+  // is the fixture's host administrator and also gets planned downtime (#1171).
+  const page = await signIn(context, "bob");
   await createProjectInUi(page, "Account menu " + randomUUID());
   const button = page.locator("[data-acct-btn]");
   const menu = page.getByRole("menu", { name: "Account" });
   const signOut = menu.getByRole("menuitem", { name: /^Sign out/ });
+  const settings = menu.getByRole("menuitem", { name: "Your settings" });
   await button.press("Enter");
-  await expect(signOut).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await expect(
+    menu.getByText("Signed in to VERA as", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    signOut.getByText("Signs you out of VERA in this browser."),
+  ).toBeVisible();
+  await expect(settings).toBeFocused();
   const scrolled = await page.evaluate(() => scrollY);
-  for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+  for (const [key, item] of [
+    ["ArrowDown", signOut],
+    ["ArrowDown", settings],
+    ["ArrowUp", signOut],
+    ["ArrowUp", settings],
+    ["End", signOut],
+    ["Home", settings],
+  ] as const) {
     await page.keyboard.press(key);
-    await expect(signOut).toBeFocused();
+    await expect(item).toBeFocused();
   }
   expect(await page.evaluate(() => scrollY)).toBe(scrolled);
+  await page.keyboard.press("Tab");
+  await expect(signOut).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(menu).toHaveCount(0);
   await expect(button).toHaveAttribute("aria-expanded", "false");
@@ -2451,6 +3500,222 @@ test("the account menu closes when Tab leaves it, and arrows stay in it (#791)",
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(button).toBeFocused();
+});
+
+async function renewInAnotherTab(page: Page, code: FakeCode) {
+  const context = page.context();
+  const initial = await session(context);
+  await (await signIn(context, code)).close();
+  expect((await session(context)).csrfToken).not.toBe(initial.csrfToken);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+test("1054 same-account renewal keeps an unsaved clip note and tags", async ({
+  context,
+}) => {
+  const page = await signIn(context, "alice");
+  const { id } = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Clip renewal " + randomUUID(),
+    }),
+  );
+  const { sourceId } = await json<{ sourceId: string }>(
+    await api(context, `/__fixture/projects/${id}/transcript`, "POST"),
+  );
+  await openCaptureSource(page, id, sourceId);
+  await selectCaptureRange(page);
+  const note = page.getByLabel("Context (optional)");
+  const tags = page.getByLabel("Topics", { exact: true });
+  await note.fill("Unsaved clip note");
+  await tags.fill("first, second");
+  const refreshed = page.waitForResponse(
+    `**/cloud-api/api/projects/${id}/my-membership`,
+  );
+  await renewInAnotherTab(page, "alice");
+  expect((await refreshed).ok()).toBe(true);
+  await expect(note).toHaveValue("Unsaved clip note");
+  await expect(tags).toHaveValue("first, second");
+
+  await renewInAnotherTab(page, "bob");
+  await expect(signedInAs(page, "bob")).toBeVisible();
+  await expect(page.getByTestId("youtube-source-view")).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+  await expect(tags).toHaveCount(0);
+});
+
+for (const range of [
+  "In only",
+  "manual range",
+  "adjusted transcript range",
+  "manual range without a published transcript",
+]) {
+  test(`1054 same-account renewal keeps clip notes and tags with ${range}`, async ({
+    context,
+  }) => {
+    await context.route("https://www.youtube.com/**", (route) => route.abort());
+    const page = await signIn(context, "alice");
+    const { id } = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Clip renewal " + randomUUID(),
+      }),
+    );
+    const withoutTranscript =
+      range === "manual range without a published transcript";
+    const { sourceId } = await json<{ sourceId: string }>(
+      await api(
+        context,
+        `/__fixture/projects/${id}/transcript`,
+        "POST",
+        withoutTranscript ? { mode: "missing-english" } : undefined,
+      ),
+    );
+    if (withoutTranscript) {
+      await page.goto(`/?projectId=${id}&sourceId=${sourceId}`);
+      await expect(
+        page.getByRole("region", { name: "Transcript" }),
+      ).toContainText(
+        "This project has no published English transcript for this video yet.",
+      );
+    } else {
+      await openCaptureSource(page, id, sourceId);
+    }
+    const rail = page.getByRole("complementary", { name: "Player" });
+    const inTime = rail.getByRole("textbox", { name: /^In time/ });
+    const outTime = rail.getByRole("textbox", { name: /^Out time/ });
+    if (range === "adjusted transcript range") {
+      await selectCaptureRange(page);
+    } else {
+      await rail.getByRole("button", { name: "Mark In at playhead" }).click();
+    }
+    if (range !== "In only") {
+      await outTime.fill("0:05.0");
+      await outTime.press("Enter");
+    }
+    const expectedOut = range === "In only" ? "" : "0:05.0";
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+    const note = rail.getByLabel("Context (optional)");
+    const tags = rail.getByLabel("Topics", { exact: true });
+    await note.fill("Unsaved clip note");
+    await tags.fill("first, second");
+
+    const refreshed = page.waitForResponse(
+      `**/cloud-api/api/projects/${id}/my-membership`,
+    );
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(note).toHaveValue("Unsaved clip note");
+    await expect(tags).toHaveValue("first, second");
+    await expect(inTime).toHaveValue("0:00.0");
+    await expect(outTime).toHaveValue(expectedOut);
+  });
+}
+
+for (const place of ["Home", "project header", "denied link"] as const) {
+  test(`1054 same-account renewal keeps the new project draft from ${place}`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    if (place === "project header") {
+      await createProjectInUi(page, "Header renewal " + randomUUID());
+      await page.getByLabel("Target project").selectOption("__new_project__");
+    } else {
+      if (place === "denied link") {
+        await page.goto("/?projectId=" + randomUUID());
+        await expect(
+          page.getByRole("heading", {
+            name: "You don’t have access to this project",
+          }),
+        ).toBeVisible();
+      }
+      await page.locator("[data-newp-btn]").click();
+    }
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    const name = dialog.locator("[data-np-name]");
+    const description = dialog.locator("[data-np-desc]");
+    await name.fill("Unsaved project name");
+    await description.fill("Unsaved project description");
+    const refreshed = page.waitForResponse("**/cloud-api/api/projects");
+    await renewInAnotherTab(page, "alice");
+    expect((await refreshed).ok()).toBe(true);
+    await expect(name).toHaveValue("Unsaved project name");
+    await expect(description).toHaveValue("Unsaved project description");
+
+    await renewInAnotherTab(page, "bob");
+    await expect(signedInAs(page, "bob")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await page.locator("[data-newp-btn]").click();
+    await expect(name).toHaveValue("");
+    await expect(description).toHaveValue("");
+  });
+}
+
+test("1054 source link draft returns only after the same member is readmitted", async ({
+  browser,
+}) => {
+  const project = await sharedProject(browser, ["renew1054owner", "bob"]);
+  const [owner, editor] = project.actors;
+  const { page, context } = editor!;
+  const dialog = page.getByRole("dialog", { name: "Add a source" });
+  const link = dialog.getByLabel("Link", { exact: true });
+  const draft = "https://example.test/unsaved-source";
+  const membership = project.root + "/my-membership";
+  let release!: () => void;
+  const hold = () =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  let held = hold();
+  try {
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await link.fill(draft);
+    const admission = page.waitForRequest("**" + membership);
+    await page.route("**" + membership, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await renewInAnotherTab(page, "bob");
+    await admission;
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    release();
+    await expect(link).toHaveValue(draft);
+
+    // Revoke after the refreshed list included the project, while its
+    // independent membership check still waits.
+    held = hold();
+    const recheck = page.waitForRequest("**" + membership);
+    await renewInAnotherTab(page, "bob");
+    await recheck;
+    const roster = await json<Member[]>(
+      await api(owner!.context, project.root + "/members"),
+    );
+    const member = roster.find(({ userId }) => userId === editor!.id)!;
+    expect(
+      (
+        await api(
+          owner!.context,
+          project.root + "/members/" + member.userId,
+          "DELETE",
+          {
+            expectedVersion: member.version,
+          },
+        )
+      ).status(),
+    ).toBe(204);
+    release();
+    await expect(
+      page.getByRole("main", { name: "Your projects" }),
+    ).toBeVisible();
+    await expect(page.getByText(project.name, { exact: true })).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect((await api(context, membership)).status()).toBe(403);
+  } finally {
+    release();
+    await project.close();
+  }
 });
 
 test("same-user renewal preserves the Bulk add draft", async ({ context }) => {
@@ -2970,6 +4235,7 @@ type SessionSnapshot = {
   registered: boolean;
   csrfToken: string;
   user: { id: string; displayName: string } | null;
+  ownSignInMethods?: OwnSignInMethods;
 };
 
 async function session(context: BrowserContext): Promise<SessionSnapshot> {
@@ -3285,6 +4551,10 @@ test("RS335 rights settings Escape cancels the draft and returns focus without w
   await change.focus();
   await project.page.keyboard.press("Enter");
   const proposed = card.getByRole("radio", { name: /^Permission on file/ });
+  // Opening moves focus to the first choice once the choices are drawn.
+  await expect(
+    card.getByRole("radio", { name: /^Licensed or public domain/ }),
+  ).toBeFocused();
   await expect(proposed).toBeEnabled();
   await proposed.focus();
   await project.page.keyboard.press("Space");
@@ -5493,6 +6763,13 @@ for (const view of ["Sources", "Library"] as const) {
         libraryPageSize,
       );
 
+      // The fixture writes directly to the API while the empty project is
+      // already mounted. Start with a fresh read of the completed fixture
+      // instead of depending on the background polling phase. The separate
+      // instrumented reload below still measures every read of the full page.
+      await page.reload();
+      await openProjectInUi(page, p.id);
+
       const sources = view === "Sources";
       if (!sources)
         await page
@@ -5551,14 +6828,24 @@ for (const view of ["Sources", "Library"] as const) {
       await expect(rows).toHaveCount(libraryPageSize);
       await page.waitForLoadState("networkidle");
 
-      const { pending, peak, reads } = await page.evaluate(
-        () =>
-          (
-            window as typeof window & {
-              researchReadMeasurement: ResearchReadMeasurement;
-            }
-          ).researchReadMeasurement,
-      );
+      // networkidle is a browser lifecycle signal, not a receipt for every
+      // measured fetch. Snapshot the same completed batch that proves zero
+      // pending reads, so a later background poll cannot race the assertion.
+      let settledMeasurement: ResearchReadMeasurement | undefined;
+      await expect
+        .poll(async () => {
+          settledMeasurement = await page.evaluate(
+            () =>
+              (
+                window as typeof window & {
+                  researchReadMeasurement: ResearchReadMeasurement;
+                }
+              ).researchReadMeasurement,
+          );
+          return settledMeasurement.pending;
+        })
+        .toBe(0);
+      const { pending, peak, reads } = settledMeasurement!;
       const urls = reads.map(({ url }) => new URL(url));
       const rowReads = new Set(
         urls.flatMap(({ pathname, searchParams }) => {
@@ -6076,6 +7363,8 @@ test.describe("Research #274 native PostgreSQL", () => {
         }),
       );
       expect(responses.map((r) => r.status()).sort()).toEqual([200, 201]);
+      for (const actor of [a, b])
+        await actor.page.locator('[data-srow] [data-f="stitle"]').click();
       const loser = responses.findIndex((r) => r.status() === 200);
       await expect(
         [a, b][loser]!.page.getByLabel("Your submitted URL"),
@@ -6894,7 +8183,8 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
           subject,
           issuer: peopleFixture.issuer,
           publicOrigin: peopleFixture.publicOrigin,
-          audience: peopleFixture.audience,
+          protocol: peopleFixture.protocol,
+          producerSubject: `cognito:${peopleFixture.issuer}#${peopleFixture.subjects.producer280}`,
           ...(revision === undefined
             ? {}
             : { expectedRevision: revision, role: "researcher" }),
@@ -6954,38 +8244,176 @@ test("RS280 synthetic guest logs a clip and both old browser sessions stay refus
   }
 });
 
-// RS-DF-10 exception account-menu-downtime (#253, Producer 2026-12-10): the
-// header's account menu has no "Planned downtime notice…" item yet; an
-// admin's existing control stays below the header.
-test("an admin's planned downtime control stays below the VERA header", async ({
+// Run with the default fixture and VERA1047_BROWSER_DISCORD=1 to exercise
+// both real account menu branches, not a separate duplicate admin menu.
+test("1171 host admin opens downtime from the VERA account menu", async ({
   browser,
-}) => {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+}, testInfo) => {
+  const viewport = { width: 760, height: 768 };
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  const memberContext = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
   try {
     const page = await signIn(context, "alice");
+    const member = await signIn(memberContext, "bob");
     const project = await json<{ id: string }>(
       await api(context, "/cloud-api/api/projects", "POST", {
-        name: "Downtime below the header",
+        name: "1171 synthetic account menu",
+      }),
+    );
+    // A project owner is not necessarily the host administrator.
+    const memberProject = await json<{ id: string }>(
+      await api(memberContext, "/cloud-api/api/projects", "POST", {
+        name: "1171 synthetic member-owned project",
       }),
     );
     await page.reload();
+    await member.reload();
+    const check = async (current: Page, canManage: boolean, view: string) => {
+      const trigger = current.locator("[data-acct-btn]");
+      const menu = current.getByRole("menu", { name: "Account" });
+      const item = menu.locator("[data-acct-downtime]");
+      const dialog = current.getByRole("dialog", {
+        name: "Planned downtime notice",
+      });
+      const within = async (locator: Locator) => {
+        const rect = await locator.boundingBox();
+        const size = current.viewportSize()!;
+        expect(rect).not.toBeNull();
+        expect(rect!.x).toBeGreaterThanOrEqual(0);
+        expect(rect!.y).toBeGreaterThanOrEqual(0);
+        expect(rect!.x + rect!.width).toBeLessThanOrEqual(size.width);
+        expect(rect!.y + rect!.height).toBeLessThanOrEqual(size.height);
+      };
+      await expect(trigger).toHaveCount(1);
+      await expect(
+        current.getByRole("button", { name: "Account options" }),
+      ).toHaveCount(0);
+      await expect(
+        current.locator(".planned-downtime-account, .session-panel"),
+      ).toHaveCount(0);
+      await trigger.focus();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(1);
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeVisible();
+      await expect(
+        menu.getByRole("menuitem", { name: "Your settings" }),
+      ).toHaveCount(1);
+      await within(menu);
+      expect(
+        await current.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(current.viewportSize()!.width);
+      if (!canManage) {
+        await expect(item).toHaveCount(0);
+        await current.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        return;
+      }
+      await expect(item).toBeVisible();
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(menu);
+        await expect(item).toBeVisible();
+        await testInfo.attach(
+          `1171-${view}-menu-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Sign out remains last; move up to the downtime item in either branch.
+      await current.keyboard.press("End");
+      await expect(
+        menu.getByRole("menuitem", { name: /^Sign out/ }),
+      ).toBeFocused();
+      await current.keyboard.press("ArrowUp");
+      await expect(item).toBeFocused();
+      await current.keyboard.press("Enter");
+      await expect(menu).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      const message = dialog.getByLabel("Message");
+      await expect(message).toBeFocused();
+      await within(dialog);
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 1024, height: 768 },
+        { width: 760, height: 400 },
+        viewport,
+      ]) {
+        await current.setViewportSize(size);
+        await within(dialog);
+        await dialog
+          .getByRole("button", { name: "Show notice" })
+          .scrollIntoViewIfNeeded();
+        await within(dialog.getByRole("button", { name: "Show notice" }));
+        await testInfo.attach(
+          `1171-${view}-dialog-${size.width}x${size.height}`,
+          {
+            body: await current.screenshot(),
+            contentType: "image/png",
+          },
+        );
+      }
+      // Reject the synthetic write at the browser boundary; the draft stays
+      // open and no actual host state is touched.
+      let writes = 0;
+      const routePattern = "**/cloud-api/api/planned-downtime";
+      await current.route(routePattern, async (route) => {
+        expect(route.request().method()).toBe("PUT");
+        writes++;
+        await route.fulfill({
+          status: 409,
+          json: { error: "fixture rejection" },
+        });
+      });
+      try {
+        await message.fill("1171 synthetic failure");
+        await dialog
+          .getByLabel("Show until")
+          .fill(new Date(Date.now() + 3600000).toISOString());
+        await dialog.getByRole("button", { name: "Show notice" }).click();
+        await expect(dialog.getByRole("alert")).toContainText(
+          "Unable to update",
+        );
+        await expect(message).toHaveValue("1171 synthetic failure");
+        await expect(
+          dialog.getByRole("button", { name: "Show notice" }),
+        ).toBeEnabled();
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(writes).toBe(1);
+      } finally {
+        await current.unroute(routePattern);
+      }
+      await trigger.click();
+      await item.click();
+      await expect(dialog).toBeVisible();
+      await current.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    };
+    await check(page, true, "projects");
+    await check(member, false, "member-projects");
     await openProjectInUi(page, project.id);
-    const header = page.locator("[data-product-nav]");
-    await expect(header).toBeVisible();
-    const options = page.getByRole("button", { name: "Account options" });
-    await expect(options).toBeVisible();
-    const headerBox = (await header.boundingBox())!;
-    const optionsBox = (await options.boundingBox())!;
-    expect(optionsBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
-    await page.locator("[data-acct-btn]").click();
-    const menu = page.getByRole("menu", { name: "Account" });
-    await expect(menu.getByRole("menuitem")).toHaveCount(1);
-    await expect(
-      menu.getByRole("menuitem", { name: /^Sign out/ }),
-    ).toBeFocused();
-    await expect(menu.getByText(/Planned downtime notice/)).toHaveCount(0);
+    await openProjectInUi(member, memberProject.id);
+    await check(page, true, "project");
+    await check(member, false, "member-project");
   } finally {
     await context.close();
+    await memberContext.close();
   }
 });
 
@@ -7835,6 +9263,7 @@ for (const { width, height } of [
         if (
           request.method() !== "GET" &&
           request.method() !== "HEAD" &&
+          !isKeywordRead(request.url()) &&
           new URL(request.url()).pathname.startsWith(base + "/") &&
           !isOwnMark(request.url())
         )
@@ -8353,7 +9782,67 @@ for (const { width, height } of [
         "video",
         "delivery",
       ]) {
-        await panel.locator(`[data-set-nav="${section}"]`).click();
+        if (section === "paid") {
+          // Hold the real read so the loading state is covered regardless of
+          // runner speed; then verify the same controls after it resolves.
+          const paidPath = `${accessListPath}/${project.id}/paid-services`;
+          const paid = await json<ProjectPaidServices>(
+            await api(ownerContext, paidPath),
+          );
+          const reading = deferred();
+          const releasePaid = deferred();
+          const paidReadSettled = deferred();
+          let paidReadIntercepted = false;
+          await owner.route(`**${paidPath}`, async (route) => {
+            if (route.request().method() !== "GET") {
+              await route.fallback();
+              return;
+            }
+            paidReadIntercepted = true;
+            reading.release();
+            try {
+              await releasePaid.promise;
+              await route.continue();
+            } finally {
+              paidReadSettled.release();
+            }
+          });
+          try {
+            await panel.locator('[data-set-nav="paid"]').click();
+            await reading.promise;
+            for (const id of Object.keys(settings735Paid)) {
+              const selector = settings735Card(panel, id).getByRole("combobox");
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+              await expect(selector).toHaveValue("");
+            }
+          } finally {
+            releasePaid.release();
+            // Do not unregister a route while its handler is still paused:
+            // Playwright may auto-handle the pending request during unroute.
+            // Wait for the explicit continue (or its error) to settle first.
+            if (paidReadIntercepted) await paidReadSettled.promise;
+            await owner.unroute(`**${paidPath}`);
+          }
+          for (const [id, service] of Object.entries(settings735Paid)) {
+            const entry = paid.services.find(
+              (item) => item.service === service,
+            )!;
+            const selector = settings735Card(panel, id).getByRole("combobox");
+            await expect(selector).toHaveValue(entry.policy);
+            if (
+              paid.canEdit &&
+              (service === "narration" || entry.provider?.state === "enabled")
+            ) {
+              await expect(selector).toBeEnabled();
+            } else {
+              await expect(selector).toBeDisabled();
+              await expect(selector).toHaveAttribute("aria-description", /\S/);
+            }
+          }
+        } else {
+          await panel.locator(`[data-set-nav="${section}"]`).click();
+        }
         const cards = panel.locator("[data-set-body] .ps-card");
         await expect(cards.first()).toBeVisible();
         if (section === "general") {
@@ -8361,12 +9850,21 @@ for (const { width, height } of [
             cards.getByRole("button", { name: "Confirm for this project" }),
           ).toBeDisabled();
         }
-        const disabledControls = cards.locator(
-          "button:disabled, input:disabled, textarea:disabled, select:disabled",
-        );
-        for (const control of await disabledControls.all()) {
-          await expect(control).toHaveAttribute("aria-description", /\S/);
-        }
+        // Inspect one DOM snapshot: locator.all() returns live nth locators,
+        // which can disappear or point at a different control when an async
+        // settings read enables a selector between assertions.
+        const disabledWithoutReason = await cards
+          .locator(
+            "button:disabled, input:disabled, textarea:disabled, select:disabled",
+          )
+          .evaluateAll((controls) =>
+            controls
+              .filter(
+                (control) => !control.getAttribute("aria-description")?.trim(),
+              )
+              .map((control) => control.outerHTML),
+          );
+        expect(disabledWithoutReason, section).toEqual([]);
         expect(await panel.innerText(), section).not.toMatch(
           /#\d|\bslice\b|tracked by|held by|approved scope/i,
         );
@@ -8929,6 +10427,162 @@ test("735 reopening the description reads a save completed after switching proje
   }
 });
 
+test("735 a description opened before membership is confirmed still refreshes", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const confirm = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [project, other] = await Promise.all(
+      ["Original outline", "Other outline"].map(async (description) =>
+        json<{ id: string; version: number }>(
+          await api(context, accessListPath, "POST", {
+            name: `Description ${crypto.randomUUID()}`,
+            description,
+          }),
+        ),
+      ),
+    );
+    const path = `${accessListPath}/${project!.id}`;
+    await page.route(`**${path}/my-membership`, async (route) => {
+      await confirm.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await openProjectInUi(page, other!.id);
+    // Someone else saves after this page read its project list.
+    await json(
+      await api(context, `${path}/description`, "PATCH", {
+        description: "Updated outline",
+        expectedVersion: project!.version,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    const asked = page.waitForRequest(`**${path}/my-membership`);
+    // Switching in the header opens the project before the check finishes.
+    await openProjectInUi(page, project!.id);
+    await asked;
+    await openDescriptionInGear(page);
+    const description = page
+      .locator('#tl-settings [data-sub="desc"]')
+      .getByLabel("Description", { exact: true });
+    await expect(description).toBeEditable();
+    await expect(description).toHaveValue("Original outline");
+    confirm.release();
+    await expect(description).toHaveValue("Updated outline");
+  } finally {
+    confirm.release();
+    await context.close();
+  }
+});
+
+for (const generalFirst of [true, false]) {
+  test(`735 an Owner saves ${generalFirst ? "a name then Open to join" : "Open to join then a description"} while the project list refresh is held`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const refresh = deferred();
+    try {
+      const page = await signIn(context, "reload810owner");
+      const project = await json<{ id: string; version: number }>(
+        await api(context, accessListPath, "POST", {
+          name: `Settings ${randomUUID()}`,
+        }),
+      );
+      const path = `${accessListPath}/${project.id}`;
+      await page.goto("/");
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+      await page.route(`**${accessListPath}`, async (route) => {
+        if (route.request().method() === "GET") await refresh.promise;
+        await route.continue();
+      });
+
+      const setJoin = async () => {
+        await select735Section(panel, "members");
+        const join = panel.getByRole("checkbox", { name: "Open to join" });
+        await join.click();
+        const response = page.waitForResponse(`**${path}/governance`);
+        await panel
+          .getByRole("button", { name: "Turn on", exact: true })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(join).toBeChecked();
+      };
+      const newName = `Renamed ${randomUUID()}`;
+      const newDescription = "A new outline";
+      const saveGeneral = async () => {
+        await select735Section(panel, "general");
+        const card = settings735Card(panel, generalFirst ? "name" : "desc");
+        await card
+          .getByRole("textbox")
+          .fill(generalFirst ? newName : newDescription);
+        const response = page.waitForResponse(
+          (answer) =>
+            answer
+              .url()
+              .endsWith(generalFirst ? path : `${path}/description`) &&
+            answer.request().method() === "PATCH",
+        );
+        await card
+          .getByRole("button", {
+            name: generalFirst ? "Save name" : "Save description",
+          })
+          .click();
+        expect((await response).status()).toBe(200);
+        await expect(card.getByRole("status")).toContainText("Saved");
+      };
+      if (generalFirst) {
+        await saveGeneral();
+        await setJoin();
+      } else {
+        await setJoin();
+        await saveGeneral();
+      }
+      const listed = await json<{ id: string }[]>(
+        await api(context, accessListPath),
+      );
+      expect(listed.find(({ id }) => id === project.id)).toMatchObject({
+        version: project.version + 2,
+        visibility: "open_to_join",
+        ...(generalFirst ? { name: newName } : { description: newDescription }),
+      });
+    } finally {
+      refresh.release();
+      await context.close();
+    }
+  });
+}
+
+test("735 Open to join explains why it is disabled for a personal project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: `Personal ${randomUUID()}`,
+        kind: "personal",
+      }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator(".ps-role")).toHaveText("You: Producer · Owner");
+    const join = panel.getByRole("checkbox", { name: "Open to join" });
+    await expect(join).toBeDisabled();
+    await expect(join).not.toBeChecked();
+    await expect(panel.locator("[data-otj]")).toContainText(
+      "Only shared projects can be open to join.",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 test("286 a Producer renames the project in Research, and the page and list follow", async ({
   browser,
 }) => {
@@ -8975,6 +10629,156 @@ test("286 a Producer renames the project in Research, and the page and list foll
   }
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`1034 a refreshed name draft cannot overwrite another Producer (${viewport.width})`, async ({
+    browser,
+  }) => {
+    const owner = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const member = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const guest = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    const requested = deferred();
+    const release = deferred();
+    try {
+      const page = await signIn(owner, "reload810owner");
+      const other = await signIn(member, "reload810member");
+      await (await signIn(guest, "reload810other")).close();
+      const before = `Before ${randomUUID()}`;
+      const theirs = `Theirs ${randomUUID()}`;
+      const mine = `Mine ${randomUUID()}`;
+      const project = await json<{ id: string }>(
+        await api(owner, accessListPath, "POST", { name: before }),
+      );
+      const base = `${accessListPath}/${project.id}`;
+      const invitation = await json<{ id: string; version: number }>(
+        await api(owner, `${base}/members/by-email`, "POST", {
+          email: "reload810member@example.test",
+          role: "administrator",
+          idempotencyKey: randomUUID(),
+        }),
+      );
+      expect(
+        (
+          await api(
+            member,
+            `/cloud-api/api/project-invitations/${invitation.id}`,
+            "PATCH",
+            {
+              decision: "accept",
+              expectedVersion: invitation.version,
+              idempotencyKey: randomUUID(),
+            },
+          )
+        ).status(),
+      ).toBe(200);
+      await page.goto("/");
+      await openProjectInUi(page, project.id);
+      const panel = await openMembers(page);
+      await expect(panel.locator("[data-mem-row]")).toHaveCount(2);
+      // A real membership command refreshes the account list. Hold only that
+      // read until both editors have started from the prior project name.
+      await page.route(`**${accessListPath}`, async (route) => {
+        if (route.request().method() === "GET") {
+          requested.release();
+          await release.promise;
+        }
+        await route.continue();
+      });
+      // A missing email is not a successful write; invite a registered third
+      // account instead. Its pending invitation does not confer membership.
+      await panel
+        .getByLabel("Email address to invite")
+        .fill("reload810other@example.test");
+      await panel.getByLabel("Role for the invitation").selectOption("V");
+      await panel.getByRole("button", { name: "Invite", exact: true }).click();
+      await requested.promise;
+      await panel.locator('[data-set-nav="general"]').click();
+      const card = panel.locator('[data-sub="name"]');
+      const input = card.getByLabel("Project name");
+      await expect(input).toHaveValue(before);
+      await input.fill(mine);
+      await other.goto("/");
+      await openProjectInUi(other, project.id);
+      await openDescriptionInGear(other);
+      const otherCard = other.locator('#tl-settings [data-sub="name"]');
+      await otherCard.getByLabel("Project name").fill(theirs);
+      await otherCard.getByRole("button", { name: "Save name" }).click();
+      await expect(otherCard.locator(".ps-saved")).toHaveText(
+        `Saved · “${theirs}”`,
+      );
+      release.release();
+      await expect(panel).toHaveAccessibleName(`Project settings · ${theirs}`);
+      await expect(input).toHaveValue(mine);
+      await input.fill(`${mine} again`);
+      const [refusal] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === base &&
+            response.request().method() === "PATCH",
+        ),
+        card.getByRole("button", { name: "Save name" }).click(),
+      ]);
+      expect(refusal.status()).toBe(409);
+      const alert = card.getByRole("alert");
+      await expect(alert).toContainText(
+        `Current: “${theirs}”. Your change: “${mine} again”.`,
+      );
+      await alert.scrollIntoViewIfNeeded();
+      await expect(alert).toBeInViewport({ ratio: 1 });
+      await expect(
+        alert.getByRole("button", { name: "Keep current" }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(
+        alert.getByRole("button", { name: "Apply again" }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(card.locator(".ps-saved")).toHaveCount(0);
+      const list = async () =>
+        (
+          await json<{ id: string; name: string; version: number }[]>(
+            await api(owner, accessListPath),
+          )
+        ).find((p) => p.id === project.id)!;
+      const retained = await list();
+      expect(retained.name).toBe(theirs);
+      const [accepted] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === base &&
+            response.request().method() === "PATCH",
+        ),
+        alert.getByRole("button", { name: "Apply again" }).click(),
+      ]);
+      expect(accepted.status()).toBe(200);
+      expect(accepted.request().postDataJSON()).toMatchObject({
+        expectedVersion: retained.version,
+      });
+      expect(accepted.request().postDataJSON().idempotencyKey).not.toBe(
+        refusal.request().postDataJSON().idempotencyKey,
+      );
+      await expect(card.locator(".ps-saved")).toHaveText(
+        `Saved · “${mine} again”`,
+      );
+      expect((await list()).name).toBe(`${mine} again`);
+    } finally {
+      release.release();
+      await owner.close();
+      await member.close();
+      await guest.close();
+    }
+  });
+}
+
 test("810 a different person signing in never gets the last person's project", async ({
   browser,
 }) => {
@@ -8987,9 +10791,15 @@ test("810 a different person signing in never gets the last person's project", a
     );
     await page.goto("/");
     await openProjectInUi(page, project.id);
-    await page.locator('[data-restab="library"]').click();
-    await page.reload();
+    const libraryTab = page.locator('[data-restab="library"]');
+    const projectAddress = `/p/${project.id}/research`;
+    await libraryTab.click();
+    await expect(libraryTab).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(projectAddress);
+    await page.reload({ waitUntil: "commit" });
     await expect(page.locator("[data-toptitle]")).toHaveText(name);
+    await expect(libraryTab).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(projectAddress);
     expect(
       await page.evaluate(() => JSON.stringify({ ...sessionStorage })),
     ).not.toContain(name);
@@ -9181,9 +10991,20 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     await expect(tools.getByLabel("Selected text")).toHaveText(
       "\u201CThis fixture\u201D",
     );
-    await page
-      .getByRole("textbox", { name: "Topics" })
-      .fill("Capture proof, Native English");
+    const panel = page.getByRole("group", {
+      name: "Log to Capture Frame acceptance",
+    });
+    const topics = panel.getByRole("textbox", { name: "Topics", exact: true });
+    const notes = panel.getByRole("textbox", { name: "Context (optional)" });
+    for (const field of [topics, notes]) {
+      await expect(field).toHaveCSS("font-size", "12.5px");
+      await expect(field).toHaveCSS("background-color", "rgb(12, 14, 18)");
+    }
+    const details = panel.getByRole("group", { name: "Optional clip details" });
+    await expect(details.getByRole("textbox")).toHaveCount(2);
+    await expect(tools.getByRole("button", { name: /Log clip/ })).toBeEnabled();
+    await topics.fill("Capture proof, Native English");
+    await notes.fill("Use this clip to introduce the fixture.");
     const post = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -9198,6 +11019,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
       sourceId: source.id,
       clip: {
         tags: ["Capture proof", "Native English"],
+        notes: "Use this clip to introduce the fixture.",
         selection: { transcriptStartMs: 0, transcriptEndMs: 750 },
         languageEvidence: {
           native: { role: "native" },
@@ -9230,6 +11052,7 @@ test("Capture Frame logs a scoped native-English clip and refreshes the rail", a
     expect(items[0]).toMatchObject({
       sourceId: source.id,
       topics: ["Capture proof", "Native English"],
+      notes: "Use this clip to introduce the fixture.",
       content: { startMs: 0, endMs: 750 },
     });
     await page.reload();
@@ -9320,10 +11143,18 @@ for (const viewport of [
       await expect(
         bob.getByRole("button", { name: "Account options" }),
       ).toHaveCount(0);
+      await bob.locator("[data-acct-btn]").click();
+      await expect(
+        bob
+          .getByRole("menu", { name: "Account" })
+          .locator("[data-acct-downtime]"),
+      ).toHaveCount(0);
+      await bob.keyboard.press("Escape");
       const open = async () => {
-        await alice.getByRole("button", { name: "Account options" }).click();
+        await alice.locator("[data-acct-btn]").click();
         await alice
-          .getByRole("button", { name: /Planned downtime notice/ })
+          .getByRole("menu", { name: "Account" })
+          .getByRole("menuitem", { name: /^Planned downtime notice/ })
           .click();
       };
       await open();
@@ -9367,9 +11198,7 @@ for (const viewport of [
       expect(rect!.y + rect!.height).toBeLessThanOrEqual(viewport.height);
       await alice.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(
-        alice.getByRole("button", { name: "Account options" }),
-      ).toBeFocused();
+      await expect(alice.locator("[data-acct-btn]")).toBeFocused();
       await open();
       await alice.getByRole("button", { name: "Show notice" }).click();
       await expect(
@@ -9497,22 +11326,39 @@ for (const viewport of [
         alice.getByRole("button", { name: "Dismiss", exact: true }),
       ).toBeVisible();
       await open();
-      await alice.getByLabel("Message").fill("Updated downtime");
+      const longNotice = "x".repeat(300);
+      await alice.getByLabel("Message").fill(longNotice);
       await alice.getByRole("button", { name: "Show notice" }).click();
+      await expect(alice.getByText(longNotice, { exact: true })).toBeVisible();
+      const accountMenu = alice.getByRole("menu", { name: "Account" });
+      await alice.locator("[data-acct-btn]").click();
+      const downtimeItem = accountMenu.locator("[data-acct-downtime]");
+      await expect(downtimeItem).toContainText(longNotice);
+      const menuRect = await accountMenu.boundingBox();
+      expect(menuRect).not.toBeNull();
+      expect(menuRect!.x).toBeGreaterThanOrEqual(0);
+      expect(menuRect!.x + menuRect!.width).toBeLessThanOrEqual(viewport.width);
+      expect(
+        await accountMenu.evaluate((el) => el.scrollWidth),
+      ).toBeLessThanOrEqual(await accountMenu.evaluate((el) => el.clientWidth));
+      await testInfo.attach(
+        `1171-long-notice-${viewport.width}x${viewport.height}`,
+        {
+          body: await alice.screenshot(),
+          contentType: "image/png",
+        },
+      );
+      await alice.keyboard.press("Escape");
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toBeVisible();
+      await expect(bob.getByText(longNotice, { exact: true })).toBeVisible();
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(1);
-      await expect(deniedStrip).toContainText("Updated downtime");
+      await expect(deniedStrip).toContainText(longNotice);
       await open();
       await alice.getByRole("button", { name: "Remove notice" }).click();
       await bob.reload();
-      await expect(
-        bob.getByText("Updated downtime", { exact: true }),
-      ).toHaveCount(0);
+      await expect(bob.getByText(longNotice, { exact: true })).toHaveCount(0);
       await carol.reload();
       await expect(denied).toBeVisible();
       await expect(deniedStrip).toHaveCount(0);
@@ -9535,6 +11381,374 @@ for (const viewport of [
     }
   });
 }
+
+test("1103 Home settles activity order after the pointer and focus leave", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    timezoneId: "UTC",
+  });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let releaseRefresh!: () => void;
+  const holdRefresh = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const create = (name: string) =>
+      api(context, "/cloud-api/api/projects", "POST", { name }).then(
+        json<{ id: string }>,
+      );
+    const prefix = "Last update " + randomUUID();
+    const newer = await create(prefix + " Z");
+    const older = await create(prefix + " A");
+    const activityPath = "**/cloud-api/api/home";
+    let refreshing = false;
+    await context.route(activityPath, async (route) => {
+      const unavailable = refreshing;
+      await (unavailable ? holdRefresh : hold);
+      await route.fulfill({
+        json: {
+          authoringGated: false,
+          ownProjectNames: [],
+          projects: [newer, older].map(({ id }) => ({
+            projectId: id,
+            lastMode: null,
+            opensIn: "research",
+            researchUpdated: true,
+            researchLastChange: {
+              who: "you",
+              at:
+                id === newer.id
+                  ? "2026-12-06T09:42:00Z"
+                  : "2026-12-07T09:42:00Z",
+            },
+            authoringUpdated: id === newer.id && !unavailable ? true : null,
+            ...(id === newer.id &&
+              !unavailable && {
+                authoringLastChange: { who: "you", at: "2026-12-08T14:12:00Z" },
+              }),
+          })),
+        },
+      });
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+    const rows = page.locator(
+      `[data-prow="${older.id}"], [data-prow="${newer.id}"]`,
+    );
+    const first = rows.first();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    const link = rows.locator(`[data-popen="${older.id}"]`);
+    await link.hover();
+    await link.focus();
+
+    release();
+    const authoring = rows.locator("[data-anew]");
+    await expect(authoring).toContainText("2:12 pm");
+    await expect(authoring.locator("[title]")).toHaveAttribute(
+      "title",
+      /2:12 pm$/,
+    );
+    await expect(link).toHaveAttribute(
+      "aria-label",
+      /Research: You · .*9:42 am/,
+    );
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    const paint = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+    const newProject = page.locator("[data-newp-btn]");
+    await newProject.focus();
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await link.focus();
+    await page.mouse.move(0, 0);
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(link).toBeFocused();
+
+    await newProject.focus();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await expect(newProject).toBeFocused();
+
+    const newerRow = page.locator(`[data-prow="${newer.id}"]`);
+    const newerLink = newerRow.locator("[data-popen]");
+    await newerLink.click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(prefix + " Z");
+    refreshing = true;
+    const refresh = page.waitForRequest(activityPath);
+    await page.locator("[data-vera-home]").click();
+    await refresh;
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await newerLink.hover();
+    await newerLink.focus();
+    releaseRefresh();
+
+    await expect(newerRow.getByText("Last update unavailable")).toBeVisible();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await expect(newerLink).toBeFocused();
+    await page.mouse.move(0, 0);
+    await paint();
+    await expect(first).toHaveAttribute("data-prow", newer.id);
+    await newProject.focus();
+    await expect(first).toHaveAttribute("data-prow", older.id);
+    await expect(newProject).toBeFocused();
+  } finally {
+    release();
+    releaseRefresh();
+    await context.close();
+  }
+});
+
+for (const end of ["touchEnd", "touchCancel"] as const) {
+  test(`1103 Home holds activity order during touch until ${end}`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      hasTouch: true,
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const page = await signIn(context, "shell306owner");
+      const prefix = "Touch " + randomUUID();
+      const create = (suffix: string) =>
+        api(context, "/cloud-api/api/projects", "POST", {
+          name: prefix + suffix,
+        }).then(json<{ id: string }>);
+      const first = await create(" A");
+      const newest = await create(" Z");
+      await context.route("**/cloud-api/api/home", async (route) => {
+        await hold;
+        await route.fulfill({
+          json: {
+            authoringGated: false,
+            ownProjectNames: [],
+            projects: [
+              {
+                projectId: newest.id,
+                lastMode: null,
+                opensIn: "research",
+                researchUpdated: true,
+                researchLastChange: { who: "you", at: "2026-12-08T14:12:00Z" },
+                authoringUpdated: null,
+              },
+            ],
+          },
+        });
+      });
+      await page.reload();
+      const rows = page.locator(
+        `[data-prow="${first.id}"], [data-prow="${newest.id}"]`,
+      );
+      await expect(rows.first()).toHaveAttribute("data-prow", first.id);
+      const link = rows.locator(`[data-popen="${first.id}"]`);
+      await link.scrollIntoViewIfNeeded();
+      const box = (await link.boundingBox())!;
+      const touch = await context.newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + 20, y: box.y + box.height / 2 }],
+      });
+      release();
+      await expect(rows.locator("[data-rnew]")).toBeVisible();
+      await expect(rows.first()).toHaveAttribute("data-prow", first.id);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: end,
+        touchPoints: [],
+      });
+      if (end === "touchEnd") {
+        await expect(page.locator("[data-toptitle]")).toHaveText(prefix + " A");
+      } else {
+        await expect(rows.first()).toHaveAttribute("data-prow", newest.id);
+      }
+    } finally {
+      release();
+      await context.close();
+    }
+  });
+}
+
+test("1103 Home project links work while activity is pending", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const name = "Pending activity " + randomUUID();
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", { name }),
+    );
+    const activityPath = "**/cloud-api/api/home";
+    await context.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.reload();
+    await pending;
+
+    const row = page.locator(`[data-prow="${project.id}"]`);
+    await expect(row.getByText("Loading your projects").first()).toBeVisible();
+    await expect(row.getByText("Last update unavailable")).toHaveCount(0);
+    await row.locator("[data-popen]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(name);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test("1103 Home loads activity for a newly joined project", async ({
+  browser,
+}) => {
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await signIn(owner, "shell306owner");
+    const page = await signIn(guest, "shell306editor");
+    const create = async (context: BrowserContext) =>
+      json<{ id: string }>(
+        await api(context, "/cloud-api/api/projects", "POST", {
+          name: "Invitation activity " + randomUUID(),
+        }),
+      );
+    const existing = await create(guest);
+    const invited = await create(owner);
+    await json(
+      await api(
+        owner,
+        `/cloud-api/api/projects/${invited.id}/members/by-email`,
+        "POST",
+        {
+          email: "shell306editor@example.test",
+          role: "editor",
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+
+    const activityPath = "**/cloud-api/api/home";
+    await page.reload();
+    const existingRow = page.locator(`[data-prow="${existing.id}"]`);
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await guest.route(activityPath, async (route) => {
+      await hold;
+      await route.continue();
+    });
+    const pending = page.waitForRequest(activityPath);
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
+    await pending;
+
+    const joined = page.locator(`[data-prow="${invited.id}"]`);
+    // The cached project still shows its activity; only the new row is loading.
+    await expect(existingRow.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toBeVisible();
+    await expect(joined.getByText("Last update unavailable")).toHaveCount(0);
+    await expect(joined.getByText("Not available yet")).toBeVisible();
+    release();
+    await expect(joined.getByText("Nothing logged yet")).toBeVisible();
+    await expect(joined.getByText("Loading your projects")).toHaveCount(0);
+  } finally {
+    release();
+    await owner.close();
+    await guest.close();
+  }
+});
+
+test("1103 Home keeps loaded activity when a return to Home cannot refresh it", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "shell306owner");
+    const create = (label: string) =>
+      api(context, "/cloud-api/api/projects", "POST", {
+        name: label + " " + randomUUID(),
+      }).then(json<{ id: string; name: string }>);
+    const cached = await create("Loaded activity");
+    const uncached = await create("Missing activity");
+    const row = (id: string) => page.locator(`[data-prow="${id}"]`);
+    const activityPath = "**/cloud-api/api/home";
+    let refreshFails = false;
+    const at = new Date().toISOString();
+    await context.route(activityPath, (route) =>
+      refreshFails
+        ? route.abort()
+        : route.fulfill({
+            json: {
+              authoringGated: false,
+              ownProjectNames: [cached.name, uncached.name],
+              projects: [
+                {
+                  projectId: cached.id,
+                  lastMode: "authoring",
+                  opensIn: "authoring",
+                  researchUpdated: true,
+                  researchLastChange: { who: "member", name: "Researcher", at },
+                  authoringUpdated: true,
+                  authoringLastChange: { who: "member", name: "Writer", at },
+                },
+              ],
+            },
+          }),
+    );
+    await page.reload();
+    const cachedRow = row(cached.id);
+    const checkActivity = async () => {
+      await expect(cachedRow.locator("[data-rnew]")).toContainText(
+        "Researcher",
+      );
+      await expect(cachedRow.locator("[data-anew]")).toContainText("Writer");
+      await expect(cachedRow).toContainText("Opens in Authoring");
+      await expect(cachedRow.locator("[data-popen]")).toHaveAttribute(
+        "href",
+        `/p/${cached.id}/authoring`,
+      );
+    };
+    await checkActivity();
+    const uncachedRow = row(uncached.id);
+    await uncachedRow.locator("[data-popen]").click();
+    await expect(page.locator("[data-toptitle]")).toHaveText(uncached.name);
+
+    refreshFails = true;
+    const failed = page.waitForEvent("requestfailed", (request) =>
+      request.url().endsWith("/api/home"),
+    );
+    await page.locator("[data-vera-home]").click();
+    await failed;
+    // The row without activity settles to the unavailable state after failure.
+    await expect(
+      uncachedRow.getByText("Last update unavailable").first(),
+    ).toBeVisible();
+    await checkActivity();
+  } finally {
+    await context.close();
+  }
+});
 
 test("306 Home and the header say Authoring is gated, mark what is new to each person, and refuse a repeated name", async ({
   browser,
@@ -9593,13 +11807,14 @@ test("306 Home and the header say Authoring is gated, mark what is new to each p
         "Not available yet",
       );
     }
-    // #1103: who and when. The time is the reader's own, so only its shape is fixed.
+    // Matthew approved 12-hour times for Home on December 29 (#1103).
+    // https://github.com/mbelinkie/vera-research-video-clips/issues/1103#issuecomment-8208469689
     await expect(row(bob).locator("[data-rnew]")).toHaveText(
-      /^shell306owner\s·\s(?:Today|Yesterday) \d\d:\d\d$/u,
+      /^shell306owner\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m$/u,
     );
     await expect(row(alice).locator("[data-rnew]")).toHaveCount(0);
     await expect(row(alice)).toContainText(
-      /You\s·\s(?:Today|Yesterday) \d\d:\d\d/u,
+      /You\s·\s(?:Today|Yesterday) (?:[1-9]|1[0-2]):[0-5]\d [ap]m/u,
     );
 
     const opened = bob.waitForResponse((response) =>
@@ -10285,24 +12500,14 @@ for (const [width, height] of [
       await expect(query).toHaveValue("");
       await query.fill(prefix);
       await home.locator("[data-home-sort]").selectOption("updated");
-      const summaries = await json<
-        Array<{ id: string; updatedAt: string; name: string }>
-      >(await api(ownerContext, accessListPath));
-      const ordered = summaries
-        .filter((p) => projects.some((item) => item.id === p.id))
-        .sort(
-          (a, b) =>
-            Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
-            a.name.localeCompare(b.name) ||
-            a.id.localeCompare(b.id),
-        );
+      // These projects have no activity yet, so the sort uses the stable name order.
       await expect
         .poll(() =>
           rows.evaluateAll((els) =>
             els.map((el) => el.getAttribute("data-prow")),
           ),
         )
-        .toEqual(ordered.map((p) => p.id));
+        .toEqual(projects.toReversed().map((project) => project.id));
       const viewerRow = viewer.locator(`[data-prow="${target.id}"]`);
       await expect(viewerRow).toHaveCount(0); // pending invitations are not membership
       expect(
@@ -10381,13 +12586,17 @@ for (const [width, height] of [
 test("801 narrow Home keeps project names readable and draws no text over other text", async ({
   browser,
 }) => {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    timezoneId: "UTC",
+  });
   try {
     await (await signIn(context, "alice")).close();
     const mark = crypto.randomUUID().slice(0, 4);
     const names = ["Explainer", "Extended cut"].map(
       (end) => `Harbor Lights ${end} ${mark}`,
     );
+    const projectIds: string[] = [];
     for (const name of names) {
       const { id } = await json<{ id: string }>(
         await api(context, accessListPath, "POST", {
@@ -10395,6 +12604,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
           description: "How the harbor got its lights",
         }),
       );
+      projectIds.push(id);
       // A project with a last update, whose time is never shortened (#1103).
       const source = await api(
         context,
@@ -10408,10 +12618,27 @@ test("801 narrow Home keeps project names readable and draws no text over other 
       );
       expect(source.status()).toBe(201);
     }
+    await context.route("**/cloud-api/api/home", async (route) => {
+      const response = await route.fetch();
+      const activity: OwnHomeState = await response.json();
+      for (const row of activity.projects) {
+        if (row.projectId !== projectIds[0]) continue;
+        row.researchUpdated = true;
+        row.authoringUpdated = true;
+        row.researchLastChange = { who: "you", at: "2023-12-28T10:42:00Z" };
+        row.authoringLastChange = { who: "you", at: "2023-12-27T10:42:00Z" };
+      }
+      await route.fulfill({
+        response,
+        json: { ...activity, authoringGated: false },
+      });
+    });
     const page = await context.newPage();
     // 760×768, what the browser's own 125% zoom makes of it, and both sides of
     // the width where the updates move to a line of their own.
     for (const viewport of [
+      { width: 1025, height: 768 },
+      { width: 1024, height: 768 },
       { width: 901, height: 768 },
       { width: 900, height: 768 },
       { width: 760, height: 768 },
@@ -10420,17 +12647,35 @@ test("801 narrow Home keeps project names readable and draws no text over other 
       await page.setViewportSize(viewport);
       await page.goto("/");
       const table = page.getByRole("table", { name: "Your projects" });
-      for (const name of names) {
-        const text = table.getByTitle(name, { exact: true });
-        await expect(text).toBeVisible();
-        expect(
-          await text.evaluate((el) => el.scrollWidth - el.clientWidth),
-          `${name} is cut at ${viewport.width}`,
-        ).toBeLessThanOrEqual(0);
+      if (viewport.width <= 901) {
+        for (const name of names) {
+          const text = table.getByTitle(name, { exact: true });
+          await expect(text).toBeVisible();
+          expect(
+            await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+            `${name} is cut at ${viewport.width}`,
+          ).toBeLessThanOrEqual(0);
+        }
       }
       await expect(
         table.getByText(/^(?:Today|Yesterday) /u).first(),
       ).toBeVisible();
+      const priorYearRow = table.locator(`[data-prow="${projectIds[0]}"]`);
+      const researchTime = priorYearRow.getByText("28 Dec 2023 10:42 am", {
+        exact: true,
+      });
+      await expect(researchTime).toBeVisible();
+      const right = await researchTime.evaluate((node) => {
+        const time = node.getBoundingClientRect();
+        const authoring = node
+          .closest("[data-prow]")!
+          .querySelector("[data-anew]")!;
+        return time.right - authoring.getBoundingClientRect().left;
+      });
+      expect(
+        right,
+        `Research time crosses into Authoring at ${viewport.width}`,
+      ).toBeLessThanOrEqual(0);
       // What a reader sees of each run of text, less what its own cell or an
       // ellipsis hides, against every other run in the same row.
       const overlaps = await table.evaluate((node) => {
@@ -10510,7 +12755,7 @@ test("801 narrow Home keeps project names readable and draws no text over other 
 test("1060 Home keeps the project menu at the right of the Members line", async ({
   context,
 }) => {
-  const page = await signIn(context, "alice");
+  const page = await signIn(context, "home1060owner");
   const name = "Narrow Home " + randomUUID();
   const { id } = await json<{ id: string }>(
     await api(context, accessListPath, "POST", { name }),
@@ -10518,7 +12763,6 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
   await page.reload();
   const row = page.locator(`[data-prow="${id}"]`);
   const menu = row.getByRole("button", { name: "More for " + name });
-  const members = row.locator("[data-mcellwrap]");
   await expect(menu).toBeVisible();
 
   // The browser's 125% zoom makes a 760px window 608 CSS px wide.
@@ -10528,18 +12772,26 @@ test("1060 Home keeps the project menu at the right of the Members line", async 
     { width: 608, height: 614 },
   ]) {
     await page.setViewportSize(viewport);
-    const rowBox = (await row.boundingBox())!;
-    const menuBox = (await menu.boundingBox())!;
-    const membersBox = (await members.boundingBox())!;
-    expect(rowBox.x + rowBox.width - menuBox.x - menuBox.width).toBeCloseTo(
-      14,
-      0,
-    );
-    expect(menuBox.y + menuBox.height / 2).toBeCloseTo(
-      membersBox.y + membersBox.height / 2,
-      0,
-    );
-    expect(menuBox.x).toBeGreaterThanOrEqual(membersBox.x + membersBox.width);
+    // Activity can settle and move the row between browser calls.
+    const geometry = await row.evaluate((el) => {
+      const rowBox = el.getBoundingClientRect();
+      const menuBox = el
+        .querySelector("[data-release-menu-trigger]")!
+        .getBoundingClientRect();
+      const membersBox = el
+        .querySelector("[data-mcellwrap]")!
+        .getBoundingClientRect();
+      return {
+        rightInset: rowBox.right - menuBox.right,
+        menuCenter: menuBox.y + menuBox.height / 2,
+        membersCenter: membersBox.y + membersBox.height / 2,
+        menuLeft: menuBox.left,
+        membersRight: membersBox.right,
+      };
+    });
+    expect(geometry.rightInset).toBeCloseTo(14, 0);
+    expect(geometry.menuCenter).toBeCloseTo(geometry.membersCenter, 0);
+    expect(geometry.menuLeft).toBeGreaterThanOrEqual(geometry.membersRight);
   }
   await menu.click();
   await expect(page.getByRole("menu", { name, exact: true })).toBeVisible();
@@ -11045,6 +13297,18 @@ test("RS-1008 Producer adds and toggles a project keyword through settings", asy
     await expect(
       card.getByText("Also matches: Mar (Spanish) · disabled"),
     ).toBeVisible();
+    await card.getByRole("button", { name: "Edit Sea" }).click();
+    await form.getByRole("button", { name: "Restore phrase Mar" }).click();
+    await form
+      .getByRole("button", { name: "Save keyword", exact: true })
+      .click();
+    await expect(card.getByText("Saved “Sea” with 2 phrases.")).toBeVisible();
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    card = await openKeywords();
+    await expect(
+      card.getByText("Also matches: Mar (Spanish)", { exact: true }),
+    ).toBeVisible();
   } finally {
     await context.close();
   }
@@ -11178,46 +13442,14 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
         },
       }),
     );
-    // No scan worker runs here: report the finished count, and let the server
-    // answer the filtered list with every other filter the page sent.
-    await page.route(
-      (url) => url.pathname === base + "/keywords",
-      async (route) => {
-        const response = await route.fetch();
-        const catalog = await response.json();
-        await route.fulfill({
-          response,
-          json: {
-            ...catalog,
-            counts: {
-              updating: false,
-              pendingSourceCount: 0,
-              failedSourceCount: 0,
-              notCurrentSourceCount: 0,
-              countedSourceCount: 1,
-            },
-            keywords: catalog.keywords.map((k: object) => ({
-              ...k,
-              matchCount: 1,
-              sourceCount: 1,
-            })),
-          },
-        });
-      },
-    );
-    await page.route(
-      (url) =>
-        url.pathname === base + "/sources" && url.searchParams.has("keywordId"),
-      async (route) => {
-        const url = new URL(route.request().url());
-        url.searchParams.delete("keywordId");
-        const response = await route.fetch({ url: url.toString() });
-        const rows = (await response.json()) as { id: string }[];
-        await route.fulfill({
-          response,
-          json: rows.filter(({ id }) => id !== saved.id),
-        });
-      },
+    // Complete an actual exact-version keyword scan, with synthetic retained
+    // transcript objects and no external worker/provider calls.
+    await json(
+      await api(
+        context,
+        `/__fixture/projects/${project.id}/keyword-scan`,
+        "POST",
+      ),
     );
     await page.reload();
     await openProjectInUi(page, project.id);
@@ -11236,7 +13468,9 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
       await dialog.locator('[data-set-sub="keywords"]').click();
       await dialog.locator("[data-kw-count]").click();
       await expect(dialog).toHaveCount(0);
-      await expect(page.getByText("Keyword: Accurate")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /^Accurate \d+$/ }),
+      ).toHaveAttribute("aria-pressed", "true");
       await expect(video).toBeVisible();
       await expect(kind).toHaveValue("any");
       await expect(search).toHaveValue("");
@@ -11274,25 +13508,29 @@ test("RS-1008 a keyword count opens its sources whatever the list was filtered t
     await openCount();
     await expect(showHidden(1)).toBeVisible();
 
-    // When every counted source is hidden, the count opens the hidden ones,
-    // wherever it was clicked from.
+    // A hidden source is not counted in the visible total. The settings
+    // count is no longer a link, and the explicit hidden view still works.
     const [{ id: videoId }] = await json<[{ id: string }]>(
       await api(context, base + "/sources?hidden=exclude&limit=10"),
     );
     await hide(videoId);
     await expect(showHidden(2)).toBeVisible();
     await expect(video).toHaveCount(0);
-    await openCount();
+    await page.locator("[data-gear]").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Project settings · " + name,
+    });
+    await dialog.locator('[data-set-sub="keywords"]').click();
+    await expect(dialog.locator(".ps-kw-count-plain")).toHaveText("No matches");
+    await expect(dialog.locator("[data-kw-count]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await showHidden(2).click();
     await expect(back).toBeVisible();
-    // The way back stays the person's own choice.
+    await expect(video).toBeVisible();
     await back.click();
     await expect(video).toHaveCount(0);
     await expect(showHidden(2)).toBeVisible();
-    await showHidden(2).click();
-    await openCount();
-    await page.getByRole("button", { name: "Clear keyword filter" }).click();
-    await expect(showHidden(2)).toBeVisible();
-    await expect(video).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -12302,6 +14540,2040 @@ for (const scenario of [
         expect(attempts[1]!.key).not.toBe(attempts[0]!.key);
         expect(attempts[1]!.id).not.toBe(attempts[0]!.id);
       }
+    } finally {
+      await p.close();
+    }
+  });
+}
+
+for (const [state, preferred] of [
+  ["never set", undefined],
+  ["on", true],
+  ["off", false],
+] as const) {
+  test(`1119 applies the project captions preference (${state}) to new requests`, async ({
+    context,
+  }) => {
+    const page = await signIn(context, "alice");
+    const project = await json<{ id: string }>(
+      await api(context, "/cloud-api/api/projects", "POST", {
+        name: "Captions preference " + state,
+      }),
+    );
+    const base = "/cloud-api/api/projects/" + project.id;
+    const settings = base + "/settings/source-captions";
+    const batchPath = base + "/transcription-batches";
+    if (preferred !== undefined) {
+      expect(
+        (
+          await api(context, settings, "PATCH", {
+            preferred,
+            expectedVersion: 1,
+            idempotencyKey: randomUUID(),
+          })
+        ).ok(),
+      ).toBe(true);
+    }
+    const policy = preferred === false ? "force-generate" : "prefer-existing";
+    const responseFor = (path: string, method: string) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === path &&
+          response.request().method() === method,
+      );
+    const openAdd = () =>
+      page.getByRole("button", { name: "+ Add source", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await openAdd();
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://youtu.be/VERA275fake");
+    const direct = responseFor(batchPath, "POST");
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    const added = await direct;
+    expect(added.status()).toBe(201);
+    expect(added.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+    expect(await added.json()).toMatchObject({
+      batch: { sourcePolicy: policy },
+    });
+
+    await expect(
+      page.getByRole("region", { name: "Source workspace" }),
+    ).toHaveCount(0);
+    const addList = async (inputs: string, override?: "prefer-existing") => {
+      await openAdd();
+      const settingRead = responseFor(settings, "GET");
+      await add.getByRole("button", { name: "Bulk add", exact: true }).click();
+      expect(await (await settingRead).json()).toMatchObject({
+        preferred: preferred ?? true,
+        version: preferred === undefined ? 1 : 2,
+      });
+      const field = bulk.getByLabel("Source policy");
+      await expect(field).toHaveValue(policy);
+      if (override) await field.selectOption(override);
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill(inputs);
+      const create = bulk.getByRole("button", {
+        name: "Create batch",
+        exact: true,
+      });
+      await expect(create).toBeDisabled();
+      const preflight = responseFor(base + "/videos/preflight", "POST");
+      await bulk
+        .getByRole("button", { name: "Preflight 2", exact: true })
+        .click();
+      const checked = await preflight;
+      expect(checked.ok()).toBe(true);
+      expect(checked.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(await checked.json()).toMatchObject({
+        options: { sourcePolicy: override ?? policy },
+      });
+      const creation = responseFor(batchPath, "POST");
+      await create.click();
+      const created = await creation;
+      expect(created.status()).toBe(201);
+      expect(created.request().postDataJSON().sourcePolicy).toBe(override);
+      expect(created.request().postDataJSON().reviewedSourcePolicy).toBe(
+        override ?? policy,
+      );
+      expect(await created.json()).toMatchObject({
+        batch: { sourcePolicy: override ?? policy },
+      });
+      await expect(bulk).toHaveCount(0);
+    };
+    await addList("Captions001\nCaptions002");
+    if (preferred === false)
+      await addList("Captions003\nCaptions004", "prefer-existing");
+
+    const immediate = immediateBatchRequest("https://youtu.be/Captions005");
+    expect(immediate).not.toHaveProperty("sourcePolicy");
+    expect(
+      await json(await api(context, batchPath, "POST", immediate)),
+    ).toMatchObject({
+      batch: { sourcePolicy: policy, priority: "high" },
+    });
+  });
+}
+
+for (const [state, viewport] of [
+  ["normal", { width: 1280, height: 800 }],
+  ["narrow", { width: 390, height: 844 }],
+] as const)
+  test(`1169 website paid choices wait for an estimate and Create batch (${state} width)`, async ({
+    context,
+  }, testInfo) => {
+    const page = await signIn(context, "alice");
+    const [on, off] = await Promise.all(
+      ["Paid on", "Paid off"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, "/cloud-api/api/projects", "POST", {
+            name: `${name} ${state} 1169`,
+          }),
+        ),
+      ),
+    );
+    // Both providers are made up and the batch request is answered here, so no
+    // paid service can be reached.
+    const provider = (service: string, displayName: string) => ({
+      id: "fixture-" + service,
+      service,
+      displayName,
+      adapterContractVersion: 1,
+      configurationRevision: "cfg-1",
+      capabilityRevision: "cap-1",
+      supportedLanguages: [],
+      inputModes: [
+        service === "translation" ? "text_segments" : "direct_upload",
+      ],
+      disclosure: {
+        version: 1,
+        title: "What is sent",
+        summary: `${displayName} receives ${service === "translation" ? "the transcript text" : "the audio track"} and deletes it when the job ends.`,
+        dataCategories: [
+          service === "translation" ? "transcript_text" : "audio_media",
+        ],
+        publishedAt: "2026-08-26T00:00:00.000Z",
+      },
+      pricing: {
+        currency: "USD",
+        unit: service === "translation" ? "characters" : "audio_seconds",
+        amountMicros: 1,
+        quantity: 1,
+        effectiveAt: "2026-08-26T00:00:00.000Z",
+      },
+      state: "enabled",
+    });
+    const speech = provider("transcription", "Fixture Transcribe");
+    const words = provider("translation", "Fixture Translate");
+    await page.route("**/api/language-service-providers", (route) =>
+      route.fulfill({ json: [speech, words] }),
+    );
+    await page.route(
+      "**/api/account/cloud-provider-selection-preferences",
+      (route) =>
+        route.fulfill({
+          json: [
+            {
+              service: "translation",
+              providerId: words.id,
+              version: 1,
+              updatedAt: "2026-08-26T00:00:00.000Z",
+            },
+          ],
+        }),
+    );
+    await page.route("**/api/projects/*/paid-services", (route) => {
+      const forYou = route.request().url().includes(on!.id) ? "allowed" : "off";
+      return route.fulfill({
+        json: {
+          canEdit: false,
+          services: [
+            ["transcription", speech],
+            ["translation", words],
+            ["narration", null],
+          ].map(([service, provider]) => ({
+            service,
+            policy: forYou === "off" ? "off" : "everyone_except_viewers",
+            version: 1,
+            provider,
+            forYou: provider ? forYou : "not_set_up",
+          })),
+        },
+      });
+    });
+    const starts: unknown[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    await page.route(
+      `**/api/projects/${on!.id}/transcription-batches`,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({
+          status: 409,
+          json: { error: "Fixture stops here." },
+        });
+      },
+    );
+    await page.route(
+      `**/api/projects/${on!.id}/videos/preflight`,
+      async (route) => {
+        const { inputs, ...options } = route.request().postDataJSON();
+        preflights.push(options);
+        const paid = options.transcriptionConsent || options.translationConsent;
+        return route.fulfill({
+          json: {
+            projectId: on!.id,
+            reviewId: randomUUID(),
+            options: { sourcePolicy: "prefer-existing", ...options },
+            items: [
+              {
+                inputIndex: 0,
+                input: inputs[0],
+                status: "ready",
+                processingNeed: "transcription",
+                title: "Harbor interview",
+              },
+            ],
+            summary: {
+              total: 1,
+              ready: 1,
+              existingTranscripts: 0,
+              duplicates: 0,
+              unsupported: 0,
+              metadataFailed: 0,
+            },
+            ...(paid
+              ? {
+                  paidEstimate: {
+                    currency: "USD",
+                    estimateMicros: 920_000,
+                    fits: true,
+                  },
+                }
+              : {}),
+          },
+        });
+      },
+    );
+    const bulk = page.getByRole("dialog", {
+      name: "Add a source — Bulk add",
+      exact: true,
+    });
+    const create = bulk.getByRole("button", {
+      name: "Create batch",
+      exact: true,
+    });
+    const preflight = bulk.getByRole("button", {
+      name: "Preflight 1",
+      exact: true,
+    });
+    const paidSpeech = bulk.getByRole("radio", { name: /Fixture Transcribe/ });
+    const savedWords = bulk.getByRole("radio", { name: /Fixture Translate/ });
+    const accept = bulk.getByRole("checkbox", { name: /I accept disclosure/ });
+    const freeSpeech = bulk.getByRole("radio", { name: /Local Whisper/ });
+    const freeWords = bulk.getByRole("radio", { name: /Local Argos/ });
+    const open = async (project: string) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.reload();
+      await openProjectInUi(page, project);
+      await page.setViewportSize(viewport);
+      await page
+        .getByRole("button", { name: "+ Add source", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+      await bulk
+        .getByLabel("YouTube URLs or video IDs, one per line")
+        .fill("Captions001");
+      await expect(freeSpeech).toBeVisible();
+    };
+    const picture = async (name: string) => {
+      await testInfo.attach(name, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+      // Nothing is cut off sideways, and each choice sits beside its own words.
+      const panel = (await bulk.boundingBox())!;
+      expect(
+        await bulk.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      expect(panel.x).toBeGreaterThanOrEqual(0);
+      expect(panel.x + panel.width).toBeLessThanOrEqual(viewport.width);
+      const choices = bulk.locator(".cloud-translation-consent label");
+      for (const choice of await choices.all()) {
+        const label = (await choice.boundingBox())!;
+        const input = (await choice.locator("input").boundingBox())!;
+        expect(input.x - label.x).toBeLessThan(4);
+        expect(input.width).toBeLessThan(24);
+        expect(input.y - label.y).toBeLessThan(8);
+      }
+    };
+
+    await open(on!.id);
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(
+      bulk.getByText("Free translation is used until you accept this."),
+    ).toBeVisible();
+    await paidSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-choices`);
+
+    // The saved provider alone is not consent.
+    await preflight.click();
+    await expect(create).toBeEnabled();
+    expect(preflights.at(-1)).not.toHaveProperty("translationConsent");
+    await expect(bulk.getByText(/Estimated paid processing/)).toHaveCount(0);
+
+    // A paid choice throws that check away and needs its own estimate.
+    await paidSpeech.check();
+    await expect(create).toBeDisabled();
+    await preflight.click();
+    const estimate = bulk.getByText("Estimated paid processing: $0.92");
+    await estimate.scrollIntoViewIfNeeded();
+    await expect(estimate).toBeVisible();
+    await expect(create).toBeEnabled();
+    await picture(`${state}-estimate`);
+    expect(starts).toHaveLength(0);
+
+    // Another project keeps neither the choice nor the estimate.
+    await open(off!.id);
+    await expect(paidSpeech).toHaveCount(0);
+    await expect(savedWords).toHaveCount(0);
+    await expect(estimate).toHaveCount(0);
+    await expect(freeSpeech).toBeChecked();
+    await expect(freeWords).toBeChecked();
+    await freeSpeech.scrollIntoViewIfNeeded();
+    await picture(`${state}-off`);
+
+    // The free route is a real batch on the fixture server.
+    const created = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/${off!.id}/transcription-batches`) &&
+        response.request().method() === "POST",
+    );
+    await preflight.click();
+    await create.click();
+    expect((await created).status()).toBe(201);
+    const free = (await created).request().postDataJSON();
+    expect(free).not.toHaveProperty("transcriptionConsent");
+    expect(free).not.toHaveProperty("translationConsent");
+    expect(free).not.toHaveProperty("acceptedEstimateMicros");
+
+    // Reopened, only the saved provider is selected and nothing has started.
+    await open(on!.id);
+    await expect(paidSpeech).not.toBeChecked();
+    await expect(savedWords).toBeChecked();
+    await expect(accept).not.toBeChecked();
+    await expect(create).toBeDisabled();
+    expect(starts).toHaveLength(0);
+
+    await accept.press("Space");
+    await expect(savedWords).toBeFocused();
+    await preflight.click();
+    await expect(estimate).toBeVisible();
+    await create.click();
+    await expect.poll(() => starts.length).toBe(1);
+    expect(starts[0]).toMatchObject({
+      acceptedEstimateMicros: 920_000,
+      translationConsent: { provider: words.id, disclosureVersion: 1 },
+    });
+    expect(starts[0]).not.toHaveProperty("transcriptionConsent");
+  });
+
+async function captionsBulkForm(context: BrowserContext, name: string) {
+  const page = await signIn(context, "alice");
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", { name }),
+  );
+  const base = "/cloud-api/api/projects/" + project.id;
+  const settings = base + "/settings/source-captions";
+  const turnOff = async () =>
+    expect(
+      (
+        await api(context, settings, "PATCH", {
+          preferred: false,
+          expectedVersion: 1,
+          idempotencyKey: randomUUID(),
+        })
+      ).status(),
+    ).toBe(200);
+  const responseFor = (suffix: string, method = "POST") =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === base + suffix &&
+        response.request().method() === method,
+    );
+  const bulk = page.getByRole("dialog", { name: "Add a source — Bulk add" });
+  const open = async (inputs = "Captions001\nCaptions002") => {
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Bulk add", exact: true }).click();
+    await bulk
+      .getByLabel("YouTube URLs or video IDs, one per line")
+      .fill(inputs);
+  };
+  const check = async () => {
+    const response = responseFor("/videos/preflight");
+    await bulk
+      .getByRole("button", { name: "Preflight 2", exact: true })
+      .click();
+    const checked = await response;
+    expect(checked.ok()).toBe(true);
+    return checked;
+  };
+  const create = bulk.getByRole("button", {
+    name: "Create batch",
+    exact: true,
+  });
+  return {
+    page,
+    projectId: project.id,
+    base,
+    settings,
+    turnOff,
+    responseFor,
+    bulk,
+    open,
+    check,
+    create,
+  };
+}
+
+test("1119 bulk intake finishes the existing transcript row with the project captions preference off", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Reuse finished captions");
+  const { videoId, transcriptVersionId } = await json<{
+    videoId: string;
+    transcriptVersionId: string;
+  }>(
+    await api(
+      context,
+      `/__fixture/projects/${form.projectId}/transcript`,
+      "POST",
+    ),
+  );
+  await form.turnOff();
+  await form.open(`${videoId}\nCaptions001`);
+  await expect(form.bulk.getByLabel("Source policy")).toHaveValue(
+    "force-generate",
+  );
+  const checked = await form.check();
+  expect(await checked.json()).toMatchObject({
+    items: [
+      { youtubeVideoId: videoId, status: "existing-transcript" },
+      { youtubeVideoId: "Captions001", status: "ready" },
+    ],
+  });
+  const creation = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const created = await creation;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  const result = await created.json();
+  expect(result).toMatchObject({
+    batch: { sourcePolicy: "force-generate" },
+    items: [
+      {
+        youtubeVideoId: videoId,
+        state: "ready_for_review",
+        activeTranscriptVersionId: transcriptVersionId,
+      },
+      { youtubeVideoId: "Captions001" },
+    ],
+  });
+  expect(result.items[0]).not.toHaveProperty("jobId");
+  await expect(form.bulk).toHaveCount(0);
+});
+
+test("1119 asks for a fresh preflight if the inherited captions policy changed", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Captions review changed");
+  await form.open();
+  const field = form.bulk.getByLabel("Source policy");
+  await expect(field).toHaveValue("prefer-existing");
+  expect(await (await form.check()).json()).toMatchObject({
+    options: { sourcePolicy: "prefer-existing" },
+  });
+  await form.turnOff();
+  const refused = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const stale = await refused;
+  expect(stale.status()).toBe(409);
+  expect(stale.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  expect(stale.request().postDataJSON().reviewedSourcePolicy).toBe(
+    "prefer-existing",
+  );
+  expect(await stale.json()).toMatchObject({
+    error: { code: "batch_source_policy_changed" },
+  });
+  expect(
+    await json(await api(context, form.base + "/transcription-batches")),
+  ).toMatchObject({ batches: [] });
+  await expect(form.create).toBeDisabled();
+  expect(await (await form.check()).json()).toMatchObject({
+    options: { sourcePolicy: "force-generate" },
+  });
+  await expect(field).toHaveValue("force-generate");
+  const retried = form.responseFor("/transcription-batches");
+  await form.create.click();
+  const created = await retried;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).not.toHaveProperty("sourcePolicy");
+  expect(created.request().postDataJSON().reviewedSourcePolicy).toBe(
+    "force-generate",
+  );
+});
+
+test("1119 leaves the policy unselected when the captions settings read fails", async ({
+  context,
+}) => {
+  const form = await captionsBulkForm(context, "Captions setting unavailable");
+  await form.turnOff();
+  await form.page.route("**" + form.settings, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  const failed = form.responseFor("/settings/source-captions", "GET");
+  await form.open();
+  expect((await failed).status()).toBe(503);
+  const field = form.bulk.getByLabel("Source policy");
+  await expect(field).toHaveValue("");
+  await field.selectOption("prefer-existing");
+  const explicit = await form.check();
+  expect(explicit.request().postDataJSON().sourcePolicy).toBe(
+    "prefer-existing",
+  );
+  expect(await explicit.json()).toMatchObject({
+    options: { sourcePolicy: "prefer-existing" },
+  });
+});
+
+async function createReaderFixture(context: BrowserContext) {
+  const title = "Web reader startup fixture";
+  const content = "The saved article opens with its reader controls.";
+  const project = await json<{ id: string }>(
+    await api(context, "/cloud-api/api/projects", "POST", {
+      name: "Deferred readers " + randomUUID(),
+    }),
+  );
+  const source = await json<{ id: string }>(
+    await api(
+      context,
+      `/cloud-api/api/projects/${project.id}/sources`,
+      "POST",
+      {
+        kind: "web_page",
+        idempotencyKey: randomUUID(),
+        bibliography: { title: { value: title, state: "confirmed" } },
+        details: { extraction: { status: "ready", text: content } },
+      },
+    ),
+  );
+  return { project, source, title, content };
+}
+
+const webReaderChunk = /\/assets\/web-page-workspace-[\w-]+\.js(?:\?|$)/;
+const addSourceChunk = /\/assets\/add-source-dialog-[\w-]+\.js(?:\?|$)/;
+
+async function watchFirstScreenFrame(page: Page, rules: [string, string][]) {
+  await page.addInitScript((rules) => {
+    // Read styles at the first visible commit, before the browser can paint.
+    const observer = new MutationObserver(() => {
+      const elements = rules.map(([selector]) =>
+        document.querySelector(selector),
+      );
+      if (!elements.every((element) => element?.getClientRects().length))
+        return;
+      const styles = rules.map(([, property], index) =>
+        getComputedStyle(elements[index]!).getPropertyValue(property),
+      );
+      observer.disconnect();
+      document.documentElement.dataset.firstScreenStyles =
+        JSON.stringify(styles);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, rules);
+}
+
+test("opens the saved web reader by link and retries a failed production chunk from Sources", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, source, title, content } =
+      await createReaderFixture(context);
+    const address = `/p/${project.id}/research`;
+    const sourceAddress = `${address}?sourceId=${source.id}`;
+    await watchFirstScreenFrame(page, [
+      [".web-page-body-frame", "display"],
+      ['.web-page-body-frame div:has(> [data-f="search"])', "flex-basis"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["grid", "150px"]),
+      );
+    await page.goto(sourceAddress);
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    await firstStyles();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(webReaderChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    const sourcesLoaded = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/cloud-api/api/projects/${project.id}/sources/keyword-hits` &&
+        response.ok(),
+    );
+    await page.goto(address);
+    await sourcesLoaded;
+    const row = page.getByRole("button", { name: title, exact: true });
+    await expect(row).toBeVisible();
+    expect(requests).toBe(0);
+    await row.press("Enter");
+    await expect(
+      page.getByText("Loading web page…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.press("Enter");
+    await expect(page).toHaveURL(
+      new RegExp(sourceAddress.replace("?", "\\?") + "$"),
+    );
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(
+      page.locator('[aria-label="Source workspace"] h2[tabindex="-1"]'),
+    ).toBeFocused();
+    const find = page.locator('[data-f="search"]').filter({ visible: true });
+    await find.focus();
+    await expect(find).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+  } finally {
+    await context.close();
+  }
+});
+
+test("loads Add a source on demand and keeps Hide undo after a failed production chunk", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title } = await createReaderFixture(context);
+    await watchFirstScreenFrame(page, [
+      [".research-add-dialog", "position"],
+      [".research-add-dialog .research-add-actions", "display"],
+    ]);
+    const firstStyles = () =>
+      expect(page.locator("html")).toHaveAttribute(
+        "data-first-screen-styles",
+        JSON.stringify(["fixed", "flex"]),
+      );
+    const address = `/p/${project.id}/research`;
+    const add = page.getByRole("button", { name: "+ Add source", exact: true });
+    const dialog = page.getByRole("dialog", {
+      name: "Add a source",
+      exact: true,
+    });
+    const link = dialog.getByLabel("Link", { exact: true });
+    await page.goto(address);
+    await add.click();
+    await expect(link).toBeFocused();
+    await firstStyles();
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+
+    const release = deferred();
+    let requests = 0;
+    await page.route(addSourceChunk, async (route) => {
+      if (++requests === 1) {
+        await release.promise;
+        await route.abort();
+      } else await route.continue();
+    });
+    await page.goto(address);
+    await page.getByRole("button", { name: `Hide source: ${title}` }).click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeVisible();
+    expect(requests).toBe(0);
+    await add.press("Enter");
+    await expect(
+      dialog.getByText("Loading Add source…", { exact: true }),
+    ).toBeVisible();
+    release.release();
+    const retry = dialog
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" });
+    await expect(retry).toBeFocused();
+    await retry.press("Enter");
+    await expect(link).toBeFocused();
+    expect(requests).toBe(2);
+    await firstStyles();
+    await expect(link).toHaveCSS("border-top-color", "rgb(196, 155, 80)");
+    await link.press("Escape");
+    await expect(add).toBeFocused();
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expect(
+      page.getByRole("button", { name: title, exact: true }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+for (const phase of ["loading", "error"] as const) {
+  test(`Escape cancels Add source during chunk ${phase} and returns focus`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    const release = deferred();
+    try {
+      const page = await signIn(context, "alice");
+      const { project } = await createReaderFixture(context);
+      const requested = deferred();
+      await page.route(
+        addSourceChunk,
+        async (route) => {
+          requested.release();
+          if (phase === "error") await route.abort();
+          else {
+            await release.promise;
+            await route.continue();
+          }
+        },
+        { times: 1 },
+      );
+      await page.goto(`/p/${project.id}/research`);
+      const add = page.getByRole("button", {
+        name: "+ Add source",
+        exact: true,
+      });
+      const dialog = page.getByRole("dialog", {
+        name: "Add a source",
+        exact: true,
+      });
+      await add.press("Enter");
+      await requested.promise;
+      if (phase === "error")
+        await expect(
+          dialog.getByRole("button", { name: "Try again" }),
+        ).toBeFocused();
+      else
+        await expect(dialog.getByRole("status")).toHaveText(
+          "Loading Add source…",
+        );
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(add).toBeFocused();
+      if (phase === "loading") {
+        const download = page.waitForResponse(addSourceChunk);
+        release.release();
+        await (await download).finished();
+        await expect(dialog).toHaveCount(0);
+        await expect(add).toBeFocused();
+      }
+      await add.press("Enter");
+      await expect(dialog.getByLabel("Link", { exact: true })).toBeFocused();
+    } finally {
+      release.release();
+      await context.close();
+    }
+  });
+}
+
+test("retrying the web reader keeps a Why note whose save was refused", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project } = await createReaderFixture(context);
+    await page.route(
+      `**/cloud-api/api/projects/${project.id}/sources/*/reason`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        await route.fulfill({
+          status: 403,
+          json: { error: "Forbidden", message: "The Why note was refused." },
+        });
+      },
+    );
+    await page.route(webReaderChunk, (route) => route.abort(), { times: 1 });
+    await page.goto(`/p/${project.id}/research`);
+    await page
+      .getByRole("button", { name: "+ Add source", exact: true })
+      .press("Enter");
+    const add = page.getByRole("dialog", { name: "Add a source", exact: true });
+    await add
+      .getByLabel("Link", { exact: true })
+      .fill("https://fixture.example.test/retry-why-note");
+    const note = "The researcher wants to retain this explanation.";
+    await add.getByLabel(/^Why this\?/).fill(note);
+    const denied = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/reason") &&
+        response.request().method() === "PATCH",
+    );
+    const added = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/sources") &&
+        response.request().method() === "POST",
+    );
+    await add.getByRole("button", { name: "Add source", exact: true }).click();
+    expect((await denied).status()).toBe(403);
+    await expect(add).toHaveCount(0);
+    const { id } = (await (await added).json()) as { id: string };
+    await page.locator(`[data-srow="${id}"] [data-f="stitle"]`).click();
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const why = page.getByRole("dialog", { name: "Why this source is here" });
+    await expect(why.getByRole("textbox")).toHaveValue(note);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Desktop stays on the selected web page after its production chunk fails", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "alice");
+    const { project, title, content } = await createReaderFixture(context);
+    await page.addInitScript(
+      installDesktopCatalogBridge,
+      "2027-01-01T00:00:00.000Z",
+    );
+    // This bridge borrows the browser's cookie session, which needs a token to
+    // POST. The real app's sign-in doesn't. Reading Sources is a POST.
+    const { csrfToken } = await session(context);
+    await page.route(
+      (url) => isKeywordRead(url.href),
+      (route) =>
+        route.continue({
+          headers: { ...route.request().headers(), "x-vera-csrf": csrfToken },
+        }),
+    );
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    await page.route(webReaderChunk, (route) => route.abort(), {
+      times: 1,
+    });
+    await page.getByRole("button", { name: title, exact: true }).press("Enter");
+    await page
+      .getByRole("alert")
+      .getByRole("button", { name: "Try again" })
+      .press("Enter");
+    const reader = page.getByRole("region", { name: "Source workspace" });
+    await expect(reader.getByText(content, { exact: true })).toBeVisible();
+    await expect(reader.locator('h2[tabindex="-1"]')).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// Keep this list independent of the components and fidelity manifest. In
+// particular, a missing card or a live control replaced by a stub must fail.
+const settings735Cards = {
+  general: [
+    ["name", "Project name"],
+    ["desc", "Description"],
+    ["rights", "Rights basis"],
+  ],
+  paid: [
+    ["svc-asr", "Online transcription"],
+    ["svc-mt", "Online translation"],
+    ["svc-tts", "Narration voices"],
+    ["limit", "Monthly limit"],
+    ["transcripts", "Transcripts"],
+  ],
+  script: [
+    ["keywords", "Keywords"],
+    ["presenter", "Presenter image"],
+    ["pace", "Narration pace"],
+    ["cutwarn", "B-roll cut warnings"],
+  ],
+  video: [
+    ["fmt", "Video format"],
+    ["voice", "Narrator voice"],
+    ["trlist", "Transitions"],
+    ["trans", "Default transitions"],
+    ["tpl", "Graphics templates"],
+    ["tplfile", "Add a template from a file"],
+    ["wot", "Wall of Text countdown"],
+    ["images", "Images"],
+    ["still", "Still length"],
+    ["motion", "Image motion"],
+    ["bg", "Background behind images"],
+    ["bars", "Hide black bars in footage"],
+    ["grade", "Grade and framing per recording"],
+    ["color", "Color conversion"],
+  ],
+  delivery: [
+    ["drive", "Drive uploads"],
+    ["presets", "Render presets"],
+  ],
+} as const;
+const settings735Writable = new Set([
+  "name",
+  "desc",
+  "rights",
+  "limit",
+  "transcripts",
+  "keywords",
+]);
+const settings735Roles = [
+  ["owner", "Producer · Owner"],
+  ["administrator", "Producer"],
+  ["editor", "Editor"],
+  ["researcher", "Researcher"],
+  ["viewer", "Viewer"],
+] as const;
+const select735Section = (panel: Locator, section: string) =>
+  panel.locator(`[data-set-nav="${section}"]`).click();
+const settings735Card = (panel: Locator, card: string) =>
+  panel.locator(`[data-sub="${card}"]`);
+const settings735Caption = (panel: Locator) =>
+  panel.getByRole("checkbox", {
+    name: "Prefer captions that come with the source",
+  });
+
+async function expect735HeadingInView(heading: Locator) {
+  await expect(heading).toBeVisible();
+  await heading.scrollIntoViewIfNeeded();
+  await expect(heading).toBeInViewport();
+}
+
+const settings735Paid: Readonly<Record<string, PaidService>> = {
+  "svc-asr": "transcription",
+  "svc-mt": "translation",
+  "svc-tts": "narration",
+};
+
+async function inventory735(
+  panel: Locator,
+  producer: boolean,
+  paid: ProjectPaidServices,
+) {
+  await expect(panel.locator("[data-set-nav] .ps-nav-label")).toHaveText([
+    "Members",
+    "General",
+    "Paid services",
+    "Research & script",
+    "Video & audio",
+    "Delivery",
+  ]);
+  await expect(panel.locator("[data-set-nav], [data-set-sub]")).toHaveCount(
+    SETTINGS_NAV.length,
+  );
+  const members = panel.locator("[data-scroll]");
+  for (const title of ["Members", "Ownership", "Open to join"])
+    await expect735HeadingInView(members.getByText(title, { exact: true }));
+  if (producer)
+    await expect735HeadingInView(
+      members.getByText("Invite by email", { exact: true }),
+    );
+  for (const [section, cards] of Object.entries(settings735Cards)) {
+    await select735Section(panel, section);
+    const body = panel.locator("[data-set-body]");
+    await expect(body.locator("section[data-sub]")).toHaveCount(cards.length);
+    await expect(body.locator(".ps-card .ps-title")).toHaveText(
+      cards.map(([, title]) => title),
+    );
+    for (const [id] of cards) {
+      const card = settings735Card(panel, id);
+      await expect735HeadingInView(card.locator(".ps-title"));
+      const service = settings735Paid[id];
+      if (service) {
+        const entry = paid.services.find((item) => item.service === service)!;
+        const selector = card.getByRole("combobox");
+        await expect(selector).toHaveValue(entry.policy);
+        await expect(selector.locator("option")).toHaveText([
+          "Off",
+          "Approval required",
+          "Producers",
+          "Producers and Editors",
+          "Everyone except Viewers",
+        ]);
+        if (
+          producer &&
+          paid.canEdit &&
+          (service === "narration" || entry.provider?.state === "enabled")
+        ) {
+          await expect(selector).toBeEnabled();
+        } else {
+          await expect(selector).toBeDisabled();
+          await expect(selector).toHaveAccessibleDescription(
+            !producer || !paid.canEdit
+              ? "Only Producers can change project settings."
+              : "No provider is set up on this server.",
+          );
+        }
+        if (!entry.provider && service !== "narration")
+          await expect(
+            card.getByText(
+              "No provider is set up on this server. This service cannot start a job here.",
+            ),
+          ).toBeVisible();
+        if (service === "narration")
+          await expect(
+            card.getByText(/Narration providers are managed by Authoring/),
+          ).toBeVisible();
+        continue;
+      }
+      if (settings735Writable.has(id)) continue;
+      await expect(card.locator(".ps-note").last()).toHaveText(/\S/);
+      await expect(
+        card.locator(
+          "button:enabled, input:enabled, select:enabled, textarea:enabled",
+        ),
+      ).toHaveCount(0);
+      // A reader sees every card, with the Producer-only actions omitted.
+      if (
+        !producer &&
+        ["presenter", "trlist", "wot", "drive", "presets"].includes(id)
+      )
+        await expect(card.getByRole("button")).toHaveCount(0);
+    }
+  }
+  // Follow the final shortcut through the scroll pane at both sizes.
+  await panel.locator('[data-set-sub="presets"]').click();
+  await expect(settings735Card(panel, "presets")).toBeFocused();
+  await expect(settings735Card(panel, "presets")).toBeInViewport();
+}
+
+type Settings735Codes = typeof settings735Codes | typeof settings735RosterCodes;
+
+async function create735Fixture(
+  browser: Browser,
+  viewport: { width: number; height: number },
+  contexts: BrowserContext[],
+  codes: Settings735Codes,
+) {
+  const actors: {
+    role: (typeof settings735Roles)[number][0];
+    label: string;
+    context: BrowserContext;
+  }[] = [];
+  for (const [role, label] of settings735Roles) {
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    contexts.push(context);
+    await (await signIn(context, codes[role])).close();
+    actors.push({ role, label, context });
+  }
+  const owner = actors[0]!;
+  const invitee = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport,
+  });
+  contexts.push(invitee);
+  await (await signIn(invitee, codes.invitee)).close();
+  const before = `Settings inventory ${viewport.width} ${randomUUID().slice(0, 8)}`;
+  const project = await json<{ id: string }>(
+    await api(owner.context, accessListPath, "POST", {
+      name: before,
+      description: "Starting outline",
+    }),
+  );
+  const base = `${accessListPath}/${project.id}`;
+  for (const actor of actors.slice(1)) {
+    const invitation = await json<{ id: string; version: number }>(
+      await api(owner.context, base + "/members/by-email", "POST", {
+        email: codes[actor.role] + "@example.test",
+        role: actor.role,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    await json(
+      await api(
+        actor.context,
+        "/cloud-api/api/project-invitations/" + invitation.id,
+        "PATCH",
+        {
+          decision: "accept",
+          expectedVersion: invitation.version,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    );
+  }
+  const open = async (page: Page) => {
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    return openMembers(page);
+  };
+  const reload = async (page: Page) => {
+    await page.reload();
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await expect(panel.locator("[data-mem-summary]")).toBeVisible();
+    return panel;
+  };
+  return { actors, owner, project, before, base, open, reload };
+}
+
+test("735 the Research gear saves the five Authoring settings per project", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await signIn(context, "reload810owner");
+    const [first, other] = await Promise.all(
+      ["First", "Other"].map(async (name) =>
+        json<{ id: string }>(
+          await api(context, accessListPath, "POST", {
+            name: `Authoring ${name} ${randomUUID()}`,
+          }),
+        ),
+      ),
+    );
+    // Authoring is its own app and is not run here. Everything on the Research
+    // side is real; the session says Authoring is beside it, and this stands in
+    // for its settings address.
+    await page.route("**/cloud-api/api/session", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...(await response.json()),
+          namedAuthoringAccess: true,
+          authoringGated: false,
+        },
+      });
+    });
+    const measured = {
+      wordsPerMinute: 171,
+      spokenWords: 90,
+      durationMs: 31_579,
+    };
+    const stored = new Map<string, Record<string, unknown>>([
+      [
+        first!.id,
+        {
+          narrationPace: {
+            source: "manual",
+            manualWordsPerMinute: 150,
+            measured,
+          },
+        },
+      ],
+      [other!.id, {}],
+    ]);
+    let revision = 0;
+    await page.route("**/authoring/projects/*/settings", async (route) => {
+      const request = route.request();
+      const projectId = new URL(request.url()).pathname.split("/").at(-2)!;
+      const settings = stored.get(projectId)!;
+      if (request.method() === "PATCH") {
+        const { setting, value } = request.postDataJSON() as {
+          setting: string;
+          value: unknown;
+        };
+        if (value === null) delete settings[setting];
+        else settings[setting] = value;
+        revision += 1;
+      }
+      await route.fulfill({
+        json: { projectId, settingsRevision: revision, settings },
+      });
+    });
+    const panel = page.locator("#tl-settings");
+    const pace = panel.locator('[data-sub="pace"]');
+    const still = panel.locator('[data-sub="still"]');
+    const motion = panel.locator('[data-sub="motion"]');
+    const background = panel.locator('[data-sub="bg"]');
+    const bars = panel.locator('[data-sub="bars"]');
+    const length = still.getByLabel("Still length in seconds");
+    const open = async (id: string) => {
+      await openProjectInUi(page, id);
+      await openMembers(page);
+      await panel.locator('[data-set-nav="script"]').click();
+    };
+    const close = () => panel.locator("[data-set-close]").click();
+
+    await page.goto("/");
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await pace.getByRole("radio", { name: "Calculate from footage" }).click();
+    await expect(pace).toContainText(
+      "Pace in use: 171 wpm · measured from footage",
+    );
+    await panel.locator('[data-set-nav="video"]').click();
+    await length.fill("4.5");
+    await length.press("Enter");
+    await expect(still.getByRole("status")).toContainText("4.5 seconds");
+    await motion.getByRole("radio", { name: "None" }).click();
+    await expect(motion.getByRole("status")).toContainText("None");
+    await background.getByRole("radio", { name: "Solid color" }).click();
+    await expect(background.getByRole("status")).toContainText("Solid color");
+    await bars.getByRole("checkbox").click();
+    await expect(bars.getByRole("status")).toContainText("On");
+    await close();
+
+    await open(other!.id);
+    await expect(pace).toContainText("Pace in use: 150 wpm · manual");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("3");
+    await expect(bars.getByRole("checkbox")).not.toBeChecked();
+    await close();
+
+    await open(first!.id);
+    await expect(pace).toContainText("Pace in use: 171 wpm");
+    await panel.locator('[data-set-nav="video"]').click();
+    await expect(length).toHaveValue("4.5");
+    await expect(motion.getByRole("radio", { name: "None" })).toBeChecked();
+    await expect(
+      background.getByRole("radio", { name: "Solid color" }),
+    ).toBeChecked();
+    await expect(bars.getByRole("checkbox")).toBeChecked();
+    await length.fill("");
+    await length.press("Enter");
+    const lengthError = still.getByText("Enter a length from 1 to 30 seconds.");
+    await expect(lengthError).toBeVisible();
+    await still
+      .getByRole("button", { name: "Reset still length to default" })
+      .click();
+    await expect(length).toHaveValue("3");
+    await expect(lengthError).toHaveCount(0);
+    expect(stored.get(first!.id)).not.toHaveProperty(
+      "visualOnlyStillDurationMs",
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test("1264 the Research gear keeps a monthly limit conflict that arrives in General", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const release = deferred();
+  try {
+    const page = await signIn(context, "reload810owner");
+    const project = await json<{ id: string }>(
+      await api(context, accessListPath, "POST", {
+        name: "Limit conflict " + randomUUID().slice(0, 8),
+      }),
+    );
+    const base = `${accessListPath}/${project.id}`;
+    await page.goto("/");
+    await openProjectInUi(page, project.id);
+    const panel = await openMembers(page);
+    await panel.locator('[data-set-sub="limit"]').click();
+    const limit = settings735Card(panel, "limit");
+    await limit.getByRole("radio", { name: "Limit to" }).check();
+    const amount = limit.getByRole("textbox", {
+      name: "Monthly limit in dollars",
+    });
+    await amount.fill("25");
+    const paid = await json<ProjectPaidServices>(
+      await api(context, base + "/paid-services"),
+    );
+    const path = base + "/paid-service-limit";
+    await json(
+      await api(context, path, "PUT", {
+        expectedVersion: paid.monthlyLimit!.version,
+        limitMicros: 10_000_000,
+      }),
+    );
+    await page.route("**" + path, async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    await panel.locator('[data-set-nav="general"]').click();
+    await expect(settings735Card(panel, "name")).toBeVisible();
+    const updatedLimit = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(base + "/paid-services") &&
+        response.request().method() === "GET" &&
+        response.ok(),
+      { timeout: 8_000 },
+    );
+    release.release();
+    await (await updatedLimit).finished();
+    await panel.locator('[data-set-sub="limit"]').click();
+    await expect(limit.getByRole("alert")).toContainText(
+      "Current: $10.00 a month. Your change: $25.00 a month.",
+    );
+    await expect(amount).toHaveValue("25");
+    await limit.getByRole("button", { name: "Apply again" }).click();
+    await expect(limit.getByRole("status")).toHaveText(
+      "Saved · $25.00 a month",
+    );
+  } finally {
+    release.release();
+    await context.close();
+  }
+});
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`735 gear inventory, saves and refusals for every role at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts: BrowserContext[] = [];
+    try {
+      const { actors, owner, before, base, open, reload } =
+        await create735Fixture(browser, viewport, contexts, settings735Codes);
+      const producer = actors[1]!;
+      const coverage = async (
+        actor: (typeof actors)[number],
+        panel: Locator,
+      ) => {
+        await expect(
+          panel.getByText("You: " + actor.label, { exact: true }),
+        ).toBeVisible();
+        await inventory735(
+          panel,
+          actor.role === "owner" || actor.role === "administrator",
+          await json<ProjectPaidServices>(
+            await api(actor.context, base + "/paid-services"),
+          ),
+        );
+      };
+      const settingPath = base + "/settings/source-captions";
+      const originalCaptions = await json<{ preferred: boolean }>(
+        await api(owner.context, settingPath),
+      );
+      let saved = {
+        name: before,
+        description: "Starting outline",
+        preferred: originalCaptions.preferred,
+      };
+      for (const writer of [owner, producer]) {
+        await test.step(
+          writer.label + " saves General, Transcripts and Keywords",
+          async () => {
+            const { role } = writer;
+            const page = await writer.context.newPage();
+            const panel = await open(page);
+            await coverage(writer, panel);
+            await select735Section(panel, "general");
+            const name = panel.getByRole("textbox", { name: "Project name" });
+            const description = panel.getByRole("textbox", {
+              name: "Description",
+              exact: true,
+            });
+            await expect(name).toHaveValue(saved.name);
+            await expect(description).toHaveValue(saved.description);
+            saved = {
+              name: `${before} by ${role}`,
+              description: `Outline by ${role}\nSecond line`,
+              preferred: !saved.preferred,
+            };
+            // Save the description while the project list still has the old
+            // version. The successful rename already returned the new one.
+            const refresh = deferred();
+            await page.route(`**${accessListPath}`, async (route) => {
+              if (route.request().method() === "GET") await refresh.promise;
+              await route.continue();
+            });
+            try {
+              await name.fill(saved.name);
+              await panel.getByRole("button", { name: "Save name" }).click();
+              await expect(
+                settings735Card(panel, "name").getByRole("status"),
+              ).toContainText("Saved");
+              await description.fill(saved.description);
+              await panel
+                .getByRole("button", { name: "Save description" })
+                .click();
+              await expect(
+                settings735Card(panel, "desc").getByRole("status"),
+              ).toHaveText("Saved");
+            } finally {
+              refresh.release();
+            }
+
+            const rights = settings735Card(panel, "rights");
+            const basis = role === "owner" ? "Fair use" : "Permission on file";
+            if (role !== "owner")
+              await rights
+                .getByRole("button", { name: "Change basis…" })
+                .click();
+            await rights
+              .getByRole("radio", { name: new RegExp("^" + basis) })
+              .check();
+            await rights
+              .getByRole("button", {
+                name:
+                  role === "owner"
+                    ? "Confirm for this project"
+                    : "Change basis",
+                exact: true,
+              })
+              .click();
+            await expect(
+              rights.locator('[data-ps-saved="rights"]'),
+            ).toBeVisible();
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              basis,
+            );
+
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limit = settings735Card(panel, "limit");
+            const limitAmount = limit.getByRole("textbox", {
+              name: "Monthly limit in dollars",
+            });
+            const dollars = role === "owner" ? "40.00" : "12.50";
+            await expect(limitAmount).toHaveValue(
+              role === "owner" ? "" : "40.00",
+            );
+            await limit.getByRole("radio", { name: "Limit to" }).check();
+            await limitAmount.fill(dollars);
+            const releaseLimit = deferred();
+            await page.route(
+              "**" + base + "/paid-service-limit",
+              async (route) => {
+                await releaseLimit.promise;
+                await route.continue();
+              },
+            );
+            try {
+              await panel.locator('[data-set-nav="general"]').click();
+              await expect(name).toBeVisible();
+            } finally {
+              releaseLimit.release();
+            }
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limit.getByRole("status")).toHaveText(
+              `Saved · $${dollars} a month`,
+            );
+            await expect(limit).toContainText(
+              `The monthly limit is $${dollars} a month.`,
+            );
+
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            const captions = settings735Caption(panel);
+            await expect(captions).toBeChecked({ checked: !saved.preferred });
+            await captions.click();
+            await expect(
+              settings735Card(panel, "transcripts").getByRole("status"),
+            ).toContainText("Saved");
+            await expect(captions).toBeChecked({ checked: saved.preferred });
+
+            await panel.locator('[data-set-sub="keywords"]').click();
+            const keywords = settings735Card(panel, "keywords");
+            const quick = keywords.getByRole("textbox", {
+              name: "New keyword",
+              exact: true,
+            });
+            const label = role === "owner" ? "Blue tide" : "Red tide";
+            await quick.fill(label);
+            await quick.press("Enter");
+            await expect(
+              keywords.getByRole("button", { name: "Edit " + label }),
+            ).toBeVisible();
+
+            await reload(page);
+            await select735Section(panel, "general");
+            await expect(name).toHaveValue(saved.name);
+            await expect(description).toHaveValue(saved.description);
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              basis,
+            );
+            await panel.locator('[data-set-sub="limit"]').click();
+            await expect(limitAmount).toHaveValue(dollars);
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            await expect(settings735Caption(panel)).toBeChecked({
+              checked: saved.preferred,
+            });
+            await panel.locator('[data-set-sub="keywords"]').click();
+            await expect(
+              keywords.getByRole("button", { name: "Edit " + label }),
+            ).toBeVisible();
+            await page.close();
+          },
+        );
+      }
+
+      for (const reader of actors.slice(2)) {
+        await test.step(
+          reader.label + " reads the same values and gets role refusals",
+          async () => {
+            const page = await reader.context.newPage();
+            const panel = await open(page);
+            await expect(panel).toContainText(
+              "Only a Producer can change project settings.",
+            );
+            await expect(panel.locator("[data-mem-row]")).toHaveCount(5);
+            await expect(panel.locator("[data-mem-email]")).toHaveText([
+              "",
+              "",
+              "",
+              "",
+              "",
+            ]);
+            await expect(
+              panel.locator(
+                "[data-invite], [data-mem-role], [data-mem-menu-btn], [data-own-go]",
+              ),
+            ).toHaveCount(0);
+            await expect(
+              panel.getByRole("checkbox", { name: "Open to join" }),
+            ).toBeDisabled();
+            await coverage(reader, panel);
+
+            await select735Section(panel, "general");
+            const name = panel.getByRole("textbox", { name: "Project name" });
+            await expect(name).toHaveValue(saved.name);
+            await expect(name).toBeDisabled();
+            await expect(name).toHaveAccessibleDescription(
+              "Only Producers can change the project name.",
+            );
+            const description = panel.getByRole("textbox", {
+              name: "Description",
+              exact: true,
+            });
+            await expect(description).toHaveValue(saved.description);
+            await expect(description).not.toBeEditable();
+            await expect(description).toHaveAccessibleDescription(
+              "Only Producers can change the description.",
+            );
+            const rights = settings735Card(panel, "rights");
+            await expect(rights.locator("[data-rt-current]")).toContainText(
+              "Permission on file",
+            );
+            await expect(rights).toContainText(
+              "Only a Producer can change it.",
+            );
+            await expect(rights.getByRole("button")).toHaveCount(0);
+            await panel.locator('[data-set-sub="limit"]').click();
+            const limitAmount = settings735Card(panel, "limit").getByRole(
+              "textbox",
+              { name: "Monthly limit in dollars" },
+            );
+            await expect(limitAmount).toHaveValue("12.50");
+            await expect(limitAmount).toBeDisabled();
+            await expect(limitAmount).toHaveAccessibleDescription(
+              "Only Producers can change project settings.",
+            );
+            await panel.locator('[data-set-sub="transcripts"]').click();
+            const captions = settings735Caption(panel);
+            await expect(captions).toBeChecked({ checked: saved.preferred });
+            await expect(captions).toBeDisabled();
+            await expect(captions).toHaveAccessibleDescription(
+              "Only Producers can change project settings.",
+            );
+            await panel.locator('[data-set-sub="keywords"]').click();
+            const keywords = settings735Card(panel, "keywords");
+            await expect(keywords.locator("[data-kw-label]")).toHaveText([
+              "Blue tide",
+              "Red tide",
+            ]);
+            await expect(
+              keywords.locator(
+                "[data-kw-quick], [data-kw-details], [data-kw-act], [data-kw-review]",
+              ),
+            ).toHaveCount(0);
+
+            const { project: summary } = await json<{
+              project: { version: number };
+            }>(await api(reader.context, base + "/my-membership"));
+            const settings = await json<{ version: number }>(
+              await api(reader.context, settingPath),
+            );
+            const rightsValue = await json<ProjectRightsBasis>(
+              await api(reader.context, base + "/rights-basis"),
+            );
+            for (const [path, method, body] of [
+              [
+                base,
+                "PATCH",
+                { name: "Refused name", expectedVersion: summary.version },
+              ],
+              [
+                base + "/description",
+                "PATCH",
+                {
+                  description: "Refused description",
+                  expectedVersion: summary.version,
+                },
+              ],
+              [
+                base + "/rights-basis",
+                "PUT",
+                { basis: "fair_use", expectedVersion: rightsValue.version },
+              ],
+              [
+                settingPath,
+                "PATCH",
+                {
+                  preferred: !saved.preferred,
+                  expectedVersion: settings.version,
+                },
+              ],
+              [base + "/keywords", "POST", { label: "Refused keyword" }],
+              [
+                base + "/governance",
+                "PATCH",
+                {
+                  expectedVersion: summary.version,
+                  action: {
+                    type: "set_visibility",
+                    visibility: "open_to_join",
+                    confirmOpenToJoin: true,
+                  },
+                },
+              ],
+              [
+                base + "/members/by-email",
+                "POST",
+                {
+                  email: settings735Codes.invitee + "@example.test",
+                  role: "viewer",
+                },
+              ],
+            ] as const) {
+              const response = await api(reader.context, path, method, {
+                ...body,
+                idempotencyKey: randomUUID(),
+              });
+              expect(response.status(), method + " " + path).toBe(403);
+            }
+            await page.keyboard.press("Escape");
+            await expect(page.locator("[data-gear]")).toBeFocused();
+            await page.close();
+          },
+        );
+      }
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+
+  // Keep the complete roster and transfer journey, but give it an
+  // independent project and timeout rather than sharing the nearly full
+  // inventory test's budget. The fake identities preserve real quota checks.
+  test(`735 gear inventory roster mutations survive reload at ${viewport.width}x${viewport.height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const contexts: BrowserContext[] = [];
+    try {
+      const { actors, owner, open, reload } = await create735Fixture(
+        browser,
+        viewport,
+        contexts,
+        settings735RosterCodes,
+      );
+      const producer = actors[1]!;
+      const editor = actors[2]!;
+      await test.step("invite, withdraw, change roles, remove and transfer survive reload", async () => {
+        const ownerPage = await owner.context.newPage();
+        const producerPage = await producer.context.newPage();
+        const ownerPanel = await open(ownerPage);
+        const producerPanel = await open(producerPage);
+        const inviteEmail = ownerPanel.getByLabel("Email address to invite");
+        await inviteEmail.fill(
+          settings735RosterCodes.invitee + "@example.test",
+        );
+        await ownerPanel
+          .getByLabel("Role for the invitation")
+          .selectOption("V");
+        await ownerPanel
+          .getByRole("button", { name: "Invite", exact: true })
+          .click();
+        const withdraw = ownerPanel.getByRole("button", {
+          name:
+            "Withdraw the invitation to " +
+            settings735RosterCodes.invitee +
+            "@example.test",
+        });
+        await expect(withdraw).toBeVisible();
+        await reload(ownerPage);
+        await withdraw.click();
+        await expect(withdraw).toHaveCount(0);
+        await reload(ownerPage);
+        await expect(withdraw).toHaveCount(0);
+
+        const editorRole = producerPanel.getByLabel(
+          "Role for " + settings735RosterCodes.editor,
+        );
+        await editorRole.selectOption("P");
+        await producerPanel
+          .getByRole("button", { name: "Make Producer" })
+          .click();
+        await expect(editorRole).toHaveValue("P");
+        const editorPage = await editor.context.newPage();
+        const editorPanel = await open(editorPage);
+        await expect(editorPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await editorPanel
+          .getByLabel("Role for " + settings735RosterCodes.editor)
+          .selectOption("E");
+        await editorPanel
+          .getByRole("button", { name: "Change my role" })
+          .click();
+        await reload(editorPage);
+        await expect(editorPanel.locator(".ps-role")).toHaveText("You: Editor");
+        await expect(
+          editorPanel.getByLabel("Email address to invite"),
+        ).toHaveCount(0);
+        await editorPage.close();
+        await reload(producerPage);
+        await expect(editorRole).toHaveValue("E");
+
+        const viewerRole = producerPanel.getByLabel(
+          "Role for " + settings735RosterCodes.viewer,
+        );
+        await viewerRole.selectOption("R");
+        await expect(viewerRole).toHaveValue("R");
+        await reload(producerPage);
+        await expect(viewerRole).toHaveValue("R");
+        const researcher = producerPanel.locator("[data-mem-row]").filter({
+          has: producerPage.getByText(settings735RosterCodes.researcher, {
+            exact: true,
+          }),
+        });
+        await researcher
+          .getByRole("button", {
+            name: "More actions for " + settings735RosterCodes.researcher,
+          })
+          .click();
+        await researcher
+          .getByRole("menuitem", { name: "Remove from project…" })
+          .click();
+        await researcher
+          .getByRole("button", { name: "Remove", exact: true })
+          .click();
+        await expect(researcher).toHaveCount(0);
+        await reload(producerPage);
+        await expect(researcher).toHaveCount(0);
+
+        // The Producer's roster changes advanced the project version.
+        await reload(ownerPage);
+        const join = (panel: Locator) =>
+          panel.getByRole("checkbox", { name: "Open to join" });
+        await expect(join(producerPanel)).toBeDisabled();
+        await expect(producerPanel.locator("[data-otj]")).toContainText(
+          "Only the owner can enable this.",
+        );
+        await expect(producerPanel.locator("[data-own-go]")).toHaveCount(0);
+        await join(ownerPanel).click();
+        await ownerPanel
+          .getByRole("button", { name: "Turn on", exact: true })
+          .click();
+        await expect(join(ownerPanel)).toBeChecked();
+        await reload(ownerPage);
+        await expect(join(ownerPanel)).toBeChecked();
+        await reload(producerPage);
+        await expect(join(producerPanel)).toBeEnabled();
+        await join(producerPanel).click();
+        await expect(producerPanel.locator("[data-otj-confirm]")).toContainText(
+          "Close this project to new members?",
+        );
+        await producerPanel
+          .getByRole("button", { name: "Turn off", exact: true })
+          .click();
+        await expect(join(producerPanel)).not.toBeChecked();
+        await reload(producerPage);
+        await expect(join(producerPanel)).not.toBeChecked();
+        await expect(join(producerPanel)).toBeDisabled();
+
+        await ownerPanel.locator("[data-own-go]").click();
+        await ownerPanel.locator("[data-own-ok]").click();
+        await expect(ownerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await reload(ownerPage);
+        await expect(ownerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer",
+        );
+        await reload(producerPage);
+        await expect(producerPanel.locator(".ps-role")).toHaveText(
+          "You: Producer · Owner",
+        );
+        const formerOwner = ownerPanel
+          .locator("[data-mem-row]")
+          .filter({ hasText: settings735RosterCodes.owner + " (you)" });
+        await formerOwner
+          .getByRole("button", {
+            name: "More actions for " + settings735RosterCodes.owner,
+          })
+          .click();
+        await formerOwner
+          .getByRole("menuitem", { name: "Leave project…" })
+          .click();
+        await formerOwner
+          .getByRole("button", { name: "Leave project", exact: true })
+          .click();
+        await expect(ownerPanel).toHaveCount(0);
+        await ownerPage.reload();
+        await expect(ownerPage.locator("[data-gear]")).toHaveCount(0);
+        await reload(producerPage);
+        await expect(
+          producerPanel.getByText(settings735RosterCodes.owner, {
+            exact: true,
+          }),
+        ).toHaveCount(0);
+      });
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+}
+
+// Real signed-in API and Library route, not a mocked provenance receipt.
+for (const [width, height] of [
+  [1280, 800],
+  [1024, 768],
+] as const) {
+  test(`Research #293 imported provenance and exact origin navigation at ${width}x${height}`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const p = await sharedProject(browser, ["alice"]);
+    try {
+      const a = p.actors[0]!;
+      await a.page.setViewportSize({ width, height });
+      const source = await createSource274(
+        a,
+        p.root,
+        "web_page",
+        "Original bibliography",
+      );
+      const original = accepted<SharedItem>(
+        await browserWrite(
+          a,
+          p.root + "/items",
+          "POST",
+          itemIntent("quote", source.id, "RS293 exact original", randomUUID()),
+        ),
+        201,
+      );
+      const target = accepted<{ id: string }>(
+        await browserWrite(a, "/cloud-api/api/projects", "POST", {
+          name: "RS293 target " + randomUUID(),
+        }),
+        201,
+      );
+      const targetRoot = "/cloud-api/api/projects/" + target.id;
+      const receipt = accepted<{ items: { targetItemId: string }[] }>(
+        await browserWrite(a, targetRoot + "/library/imports", "POST", {
+          originProjectId: p.id,
+          operationId: randomUUID(),
+          items: [{ itemId: original.id, version: original.version }],
+        }),
+        200,
+      );
+      const copy = receipt.items[0]!.targetItemId;
+      const fullName = (await session(a.context)).user!.displayName;
+      const address = (project: string, item: string) =>
+        `/p/${project}/research?libraryItemId=${item}`;
+      const membership = async () =>
+        json<{ project: { version: number } }>(
+          await api(a.context, p.root + "/my-membership"),
+        );
+      const renamed = "RS293 renamed " + randomUUID();
+      accepted(
+        await browserWrite(a, p.root, "PATCH", {
+          name: renamed,
+          expectedVersion: (await membership()).project.version,
+          idempotencyKey: randomUUID(),
+        }),
+        200,
+      );
+      await a.page.goto(address(target.id, copy));
+      const library = a.page.getByRole("region", { name: "Research library" });
+      const detail = library.getByRole("region", {
+        name: "Library item detail",
+      });
+      const row = library.locator(`[data-row="${copy}"]`);
+      await expect(row).toContainText("From " + p.name);
+      await expect(row).toContainText(fullName);
+      await expect(detail).toContainText("Original bibliography");
+      const block = detail.locator('[data-f="from-block"]');
+      const link = block.getByRole("link", { name: p.name, exact: true });
+      await expect(link).toHaveAttribute("href", address(p.id, original.id));
+      await expect(link).toHaveAttribute("target", "_blank");
+      await expect(link).toHaveAttribute("rel", "noopener");
+      await link.focus();
+      const tip = block.getByRole("tooltip");
+      await expect(tip).toContainText("now called " + renamed);
+      await link.press("Escape");
+      await expect(tip).toBeHidden();
+      const open = async () => {
+        const popup = a.context.waitForEvent("page");
+        await link.click();
+        return popup;
+      };
+      const originPage = await open();
+      try {
+        await expect(originPage.getByLabel("Target project")).toHaveValue(p.id);
+        const originalLibrary = originPage.getByRole("region", {
+          name: "Research library",
+        });
+        await expect(
+          originalLibrary.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("RS293 exact original");
+        await expect(
+          originalLibrary.locator(`[data-row="${original.id}"]`),
+        ).toBeVisible();
+        await expect(
+          originalLibrary.locator('[data-f="from-block"]'),
+        ).toHaveCount(0);
+      } finally {
+        await originPage.close();
+      }
+
+      // Emulate the owner Electron renderer, whose front door denies new
+      // windows. The canonical link must open the exact original in this page.
+      const ownerPage = await a.context.newPage();
+      try {
+        await ownerPage.addInitScript(() => {
+          const ua = navigator.userAgent;
+          Object.defineProperty(navigator, "userAgent", {
+            get: () => ua + " Electron/34.0.0",
+          });
+        });
+        await ownerPage.setViewportSize({ width, height });
+        await ownerPage.goto(address(target.id, copy));
+        const ownerLink = ownerPage
+          .locator('[data-f="from-block"]')
+          .getByRole("link", { name: p.name, exact: true });
+        await expect(ownerLink).toHaveAttribute(
+          "href",
+          address(p.id, original.id),
+        );
+        await expect(ownerLink).not.toHaveAttribute("target", "_blank");
+        await ownerLink.click();
+        await expect(ownerPage.getByLabel("Target project")).toHaveValue(p.id);
+        await expect(
+          ownerPage.getByRole("region", { name: "Library item detail" }),
+        ).toContainText("RS293 exact original");
+      } finally {
+        await ownerPage.close();
+      }
+
+      expect(
+        (
+          await api(a.context, p.root + "/items/" + original.id, "DELETE", {
+            expectedVersion: original.version,
+          })
+        ).status(),
+      ).toBe(204);
+      const missingPage = await open();
+      try {
+        await expect(missingPage.getByLabel("Target project")).toHaveValue(
+          p.id,
+        );
+        const missingLibrary = missingPage.getByRole("region", {
+          name: "Research library",
+        });
+        await expect(missingLibrary).toBeVisible();
+        await expect(
+          missingLibrary.getByRole("region", { name: "Library item detail" }),
+        ).toHaveCount(0);
+        await expect(
+          missingLibrary.locator(`[data-row="${original.id}"]`),
+        ).toHaveCount(0);
+      } finally {
+        await missingPage.close();
+      }
+      accepted(
+        await browserWrite(a, p.root + "/state/archive", "POST", {
+          expectedVersion: (await membership()).project.version,
+          idempotencyKey: randomUUID(),
+        }),
+        200,
+      );
+      const archivedResolution = a.page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/items/" + copy + "/import-origin") &&
+          response.ok(),
+      );
+      await a.page.goto(address(target.id, copy));
+      expect(await (await archivedResolution).json()).toMatchObject({
+        access: "archived",
+      });
+      await expect(a.page.getByLabel("Target project")).toHaveValue(target.id);
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(detail).toBeVisible();
+      await expect(block).toContainText(p.name);
+      await expect(block).not.toContainText("you no longer have access to it");
+      await expect(block.getByRole("link")).toHaveCount(0);
+      await expect(block).not.toContainText(renamed);
+      // At the narrow approved viewport, the open detail replaces the list.
+      // Check the exact selected identity above and the actual card after Back.
+      if (width === 1024) {
+        await detail.getByRole("button", { name: "← Back to Library" }).click();
+      }
+      await expect(row).toBeVisible();
+      await expect(row).toContainText("From " + p.name);
     } finally {
       await p.close();
     }

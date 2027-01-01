@@ -19,6 +19,7 @@ import type {
 import {
   allowsOverlappingCueTiming,
   deriveTranscriptSelection,
+  keywordTerms,
   type TranscriptSelectionBoundary,
 } from "@research-video/transcript";
 import type { CaptureMarks } from "./capture-frame-values.ts";
@@ -129,8 +130,8 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138, with Unicode word characters for the transcript
-// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// Capture Frame r13 line 138, with Unicode word characters for transcript
+// and article Find. Keep the design's apostrophe and hyphen rules;
 // NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
@@ -140,7 +141,55 @@ export const norm = (t: string) =>
     .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
-/** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
+function keywordOccurrences({ W, VSENT }: TranscriptText) {
+  // Sources scans segment text. Display tokens can split a single term, so
+  // only use word-level highlights when the whole cue maps term for term.
+  const terms: { term: string; first: number; last: number; cue: number }[] =
+    [];
+  let cue = 0;
+  for (const sentence of VSENT) {
+    if (sentence.gap) continue;
+    const segmentTerms = keywordTerms(sentence.txt);
+    if (!segmentTerms.length) continue;
+    const words = W.slice(sentence.first, sentence.last + 1).flatMap(
+      (word, offset) =>
+        keywordTerms(word.t).map((term) => ({
+          term,
+          index: sentence.first + offset,
+        })),
+    );
+    const aligned =
+      words.length === segmentTerms.length &&
+      words.every(({ term }, i) => term === segmentTerms[i]);
+    segmentTerms.forEach((term, i) => {
+      terms.push({
+        term,
+        first: aligned ? words[i]!.index : sentence.first,
+        last: aligned ? words[i]!.index : sentence.last,
+        cue,
+      });
+    });
+    cue++;
+  }
+  return (phrase: string) => {
+    const wanted = keywordTerms(phrase);
+    const matches: [number, number][] = [];
+    if (!wanted.length) return matches;
+    for (let i = 0; i + wanted.length <= terms.length; i++) {
+      const first = terms[i]!;
+      const last = terms[i + wanted.length - 1]!;
+      if (
+        last.cue - first.cue < 20 &&
+        wanted.every((term, offset) => terms[i + offset]?.term === term)
+      ) {
+        matches.push([first.first, last.last]);
+      }
+    }
+    return matches;
+  };
+}
+
+/** Whole-word matches for the article and PDF readers. */
 export function occ(W: readonly Word[], phrase: string) {
   const n = design.toks(phrase).map(norm);
   const out: [number, number][] = [];
@@ -152,17 +201,58 @@ export function occ(W: readonly Word[], phrase: string) {
 }
 
 /** Words a time range covers (the design's `wordsIn`, line 235). */
-export function wordsIn(W: readonly Word[], a: number, b: number) {
+export function wordsIn(
+  W: readonly Word[],
+  a: number,
+  b: number,
+  first = 0,
+  end = W.length,
+) {
   const out: number[] = [];
-  W.forEach((w, i) => {
+  for (let i = first; i < end; i++) {
+    const w = W[i]!;
     if (
       w.gap
         ? w.s < b - 0.05 && w.e > a + 0.05
         : Math.min(b, w.e) - Math.max(a, w.s) >= 0.5 * (w.e - w.s) - 0.01
     )
       out.push(i);
-  });
+  }
   return out;
+}
+
+/** Index blocks rather than assuming monotone word times. Captions can
+ * overlap and unaligned tokens can carry the entire cue's time. Leave
+ * the design's 10 ms tolerance and final coverage decision to wordsIn. */
+function loggedWords(
+  W: Word[],
+  clips: readonly RailClip[] | undefined,
+  userId: string | undefined,
+) {
+  const lgOf = new Array<Logged | null>(W.length).fill(null);
+  if (!clips?.length) return lgOf;
+  const blocks = [];
+  for (let first = 0; first < W.length; first += 64) {
+    const end = Math.min(first + 64, W.length);
+    let startTime = Infinity,
+      endTime = -Infinity;
+    for (let i = first; i < end; i++) {
+      startTime = Math.min(startTime, W[i]!.s);
+      endTime = Math.max(endTime, W[i]!.e);
+    }
+    blocks.push({ first, end, startTime, endTime });
+  }
+  for (const clip of clips) {
+    const logged = { mine: Boolean(userId) && clip.createdBy === userId };
+    const a = clip.startMs / 1000,
+      b = clip.endMs / 1000;
+    for (const block of blocks) {
+      if (block.endTime < a - 0.01 || block.startTime > b + 0.01) continue;
+      for (const i of wordsIn(W, a, b, block.first, block.end))
+        if (!W[i]!.gap && (!lgOf[i] || logged.mine)) lgOf[i] = logged;
+    }
+  }
+  return lgOf;
 }
 
 /** The design's words and caption lines, from a published transcript. */
@@ -250,6 +340,7 @@ export function transcriptText(
     // Some words of a line can have their own time without the others, as long
     // as they are the line's own words.
     const partlyTimed =
+      !wordTrack &&
       timed.some((token) => isMeasured(token) || hasCaptionStart(token)) &&
       timed.flatMap((token) => design.toks(token.text)).join(" ") ===
         design.toks(segment.text).join(" ");
@@ -445,11 +536,15 @@ export function prepareVideoTranscript(
   s: TranscriptState,
 ) {
   const { W, WC, VSENT } = input.text;
-  const kwOcc = input.keywords.map((label) => occ(W, label));
+  const kwOcc = input.keywords.length
+    ? input.keywords.map(keywordOccurrences(input.text))
+    : [];
   const isKw = new Array<boolean>(W.length).fill(false);
   kwOcc.forEach((os) =>
     os.forEach(([a, b]) => {
-      for (let i = a; i <= b; i++) isKw[i] = true;
+      for (let i = a; i <= b; i++) {
+        if (!W[i]?.gap) isKw[i] = true;
+      }
     }),
   );
   const M = searchMatches(W, s.q);
@@ -459,14 +554,7 @@ export function prepareVideoTranscript(
   M.forEach(([a, b], k) => {
     for (let i = a; i <= b; i++) mIdx[i] = Math.max(mIdx[i]!, k === mi ? 2 : 1);
   });
-  const lgOf = new Array<Logged | null>(W.length).fill(null);
-  for (const clip of input.clips ?? []) {
-    const l = {
-      mine: Boolean(input.userId) && clip.createdBy === input.userId,
-    };
-    for (const i of wordsIn(W, clip.startMs / 1_000, clip.endMs / 1_000))
-      if (!W[i]!.gap && (!lgOf[i] || l.mine)) lgOf[i] = l;
-  }
+  const lgOf = loggedWords(W, input.clips, input.userId);
   const highlight = captureHighlight(W, input.marks, input.selection);
   const designFor = (playing: boolean, playW: number) =>
     code(

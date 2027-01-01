@@ -147,10 +147,14 @@ export async function publishKeptStill(
   catalog: CloudApiDependencies["catalog"],
   actor: AuthenticatedActor,
   projectId: string,
-  metadata: StillUpload,
+  metadata: Omit<StillUpload, "title"> & { title?: string | undefined },
   bytes: Buffer,
   provenance: Omit<StillAssetManifest["provenance"], "inputSha256">,
   sourceId?: string,
+  pdfCropPage?: Awaited<
+    ReturnType<CloudApiDependencies["catalog"]["library"]["preparePdfCropPage"]>
+  >,
+  savedAt?: string,
 ) {
   if (bytes.byteLength > MAX_STILL_BYTES)
     throw new StillImportError(413, "This image exceeds the size limit.");
@@ -169,7 +173,9 @@ export async function publishKeptStill(
         create: CreateSourceRequestSchema.parse({
           kind: "image",
           bibliography: {
-            title: { value: metadata.title, state: "confirmed" },
+            ...(metadata.title && {
+              title: { value: metadata.title, state: "confirmed" },
+            }),
             ...(metadata.credit && {
               credit: { value: metadata.credit, state: "confirmed" },
             }),
@@ -191,6 +197,8 @@ export async function publishKeptStill(
     images,
     provenance: { altText: metadata.altText, ...provenance, inputSha256 },
     source,
+    ...(pdfCropPage && { pdfCropPage }),
+    ...(savedAt && { savedAt }),
   });
 }
 

@@ -60,6 +60,12 @@ in the folder; otherwise it is an old copy, and refuses.
 
 A private project goes to its own Owner or to nobody.
 
+**`--journal-snapshot` (#1238)** is for a Mac whose two journal folders were on one disk. It
+reads the encrypted copy beside the backup in iCloud Drive. That copy may be days old, so it
+counts as both: everything it records is applied as with the journal, and everything it does
+not say is asked as without it (`--keep` or `--shut-out` for each account, everyone blocked
+from joining an open project, membership numbers from a random place).
+
 **Deleted projects (#286).** The journal records a deletion as the removal of everyone, the
 Owner included. If it also has the database's receipt, the project is closed in the copy. If
 not, the deletion may never have happened, and closing cannot be undone: the project is left
@@ -107,14 +113,13 @@ returned. Tested by killing the command at five points.
   a hundred thousand chance after thousands of membership changes, and alone admits nobody:
   sessions and credentials issued after the backup are not in the copy.
 - An account shut out here cannot be let back in while shared mode has no re-admission.
-- A crash of the very first opening (`shared-activate`) still has no recovery of its own.
 
 ## The attack
 
 Fifteen findings, each with its settlement, are on Script to Timeline #1256
 (December 24). The ones that changed the design most: an ordinary restore also let
 removed people rejoin an open project (fixed in `applyRestoredAuthority`); the first
-opening's crash recovery could not be reused; an old copy of the journal verifies
+opening's crash recovery could not be reused (it has [its own](1256-first-opening.md) now); an old copy of the journal verifies
 perfectly; and requiring an Owner for every project would have handed private work to
 someone else.
 

@@ -63,7 +63,16 @@
     return longest;
   }
 
+  // The only elements that can hold a shadow root, besides custom ones.
+  const HOSTS = new Set(
+    "article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span".split(
+      " ",
+    ),
+  );
   function shadow(element) {
+    // Asking Chrome is slow, and a walk would ask about every element.
+    const name = element.localName;
+    if (!HOSTS.has(name) && !name.includes("-")) return null;
     try {
       return chrome.dom.openOrClosedShadowRoot(element);
     } catch {
@@ -72,33 +81,40 @@
   }
 
   /** Elements and text in the order the page is composed. */
-  function* composed(node) {
-    if (node.nodeType === 3) {
-      yield node;
-      return;
-    }
-    if (node.nodeType !== 1 && node.nodeType !== 11) return;
-    if (node.nodeType === 1) {
-      if (SKIP.has(node.tagName)) {
-        if (node.tagName !== "HEAD") yield node;
-        return;
+  function* composed(top) {
+    // Still to visit, the next one last. One flat loop: a generator inside a
+    // generator hands every node up through all of its ancestors.
+    const waiting = [top];
+    while (waiting.length) {
+      const node = waiting.pop();
+      const type = node.nodeType;
+      if (type === 3) {
+        yield node;
+        continue;
       }
-      yield node;
-      const root = shadow(node);
-      if (root) {
-        yield* composed(root);
-        return;
-      }
-      if (node.tagName === "SLOT") {
-        const assigned = node.assignedNodes({ flatten: true });
-        if (assigned.length) {
-          for (const child of assigned) yield* composed(child);
-          return;
+      if (type !== 1 && type !== 11) continue;
+      if (type === 1) {
+        if (SKIP.has(node.tagName)) {
+          if (node.tagName !== "HEAD") yield node;
+          continue;
+        }
+        yield node;
+        const root = shadow(node);
+        if (root) {
+          waiting.push(root);
+          continue;
+        }
+        if (node.tagName === "SLOT") {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) {
+            for (const child of assigned.reverse()) waiting.push(child);
+            continue;
+          }
         }
       }
+      for (let child = node.lastChild; child; child = child.previousSibling)
+        waiting.push(child);
     }
-    for (let child = node.firstChild; child; child = child.nextSibling)
-      yield* composed(child);
   }
 
   function parentOf(node) {
@@ -138,14 +154,14 @@
   }
 
   /** The element itself paints something you can't see through. */
-  function paints(element) {
+  function paints(element, { opacity = 0.1, tint = 0.45, blur = true } = {}) {
     const style = getComputedStyle(element);
-    if (style.visibility !== "visible" || opacityOf(element) < 0.1)
+    if (style.visibility !== "visible" || opacityOf(element) < opacity)
       return false;
     if (/^(IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$/u.test(element.tagName))
       return true;
-    if (rgba(style.backgroundColor)[3] > 0.45) return true;
-    if (/blur/u.test(style.backdropFilter ?? "")) return true;
+    if (rgba(style.backgroundColor)[3] > tint) return true;
+    if (blur && /blur/u.test(style.backdropFilter ?? "")) return true;
     if (style.backgroundImage === "none") return false;
     if (/url\(/u.test(style.backgroundImage)) return true;
     // A gradient hides what is under it only when no stop is see-through.
@@ -153,11 +169,24 @@
     return stops.length > 0 && stops.every((stop) => rgba(stop)[3] > 0.9);
   }
 
-  function change(element, properties) {
-    let entry = state.changed.get(element);
+  /** A fade, from see-through to solid: some of what is under it shows. */
+  function fades(element) {
+    const { backgroundImage, visibility } = getComputedStyle(element);
+    return (
+      visibility === "visible" &&
+      /gradient\(/u.test(backgroundImage) &&
+      (backgroundImage.match(/[a-z]+\([^()]+\)/gu) ?? []).some(
+        (stop) => rgba(stop)[3] > 0.9,
+      ) &&
+      opacityOf(element) > 0.9
+    );
+  }
+
+  function change(element, properties, changed = state.changed) {
+    let entry = changed.get(element);
     if (!entry) {
       entry = { before: element.getAttribute("style"), properties: new Map() };
-      state.changed.set(element, entry);
+      changed.set(element, entry);
     }
     for (const [name, value] of Object.entries(properties)) {
       if (!entry.properties.has(name))
@@ -253,6 +282,30 @@
     );
   }
 
+  /** Comparison bounds include the paint outside a fixed box. */
+  function paintedParts(element) {
+    const parts = visibleParts(element);
+    const shadow = getComputedStyle(element).boxShadow;
+    if (shadow === "none") return parts;
+    const box = element.getBoundingClientRect();
+    const scaleX = box.width / (element.offsetWidth || box.width || 1);
+    const scaleY = box.height / (element.offsetHeight || box.height || 1);
+    for (const value of shadow.replace(/\([^()]*\)/gu, "").split(",")) {
+      if (value.includes("inset")) continue;
+      const [x, y, blur = 0, spread = 0] =
+        value.match(/-?[\d.]+px/gu)?.map(parseFloat) ?? [];
+      if (x === undefined || y === undefined) continue;
+      const edge = 2 * blur + spread;
+      parts.push({
+        left: Math.max(0, box.left + (x - edge) * scaleX),
+        top: Math.max(0, box.top + (y - edge) * scaleY),
+        right: Math.min(innerWidth, box.right + (x + edge) * scaleX),
+        bottom: Math.min(innerHeight, box.bottom + (y + edge) * scaleY),
+      });
+    }
+    return parts;
+  }
+
   /**
    * Behind the page, or a texture over all of it: it hides nothing, and the
    * words may need it as their background.
@@ -299,23 +352,74 @@
     });
   }
 
-  /** Everything held to the window, and whether any of it is in the way. */
-  function heldBoxes() {
+  /** Nothing of the page shows past this box, however far you scroll. */
+  function hidesAll(element, parts) {
+    if (
+      !parts.some(
+        (part) =>
+          (part.right - part.left) * (part.bottom - part.top) >
+          0.95 * innerWidth * innerHeight,
+      )
+    )
+      return false;
+    for (const x of [0.02, 0.3, 0.5, 0.7, 0.98])
+      for (const y of [0.02, 0.3, 0.5, 0.7, 0.98]) {
+        const solid = document
+          .elementsFromPoint(innerWidth * x, innerHeight * y)
+          .some(
+            (hit) =>
+              contains(element, hit) &&
+              // The page still shows, softly, through a blur alone.
+              paints(hit, { opacity: 0.9, tint: 0.9, blur: false }),
+          );
+        if (!solid) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Everything held to the window. `over` lists what is in the way of reading
+   * but lets the page scroll, as many banners do: those are left out of the
+   * picture. `blocked` means a box that can't be scrolled past, as when
+   * signing in or paying comes first. That one is never taken away. The
+   * same walk can list the pictures into `pictures`, for `picturesReady`.
+   * Without `search`, only whether the page is locked is looked at again.
+   */
+  function heldBoxes(pictures, search = true) {
     const fixed = [];
     const sticky = [];
+    const over = [];
     let blocked = false;
-    for (const element of composed(document.body)) {
+    for (const element of search ? composed(document.body) : []) {
       if (element.nodeType !== 1) continue;
-      const { position } = getComputedStyle(element);
+      const style = getComputedStyle(element);
+      const { position } = style;
+      if (
+        pictures &&
+        (element.tagName === "IMG" ||
+          element.tagName === "image" ||
+          style.backgroundImage.includes("url("))
+      )
+        pictures.push(element);
       if (position === "sticky") sticky.push(element);
-      if (position !== "fixed" && !element.matches("dialog:modal")) continue;
+      if (
+        position !== "fixed" &&
+        !(element.localName === "dialog" && element.matches(":modal"))
+      )
+        continue;
       if (!pinnedToWindow(element)) continue;
       const parts = visibleParts(element);
       if (!parts.length || isBackdrop(element, parts)) continue;
-      if (inTheWay(element, parts)) blocked = true;
+      if (inTheWay(element, parts)) {
+        if (element.matches("dialog:modal") || hidesAll(element, parts))
+          blocked = true;
+        else over.push(element);
+      }
       fixed.push(element);
     }
-    return { fixed, sticky, blocked: blocked || scrollLocked() };
+    // A page can also be locked by giving it nothing to scroll.
+    if (over.length && pageHeight() <= viewHeight() + 4) blocked = true;
+    return { fixed, sticky, over, blocked: blocked || scrollLocked() };
   }
 
   /** The reader can't scroll the page: a sign-in or payment box, usually. */
@@ -362,6 +466,7 @@
       try {
         if (!(animation.timeline instanceof DocumentTimeline)) continue;
         if (animation.playState !== "running") continue;
+        state.stale = true;
         const end = animation.effect?.getComputedTiming().endTime;
         const left = end - (animation.currentTime ?? 0);
         if (Number.isFinite(left) && left <= 2_500) animation.finish();
@@ -380,6 +485,7 @@
     let waiting = false;
     let y = null;
     const looks = [];
+    const coming = [];
     for (const element of state.pictures) {
       if (!element.isConnected) continue;
       const box = element.getBoundingClientRect();
@@ -387,11 +493,19 @@
         box.width < 3 ||
         box.height < 3 ||
         box.bottom < -20 ||
-        box.top > innerHeight + 20
+        box.top > innerHeight + 20 ||
+        // The other slides of a slideshow wait beside the window.
+        box.right < -20 ||
+        box.left > innerWidth + 20
       )
         continue;
-      if (element.tagName === "IMG" && !element.complete) {
+      if (
+        element.tagName === "IMG" &&
+        !element.complete &&
+        !state.late.has(element)
+      ) {
         waiting = true;
+        coming.push(element);
         y ??= Math.max(0, box.top + scrollY);
       }
       let look = `${Math.round(box.top)},${Math.round(box.height)},${element.currentSrc ?? ""}`;
@@ -401,20 +515,12 @@
       }
       looks.push(look);
     }
-    return { waiting, y, look: looks.join(";") };
+    return { waiting, y, coming, look: looks.join(";") };
   }
 
   /** Waits until the pictures here have arrived and stopped changing. */
-  async function picturesReady(limit, mine) {
-    state.pictures = [];
-    for (const element of composed(document.body))
-      if (
-        element.nodeType === 1 &&
-        (element.tagName === "IMG" ||
-          element.tagName === "image" ||
-          getComputedStyle(element).backgroundImage.includes("url("))
-      )
-        state.pictures.push(element);
+  async function picturesReady(limit, mine, pictures) {
+    state.pictures = pictures;
     const end = performance.now() + limit;
     let before = pictureState();
     for (;;) {
@@ -422,7 +528,11 @@
       stillMine(mine);
       const now = pictureState();
       if (!now.waiting && now.look === before.look) return { ready: true };
-      if (performance.now() > end) return { ready: false, y: now.y ?? scrollY };
+      if (performance.now() > end) {
+        // It had its chance. The next screens don't wait for it as well.
+        for (const element of now.coming) state.late.add(element);
+        return { ready: false, y: now.y ?? scrollY };
+      }
       before = now;
     }
   }
@@ -692,7 +802,13 @@
             Math.max(0, (seen.top + seen.bottom) / 2),
           );
           let covered = false;
-          for (const element of document.elementsFromPoint(x, y)) {
+          let veiled = false;
+          // Nearly always the word's own element is in front. Listing all that
+          // lies here takes far longer, so only when something else is.
+          const front = document.elementFromPoint(x, y);
+          const clear =
+            front && (contains(front, parent) || contains(parent, front));
+          for (const element of clear ? [] : document.elementsFromPoint(x, y)) {
             if (contains(element, parent) || contains(parent, element)) break;
             // A link stretched over its card is hit here but paints elsewhere.
             const own = [...element.getClientRects()].some((rect) =>
@@ -702,10 +818,12 @@
               covered = element;
               break;
             }
+            veiled ||= own && fades(element);
           }
           if (covered) {
+            // What a held box hides shows on the next screen, without the box.
             if (isHeld(covered)) underTop = Math.min(underTop, seen.top);
-            if (!isStacked(covered, parent)) under++;
+            else if (!isStacked(covered, parent)) under++;
             continue;
           }
           const shown = shownAs(
@@ -725,6 +843,7 @@
             look.opacity,
           ]);
           words.push({
+            veiled,
             node: textId(node),
             offset: from,
             order,
@@ -857,8 +976,10 @@
       landmarks: findLandmarks(),
       marker: scrollY > 0 ? placeMarker() : null,
       changed: new Map(),
+      hidden: new Map(),
       paused: [],
       pictures: [],
+      late: new Set(),
       live: [],
       selection: null,
       panel: null,
@@ -888,20 +1009,73 @@
     return box.height ? box.bottom + scrollY : null;
   }
 
+  /**
+   * Whether anything could still arrive on scrolling down. A script can load
+   * things in ways nothing here can see, so any sign of one means it could.
+   */
+  function mayLoadMore() {
+    if (
+      document.readyState !== "complete" ||
+      document.querySelector("script,iframe,frame,object,embed") ||
+      // An animation that runs as the page scrolls.
+      document
+        .getAnimations()
+        .some(({ timeline }) => !(timeline instanceof DocumentTimeline))
+    )
+      return true;
+    for (const element of composed(document.documentElement)) {
+      if (element.nodeType !== 1) continue;
+      if (
+        element.tagName.includes("-") ||
+        shadow(element) ||
+        (element.tagName === "IMG" && !element.complete) ||
+        element.getAttributeNames().some((name) => name.startsWith("on")) ||
+        getComputedStyle(element).contentVisibility === "auto"
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** Walks down once so pictures that load on arrival have been asked for. */
   async function wake({ until, limit }) {
     const mine = state;
+    if (!mayLoadMore()) return identity();
+    // Looking for a box in the way reads the whole document. Do it again when
+    // the page has changed, and now and then besides.
+    let changed = true;
+    const observer = new MutationObserver(() => (changed = true));
+    // Disconnected on the way out, here or by `restore`.
+    mine.observer = observer;
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
     const end = performance.now() + limit;
     const step = viewHeight() * 0.85;
-    for (let y = 0; y < Math.min(until, pageHeight()); y += step) {
+    for (
+      let y = 0, stop = 0;
+      y < Math.min(until, pageHeight());
+      y += step, stop++
+    ) {
       if (performance.now() > end) break;
       go(y);
       await frame();
-      await sleep(80);
+      await frame();
+      // Nothing answered this stop, so there is nothing to wait for. What only
+      // arrives later is waited for, and checked, when this part is saved.
+      if (changed) {
+        await sleep(80);
+      }
       stillMine(mine);
       if (document.visibilityState !== "visible") break;
-      if (heldBoxes().blocked) break;
+      const look = changed || stop % 4 === 0;
+      changed = false;
+      if (look ? heldBoxes().blocked : scrollLocked()) break;
     }
+    observer.disconnect();
     go(0);
     await frame();
     await frame();
@@ -910,11 +1084,14 @@
 
   async function at({ y, first, wait }) {
     const mine = state;
+    if (first) showFixed(mine);
     go(y);
     await frame();
     await frame();
     stillMine(mine);
-    const { fixed, sticky, blocked } = heldBoxes();
+    const began = performance.now();
+    const found = [];
+    const { fixed: held, sticky, over, blocked } = heldBoxes(found);
     const covered = !state.panel && blocked;
     if (covered && !first)
       return { ...identity(), covered: true, words: [], moving: [] };
@@ -926,23 +1103,49 @@
         left: "auto",
         right: "auto",
       });
-    if (!first) hide(fixed);
-    const pictures = await picturesReady(wait, mine);
+    // The first screen keeps its bars, but not a banner over the words.
+    const leaveOut = !first ? held : covered || state.panel ? [] : over;
+    hide(leaveOut);
+    const fixed = held.filter((element) => !leaveOut.includes(element));
+    // From here on, only what the page itself changes.
+    mine.stale = false;
+    mine.observer?.disconnect();
+    mine.observer = new MutationObserver(() => (mine.stale = true));
+    mine.observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    const looked = performance.now();
+    const pictures = await picturesReady(wait, mine, found);
     finishMotion();
+    if (mine.observer.takeRecords().length) mine.stale = true;
+    mine.observer.disconnect();
+    const settled = performance.now();
     if (!first) {
-      const late = heldBoxes();
+      // An unchanged page needs no second search. `check` searches again after
+      // the photograph in any case, and refuses a box that was missed here.
+      const late = heldBoxes(undefined, mine.stale);
       if (late.blocked)
         return { ...identity(), covered: true, words: [], moving: [] };
       hide(late.fixed);
     }
+    const searched = performance.now();
     await frame();
     await frame();
     stillMine(mine);
+    const reading = performance.now();
     const { underTop, ...read } = readWords();
+    // Milliseconds, for the timings in the save window's console.
+    const took = {
+      boxes: looked - began + searched - settled,
+      pictures: settled - looked,
+      words: performance.now() - reading,
+    };
     let limit = viewHeight();
     // A box low in the window, or over some words, hides what the next screen
     // can show. End this one above it.
-    if (first && !covered && !state.panel) {
+    if (first && !covered && !state.panel && pageHeight() > viewHeight()) {
       for (const box of fixed)
         for (const { top } of visibleParts(box))
           if (top > innerHeight * 0.4) limit = Math.min(limit, top - 2);
@@ -954,6 +1157,8 @@
       limit: Math.floor(limit),
       pictures,
       moving: movingBoxes(),
+      fixed: first ? fixed.flatMap(paintedParts) : [],
+      took,
       ...read,
       // An overlay that scrolls with the page still hides what is under it.
       buried: read.under > 20 && read.under > read.words.length,
@@ -963,7 +1168,12 @@
   /** Only see-through: hiding it any other way takes away a reader's cursor. */
   function hide(boxes) {
     for (const element of boxes)
-      change(element, { opacity: "0", transition: "none" });
+      change(element, { opacity: "0", transition: "none" }, state.hidden);
+  }
+
+  function showFixed(saved) {
+    for (const [element, entry] of saved.hidden) putBack(element, entry);
+    saved.hidden.clear();
   }
 
   /** After the photograph: which words have moved, changed or faded since. */
@@ -993,7 +1203,12 @@
       )
         moved.push(index);
     });
-    const late = fading || (!first && heldBoxes().fixed.length > 0);
+    const held = heldBoxes();
+    const late =
+      fading ||
+      (first
+        ? !state.panel && !held.blocked && held.over.length > 0
+        : held.fixed.length > 0);
     return { ...identity(), moved, late };
   }
 
@@ -1007,7 +1222,9 @@
         orders[ids.get(node)] = index;
     }
     const quote = quoteBottom();
-    return { orders, quoteBottom: quote };
+    // Known in size by now: it is only slow, and would be there next time.
+    const coming = [...state.late].some(({ naturalWidth }) => naturalWidth > 0);
+    return { orders, quoteBottom: quote, coming };
   }
 
   function restore() {
@@ -1015,6 +1232,8 @@
     const saved = state;
     const same = samePage();
     state = null;
+    saved.observer?.disconnect();
+    showFixed(saved);
     for (const [element, entry] of [...saved.changed].reverse())
       putBack(element, entry);
     for (const animation of saved.paused) {

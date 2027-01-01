@@ -29,6 +29,8 @@ export function createOwnerEntry(options: {
   operatorPort: number;
   sessionAbsoluteMs: number;
   sessionIdleMs: number;
+  /** The shared Authoring adapter is configured on this listener. */
+  authoringAvailable?: boolean;
 }) {
   const { catalog, subject, port } = options;
   if (
@@ -185,7 +187,13 @@ export function createOwnerEntry(options: {
       async register() {
         throw denied();
       },
-      routes(app, _downtime, authoringGated, sharedSignOut) {
+      routes(
+        app,
+        _downtime,
+        authoringGated,
+        sharedSignOut,
+        youtubeComments = false,
+      ) {
         app.addHook("onRequest", async (request, reply) => {
           reply
             .header("cache-control", "no-store")
@@ -249,13 +257,17 @@ export function createOwnerEntry(options: {
               registered: true,
               user: { id: user.id, displayName: user.displayName },
               csrfToken: csrf,
+              ...(options.authoringAvailable
+                ? { authoringAvailable: true }
+                : {}),
               canStartProjects: await catalog.canStartProjects({
                 userId: user.id,
                 externalSubject: subject,
               }),
               ...(authoringGated
-                ? { authoringGated: authoringGated(request) }
+                ? { authoringGated: authoringGated(request, user.id) }
                 : {}),
+              ...(youtubeComments ? { youtubeComments: true } : {}),
             };
           } catch (error) {
             // Status is a snapshot, not a protected action. Only a missing or
