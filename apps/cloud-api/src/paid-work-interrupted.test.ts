@@ -1003,6 +1003,45 @@ describe("paid job recovery by source and service (#1281)", () => {
     expect(fake.send).toHaveBeenCalledTimes(1);
     expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
   });
+  it("allows a fresh Start after canceling paid work awaiting an answer", async () => {
+    const input = await newSource("fr");
+    const payload = {
+      name: "Paid transcription awaiting an answer",
+      inputs: [input],
+      acceptedEstimateMicros: 1_000_000,
+      ...batchOptions(["transcription"]),
+      submissionId: randomUUID(),
+    };
+    const first = await post("transcription-batches", payload);
+    expect(first.status).toBe(201);
+    const item = one(first.body);
+    const sourceId = item.catalogVideoId!;
+    await expect(work()).resolves.toBe("actionable");
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: true,
+      job: { id: item.id, state: "blocked" },
+    });
+    const fresh = { ...payload, submissionId: randomUUID() };
+    expect((await post("transcription-batches", fresh)).status).toBe(409);
+    await cancel(item);
+    expect(await lookup(sourceId, "transcription")).toMatchObject({
+      blocksStart: false,
+      job: { id: item.id, state: "canceled" },
+    });
+    const next = await post("transcription-batches", fresh);
+    expect(next.status).toBe(201);
+    const resumed = one(next.body);
+    expect(resumed.id).not.toBe(item.id);
+    expect((await lookup(sourceId, "transcription")).blocksStart).toBe(true);
+    const replay = await post("transcription-batches", fresh);
+    expect(replay.status).toBe(201);
+    expect(one(replay.body).id).toBe(resumed.id);
+    // The already paid original can be reused; admission never buys it again.
+    expect(paid.transcription).toBe(1);
+    expect(await charged(item, "transcription")).toEqual([transcriptionMicros]);
+    expect(await work()).toBe("idle");
+    expect(paid.transcription).toBe(1);
+  });
   it.each(["received", "dropped"] as const)(
     "recovers the same paid job after a %s Start response without paying twice",
     async (reply) => {

@@ -5249,6 +5249,11 @@ export class SharedProjectCatalog {
     for (const row of result.rows) {
       const item = mapBatchItem(row);
       latest ??= item;
+      // Canceling an item awaiting an answer leaves its job in
+      // needs_user_action. The canceled receipt must not block a new Start;
+      // another non-canceled item for that job will still be considered.
+      if (item.state === "canceled" && row.job_state === "needs_user_action")
+        continue;
       // The batch item is also the receipt when a language decision has kept
       // admission from creating a job. A terminal unpaid failure can be
       // started again; never replace an in-flight or usable completed job.
