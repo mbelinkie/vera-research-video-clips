@@ -2193,6 +2193,11 @@ fieldset.cloud-translation-consent label {
   touch-action: none;
 }
 
+.stills-crop-handle:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
 .stills-crop-handle[data-crop-corner="nw"] {
   top: 0;
   left: 0;

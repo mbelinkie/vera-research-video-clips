@@ -77,6 +77,7 @@ import {
   derivePlayerRangeTranscriptAttachment,
   deriveTranscriptSelection,
   normalizeTranscriptFixture,
+  normalizeWebVttCaption,
 } from "@research-video/transcript";
 
 import { createMigratedCloudTestDatabase } from "../../../tests/fixtures/migrated-cloud-database.ts";
@@ -84,6 +85,7 @@ import multilingualFixture from "../../../tests/fixtures/transcripts/romanian-mu
 
 import { authenticateDevBearer, createCloudApi } from "./app.ts";
 import { createAuthoringResearchApi } from "./authoring-research.ts";
+import { cutClipFootage, remakeClipFootage } from "./clip-footage.ts";
 
 const apps = new Set<ReturnType<typeof createCloudApi>>();
 const databases = new Set<PGlite>();
@@ -1131,6 +1133,20 @@ describe("cloud API", () => {
         ],
       });
 
+      // The person who started the cut confirmed the source for it (#1189).
+      const confirmed = await database.query(
+        `SELECT clip_id, range_revision, made_by, confirmed_by
+         FROM clip_footage_confirmations`,
+      );
+      expect(confirmed.rows).toEqual([
+        {
+          clip_id: revised.id,
+          range_revision: 2,
+          made_by: "authoring_cut",
+          confirmed_by: owner.userId,
+        },
+      ]);
+
       // Every role may read the clip; only the ones that can edit may cut it.
       for (const [role, status] of [
         ["administrator", 422],
@@ -1281,6 +1297,199 @@ exec sleep 100
       privateUrl = await privateResearch.listen({ host: "127.0.0.1", port: 0 });
       const again = await cutClip(leftClip, await mint(owner));
       expect(again.status, await again.clone().text()).toBe(200);
+
+      // Cut a player-marked range over captions before timing its speech.
+      const captionVideo = {
+        ...video,
+        youtubeVideoId: "PlayerClip1",
+        canonicalUrl: "https://www.youtube.com/watch?v=PlayerClip1",
+      };
+      const captions = await normalizeWebVttCaption({
+        contents: Buffer.from(
+          "WEBVTT\n\n00:00.000 --> 00:02.000\nHello there world\n",
+        ),
+        videoId: captionVideo.youtubeVideoId,
+        language: "en",
+        source: "youtube-manual",
+        provider: "fixture",
+      });
+      const captionSource = await catalog.addVideo(
+        owner,
+        project.id,
+        captionVideo,
+        {
+          automaticLocalProcessing: false,
+        },
+      );
+      await publishReadFixture(
+        catalog,
+        store,
+        owner,
+        project.id,
+        captionSource.id,
+        captions,
+        "en",
+      );
+      const playerRange = {
+        sourceStartMs: 450,
+        sourceEndMs: 1500,
+        exportStartMs: 450,
+        exportEndMs: 1500,
+      };
+      const attachment = derivePlayerRangeTranscriptAttachment({
+        transcript: captions,
+        ...playerRange,
+      })!;
+      const marked = await call(cloudUrl, clipsPath, {
+        idempotencyKey: "player-footage-remake",
+        video: captionVideo,
+        selection: {
+          selectionType: "player_time_range",
+          origin: "manual_player",
+          speechStatus: "speech",
+          ...playerRange,
+          transcriptAttachment: attachment,
+        },
+        languageEvidence: buildClipLanguageEvidence({
+          original: captions,
+          english: captions,
+          startMs: attachment.transcriptStartMs,
+          endMs: attachment.transcriptEndMs,
+        }),
+        tags: [],
+        notes: "",
+      });
+      expect(marked.status, await marked.clone().text()).toBe(201);
+      const playerClip = ClipCandidateSchema.parse(await marked.json());
+      const playerAuthorization = await mint(owner);
+      const playerCut = await cutClip(playerClip, await mint(editor));
+      expect(playerCut.status, await playerCut.clone().text()).toBe(200);
+      const timing = (await catalog.claimWordTimingJob(owner, 120))!;
+      expect(timing.transcript.track.videoId).toBe(captionVideo.youtubeVideoId);
+      await expect(
+        catalog.completeWordTiming(owner, timing.jobId, {
+          attempt: timing.attempt,
+          artifactId: "fixture-player-cut",
+          tokens: timing.transcript.tokens.map((token, index) => ({
+            tokenId: token.id,
+            status: "acoustic",
+            startMs: index * 500 + 10,
+            endMs: index * 500 + 400,
+          })),
+        }),
+      ).resolves.toEqual({ outcome: "published" });
+      const timed = await catalog.getClipCandidate(
+        owner,
+        project.id,
+        playerClip.id,
+      );
+      expect(timed.selection).toMatchObject({
+        ...playerRange,
+        transcriptAttachment: { transcriptVersion: 2, timingPrecision: "word" },
+      });
+      const due = (await catalog.claimClipFootageRemake(owner, new Date()))!;
+      expect(due).toMatchObject({
+        clipId: playerClip.id,
+        clipVersion: timed.version,
+      });
+      // The timed cut goes where Authoring looks, beside the earlier cut.
+      const downloaded = acquireAuthorizedVideo.mock.calls.length;
+      const basisVersion = async () =>
+        (await catalog.getProjectRightsBasis(owner, project.id)).version;
+      const confirmedBasis = await basisVersion();
+      const remakeAt = (
+        clipVersion: number,
+        rightsBasisVersion = confirmedBasis,
+      ) =>
+        remakeClipFootage(
+          catalog,
+          {
+            ...due,
+            clipVersion,
+            rightsBasisVersion,
+          },
+          {
+            ...media,
+            exportDirectory: privateExports,
+            acquirer: { acquireAuthorizedVideo },
+          },
+          new AbortController().signal,
+        );
+      const inPlace = (clip: ClipCandidate) =>
+        join(privateExports, `${clip.id}-v${clip.version}`, `${clip.id}.mp4`);
+      const kept = await hashMediaFile(inPlace(playerClip));
+      await expect(remakeAt(timed.version + 1)).rejects.toThrow(
+        "no longer matches",
+      );
+      // Checked again at the download, not only when the remake was claimed.
+      await expect(remakeAt(timed.version, confirmedBasis + 1)).rejects.toThrow(
+        "rights basis changed",
+      );
+      await database.query(
+        "UPDATE project_members SET role = 'viewer' WHERE project_id = $1 AND user_id = $2",
+        [project.id, editor.userId],
+      );
+      const readTimed = await fetch(
+        `${privateUrl}${clipsPath}/${playerClip.id}`,
+        {
+          headers: { authorization: playerAuthorization },
+        },
+      );
+      expect(readTimed.status).toBe(200);
+      expect(await readTimed.json()).toMatchObject({
+        version: timed.version,
+        footageConfirmation: {
+          code: "fresh_confirmation_required",
+          reason: "confirmer_lost_access",
+        },
+      });
+      await expect(remakeAt(timed.version)).rejects.toThrow();
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(downloaded);
+      await database.query(
+        "UPDATE project_members SET role = 'editor' WHERE project_id = $1 AND user_id = $2",
+        [project.id, editor.userId],
+      );
+      await remakeAt(timed.version);
+      await remakeAt(timed.version);
+      await catalog.completeClipFootageRemake(owner, due);
+      expect(acquireAuthorizedVideo).toHaveBeenCalledTimes(downloaded + 1);
+      expect((await stat(inPlace(timed))).size).toBeGreaterThan(0);
+      expect(await hashMediaFile(inPlace(playerClip))).toBe(kept);
+
+      // A rights basis changed during a cut is not what that cut was confirmed on.
+      const onMade = vi.fn(async () => undefined);
+      await cutClipFootage(
+        catalog,
+        owner,
+        {
+          projectId: project.id,
+          clipIds: [secondClip.id],
+          expectedClipVersion: secondClip.version,
+          authorizationConfirmed: true,
+          authorization: "Bearer in-process",
+        },
+        {
+          ...media,
+          exportDirectory: privateExports,
+          acquirer: {
+            async acquireAuthorizedVideo(input) {
+              await catalog.updateProjectRightsBasis(owner, project.id, {
+                basis: "permission_on_file",
+                expectedVersion: confirmedBasis,
+                idempotencyKey: randomUUID(),
+              });
+              return acquireAuthorizedVideo(input);
+            },
+          },
+        },
+        new AbortController().signal,
+        onMade,
+      );
+      expect(await basisVersion()).toBe(confirmedBasis + 1);
+      expect(onMade).toHaveBeenCalledWith(
+        expect.objectContaining({ id: secondClip.id }),
+        confirmedBasis,
+      );
     } finally {
       await privateResearch?.close();
       await local?.close();

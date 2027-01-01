@@ -1,5 +1,4 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { rm } from "node:fs/promises";
 import {
   AuthenticationError,
   AuthorizationError,
@@ -11,31 +10,25 @@ import {
   hasPassageRectangles,
   type SharedProjectCatalog,
 } from "@research-video/catalog";
-import type { AppConfig } from "@research-video/config";
 import {
-  clipExportProviderMediaId,
   languagesEquivalent,
   type AuthenticatedActor,
   type ProjectRole,
 } from "@research-video/contracts";
 import type { CloudDatabase } from "@research-video/db-cloud";
-import {
-  createFullVideoAcquirer,
-  FfmpegVideoRangeRenderer,
-  FfprobeVideoInspector,
-} from "@research-video/media";
 import { z } from "zod";
 import { safeClipCutMessage } from "../../local-agent/src/app.ts";
-import {
-  cutLoggedClips,
-  type ClipCutterDependencies,
-} from "../../local-agent/src/clip-cutter.ts";
 import { ClipSourceDisabledError } from "../../local-agent/src/clip-cut-runtime.ts";
 import {
   createCloudApi,
   transcriptWorkspaceResponse,
   type CloudApiDependencies,
 } from "./app.ts";
+import {
+  cutClipFootage,
+  publishedTracks,
+  type ClipFootageMedia,
+} from "./clip-footage.ts";
 import { pdfPagePicturePath, QuotePicturePin } from "./pdf-import.ts";
 
 const credentialPath = "/internal/authoring/v1/credential";
@@ -111,64 +104,14 @@ type Admission = Pick<
   "personId" | "admissionGeneration"
 >;
 type Credential = Admission & { expiresAt: number };
-type CutMedia = Omit<ClipCutterDependencies, "catalog" | "transcripts">;
 type RunningCut = {
-  clips: ReturnType<typeof cutLoggedClips>;
+  clips: ReturnType<typeof cutClipFootage>;
   stop: AbortController;
   /** Callers still waiting. The last one to leave stops the cut. */
   callers: number;
 };
 const tryCutAgain = (code: string, message: string) =>
   Object.assign(new Error(message), { statusCode: 503, code });
-
-export function authoringCutMedia(config: AppConfig): CutMedia | undefined {
-  const acquirer = createFullVideoAcquirer({
-    mode: config.exportSourceProvider,
-    ytDlpPath: config.ytDlpPath,
-  });
-  if (!acquirer) return undefined;
-  return {
-    acquirer,
-    inspector: new FfprobeVideoInspector({ executable: config.ffprobePath }),
-    renderer: new FfmpegVideoRangeRenderer({
-      executable: config.ffmpegPath,
-      ffprobe: config.ffprobePath,
-    }),
-    exportDirectory: config.clipExportDir,
-    // A stopped yt-dlp can leave its own ffmpeg writing for a moment, so a
-    // folder that is briefly not empty is tried again before it is a failure.
-    removeScratch: (path) =>
-      rm(path, { recursive: true, maxRetries: 5, retryDelay: 200 }),
-  };
-}
-
-/** The current transcript, or one exact earlier or clip-timed version of it. */
-async function publishedTracks(
-  catalog: SharedProjectCatalog,
-  actor: AuthenticatedActor,
-  projectId: string,
-  videoId: string,
-  transcriptVersionId?: string,
-) {
-  const bundle = await catalog.getActiveTranscript(
-    actor,
-    projectId,
-    videoId,
-    transcriptVersionId,
-  );
-  const providerMediaId = bundle.manifest.videoId;
-  const tracks = await catalog.readPublishedClipEvidenceTracks(
-    actor,
-    projectId,
-    providerMediaId,
-    transcriptVersionId,
-  );
-  if (bundle.transcriptVersionId !== tracks.transcriptVersionId)
-    throw new CatalogConflictError(
-      "The active transcript changed during the read.",
-    );
-  return { bundle, providerMediaId, tracks };
-}
 
 export function createAuthoringResearchApi({
   database,
@@ -182,7 +125,7 @@ export function createAuthoringResearchApi({
 > & {
   database: Pick<CloudDatabase, "query">;
   secret: string;
-  cutMedia?: CutMedia | undefined;
+  cutMedia?: ClipFootageMedia | undefined;
   now?: () => number;
 }) {
   const { catalog } = dependencies;
@@ -403,63 +346,6 @@ export function createAuthoringResearchApi({
     );
   });
 
-  const startCut = (
-    actor: AuthenticatedActor,
-    request: Parameters<typeof cutLoggedClips>[0],
-    media: CutMedia,
-    signal: AbortSignal,
-  ) => {
-    const { projectId } = request;
-    return cutLoggedClips(
-      request,
-      {
-        ...media,
-        catalog: {
-          getAuthorizedClip: ({ clipId }) =>
-            catalog.getClipCandidate(actor, projectId, clipId),
-          isRightsBasisConfirmed: async () =>
-            (await catalog.getProjectRightsBasis(actor, projectId)).state ===
-            "confirmed",
-        },
-        transcripts: {
-          async getVerifiedTracks({ clip, sourceLanguageClass }) {
-            const own = await catalog.getClipTranscript(
-              actor,
-              projectId,
-              clip.id,
-            );
-            const { bundle, providerMediaId, tracks } = await publishedTracks(
-              catalog,
-              actor,
-              projectId,
-              clip.catalogVideoId,
-              own.transcriptVersionId,
-            );
-            if (
-              providerMediaId !== clipExportProviderMediaId(clip.video) ||
-              bundle.manifest.version !== clip.selection.transcriptVersion ||
-              (clip.video.sourceLanguage &&
-                bundle.manifest.sourceLanguage.toLowerCase() !==
-                  clip.video.sourceLanguage.toLowerCase())
-            )
-              throw new CatalogConflictError(
-                "The transcript does not match the logged clip.",
-              );
-            const { english, original, transcriptVersionId } = tracks;
-            return {
-              english,
-              transcriptVersionId,
-              ...(original && sourceLanguageClass !== "confirmed_english"
-                ? { original }
-                : {}),
-            };
-          },
-        },
-      },
-      signal,
-    );
-  };
-
   // Runs before the listener closes, so no cut outlives it or leaves files.
   app.addHook("preClose", async () => {
     closing = true;
@@ -504,14 +390,29 @@ export function createAuthoringResearchApi({
     }
     if (!cut) {
       const stop = new AbortController();
+      const confirmedAt = new Date(now());
       cut = {
         stop,
         callers: 0,
-        clips: startCut(
+        clips: cutClipFootage(
+          catalog,
           actor,
           { projectId, ...body, authorization: request.headers.authorization! },
           cutMedia,
           stop.signal,
+          // Without this record the clip only asks once more after timing.
+          (clip, rightsBasisVersion) =>
+            catalog
+              .recordAuthoringFootage(
+                actor,
+                projectId,
+                clip,
+                confirmedAt,
+                rightsBasisVersion,
+              )
+              .catch((error: unknown) =>
+                request.log.error(error, "Clip footage record failed."),
+              ),
         ).finally(() => runningCuts.delete(key)),
       };
       // Every caller may have left by the time it fails.

@@ -70,6 +70,35 @@ describe("failed article values", () => {
     }
   });
 
+  it("explains every extraction failure to a Viewer without suggesting writes", () => {
+    for (const reason of Object.keys(
+      webPageExtractionMessages,
+    ) as (keyof typeof webPageExtractionMessages)[]) {
+      const values = webPageFailedValues({
+        source: {
+          ...source,
+          details: { extraction: { status: "failed", reason } },
+        },
+        quotes: [],
+        quotesLoaded: true,
+        canWrite: false,
+        onTypeQuote: vi.fn(),
+        onEditQuote: vi.fn(),
+      });
+      expect(values.other.body).not.toMatch(
+        /typed quote|send the page|try again|check the address/i,
+      );
+      expect(values.other.body).toContain("Nothing was logged from it.");
+      const html = renderToStaticMarkup(
+        createElement(LiftedWebPageFailed, values),
+      );
+      expect(html).not.toMatch(
+        /typed quote|send the page|Try reading it again/i,
+      );
+      expect(html).toContain("Open original");
+    }
+  });
+
   it("says nothing was logged once the quotes have loaded and there are none (r14)", () => {
     const data = {
       source,

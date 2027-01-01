@@ -3,7 +3,7 @@
 // checkout; the ordinary suites cover the same rules with a stand-in.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
@@ -211,6 +211,109 @@ describe.skipIf(!canRunStack)("one front door over both real services", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+    }
+  }, 90_000);
+
+  it("RS1232 chooses a countdown in Research and reads the same saved setting in both modes", async () => {
+    const owner = await stack.signIn("owner");
+    const project = await stack.addProject(owner);
+    const folderRoot = await mkdtemp(
+      join(tmpdir(), "vera-countdown-research-"),
+    );
+    const folder = join(folderRoot, "synthetic-countdown");
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      await mkdir(folder);
+      const producer = await stack.openOwnerEntry();
+      const page = await context.newPage();
+      // A catalog Owner signed in via the ordinary fixture provider is not a
+      // Producer launcher session. Exercise the actual owner admission path.
+      await page.goto(producer.launcher, { waitUntil: "domcontentloaded" });
+      await page.waitForURL(`${producer.origin}/`);
+      const admission = await page.evaluate(async () => {
+        const response = await fetch("/cloud-api/api/session");
+        const session = await response.json();
+        return {
+          status: response.status,
+          entry: response.headers.get("x-vera-session-entry"),
+          authoringAvailable: session.authoringAvailable,
+          authoringGated: session.authoringGated,
+        };
+      });
+      expect(admission).toEqual({
+        status: 200,
+        entry: "owner",
+        authoringAvailable: true,
+        authoringGated: false,
+      });
+      await page.goto(`${producer.origin}/p/${project}/research`);
+      await page.locator(".research-frame-header").waitFor();
+      expect(page.url()).toBe(`${producer.origin}/p/${project}/research`);
+      const png = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 16;
+        canvas.height = 9;
+        canvas.getContext("2d")!.fillRect(0, 0, 1, 1);
+        return canvas.toDataURL("image/png").split(",")[1]!;
+      });
+      for (const n of [1, 2])
+        await writeFile(
+          join(folder, `frame_${n}.png`),
+          Buffer.from(png, "base64"),
+        );
+      const openResearchCard = async () => {
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-nav="video"]').click();
+        return page.locator('[data-sub="wot"]');
+      };
+      const row = await openResearchCard();
+      await row.locator("[data-wot-choose]").waitFor({ state: "visible" });
+      await row.locator('input[type="file"]').setInputFiles(folder);
+      await expect
+        .poll(() => row.locator("[data-wot-folder]").textContent(), {
+          timeout: 20_000,
+        })
+        .toBe("synthetic-countdown");
+      await expect
+        .poll(() => row.locator('[data-ps-saved="wot"]').textContent())
+        .toBe("Saved.");
+      await page.reload();
+      const reopened = await openResearchCard();
+      await expect
+        .poll(() => reopened.locator("[data-wot-folder]").textContent())
+        .toBe("synthetic-countdown");
+      await page.goto(`${producer.origin}/p/${project}/authoring`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator("[data-gear]").click();
+      await page.locator('[data-set-nav="video"]').click();
+      await expect
+        .poll(() =>
+          page.locator('[data-sub="wot"] [data-wot-folder]').textContent(),
+        )
+        .toBe("synthetic-countdown");
+      // An ordinary sign-in is not offered Authoring, so the same project says
+      // why there is no chooser. Waiting here for one is what timed out before.
+      stack.next.who = "owner";
+      const ordinary = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+      });
+      try {
+        const other = await ordinary.newPage();
+        await other.goto(`${stack.origin}/auth/login`);
+        await other.goto(`${stack.origin}/p/${project}/research`);
+        await other.locator("[data-gear]").click();
+        await other.locator('[data-set-nav="video"]').click();
+        const card = other.locator('[data-sub="wot"]');
+        await card.getByText(/^Authoring is unavailable\./u).waitFor();
+        expect(await card.locator("[data-wot-choose]").count()).toBe(0);
+      } finally {
+        await ordinary.close();
+      }
+    } finally {
+      await context.close();
+      await rm(folderRoot, { recursive: true, force: true });
     }
   }, 90_000);
 

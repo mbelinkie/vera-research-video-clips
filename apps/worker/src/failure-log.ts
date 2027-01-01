@@ -5,7 +5,10 @@ import { CatalogConflictError } from "@research-video/catalog";
 import { WorkerControlPlaneError } from "./worker.ts";
 
 export type WorkerFailureStage =
-  "getting the audio" | "timing the words" | "saving the result";
+  | "getting the audio"
+  | "timing the words"
+  | "making the footage again"
+  | "saving the result";
 
 type FailureContext = {
   stage: WorkerFailureStage;

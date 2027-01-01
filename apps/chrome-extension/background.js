@@ -198,10 +198,12 @@ function sameSourceUrl(contextUrl, currentUrl, youtube) {
   return safePageUrl(currentUrl) === contextUrl;
 }
 
-async function captureContext(tabId, requireActive, windowId) {
+async function captureContext(tabId, requireActive, windowId, menuSource) {
   const tab = requireActive
     ? await activeTab(tabId, false, windowId)
     : await sourceTab(tabId);
+  if (menuSource && (await exactUrlDigest(tab.url)) !== menuSource.urlDigest)
+    throw new CaptureSafetyError("The capture page changed. Reopen the menu.");
   const url = safePageUrl(tab.url ?? "");
   if (!url || tab.windowId === undefined)
     throw new Error("The capture page has no safe URL");
@@ -209,6 +211,7 @@ async function captureContext(tabId, requireActive, windowId) {
     tabId: tab.id,
     windowId: tab.windowId,
     url,
+    title: textField(menuSource ? menuSource.title : tab.title, 500),
     navigationKey: null,
     viewport: null,
     documentId: null,
@@ -476,6 +479,7 @@ function youtubeSessionValue(record) {
   return {
     requestId: record.payload.requestId,
     url: record.payload.url,
+    ...(record.payload.title && { title: record.payload.title }),
     ...(record.payload.initialMoment === true && { initialMoment: true }),
     binding: record.binding,
     expiresAt: record.expiresAt,
@@ -552,6 +556,7 @@ async function restoreYouTubeRecord(requestIdValue) {
       kind: "youtube",
       requestId: requestIdValue,
       url: stored.url,
+      ...(stored.title && { title: stored.title }),
       ...(stored.initialMoment === true && { initialMoment: true }),
     },
     binding: stored.binding,
@@ -812,6 +817,7 @@ async function captureYouTube(context) {
     kind: "youtube",
     requestId: context.requestId,
     url,
+    ...(context.title && { title: context.title }),
   };
 }
 
@@ -960,6 +966,11 @@ async function warnEverywhere() {
 }
 
 const toolbarSaves = new ToolbarSaves({
+  // An extension worker inspector or browser test can install this in memory.
+  // The installed extension has no listener and never sends timing data.
+  get captureTimingSink() {
+    return globalThis.veraCaptureTimingSink;
+  },
   store: toolbarSaveStore(),
   id: requestId,
   connection: boundToolbarConnection,
@@ -1151,7 +1162,7 @@ const toolbarSaves = new ToolbarSaves({
   async forgetQueue(job) {
     await saves.forgetToolbar(job.binding, job.id);
   },
-  async longPage(job, tab, progress) {
+  async longPage(job, tab, progress, { timings, onRestored } = {}) {
     // openPage and the image pipeline use extension worker APIs and
     // OffscreenCanvas; there is no document or second visible window.
     const active = await activeTab(tab.id, false, tab.windowId);
@@ -1198,6 +1209,8 @@ const toolbarSaves = new ToolbarSaves({
         photograph: (taken) => opened.photograph(taken),
         quote: job.kind === "quote",
         onProgress: progress,
+        timings,
+        onRestored,
         onTimeLimit: () => {
           timed = true;
         },
@@ -1362,7 +1375,14 @@ async function acceptSave(save, paired) {
   return id;
 }
 
-async function startCapture({ kind, tabId, sourceUrl, title, binding }) {
+async function startCapture({
+  kind,
+  tabId,
+  sourceUrl,
+  title,
+  binding,
+  menuSource,
+}) {
   const initialMoment = kind === "youtube-moment";
   if (initialMoment) kind = "youtube";
   if (kind === "page" || kind === "pdf") {
@@ -1376,7 +1396,9 @@ async function startCapture({ kind, tabId, sourceUrl, title, binding }) {
   }
   const context = await captureContext(
     tabId,
-    kind === "quote" || kind === "page",
+    Boolean(menuSource) || kind === "quote" || kind === "page",
+    menuSource?.windowId,
+    menuSource,
   );
   context.requestId = requestId();
   let payload;
@@ -1411,7 +1433,7 @@ async function actionKindForTab(tab) {
   return "quote";
 }
 
-async function invokeCapture(kind, tabId, sourceUrl, title) {
+async function invokeCapture(kind, tabId, sourceUrl, title, menuSource) {
   const original = await chromeApi()
     .tabs.get(tabId)
     .catch(() => null);
@@ -1434,6 +1456,7 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
       sourceUrl,
       title,
       binding,
+      menuSource,
     });
     await rememberFailedAction(undefined);
     return result;
@@ -1446,7 +1469,8 @@ async function invokeCapture(kind, tabId, sourceUrl, title) {
             tabId,
             sourceUrl,
             title,
-            urlDigest: await exactUrlDigest(original.url),
+            urlDigest:
+              menuSource?.urlDigest ?? (await exactUrlDigest(original.url)),
             binding,
             expiresAt: Date.now() + PENDING_CAPTURE_TTL_MS,
           }
@@ -1761,11 +1785,17 @@ chromeApi().runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void (async () => {
-      // Only for a page the menu itself read as an ordinary web page.
       const read =
         Number.isInteger(message.tabId) &&
         /^[0-9a-f]{64}$/u.test(message.urlDigest);
       if (isWebSave(kind) && read) return acceptMenuSave(kind, message);
+      if (read && (kind === "youtube" || kind === "youtube-moment")) {
+        return invokeCapture(kind, message.tabId, undefined, undefined, {
+          windowId: message.windowId,
+          urlDigest: message.urlDigest,
+          title: message.title,
+        });
+      }
       const tab = await activeTab(undefined, true, message.windowId);
       const selectedKind = kind ?? (await actionKindForTab(tab));
       if (

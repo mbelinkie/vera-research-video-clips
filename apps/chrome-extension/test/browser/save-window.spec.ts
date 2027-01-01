@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import {
   accepted,
   codes,
@@ -12,6 +13,14 @@ import {
 // The whole path with the extension's own permissions: the toolbar button,
 // the native popup, the durable worker, and what reaches VERA. Only the test server is pregranted.
 type Lab = Awaited<ReturnType<typeof openLab>>;
+type TimingSample = {
+  milestones: Record<string, number>;
+  wholePage: Record<string, number>;
+};
+type TimingWorker = typeof globalThis & {
+  veraCaptureTimingSink?: (sample: TimingSample) => void;
+  captureTimingSample?: TimingSample;
+};
 const test = base.extend<{ real: Lab }>({
   real: async ({}, use) => {
     const real = await openLab({ engine: false });
@@ -41,12 +50,20 @@ async function openHelper({ context, id }: Lab, page: Page) {
   return helper;
 }
 
-/** Drive the actual native popup, then assert it closes without a second window. */
+/** Drive the actual native popup and check where the action opens. */
 async function menu(
   lab: Lab,
   page: Page,
   action:
-    "page" | "quote" | "retry" | "keep" | "inspect" | "unfinished" | "settings",
+    | "page"
+    | "quote"
+    | "retry"
+    | "keep"
+    | "inspect"
+    | "unfinished"
+    | "settings"
+    | "youtube"
+    | "youtube-moment",
   expected?: string,
   note?: string,
 ) {
@@ -54,6 +71,8 @@ async function menu(
   const helper = await openHelper(lab, page);
   const cdp = await context.browser()!.newBrowserCDPSession();
   const existing = new Set(context.pages());
+  const video = action === "youtube" || action === "youtube-moment";
+  const title = video ? await page.title() : undefined;
   try {
     await helper.waitForFunction(
       () =>
@@ -69,8 +88,28 @@ async function menu(
       id,
       targetId: targetInfos.find(({ url }) => url === page.url())!.targetId,
     });
+    if (video) {
+      await helper.waitForFunction(
+        (title) =>
+          (window as any).chrome.extension
+            .getViews({ type: "popup" })[0]
+            ?.document.querySelector("#source-title")?.textContent === title,
+        title,
+        { polling: 100, timeout: 10_000 },
+      );
+      const laterTitle = "A later tab title";
+      await page.evaluate((title) => (document.title = title), laterTitle);
+      await expect
+        .poll(() =>
+          lab.worker.evaluate(async (url) => {
+            const tabs = await (globalThis as any).chrome.tabs.query({});
+            return tabs.find((tab: { url?: string }) => tab.url === url)?.title;
+          }, page.url()),
+        )
+        .toBe(laterTitle);
+    }
     await helper.waitForFunction(
-      ({ action, expected, host, note }) => {
+      ({ action, expected, host, note, title }) => {
         const [popup] = (window as any).chrome.extension.getViews({
           type: "popup",
         }) as Window[];
@@ -143,6 +182,8 @@ async function menu(
           button.closest("[hidden]")
         )
           return false;
+        if (title && doc.querySelector("#source-title")?.textContent !== title)
+          return false;
         if (note !== undefined) {
           const field =
             doc.querySelector<HTMLTextAreaElement>("#toolbar-note")!;
@@ -152,7 +193,7 @@ async function menu(
         button.click();
         return true;
       },
-      { action, expected, host: new URL(page.url()).hostname, note },
+      { action, expected, host: new URL(page.url()).hostname, note, title },
       { polling: 100, timeout: 20_000 },
     );
     await helper.waitForFunction(
@@ -162,6 +203,7 @@ async function menu(
       undefined,
       { polling: 100, timeout: 20_000 },
     );
+    if (video) return;
     if (action !== "settings")
       expect(
         context.pages().filter((candidate) => !existing.has(candidate)),
@@ -177,6 +219,84 @@ async function menu(
     await cdp.detach();
     await helper.close();
   }
+}
+
+for (const mode of ["moment", "whole video", "ad playing"]) {
+  test(`Save video shows the menu title and inline radio buttons with ${mode}`, async ({
+    real,
+  }) => {
+    await connect(real);
+    const title = "Synthetic video about the harbor";
+    const url = "https://www.youtube.com/watch?v=M7lc1UVf-VE";
+    const page = await real.context.newPage();
+    const media = await readFile("tests/fixtures/media/synthetic-4s.mp4");
+    await real.context.route("https://www.youtube.com/**", (route) =>
+      route.request().url() === url
+        ? route.fulfill({
+            contentType: "text/html",
+            body: `<!doctype html><title>${title}</title>
+              <div class="html5-video-player${mode === "ad playing" ? " ad-showing" : ""}">
+                <video width="320" height="180" src="/fixture.mp4"></video>
+              </div>`,
+          })
+        : route.fulfill({ contentType: "video/mp4", body: media }),
+    );
+    await page.goto(url);
+    await expect
+      .poll(() =>
+        page
+          .locator("video")
+          .evaluate((video: HTMLVideoElement) => video.readyState),
+      )
+      .toBeGreaterThanOrEqual(2);
+    const [save] = await Promise.all([
+      real.context.waitForEvent("page", (candidate) =>
+        candidate.url().includes("/confirm.html#"),
+      ),
+      menu(real, page, mode === "moment" ? "youtube-moment" : "youtube"),
+    ]);
+
+    const moment = save.getByRole("radio", {
+      name:
+        mode === "moment"
+          ? /^Moment at /
+          : mode === "ad playing"
+            ? "Moment unavailable while an ad is playing."
+            : "Moment",
+      exact: true,
+    });
+    const whole = save.getByRole("radio", { name: "Whole video" });
+    await expect(mode === "moment" ? moment : whole).toBeChecked();
+    if (mode === "ad playing") await expect(moment).toBeDisabled();
+    await expect
+      .soft(save.locator("#source"))
+      .toHaveText(`${title} · www.youtube.com`);
+    for (const radio of [moment, whole]) {
+      await expect(radio).toBeVisible();
+      const { width, height, gap, verticalOffset } = await radio.evaluate(
+        (input) => {
+          const dot = input.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(input.nextSibling!);
+          const label = range.getBoundingClientRect();
+          return {
+            width: dot.width,
+            height: dot.height,
+            gap: label.left - dot.right,
+            verticalOffset: Math.abs(
+              dot.top + dot.height / 2 - (label.top + label.height / 2),
+            ),
+          };
+        },
+      );
+      expect.soft(width).toBeGreaterThanOrEqual(10);
+      expect.soft(width).toBeLessThanOrEqual(18);
+      expect.soft(height).toBeGreaterThanOrEqual(10);
+      expect.soft(height).toBeLessThanOrEqual(18);
+      expect.soft(gap).toBeGreaterThan(0);
+      expect.soft(verticalOffset).toBeLessThanOrEqual(2);
+    }
+  });
 }
 
 const press = (lab: Lab, page: Page, kind: "page" | "quote") =>
@@ -329,10 +449,38 @@ test("the quick picture is accepted before the whole page", async ({
   real,
 }) => {
   await connect(real, true);
+  await real.worker.evaluate(() => {
+    const worker = globalThis as TimingWorker;
+    worker.veraCaptureTimingSink = (sample) => {
+      worker.captureTimingSample = sample;
+    };
+  });
   const page = await openPage(real.context, real.server.url("rtl"));
   await press(real, page, "page");
   await expect.poll(() => captures(real).length).toBe(1);
   await state(real, "saved");
+  const sample = () =>
+    real.worker.evaluate(
+      () => (globalThis as TimingWorker).captureTimingSample,
+    );
+  await expect.poll(sample).toBeDefined();
+  const { milestones, wholePage } = (await sample())!;
+  const phases = [
+    "quickReceipt",
+    "longStart",
+    "tabRestored",
+    "longReady",
+    "longSend",
+    "longReceipt",
+  ];
+  const elapsed = phases.map((phase) => {
+    const ms = milestones[phase];
+    if (ms === undefined) throw new Error(`Missing timing for ${phase}`);
+    return ms;
+  });
+  expect(elapsed).toEqual([...elapsed].sort((a, b) => a - b));
+  expect(wholePage.screenCount).toBeGreaterThan(0);
+  expect(wholePage.restore).toBeGreaterThanOrEqual(0);
   expect(savedPages(real)).toHaveLength(1);
   const quick = captures(real)[0]!;
   const whole = savedPages(real)[0]!;
@@ -779,6 +927,8 @@ test("Settings shows the account, when it ends, the real shortcuts and Disconnec
   const settings = await real.context.newPage();
   await settings.goto(`chrome-extension://${real.id}/options.html`);
   await expect(settings.locator("#heading")).toHaveText("Settings");
+  await expect(settings.locator("#origin")).toHaveCSS("min-height", "34px");
+  await expect(settings.locator("#origin")).toHaveCSS("padding-inline", "10px");
   await expect(settings.locator("#account")).toHaveText("Synthetic account");
   await expect(settings.locator("#expires")).toContainText("20");
   const shortcuts = await real.worker.evaluate(async () =>
