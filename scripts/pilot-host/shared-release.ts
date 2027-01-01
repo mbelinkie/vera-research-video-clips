@@ -273,7 +273,8 @@ async function drill(h: SharedHost) {
   );
 }
 
-/** Nightly backup of both services: drain, copy, verify, open again. With
+/** The closed backup of both services: drain, copy, verify, open again. Since
+ * #1239 the host uses it only for the weekly drill. With
  * `drill` it also proves the copy restores. A failure still brings the
  * unchanged services back, then reports it. */
 export async function runSharedNightlyBackup(

@@ -21,6 +21,7 @@ import { MemoryTranscriptObjectStore } from "@research-video/storage";
 import { describe, expect, it } from "vitest";
 
 import { createCloudApi } from "../../apps/cloud-api/src/app.ts";
+import { rendererContentSecurityPolicy } from "../../apps/desktop/src/renderer-csp.ts";
 import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-database.ts";
 import { confirmRightsBasis } from "../fixtures/rights-basis.ts";
 
@@ -454,11 +455,33 @@ else {
     );
     expect(player).toContain("target.postMessage(");
     expect(player).toContain("playerOrigin,");
-    expect(main).toContain("script-src 'self';");
-    expect(main).not.toMatch(/script-src[^;]*https:/u);
     const sharedPolicy = html.match(/content="(default-src[^"]+)"/u)?.[1];
     expect(sharedPolicy).toBeDefined();
-    expect(main).toContain(`"${sharedPolicy}"`);
+    expect(main).toContain(
+      '"content-security-policy": rendererContentSecurityPolicy(url.pathname)',
+    );
+    for (const path of ["/", "/index.html", "/assets/main.js"]) {
+      const policy = rendererContentSecurityPolicy(path);
+      expect(policy).toContain("script-src 'self';");
+      expect(policy).not.toMatch(/script-src[^;]*https:/u);
+      expect(policy).toBe(sharedPolicy);
+    }
+    const workerPolicy = rendererContentSecurityPolicy(
+      "/assets/pdf-ocr-worker-test.js",
+    );
+    expect(workerPolicy).toContain("script-src 'self' 'wasm-unsafe-eval';");
+    expect(workerPolicy).not.toMatch(/script-src[^;]*https:/u);
+    expect(workerPolicy).not.toContain("'unsafe-eval'");
+  });
+
+  it("serves packaged PDF module workers with a JavaScript MIME type", () => {
+    expect(main).toContain('"content-type": contentType(extname(filePath))');
+    expect(main).toContain('"x-content-type-options": "nosniff"');
+    const mimeSwitch = main.slice(main.indexOf("function contentType("));
+    expect(mimeSwitch).toMatch(
+      /case "\.js":\s*case "\.mjs":\s*return "text\/javascript; charset=utf-8";/u,
+    );
+    expect(mimeSwitch).toContain('return "application/octet-stream";');
   });
 
   it("identifies bounded YouTube player requests with the installed app ID", () => {

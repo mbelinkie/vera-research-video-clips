@@ -1,3 +1,4 @@
+import { createPendingPdfLinks } from "./pending-pdf-links.ts";
 import { act, StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -69,11 +70,13 @@ describe("project expiry draft registry", () => {
   it("restores an actual intake owner's typed address without making a request", async () => {
     const request = vi.fn(async () => new Response(null, { status: 500 }));
     const registry = new ProjectDraftRegistry();
+    const pendingPdfLinks = createPendingPdfLinks();
     function Dialog() {
       vi.stubGlobal("HTMLElement", window.HTMLElement);
       vi.stubGlobal("HTMLTextAreaElement", window.HTMLTextAreaElement);
       return (
         <AddSourceDialog
+          pendingPdfLinks={pendingPdfLinks}
           request={request}
           projectId="fixture-project"
           canWrite

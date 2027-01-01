@@ -88,6 +88,7 @@ import {
 } from "./still-workspace-values.ts";
 import { StillsWorkspace } from "./stills-workspace.tsx";
 import type { BulkIntakePolicy } from "./source-bulk-intake-panel.tsx";
+import { createPendingPdfLinks } from "./pending-pdf-links.ts";
 import "./add-source-short-window.css";
 import { useSourceReason, type PendingSourceReason } from "./source-reason.ts";
 import {
@@ -272,6 +273,10 @@ export function ResearchProject({
     () =>
       researchRequest({ authorization, csrfToken, onUnavailable, isCurrent }),
     [authorization, csrfToken, onUnavailable, isCurrent, userId],
+  );
+  const pendingPdfLinks = useMemo(
+    () => createPendingPdfLinks(),
+    [request, projectId, userId],
   );
   const scopedTarget =
     openTarget?.projectId === projectId &&
@@ -1120,6 +1125,7 @@ export function ResearchProject({
             key={JSON.stringify([projectId, authorization, csrfToken, userId])}
             request={request}
             authorization={authorization}
+            pendingPdfLinks={pendingPdfLinks}
             website={browserSession}
             {...(bulkPolicy ? { bulkPolicy } : {})}
             bulkDraft={bulkDraftRef.current}

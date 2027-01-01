@@ -33,6 +33,7 @@ import {
   markJournalReplaced,
   readSurvivingJournal,
   type LaterChange,
+  type MaintenanceStage,
   type SurvivingJournal,
 } from "./authority-journal.ts";
 import { closedProject } from "./authority-receipts.ts";
@@ -945,7 +946,7 @@ async function readEvidence(
       throw new Error(
         `The backup folder holds vera-shared-${id}.verabk, which this journal has never seen. The journal is an old copy, or belongs to another installation.`,
       );
-    if (seen.fence.epoch > manifest.fence.epoch)
+    if (isNewerStage(seen, stage))
       newerBackups.push(`vera-shared-${id}.verabk`);
   }
   return {
@@ -957,6 +958,16 @@ async function readEvidence(
     others,
   };
 }
+
+/** Closing for a backup ends an epoch; the hourly ones are all taken within the
+ * next, and say when (#1239). */
+export const isNewerStage = (
+  other: Pick<MaintenanceStage, "fence" | "takenAt">,
+  own: Pick<MaintenanceStage, "fence" | "takenAt">,
+) =>
+  other.fence.epoch !== own.fence.epoch
+    ? other.fence.epoch > own.fence.epoch
+    : (other.takenAt ?? "") > (own.takenAt ?? "");
 
 /** Everything a confirmed run needs, before anything is stopped. */
 async function prepareTarget(

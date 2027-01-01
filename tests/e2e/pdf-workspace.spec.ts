@@ -11,6 +11,7 @@ import { createMigratedCloudTestDatabase } from "../fixtures/migrated-cloud-data
 import {
   firstPdfLine,
   longPdfFixture,
+  ocrPdfFixture,
   pdfFixture,
   restrictedPdfFixture,
   scannedPdfFixture,
@@ -90,7 +91,9 @@ async function pdfWorkspaceScenario(
     | "first-hit"
     | "handles"
     | "selection-edges"
-    | "citation",
+    | "citation"
+    | "ocr"
+    | "ocr-scan-only",
 ) {
   const database = await createMigratedCloudTestDatabase();
   const catalog = new SharedProjectCatalog(
@@ -127,6 +130,15 @@ async function pdfWorkspaceScenario(
     }
     const research = await makeProject("PDF research");
     const secondProject = await makeProject("Other research");
+    if (readerCheck === "ocr" || readerCheck === "ocr-scan-only") {
+      const keyword = await cloud.inject({
+        method: "POST",
+        url: `/api/projects/${research}/keywords`,
+        headers,
+        payload: { label: "Scanned evidence", idempotencyKey: randomUUID() },
+      });
+      expect(keyword.statusCode, keyword.body).toBe(201);
+    }
     if (readerCheck === "review") {
       for (const label of [
         "storm surge",
@@ -374,24 +386,27 @@ async function pdfWorkspaceScenario(
     await page.getByLabel("PDF file").setInputFiles({
       name: "Public record.pdf",
       mimeType: "application/pdf",
-      buffer: longReport
-        ? longPdfFixture()
-        : readerCheck === "keyboard" ||
-            readerCheck === "review" ||
-            readerCheck === "first-hit" ||
-            readerCheck === "handles" ||
-            readerCheck === "selection-edges"
-          ? longPdfFixture(4, readerCheck === "review")
-          : followup === "restricted"
-            ? restrictedPdfFixture()
-            : pdfFixture(
-                firstPdfLine,
-                false,
-                tallPageHeight,
-                followup,
-                undefined,
-                viewerCopy,
-              ),
+      buffer:
+        readerCheck === "ocr" || readerCheck === "ocr-scan-only"
+          ? ocrPdfFixture(readerCheck === "ocr-scan-only")
+          : longReport
+            ? longPdfFixture()
+            : readerCheck === "keyboard" ||
+                readerCheck === "review" ||
+                readerCheck === "first-hit" ||
+                readerCheck === "handles" ||
+                readerCheck === "selection-edges"
+              ? longPdfFixture(4, readerCheck === "review")
+              : followup === "restricted"
+                ? restrictedPdfFixture()
+                : pdfFixture(
+                    firstPdfLine,
+                    false,
+                    tallPageHeight,
+                    followup,
+                    undefined,
+                    viewerCopy,
+                  ),
     });
     await page.getByRole("button", { name: "Add source", exact: true }).click();
     // Adding stays on Sources (#1176); the new row is opened from the list.
@@ -400,6 +415,147 @@ async function pdfWorkspaceScenario(
       .click();
 
     const page1 = workspace.getByRole("group", { name: "PDF page 1" });
+    if (readerCheck === "ocr" || readerCheck === "ocr-scan-only") {
+      const recognize = workspace.getByRole("button", {
+        name:
+          readerCheck === "ocr-scan-only"
+            ? "Recognize text"
+            : "Recognize text on PDF page 1",
+        exact: true,
+      });
+      const find = workspace.getByRole("textbox", { name: "Find in this PDF" });
+      await expect(recognize).toBeEnabled();
+      await find.fill("Scanned evidence");
+      await expect(
+        workspace.getByText(
+          readerCheck === "ocr-scan-only"
+            ? "Not searched: 1 image-only page"
+            : "Not searched: 2 image-only pages",
+        ),
+      ).toBeVisible();
+      await recognize.click();
+      await expect(
+        workspace.getByText("Recognized text on page 1.", { exact: true }),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        "Scanned",
+      );
+      await expect(
+        workspace.getByText("Not searched: 1 image-only page"),
+      ).toHaveCount(readerCheck === "ocr-scan-only" ? 0 : 1);
+      await expect(workspace.locator(".pdf-find-count")).toHaveText("1 of 1");
+      await expect(page1.locator(".pdf-find-active").first()).toBeVisible();
+      await expect(page1.locator(".pdf-ocr-keyword").first()).toBeVisible();
+      await expect(recognize).toHaveCount(0);
+      await find.fill("");
+      await workspace
+        .getByRole("combobox", { name: "Zoom", exact: true })
+        .selectOption("1.5");
+      await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
+        "Scanned",
+      );
+      const first = page1.locator(".pdf-text-layer span").first();
+      const second = page1.locator(".pdf-text-layer span").nth(1);
+      await first.scrollIntoViewIfNeeded();
+      const a = await first.boundingBox();
+      const b = await second.boundingBox();
+      if (!a || !b) throw new Error("Missing recognized word geometry");
+      await page.mouse.move(a.x + 1, a.y + a.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x + b.width - 1, b.y + b.height / 2, {
+        steps: 12,
+      });
+      await page.mouse.up();
+      const form = workspace.getByRole("form", { name: "Log PDF quote" });
+      await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+      const note = "Retain this recognized passage while editing its citation.";
+      if (readerCheck === "ocr-scan-only") {
+        await form.getByRole("button", { name: "Add topics or note" }).click();
+        await form
+          .getByRole("textbox", { name: "Note", exact: true })
+          .fill(note);
+        await page
+          .getByLabel("Publisher", { exact: true })
+          .fill("Revised Press");
+        await page.getByRole("button", { name: "Save citation" }).click();
+        await expect(page.getByText("Citation saved.")).toBeVisible();
+        await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+        await expect(
+          form.getByRole("textbox", { name: "Note", exact: true }),
+        ).toHaveValue(note);
+        await page
+          .getByRole("button", { name: "← Sources", exact: true })
+          .click();
+        await expect(workspace).toHaveCount(0);
+        await page
+          .getByRole("button", { name: "Public record.pdf", exact: true })
+          .click();
+        await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
+        await expect(
+          form.getByRole("textbox", { name: "Note", exact: true }),
+        ).toHaveValue(note);
+        await expect(
+          form.getByRole("button", { name: "Clear", exact: true }),
+        ).toBeEnabled();
+        expect(quotePosts).toBe(0);
+      }
+      await form.getByRole("button", { name: "Log quote · Q" }).click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(savedQuotes).toHaveLength(1);
+      if (readerCheck === "ocr-scan-only") {
+        expect(savedQuotes).toMatchObject([
+          {
+            notes: note,
+            content: { text: "Scanned evidence", highlight: { page: 1 } },
+          },
+        ]);
+      }
+      expect(quotePosts).toBe(1);
+      await expect(
+        workspace
+          .getByLabel("Saved PDF quotes")
+          .getByRole("button", { name: /^Scanned evidence/ }),
+      ).toBeVisible();
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      await workspace
+        .getByLabel("Saved PDF quotes")
+        .getByRole("button", { name: /^Scanned evidence/ })
+        .click();
+      await expect(
+        workspace.getByRole("img", { name: "Saved picture of PDF page 1" }),
+      ).toBeVisible();
+      expect(quotePosts).toBe(1);
+      await workspace.getByRole("button", { name: "Back to PDF" }).click();
+      if (readerCheck === "ocr-scan-only") return;
+      const number = workspace.getByRole("textbox", {
+        name: /PDF page number/,
+      });
+      await number.fill("2");
+      await number.press("Enter");
+      const native = workspace.getByRole("group", { name: "PDF page 2" });
+      await expect(native.locator(".pdf-text-layer span").first()).toHaveText(
+        "Native evidence",
+      );
+      await expect(
+        workspace.getByRole("button", { name: "Recognize text on PDF page 2" }),
+      ).toHaveCount(0);
+      await number.fill("3");
+      await number.press("Enter");
+      const blank = workspace.getByRole("button", {
+        name: "Recognize text on PDF page 3",
+      });
+      await blank.click();
+      await expect(
+        workspace
+          .getByRole("alert")
+          .filter({ hasText: "Could not recognize text on page 3." }),
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(blank).toBeEnabled();
+      expect(quotePosts).toBe(1);
+      return;
+    }
     if (readerCheck === "citation") {
       await expect(page1.locator(".pdf-text-layer span").first()).toHaveText(
         firstPdfLine,
@@ -2482,6 +2638,242 @@ for (const height of [8000, 14400] as const) {
   });
 }
 
+test("#1027 replays a cancelled committed PDF link across Add entry paths, but not after confirmation or a scope change", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const database = await createMigratedCloudTestDatabase();
+  const catalog = new SharedProjectCatalog(
+    database,
+    new MemoryTranscriptObjectStore(),
+  );
+  const cloud = createCloudApi({
+    catalog,
+    authenticate: authenticateDevBearer,
+    publicPdfReader: async () => pdfFixture(firstPdfLine),
+  });
+  const link = "https://example.org/cancelled.pdf";
+  const owner = randomUUID();
+  const other = randomUUID();
+  const auth = (user: string) => ({
+    authorization: `Bearer ${user}|fixture:${user}`,
+  });
+  const writes: {
+    projectId: string;
+    authorization: string | undefined;
+    key: string;
+    sourceId: string;
+  }[] = [];
+  // One barrier per cancelled request: wait only after real catalog commit.
+  let held: { promise: Promise<void>; release: () => void } | undefined;
+  function holdNextReceipt() {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => (release = resolve));
+    held = { promise, release };
+  }
+  let deliveredOrDiscarded = 0;
+  try {
+    for (const user of [owner, other]) {
+      const registered = await cloud.inject({
+        method: "POST",
+        url: "/api/session/register",
+        headers: auth(user),
+        payload: { displayName: `PDF researcher ${user}` },
+      });
+      expect(registered.statusCode, registered.body).toBe(200);
+    }
+    async function project(name: string) {
+      const created = await cloud.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: auth(owner),
+        payload: { name },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      return created.json<{ id: string }>().id;
+    }
+    const first = await project("PDF retry project");
+    const second = await project("Other PDF retry project");
+    // Synthetic existing membership: use the same project for the account
+    // boundary rather than conflating an account change with a project change.
+    await database.query(
+      "INSERT INTO project_members (project_id,user_id,role) VALUES ($1,$2,'editor')",
+      [second, other],
+    );
+    async function rows(projectId: string) {
+      const response = await cloud.inject({
+        url: `/api/projects/${projectId}/sources`,
+        headers: auth(owner),
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<{ id: string; kind: string }[]>();
+    }
+    await page.route("**/cloud-api/api/**", async (route) => {
+      const request = route.request();
+      const target = new URL(request.url());
+      const url = target.pathname.slice("/cloud-api".length) + target.search;
+      const headers = await request.allHeaders();
+      const isPdf =
+        request.method() === "POST" && url.endsWith("/pdfs/from-url");
+      const barrier = isPdf ? held : undefined;
+      const response = await cloud.inject({
+        method: request.method() as "GET" | "POST" | "PATCH" | "DELETE",
+        url,
+        headers,
+        ...(request.postDataBuffer()
+          ? { payload: request.postDataBuffer()! }
+          : {}),
+      });
+      if (isPdf) {
+        expect(response.statusCode, response.body).toBe(201);
+        const body = request.postDataJSON() as {
+          url: string;
+          idempotencyKey: string;
+        };
+        expect(body.url).toBe(link);
+        writes.push({
+          projectId: url.split("/")[3]!,
+          authorization: headers.authorization,
+          key: body.idempotencyKey,
+          sourceId: response.json<{ id: string }>().id,
+        });
+      }
+      if (barrier) {
+        await barrier.promise;
+        // The user already cancelled; discard the receipt like a lost network
+        // response. Chromium may already have cancelled the intercepted route.
+        await route.abort().catch(() => {});
+        deliveredOrDiscarded++;
+        return;
+      }
+      await route.fulfill({
+        status: response.statusCode,
+        body: response.rawPayload,
+        ...(response.headers.etag
+          ? { headers: { etag: String(response.headers.etag) } }
+          : {}),
+        ...(response.headers["content-type"]
+          ? { contentType: String(response.headers["content-type"]) }
+          : {}),
+      });
+    });
+
+    async function connect(user: string, projectId: string) {
+      await page
+        .getByLabel("Development session credential")
+        .fill(auth(user).authorization);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.getByLabel("Target project").selectOption(projectId);
+    }
+    const dialog = page.getByRole("dialog", { name: "Add a source" });
+    const workspace = page.getByLabel("PDF workspace");
+    async function submit(entry: "Link" | "PDF") {
+      await page.getByRole("button", { name: "+ Add source" }).click();
+      await dialog.getByRole("tab", { name: entry, exact: true }).click();
+      if (entry === "PDF") {
+        await dialog.getByRole("radio", { name: "Public URL" }).click();
+        await dialog.getByLabel("PDF URL").fill(link);
+      } else await dialog.getByLabel("Link", { exact: true }).fill(link);
+      await dialog
+        .getByRole("button", { name: "Add source", exact: true })
+        .click();
+    }
+    async function cancelCommitted(entry: "Link" | "PDF", count: number) {
+      holdNextReceipt();
+      await submit(entry);
+      await expect.poll(() => writes.length).toBe(count);
+      await expect(dialog.getByRole("status")).toHaveText("Saving…");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      const discarded = deliveredOrDiscarded;
+      held!.release();
+      held = undefined;
+      await expect.poll(() => deliveredOrDiscarded).toBe(discarded + 1);
+      await expect(workspace).toHaveCount(0);
+    }
+    async function confirmed(entry: "Link" | "PDF", count: number) {
+      await submit(entry);
+      await expect.poll(() => writes.length).toBe(count);
+      await expect(dialog).toHaveCount(0);
+      await expect(workspace).toHaveCount(0);
+      // Injected requests have no runtime worker. Prepare the retained PDF
+      // pages through the same durable path as the other reader fixtures.
+      while (await catalog.library.runPdfPreparationOnce(preparePdfPage)) {}
+      // Adding stays on Sources. Open the confirmed row by ID because a
+      // deliberate repeat can have the same title as the original.
+      const { sourceId } = writes[count - 1]!;
+      await page
+        .locator(`[data-srow="${sourceId}"]`)
+        .getByRole("button", { name: link, exact: true })
+        .click();
+      await expect(workspace).toBeVisible();
+      await expect(
+        workspace
+          .getByRole("group", { name: "PDF page 1" })
+          .locator(".pdf-text-layer span")
+          .first(),
+      ).toHaveText(firstPdfLine, { timeout: 30_000 });
+      await page
+        .getByRole("button", { name: "← Sources", exact: true })
+        .click();
+      await expect(workspace).toHaveCount(0);
+    }
+
+    await page.goto("/");
+    await connect(owner, first);
+    await cancelCommitted("Link", 1);
+    expect(await rows(first)).toMatchObject([
+      { id: writes[0]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Retry by the other entry path: same key, same actual stored row.
+    await confirmed("PDF", 2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(await rows(first)).toMatchObject([
+      { id: writes[0]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Confirmation retires the pending intent; deliberate repeat is a new PDF.
+    await confirmed("Link", 3);
+    expect(writes[2]!.key).not.toBe(writes[1]!.key);
+    expect(writes[2]!.sourceId).not.toBe(writes[1]!.sourceId);
+    expect((await rows(first)).map(({ id }) => id).sort()).toEqual(
+      [writes[0]!.sourceId, writes[2]!.sourceId].sort(),
+    );
+
+    // Leave a new, unanswered intent behind before changing project.
+    await cancelCommitted("PDF", 4);
+    await page.getByLabel("Target project").selectOption(second);
+    await cancelCommitted("Link", 5);
+    expect(writes[4]).toMatchObject({
+      projectId: second,
+      authorization: auth(owner).authorization,
+    });
+    expect(writes[4]!.key).not.toBe(writes[3]!.key);
+    expect(await rows(second)).toMatchObject([
+      { id: writes[4]!.sourceId, kind: "pdf" },
+    ]);
+
+    // Change the development credential in the same browser document and
+    // project: even a module-global registry must not leak the old key.
+    await connect(other, second);
+    await confirmed("PDF", 6);
+    expect(writes[5]).toMatchObject({
+      projectId: second,
+      authorization: auth(other).authorization,
+    });
+    expect(writes[5]!.key).not.toBe(writes[4]!.key);
+    expect((await rows(second)).map(({ id }) => id).sort()).toEqual(
+      [writes[4]!.sourceId, writes[5]!.sourceId].sort(),
+    );
+    expect(new Set(writes.map(({ key }) => key)).size).toBe(5);
+  } finally {
+    held?.release();
+    await cloud.close();
+    await database.close();
+  }
+});
+
 test("Viewer finds across printed PDF pages and copies exact words with citation without logging", async ({
   page,
 }) => {
@@ -2598,5 +2990,35 @@ test("#1005 Shift+Right and a held handle cross the PDF page break", async ({
     false,
     false,
     "selection-edges",
+  );
+});
+
+test("RS-1233 recognizes raster PDF text locally, finds and quotes it, and permits retry on blank pages", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "ocr",
+  );
+});
+
+test("RS-1233 recognized words in an entirely scanned PDF retain an unfinished quote through citation edits and reopening", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await pdfWorkspaceScenario(
+    page,
+    false,
+    undefined,
+    undefined,
+    false,
+    false,
+    "ocr-scan-only",
   );
 });

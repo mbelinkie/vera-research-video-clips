@@ -87,9 +87,11 @@ export async function verifySharedArchiveFiles(
     throw refuse();
   if (
     (await hashFile(join(root, "catalog.dump"))) !== manifest.sqlDumpSha256 ||
-    !isDeepStrictEqual(
-      manifest.inventory.pictures,
-      manifest.assets.pictures.map(({ file: _file, ...pin }) => pin),
+    // Besides these it may hold pictures that only an unsaved edit names.
+    !manifest.inventory.pictures.every((pin) =>
+      manifest.assets.pictures.some(({ file: _file, ...kept }) =>
+        isDeepStrictEqual(kept, pin),
+      ),
     )
   )
     throw refuse();

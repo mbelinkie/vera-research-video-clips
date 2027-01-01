@@ -22,7 +22,7 @@ const catalog = new SharedProjectCatalog(
 );
 const control = new LanguageServiceControlPlane(db, now);
 const actors = Object.fromEntries(
-  ["mira", "jonah", "wren", "viewer"].map((name) => [
+  ["mira", "jonah", "wren", "viewer", "outsider"].map((name) => [
     name,
     { userId: randomUUID(), externalSubject: `fixture:${name}` },
   ]),
@@ -253,6 +253,72 @@ it("asks, approves and starts one translation over HTTP without leaking spending
     items: [{ state: "queued" }],
   });
   expect(started.text).not.toMatch(figures);
+  const lookup = `?sourceId=${sourceId}&service=translation`;
+  for (const who of ["mira", "jonah", "wren", "viewer"]) {
+    const recovered = await call(who, lookup, undefined, "paid-service-jobs");
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({
+      blocksStart: true,
+      job: { id: started.body.items[0].id, batchId: started.body.batch.id },
+    });
+    expect(recovered.text).not.toMatch(figures);
+  }
+  expect(
+    (await call("unknown", lookup, undefined, "paid-service-jobs")).status,
+  ).toBe(401);
+  expect(
+    (await call("outsider", lookup, undefined, "paid-service-jobs")).status,
+  ).toBe(403);
+  const otherProject = await catalog.createProject(actors.mira!, {
+    name: "Other harbor",
+  });
+  const foreignLookup = () =>
+    app.inject({
+      method: "GET",
+      url: `/api/projects/${otherProject.id}/paid-service-jobs${lookup}`,
+      headers: { authorization: "mira" },
+    });
+  expect((await foreignLookup()).statusCode).toBe(404);
+  const sharedSource = await catalog.addVideo(actors.mira!, otherProject.id, {
+    youtubeVideoId: "Kriolu00001",
+    canonicalUrl: "https://www.youtube.com/watch?v=Kriolu00001",
+    title: "Kriolu interview",
+  });
+  expect(sharedSource.id).toBe(sourceId);
+  const isolated = await foreignLookup();
+  expect(isolated.statusCode).toBe(200);
+  expect(isolated.json()).toEqual({ job: null, blocksStart: false });
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${randomUUID()}&service=translation`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${sourceId}&service=narration`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await call(
+        "mira",
+        `?sourceId=${sourceId}&service=transcription`,
+        undefined,
+        "paid-service-jobs",
+      )
+    ).body,
+  ).toEqual({ job: null, blocksStart: false });
+
   expect(
     (
       await db.query(

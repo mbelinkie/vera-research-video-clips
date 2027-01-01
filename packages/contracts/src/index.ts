@@ -6600,6 +6600,11 @@ export const PaidServiceSchema = z.enum([
   "translation",
   "narration",
 ]);
+/** Research owns paid video processing, not Authoring narration. */
+export const PaidServiceJobQuerySchema = z.strictObject({
+  sourceId: IdSchema,
+  service: z.enum(["transcription", "translation"]),
+});
 export const PaidServicePolicySchema = z.enum([
   "off",
   "approval_required",
@@ -8106,6 +8111,15 @@ export const TranscriptionBatchItemSchema = BatchPreflightItemSchema.extend({
     })
     .optional(),
 });
+
+/** A durable, source-scoped receipt, independent of the batch list and its cap.
+ * blocksStart describes duplicate-work protection, not permission to spend. */
+export const PaidServiceJobLookupSchema = z.strictObject({
+  job: TranscriptionBatchItemSchema.nullable(),
+  blocksStart: z.boolean(),
+});
+export type PaidServiceJobLookup = z.infer<typeof PaidServiceJobLookupSchema>;
+export type PaidServiceJobQuery = z.infer<typeof PaidServiceJobQuerySchema>;
 
 export const TranscriptionBatchProgressSchema = z.object({
   total: z.number().int().nonnegative(),

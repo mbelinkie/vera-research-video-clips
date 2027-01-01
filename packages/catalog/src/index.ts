@@ -92,6 +92,9 @@ import {
   type PaidServiceRequest,
   type PaidServiceRequestEstimate,
   type PaidServiceRequestList,
+  PaidServiceJobLookupSchema,
+  type PaidServiceJobLookup,
+  type PaidServiceJobQuery,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
   OwnProjectAccessSchema,
@@ -5283,6 +5286,100 @@ export class SharedProjectCatalog {
   ) {
     await this.authorize(actor, projectId, "write", true);
     return this.paidRequests.startContext(projectId, actor.userId, requestId);
+  }
+
+  /** Paid job recovery is independent of the newest worklist item, batch
+   * visibility and the submitter's identity. No provider call or spending
+   * information is needed to recover the item. */
+  async lookupPaidServiceJob(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: PaidServiceJobQuery,
+  ): Promise<PaidServiceJobLookup> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const source = await this.database.query(
+          "SELECT 1 FROM project_videos WHERE project_id=$1 AND video_id=$2",
+          [projectId, query.sourceId],
+        );
+        if (!source.rows.length)
+          throw new CatalogNotFoundError("Video source not found.");
+        return this.findPaidServiceJob(projectId, query);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  private async findPaidServiceJob(
+    projectId: string,
+    { sourceId, service }: PaidServiceJobQuery,
+  ): Promise<PaidServiceJobLookup> {
+    const result = await this.database.query<DbRow>(
+      `SELECT bi.*, j.state AS job_state,
+              j.payload->'translationConsent'->>'provider' AS translation_provider
+       FROM transcription_batch_items bi
+       JOIN transcription_batches b ON b.id=bi.batch_id
+       LEFT JOIN jobs j ON j.id=bi.job_id AND j.project_id=b.project_id
+       WHERE b.project_id=$1 AND bi.catalog_video_id=$2
+         AND bi.preflight_status='ready'
+         AND (($3='transcription' AND b.transcription_grant_id IS NOT NULL
+               AND (j.id IS NULL OR j.payload ? 'transcriptionGrantId'))
+           OR ($3='translation' AND b.translation_grant_id IS NOT NULL
+               AND (j.id IS NULL OR j.payload ? 'translationGrantId')))
+         AND (bi.job_id IS NOT NULL OR bi.state='needs_language_confirmation')
+       ORDER BY bi.created_at DESC, bi.id DESC`,
+      [projectId, sourceId, service],
+    );
+    let latest: TranscriptionBatchItem | null = null;
+    for (const row of result.rows) {
+      const item = mapBatchItem(row);
+      latest ??= item;
+      // Canceling an item awaiting an answer leaves its job in
+      // needs_user_action. The canceled receipt must not block a new Start;
+      // another non-canceled item for that job will still be considered.
+      if (item.state === "canceled" && row.job_state === "needs_user_action")
+        continue;
+      // The batch item is also the receipt when a language decision has kept
+      // admission from creating a job. A terminal unpaid failure can be
+      // started again; never replace an in-flight or usable completed job.
+      let blocksStart =
+        item.state === "needs_language_confirmation" ||
+        ["queued", "claimed", "processing", "needs_user_action"].includes(
+          String(row.job_state),
+        );
+      // A completed local fallback or a settled unsuccessful paid attempt is
+      // not a completed paid result. Recover a live operation or a successful
+      // provider result even if the worker failed before publication. An
+      // explicitly canceled job retains the existing new-Start policy (#1023).
+      if (!blocksStart && item.jobId && item.state !== "canceled") {
+        const operationId =
+          service === "transcription"
+            ? item.jobId
+            : row.translation_provider
+              ? deterministicProviderOperationId(
+                  item.jobId,
+                  "translation",
+                  String(row.translation_provider),
+                )
+              : undefined;
+        if (operationId) {
+          const operations = await this.database.query(
+            `SELECT 1 FROM cloud_provider_operations
+             WHERE id=$1 AND project_id=$2 AND service=$3
+               AND state IN ('staging','submitted','running','succeeded')`,
+            [operationId, projectId, service],
+          );
+          blocksStart = operations.rows.length > 0;
+        }
+      }
+      if (blocksStart)
+        return PaidServiceJobLookupSchema.parse({ job: item, blocksStart });
+    }
+    return PaidServiceJobLookupSchema.parse({
+      job: latest,
+      blocksStart: false,
+    });
   }
 
   /** The YouTube ID of a source in this project, for a fresh length lookup. */
@@ -16734,6 +16831,28 @@ export class SharedProjectCatalog {
         throw new CatalogInvalidRequestError(
           "The batch must match the approved source and provider.",
         );
+      }
+      // A new submission ID (reload, lost reply or second tab) is not
+      // evidence of new paid work. Check the durable source/service receipt
+      // under the same project lock as admission. Ordinary multi-source
+      // batches and deliberate starts after unpaid terminal failure retain
+      // their existing rules; an exact submission replay returned above.
+      const paidSource = input.items[0]?.catalogVideoId;
+      if (
+        input.submission &&
+        !input.paidStart &&
+        input.items.length === 1 &&
+        consents.length === 1 &&
+        paidSource
+      ) {
+        const prior = await this.findPaidServiceJob(input.projectId, {
+          sourceId: paidSource,
+          service: consents[0]!.service,
+        });
+        if (prior.blocksStart)
+          throw new CatalogConflictError(
+            "Paid work already exists for this source and service. Reload its existing job before starting again.",
+          );
       }
       if (consents.length) {
         if (input.chromeRequestId)

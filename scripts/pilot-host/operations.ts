@@ -78,13 +78,23 @@ import {
   onlyReservationsSince,
   type AuthorityJournal,
   type JournalCheckpoint,
+  type MaintenanceStage,
 } from "./authority-journal.ts";
 import {
   withReverifiedBackupPublication,
   withVerifiedHistoricalArchive,
 } from "./shared-historical-archive.ts";
-import type { SharedDatabaseIdentity } from "./shared-admission-fence.ts";
-import type { ReconciliationInput } from "./authority-reconciliation.ts";
+import type {
+  AdmissionFence,
+  AdmissionIdentity,
+  SharedDatabaseIdentity,
+} from "./shared-admission-fence.ts";
+import {
+  readAuthorityAtSnapshot,
+  type ReconciliationInput,
+} from "./authority-reconciliation.ts";
+import { sharedReleaseDigests } from "./shared-backup-inventory.ts";
+import type { CanonicalAuthority } from "./shared-canonical-baseline.ts";
 import { sharedMaintenanceRefusal } from "./shared-maintenance.ts";
 
 const run = promisify(execFile);
@@ -105,12 +115,9 @@ export type HostSettings = {
   drillPgUrl?: string;
   publicOrigin?: string;
   monitor?: MonitorConfig;
-  /** #1237: the shared backup closes both services, so it stays nightly. */
-  sharedCatalog?: boolean;
 };
 
 export const BACKUP_STALE_HOURS = 3;
-export const SHARED_BACKUP_STALE_HOURS = 36;
 export const DRILL_STALE_DAYS = 8;
 
 const inside = (parent: string, child: string) => {
@@ -140,7 +147,6 @@ export function hostSettings(
   };
   const settings: HostSettings = {
     home: absolute("PILOT_HOME"),
-    ...(env.PILOT_SHARED_CATALOG === "on" && { sharedCatalog: true }),
     monitor: monitorConfig(env),
     pgUrl: need("PILOT_PG_URL"),
     transcriptionEnabled: env.PILOT_TRANSCRIPTION_ENABLED === "true",
@@ -195,7 +201,7 @@ const stateFile = (s: HostSettings, name: string) =>
   join(s.home, "state", `${name}.json`);
 
 type RunRecord = { at: string; message?: string; [key: string]: unknown };
-type RunState = { lastSuccess?: RunRecord; lastFailure?: RunRecord };
+export type RunState = { lastSuccess?: RunRecord; lastFailure?: RunRecord };
 
 export async function recordRun(
   s: HostSettings,
@@ -237,6 +243,7 @@ async function withLock<T>(
   s: HostSettings,
   name: "backup" | "drill",
   work: () => Promise<T>,
+  waitMs = 0,
 ): Promise<T> {
   await ensurePrivateDir(join(s.home, "state"));
   const path = join(s.home, "state", `${name}.lock`);
@@ -261,19 +268,38 @@ async function withLock<T>(
       await handle.close();
     }
   };
-  try {
-    await take();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  for (const until = Date.now() + waitMs; ;) {
+    try {
+      await take();
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
     const holder = await readState<GateOwner>(path);
     if (
       holder &&
       typeof holder === "object" &&
       (await ownerStillRunning(holder))
-    )
-      throw new Error(`Another ${name} is already running (pid ${holder.pid})`);
+    ) {
+      if (Date.now() >= until)
+        throw new Error(
+          `Another ${name} is already running (pid ${holder.pid})`,
+        );
+      await sleep(500);
+      continue;
+    }
+    // Two jobs can start in the same second: a lock that was only just made may
+    // not say yet whose it is.
+    if (!holder || typeof holder !== "object") {
+      const made = await lstat(path).catch(() => undefined);
+      if (!made || Date.now() - made.mtimeMs < 5_000) {
+        await sleep(500);
+        continue;
+      }
+    }
     await rm(path, { force: true });
     await take();
+    break;
   }
   try {
     // Leftovers from killed runs hold unencrypted working copies; remove them.
@@ -414,6 +440,11 @@ export type BackupResult = {
   pruned: string[];
 };
 
+/** Someone has to act first; a second try in three minutes changes nothing. */
+export class BackupNotPossible extends Error {
+  override readonly name = "BackupNotPossible";
+}
+
 export async function runBackup(
   s: HostSettings,
   now = new Date(),
@@ -425,48 +456,56 @@ export async function runBackup(
     reportMonitor?: (state: RunState) => Promise<void>;
     /** #287: the shared backup of both services, recorded the same way. */
     take?: () => Promise<BackupResult>;
+    /** #1239: how long to let an earlier one finish instead of failing. */
+    waitForLockMs?: number;
   } = {},
 ): Promise<BackupResult> {
-  return withLock(s, "backup", async () => {
-    const attempt =
-      options.take ??
-      (() => runBackupAttempt(s, now, options.offline ?? false));
-    const report = async () => {
-      const state = (await readState<RunState>(stateFile(s, "backup"))) ?? {};
-      await (
-        options.reportMonitor ??
-        ((state) => new Monitor(s.home, s.monitor).reportBackup(state))
-      )(state);
-    };
-    // Retry any unacknowledged latest outcome before a new run, while
-    // holding the backup lock. Notification errors never change the backup.
-    if (s.monitor?.backup) await report().catch(() => undefined);
-    try {
-      const result = await attempt().catch(async (error) => {
-        if (options.retry === false) throw error;
-        await (options.waitForRetry ?? sleep)(3 * 60_000);
-        return attempt();
-      });
-      const { name, bytes, sha256, pruned } = result;
-      await recordRun(
-        s,
-        "backup",
-        { ok: true, detail: { name, bytes, sha256, pruned: pruned.length } },
-        now,
-      );
-      await report().catch(() => undefined);
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await recordRun(s, "backup", { ok: false, message }, now);
-      await report().catch(() => undefined);
-      await (options.sendNotification ?? notify)(
-        "VERA Research backup FAILED",
-        message,
-      ).catch(() => undefined);
-      throw error;
-    }
-  });
+  return withLock(
+    s,
+    "backup",
+    async () => {
+      const attempt =
+        options.take ??
+        (() => runBackupAttempt(s, now, options.offline ?? false));
+      const report = async () => {
+        const state = (await readState<RunState>(stateFile(s, "backup"))) ?? {};
+        await (
+          options.reportMonitor ??
+          ((state) => new Monitor(s.home, s.monitor).reportBackup(state))
+        )(state);
+      };
+      // Retry any unacknowledged latest outcome before a new run, while
+      // holding the backup lock. Notification errors never change the backup.
+      if (s.monitor?.backup) await report().catch(() => undefined);
+      try {
+        const result = await attempt().catch(async (error) => {
+          if (options.retry === false || error instanceof BackupNotPossible)
+            throw error;
+          await (options.waitForRetry ?? sleep)(3 * 60_000);
+          return attempt();
+        });
+        const { name, bytes, sha256, pruned } = result;
+        await recordRun(
+          s,
+          "backup",
+          { ok: true, detail: { name, bytes, sha256, pruned: pruned.length } },
+          now,
+        );
+        await report().catch(() => undefined);
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await recordRun(s, "backup", { ok: false, message }, now);
+        await report().catch(() => undefined);
+        await (options.sendNotification ?? notify)(
+          "VERA Research backup FAILED",
+          message,
+        ).catch(() => undefined);
+        throw error;
+      }
+    },
+    options.waitForLockMs,
+  );
 }
 
 async function runBackupAttempt(
@@ -539,6 +578,188 @@ async function runBackupAttempt(
   }
 }
 
+type SharedBaseline = Awaited<ReturnType<AuthorityJournal["sealBaseline"]>>;
+/** `staging/backup` as one encrypted file, read back from where it was put. The
+ * journal knows of it before it exists, and vouches for it only afterwards. */
+async function publishSharedArchive(input: {
+  staging: string;
+  target: string;
+  key: Buffer;
+  baseline: SharedBaseline;
+  record(stage: Omit<MaintenanceStage, "fence" | "format">): Promise<void>;
+}) {
+  const { staging, target, key, baseline, record } = input;
+  const { checkpoint, manifestDigest } = baseline;
+  await writeState(join(staging, "backup", "baseline.json"), baseline);
+  const archive = join(staging, "archive.tar");
+  await tar(["-C", staging, "-cf", archive, "backup"]);
+  const plaintextDigest = await sha256File(archive);
+  const stage = {
+    checkpoint,
+    manifestDigest,
+    kind: "backup" as const,
+    evidenceDigest: plaintextDigest,
+  };
+  await record({ ...stage, stage: "prepared" });
+  await record({ ...stage, stage: "started" });
+  // Direct encrypted publication uses exclusive partial + no-replace link,
+  // fsync, and the exact operation filename. Verify the actual published
+  // bytes, not the local encrypted staging file.
+  await encryptFile(archive, target, key);
+  const encryptedDigest = await sha256File(target);
+  const readback = join(staging, "readback.tar");
+  await decryptFile(target, key, readback);
+  if (
+    (await sha256File(readback)) !== plaintextDigest ||
+    (await sha256File(target)) !== encryptedDigest
+  )
+    throw sharedMaintenanceRefusal();
+  const evidenceDigest = createHash("sha256")
+    .update(
+      JSON.stringify({ manifestDigest, plaintextDigest, encryptedDigest }),
+    )
+    .digest("hex");
+  await record({ ...stage, stage: "verified", evidenceDigest });
+  return { name: target, manifestDigest, encryptedDigest, evidenceDigest };
+}
+
+/** The broker holds its lock, or one change is pending, only for a moment. This
+ * never takes that lock: a broker that finds it taken closes both services. */
+async function quietJournal(journal: AuthorityJournal, waitMs = 15_000) {
+  for (const until = Date.now() + waitMs; ;) {
+    try {
+      const latest = await journal.verify();
+      if (!latest.pending.size) return latest;
+      if (Date.now() > until)
+        throw new Error("A membership change has not finished");
+    } catch (error) {
+      if (Date.now() > until) throw error;
+    }
+    await sleep(100);
+  }
+}
+
+/**
+ * #1239: the hourly backup of both services while people keep saving, by #1237's
+ * method. One exported snapshot covers both schemas, and stored files never
+ * change. The journal is not in the database, so it must be the same before and
+ * after that snapshot, and until the backup is recorded in it. Otherwise, or if
+ * a file was deleted meanwhile, this backup fails and nothing is kept of it.
+ *
+ * Nothing is closed. The fence only names the database, the opening it was
+ * taken under and this backup, in the form that every restore reads.
+ */
+export async function runSharedLiveBackup(input: {
+  settings: HostSettings;
+  identity: AdmissionIdentity;
+  operation: string;
+  operatorLogin: string;
+  operatorUrl: string;
+  journal: AuthorityJournal;
+  connectMaintenance: ReconciliationInput["connectMaintenance"];
+  retainedPicturesRoot: string;
+  releases: { research: string; authoring: string };
+  /** What this exact pair of releases may contain. */
+  approved: { roleAclDigest: string; schemaDigest: string };
+}) {
+  const { settings: s, journal, operation, retainedPicturesRoot } = input;
+  assertSharedBackupFolders(s, retainedPicturesRoot);
+  await assertDestination(s);
+  const key = await readKeyFile(s.keyFile);
+  const fence: AdmissionFence = {
+    format: 1,
+    ...input.identity,
+    operation,
+    mode: "closed",
+  };
+  const stagingRoot = join(s.home, "staging");
+  await ensurePrivateDir(stagingRoot);
+  const staging = join(stagingRoot, "shared-backup-" + operation);
+  await mkdir(staging, { mode: 0o700 });
+  try {
+    const latest = await quietJournal(journal);
+    const checkpoint: JournalCheckpoint = {
+      deployment: latest.deployment,
+      sequence: latest.sequence,
+      head: latest.head,
+      ceiling: latest.ceiling,
+    };
+    const unchanged = async () => {
+      if ((await quietJournal(journal)).head !== latest.head)
+        throw new Error(
+          "A member, a role or a project changed while the backup was copied. Nothing was kept of this backup, and nothing was closed.",
+        );
+    };
+    let authority: CanonicalAuthority | undefined;
+    const { manifestDigest, manifest } = await backupSharedPilot({
+      operatorUrl: input.operatorUrl,
+      operatorLogin: input.operatorLogin,
+      fence,
+      checkpoint,
+      releases: input.releases,
+      objectRoot: s.objectRoot,
+      retainedPicturesRoot,
+      destination: join(staging, "backup"),
+      live: async (snapshotId) => {
+        // First: a change that is only half in the snapshot has a clear reason.
+        await unchanged();
+        authority = await readAuthorityAtSnapshot(
+          { fence, latest, connectMaintenance: input.connectMaintenance },
+          snapshotId,
+        );
+      },
+    });
+    if (
+      !authority ||
+      createHash("sha256").update(JSON.stringify(authority)).digest("hex") !==
+        manifest.authorityDigest ||
+      !isDeepStrictEqual(
+        sharedReleaseDigests(manifest.inventory),
+        input.approved,
+      )
+    )
+      throw sharedMaintenanceRefusal();
+    await unchanged();
+    const baseline = await journal.sealBaseline({
+      format: 1,
+      fence,
+      checkpoint,
+      manifestDigest,
+      authority,
+    });
+    return await publishSharedArchive({
+      staging,
+      target: join(s.destination, `vera-shared-${operation}.verabk`),
+      key,
+      baseline,
+      record: async (stage) => {
+        await unchanged();
+        await journal.advanceMaintenanceStage({
+          ...stage,
+          format: 1,
+          fence,
+          takenAt: manifest.takenAt,
+        });
+      },
+    });
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+function assertSharedBackupFolders(s: HostSettings, picturesRoot: string) {
+  if (
+    ![s.home, s.destination, s.objectRoot, s.keyFile, picturesRoot].every(
+      isAbsolute,
+    ) ||
+    [s.home, s.objectRoot, picturesRoot].some((root) =>
+      overlapsBackupDestination(root, s.destination),
+    ) ||
+    inside(s.destination, s.keyFile)
+  )
+    throw sharedMaintenanceRefusal();
+}
+
 /** Trusted shared backup entrypoint. Deliberately not selected by legacy
  * scheduled backup/CLI: that path still refuses a shared catalog. No restart
  * or admission OPEN occurs on success or failure. */
@@ -559,21 +780,9 @@ export async function runSharedBackup(input: {
     retainedPicturesRoot,
     releases,
   } = input;
-  if (
-    resolve(s.home) !== resolve(maintenance.home) ||
-    ![
-      s.home,
-      s.destination,
-      s.objectRoot,
-      s.keyFile,
-      retainedPicturesRoot,
-    ].every(isAbsolute) ||
-    [s.home, s.objectRoot, retainedPicturesRoot].some((root) =>
-      overlapsBackupDestination(root, s.destination),
-    ) ||
-    inside(s.destination, s.keyFile)
-  )
+  if (resolve(s.home) !== resolve(maintenance.home))
     throw sharedMaintenanceRefusal();
+  assertSharedBackupFolders(s, retainedPicturesRoot);
   await assertDestination(s);
   const key = await readKeyFile(s.keyFile);
   return runSharedMaintenanceDrain(maintenance, async (drain, scope) => {
@@ -684,41 +893,13 @@ export async function runSharedBackup(input: {
         (await sha256File(join(backupRoot, "manifest.json"))) !== manifestDigest
       )
         throw sharedMaintenanceRefusal();
-      await writeState(join(backupRoot, "baseline.json"), baseline);
-      const archive = join(staging, "archive.tar");
-      await tar(["-C", staging, "-cf", archive, "backup"]);
-      const plaintextDigest = await sha256File(archive);
-      const stage = {
-        checkpoint,
-        manifestDigest,
-        kind: "backup" as const,
-        evidenceDigest: plaintextDigest,
-      };
-      await scope.recordStage(journal, { ...stage, stage: "prepared" });
-      await scope.recordStage(journal, { ...stage, stage: "started" });
-      // Direct encrypted publication uses exclusive partial + no-replace link,
-      // fsync, and the exact operation filename. Verify the actual published
-      // bytes, not the local encrypted staging file.
-      await encryptFile(archive, target, key);
-      const encryptedDigest = await sha256File(target);
-      const readback = join(staging, "readback.tar");
-      await decryptFile(target, key, readback);
-      if (
-        (await sha256File(readback)) !== plaintextDigest ||
-        (await sha256File(target)) !== encryptedDigest
-      )
-        throw sharedMaintenanceRefusal();
-      const evidenceDigest = createHash("sha256")
-        .update(
-          JSON.stringify({ manifestDigest, plaintextDigest, encryptedDigest }),
-        )
-        .digest("hex");
-      await scope.recordStage(journal, {
-        ...stage,
-        stage: "verified",
-        evidenceDigest,
+      return await publishSharedArchive({
+        staging,
+        target,
+        key,
+        baseline,
+        record: (stage) => scope.recordStage(journal, stage),
       });
-      return { name: target, manifestDigest, encryptedDigest, evidenceDigest };
     } finally {
       // Only this invocation's successfully created private staging directory.
       // Durable CLOSED, drain plan and independent stage records survive.
@@ -1346,10 +1527,7 @@ export async function collectStatus(
   if (!database) problems.push("PostgreSQL is not reachable");
   if (jobs.tunnel.loaded && !tunnelReady)
     problems.push("Tunnel is loaded but not connected to Cloudflare");
-  const staleHours = s.sharedCatalog
-    ? SHARED_BACKUP_STALE_HOURS
-    : BACKUP_STALE_HOURS;
-  if (backupAge === undefined || backupAge > staleHours)
+  if (backupAge === undefined || backupAge > BACKUP_STALE_HOURS)
     problems.push(
       backupAge === undefined
         ? "No successful backup yet"
