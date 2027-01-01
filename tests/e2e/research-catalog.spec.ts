@@ -14059,6 +14059,9 @@ for (const viewport of [
       disclosureVersion: 1,
     };
     const requests = new Map<string, ExportRequest>();
+    const collaboratorCanceledId = id(998);
+    const completedHistoryId = id(999);
+    let replaceOnRead = false;
     function receipt(
       clip: (typeof clips)[number],
       requestId: string,
@@ -14095,6 +14098,13 @@ for (const viewport of [
         );
         const clip = clips.find((candidate) => candidate.id === clipId);
         if (!clip) return route.fallback();
+        if (clip.id === second.id && replaceOnRead) {
+          replaceOnRead = false;
+          requests.set(
+            clip.id,
+            receipt(clip, collaboratorCanceledId, "canceled"),
+          );
+        }
         const current = requests.get(clip.id);
         return route.fulfill({
           json: {
@@ -14116,6 +14126,17 @@ for (const viewport of [
                         requestOrigin: "clip_library",
                         updatedAt: now,
                       },
+                      ...(clip.id === second.id
+                        ? [
+                            {
+                              requestId: completedHistoryId,
+                              jobId: id(993),
+                              state: "complete",
+                              requestOrigin: "clip_library",
+                              updatedAt: now,
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
                 hasMoreLeaves: false,
@@ -14153,6 +14174,25 @@ for (const viewport of [
         starts += 1;
         const created = receipt(clips[0]!, id(994), "queued");
         requests.set(first.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
+    const restartedId = id(997);
+    let restarts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${second.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        expect(
+          CreateClipExportRequestSchema.parse(route.request().postDataJSON()),
+        ).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+          confirmedCanceledRequestId: collaboratorCanceledId,
+        });
+        restarts += 1;
+        const created = receipt(clips[1]!, restartedId, "queued");
+        requests.set(second.id, created);
         return route.fulfill({ json: created });
       },
     );
@@ -14268,6 +14308,36 @@ for (const viewport of [
     await panel.locator('[data-f="export-request-cancel"]').click();
     await expect(panel).toContainText("Export canceled.");
     await capture("canceled");
+    await close();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export canceled.");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    // A collaborator canceled another request since the panel was last read.
+    replaceOnRead = true;
+    await start.click();
+    await expect(panel).toContainText("Refresh the current export");
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    expect(restarts).toBe(0);
+    await checkbox.check();
+    // Two clicks before the status read for the new request can finish.
+    await start.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(restarts).toBe(1);
+    requests.set(second.id, receipt(clips[1]!, restartedId, "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      {
+        timeout: 10_000,
+      },
+    );
     expect(starts).toBe(1);
   });
 }

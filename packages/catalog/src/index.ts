@@ -3701,10 +3701,7 @@ export class SharedProjectCatalog {
             "A different immutable cancellation is already reconciled.",
           );
         }
-        if (
-          String(delivery.state) !== "canceled" ||
-          String(delivery.delivery_clip_export_status) !== "canceled"
-        ) {
+        if (String(delivery.state) !== "canceled") {
           throw new CatalogConflictError(
             "The existing cancellation has inconsistent authoritative state.",
           );
@@ -6918,7 +6915,7 @@ export class SharedProjectCatalog {
     const requests = (
       await this.database.query<DbRow>(
         `SELECT er.id, er.job_id, er.selection_snapshot, er.batch_item_id,
-              er.retry_of_request_id, j.state
+              er.retry_of_request_id, er.request_origin, j.state
        FROM export_requests er
        LEFT JOIN jobs j ON j.id = er.job_id AND j.project_id = er.project_id
        WHERE er.project_id = $1 AND er.clip_id = $2`,
@@ -8418,16 +8415,33 @@ export class SharedProjectCatalog {
         clipId,
         clipRow,
       );
-      if (revised) {
-        const active = history.some(
+      const fromLibrary = input.requestOrigin === "clip_library";
+      const restarting =
+        !reexport && fromLibrary && clipRow.export_status === "canceled";
+      if (
+        history.some(
           ({ request }) =>
+            (revised ||
+              fromLibrary ||
+              request.request_origin === "clip_library") &&
             !["complete", "failed", "canceled"].includes(String(request.state)),
-        );
-        if (active) {
+        )
+      ) {
+        throw new CatalogConflictError("This clip has an export in progress.");
+      }
+      if (restarting || input.confirmedCanceledRequestId !== undefined) {
+        const current = restarting
+          ? (await this.loadClipLibraryLeaves(projectId, clipId)).rows.find(
+              (leaf) => leaf.state === "canceled",
+            )
+          : undefined;
+        if (!current || current.id !== input.confirmedCanceledRequestId) {
           throw new CatalogConflictError(
-            "This clip has an export in progress.",
+            "Refresh the current export before starting another.",
           );
         }
+      }
+      if (revised) {
         if (reexport) {
           if (
             !history.some(
@@ -8440,7 +8454,7 @@ export class SharedProjectCatalog {
               "This artifact version was exported from an earlier or unverified range of the clip.",
             );
           }
-        } else {
+        } else if (!restarting) {
           const allHistorical = history.every(
             ({ relation }) => relation === "historical",
           );
@@ -8459,7 +8473,8 @@ export class SharedProjectCatalog {
         }
       } else if (
         !reexport &&
-        input.requestOrigin === "clip_library" &&
+        fromLibrary &&
+        !restarting &&
         clipRow.export_status !== "not_requested"
       ) {
         throw new CatalogConflictError(
@@ -8468,6 +8483,7 @@ export class SharedProjectCatalog {
       }
       if (
         !reexport &&
+        !restarting &&
         history.some(
           ({ request, relation }) =>
             request.batch_item_id && relation !== "historical",
@@ -26089,22 +26105,41 @@ export class SharedProjectCatalog {
 
   private loadClipLibraryLeaves(projectId: string, clipId: string) {
     return this.database.query<DbRow>(
-      `SELECT request.*, job.state, batch_item.batch_id,
-              progress.execution_id, progress.export_request_id,
-              progress.attempt, progress.sequence, progress.stage,
-              progress.basis_points, progress.updated_at AS progress_updated_at
-       FROM export_requests request
-       JOIN jobs job ON job.id = request.job_id
-       LEFT JOIN logged_export_batch_items batch_item
-         ON batch_item.id = request.batch_item_id
-       LEFT JOIN logged_export_execution_progress progress
-         ON progress.export_request_id = request.id
-       WHERE request.project_id = $1 AND request.clip_id = $2
-         AND NOT EXISTS (
-           SELECT 1 FROM export_requests child
-           WHERE child.retry_of_request_id = request.id
-         )
-       ORDER BY request.updated_at DESC, request.id DESC
+      // Only the canceled state needs a canceled leaf. Retain one for display
+      // while keeping previous cancellations out of the actionable request list.
+      `WITH latest_cancellation AS (
+         SELECT payload->>'exportRequestId' AS request_id
+         FROM sync_events
+         WHERE project_id = $1 AND entity_id = $2
+           AND event_type = 'clip_candidate.export_canceled'
+         ORDER BY sequence DESC
+         LIMIT 1
+       )
+       SELECT * FROM (
+         SELECT DISTINCT ON (CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END)
+                request.*, job.state, batch_item.batch_id,
+                progress.execution_id, progress.export_request_id,
+                progress.attempt, progress.sequence, progress.stage,
+                progress.basis_points, progress.updated_at AS progress_updated_at
+         FROM export_requests request
+         JOIN jobs job ON job.id = request.job_id
+         JOIN clip_candidates clip ON clip.id = request.clip_id
+         LEFT JOIN logged_export_batch_items batch_item
+           ON batch_item.id = request.batch_item_id
+         LEFT JOIN logged_export_execution_progress progress
+           ON progress.export_request_id = request.id
+         WHERE request.project_id = $1 AND request.clip_id = $2
+           AND (job.state <> 'canceled' OR clip.export_status = 'canceled')
+           AND NOT EXISTS (
+             SELECT 1 FROM export_requests child
+             WHERE child.retry_of_request_id = request.id
+           )
+         ORDER BY CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END,
+                  (job.state = 'canceled' AND request.id::text =
+                   (SELECT request_id FROM latest_cancellation)) DESC NULLS LAST,
+                  request.updated_at DESC, request.id DESC
+       ) leaves
+       ORDER BY (state = 'complete'), updated_at DESC, id DESC
        LIMIT 11`,
       [projectId, clipId],
     );

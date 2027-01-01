@@ -21,6 +21,7 @@ import {
 } from "../library-import-mark.ts";
 import { pdfQuotePage } from "../source-route.ts";
 import { shownLocation } from "../quote-location.ts";
+import { sourceCitationParts } from "../source-citation.ts";
 import { addedDay, sourceRowData } from "../source-row-data.ts";
 import { clipDisplaySeconds } from "./clip-display-time.ts";
 import {
@@ -253,12 +254,27 @@ export function liftedLibraryDetailValues(
     playback.state === "playing" || playback.state === "paused"
       ? playback.ms
       : undefined;
+  const still = item.kind === "still" ? item.content : undefined;
+  const credit = still
+    ? still.credit?.trim() || source?.bibliography.credit?.value.trim()
+    : undefined;
+  const citationOverride = quote?.citationOverride;
+  const sourceParts = source
+    ? sourceCitationParts(source, { includeAllFields: true })
+    : [];
+  const sourceCitation = citationOverride?.trim()
+    ? citationOverride
+    : sourceParts.join(", ") || link;
   const citation = [
-    quote?.citationOverride ?? state.sourceTitle,
+    sourceCitation,
     timed ? `${at(timed.startMs)} – ${at(timed.endMs)}` : location,
+    credit && `Photo: ${credit}`,
   ]
     .filter(Boolean)
     .join(", ");
+  const stillTitle = still?.title?.trim();
+  const sameStillTitle =
+    stillTitle && source?.bibliography.title?.value.trim() === stillTitle;
   const noPrev = !(state.hasPrevious ?? index > 0);
   const noNext = !(state.hasNext ?? (index >= 0 && index < (count ?? 0) - 1));
 
@@ -371,12 +387,7 @@ export function liftedLibraryDetailValues(
           source.id !== item.sourceId ||
           source.projectId !== item.projectId ||
           !textShown.trim() ||
-          !(
-            quote?.citationOverride?.trim() ||
-            source.bibliography.title?.value?.trim() ||
-            source.bibliography.url?.value?.trim() ||
-            source.sourceIdentity?.canonicalUrl?.trim()
-          ) ||
+          !sourceCitation?.trim() ||
           !citation.trim()
         ) {
           state.onCopyRefused?.(
@@ -384,7 +395,9 @@ export function liftedLibraryDetailValues(
           );
           return;
         }
-        state.onCopy(page ? citation : `${textShown}\n${citation}`);
+        state.onCopy(
+          page || sameStillTitle ? citation : `${textShown}\n${citation}`,
+        );
       },
     },
   };

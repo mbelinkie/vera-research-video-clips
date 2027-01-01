@@ -10,6 +10,7 @@ import { researchError, researchRefreshMs } from "./research-refresh.ts";
 import { LiftedLibraryWebExport } from "./lifted/library-web-export.generated.tsx";
 import { clipTimeLabel } from "./lifted/library-detail-values.ts";
 import {
+  canStartWebExport,
   readWebExportPanelData,
   startWebExport,
   updateWebExport,
@@ -69,7 +70,7 @@ export function WebLibraryDetailExport({
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [rights, setRights] = useState(false);
+  const [confirmedFor, setConfirmedFor] = useState<string>();
   const [retryRequestId, setRetryRequestId] = useState<string>();
   const retrying = retryRequestId !== undefined;
   const [presetKey, setPresetKey] = useState("application_default");
@@ -106,7 +107,7 @@ export function WebLibraryDetailExport({
     setData(undefined);
     setError("");
     setBusy(false);
-    setRights(false);
+    setConfirmedFor(undefined);
     setOpen(false);
     setPicking(false);
     setRetryRequestId(undefined);
@@ -135,12 +136,9 @@ export function WebLibraryDetailExport({
     leaf?.resolvedSettingsSnapshot?.legacyPreset?.name ??
     leaf?.resolvedSettingsSnapshot?.contextDefault?.name ??
     "Original export preset";
-  const available =
-    !!entry &&
-    canWrite &&
-    !entry.hasMoreLeaves &&
-    entry.currentLeaves.length === 0 &&
-    entry.clip.exportStatus === "not_requested";
+  const rightsTarget = retryRequestId ?? leaf?.requestId ?? "not_requested";
+  const rights = confirmedFor === rightsTarget;
+  const available = !!entry && canWrite && canStartWebExport(entry);
   let evidenceError = "";
   if (available && entry) {
     try {
@@ -187,7 +185,7 @@ export function WebLibraryDetailExport({
   const close = () => {
     setOpen(false);
     setPicking(false);
-    setRights(false);
+    setConfirmedFor(undefined);
     setRetryRequestId(undefined);
     root.current?.querySelector<HTMLElement>('[data-f="export"]')?.focus();
   };
@@ -220,6 +218,9 @@ export function WebLibraryDetailExport({
           source,
           selection: preset.selection,
           confirmed: rights,
+          ...(leaf?.state === "canceled" && confirmedFor
+            ? { confirmedCanceledRequestId: confirmedFor }
+            : {}),
           key: crypto.randomUUID(),
           signal: abort.signal,
           stillCurrent,
@@ -248,7 +249,7 @@ export function WebLibraryDetailExport({
         // Discard the old status before allowing another action. A response can
         // be lost after the backend committed; refresh the authoritative leaf.
         setData(undefined);
-        setRights(false);
+        setConfirmedFor(undefined);
         action.current = undefined;
         setBusy(false);
         await refresh();
@@ -299,7 +300,7 @@ export function WebLibraryDetailExport({
             pick: () => {
               if (!busy && canChoosePreset && !retrying) {
                 setPresetKey(option.key);
-                setRights(false);
+                setConfirmedFor(undefined);
                 setPicking(false);
                 root.current
                   ?.querySelector<HTMLElement>('[data-f="ex-preset"]')
@@ -312,7 +313,7 @@ export function WebLibraryDetailExport({
           webRights: rights,
           setWebRights: (event) => {
             if (!action.current && canConfirmRights)
-              setRights(event.target.checked);
+              setConfirmedFor(event.target.checked ? rightsTarget : undefined);
           },
           exportStart: () => {
             void perform(retrying ? "retry" : "start");
@@ -336,7 +337,7 @@ export function WebLibraryDetailExport({
               setRetryRequestId(leaf.requestId);
               setOpen(true);
               setPicking(false);
-              setRights(false);
+              setConfirmedFor(undefined);
             }
           },
         }}
