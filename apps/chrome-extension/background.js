@@ -360,26 +360,46 @@ function imagePayload(capture) {
   return { data: capture.data, width: capture.width, height: capture.height };
 }
 
-async function captureTallTop(context) {
+async function captureTopScreens(context) {
   const first = await capturePng(context);
   if (!first) return undefined;
   try {
     const step = (
       await sendContent(context.tabId, { type: "vera.capture.top-next" })
     ).value;
-    if (!step?.delta) return first;
+    if (!step?.delta) return { first };
+    const geometry = Object.freeze({
+      delta: step.delta,
+      rect: Object.freeze({ ...step.rect }),
+      viewport: Object.freeze({ ...step.viewport }),
+    });
+    const viewport = Object.freeze({ ...context.viewport });
     await assertContext(context);
     const second = await capturePng(context);
-    if (!second) return first;
-    return (
-      (await stitchTallTop(first, second, step, context.viewport)) ?? first
-    );
+    if (!second) return { first };
+    return Object.freeze({
+      first: Object.freeze(first),
+      second: Object.freeze(second),
+      geometry,
+      viewport,
+    });
   } catch (error) {
     // A tab switch, navigation or viewport change is never a valid fallback.
     if (isCaptureSafetyError(error)) throw error;
     await assertContext(context);
-    // Page shifts, screenshot failures and unavailable canvas processing keep
-    // the original valid one-viewport top image.
+    return { first };
+  }
+}
+
+async function stitchCapturedTop(screens, context) {
+  if (!screens?.second) return screens?.first;
+  const { first, second, geometry, viewport } = screens;
+  try {
+    return (await stitchTallTop(first, second, geometry, viewport)) ?? first;
+  } catch (error) {
+    if (isCaptureSafetyError(error)) throw error;
+    await assertContext(context);
+    // An unavailable bitmap or canvas keeps the valid one-viewport top.
     return first;
   }
 }
@@ -595,7 +615,8 @@ async function captureQuote(context, keep = async () => {}) {
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.scroll-top",
     });
-    if (scrolled.value.atTop) top = await captureTallTop(context);
+    if (scrolled.value.atTop)
+      top = await stitchCapturedTop(await captureTopScreens(context), context);
     if (top) await keep(quotePayload(context.requestId, core, top), context);
     await sendContent(context.tabId, { type: "vera.capture.scroll-selection" });
     const beforeCapture = await sendContent(context.tabId, {
@@ -664,6 +685,8 @@ async function capturePage(context, keep = async () => {}) {
   context.viewport = core.viewport;
   let passage;
   let top;
+  let topScreens;
+  let restoredPage;
   const payload = () => ({
     kind: "page",
     requestId: context.requestId,
@@ -682,9 +705,7 @@ async function capturePage(context, keep = async () => {}) {
     const scrolled = await sendContent(context.tabId, {
       type: "vera.capture.page-top",
     });
-    if (scrolled.value.atTop) top = await captureTallTop(context);
-    await assertContext(context);
-    if (top) await keep(payload(), context);
+    if (scrolled.value.atTop) topScreens = await captureTopScreens(context);
   } finally {
     try {
       await assertContext(context);
@@ -692,11 +713,21 @@ async function capturePage(context, keep = async () => {}) {
       if (isCaptureSafetyError(error)) throw error;
     } finally {
       // Restore the original document even if the reader switches tabs.
-      await sendContent(context.tabId, {
+      restoredPage = await sendContent(context.tabId, {
         type: "vera.capture.page-restore",
         navigationKey: context.navigationKey,
       }).catch(() => undefined);
     }
+  }
+  await assertContext(context);
+  if (topScreens) {
+    // Decode and stitch only after the original page acknowledges restoration.
+    top =
+      restoredPage?.value?.navigationKey === context.navigationKey
+        ? await stitchCapturedTop(topScreens, context)
+        : topScreens.first;
+    await assertContext(context);
+    await keep(payload(), context);
   }
   return payload();
 }
