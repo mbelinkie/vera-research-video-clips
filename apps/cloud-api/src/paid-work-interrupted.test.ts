@@ -96,7 +96,7 @@ const app = createCloudApi({
       videoId,
       title: "Waiting fixture",
       channel: "Fixture channel",
-      sourceLanguage: reportedLanguage,
+      ...(reportedLanguage ? { sourceLanguage: reportedLanguage } : {}),
       durationMs: 60_000,
     }),
   },
@@ -109,7 +109,7 @@ type Service = (typeof services)[number];
 let projectId = "";
 let scratchRoot = "";
 let sources = 0;
-/** A video whose language someone has already confirmed. */
+/** A video, optionally with its language already confirmed. */
 const newSource = async (
   language: "en" | "fr" | null = "fr",
   youtubeVideoId = `Waiting${String(++sources).padStart(4, "0")}`,
