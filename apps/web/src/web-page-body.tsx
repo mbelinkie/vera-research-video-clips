@@ -128,6 +128,7 @@ export function WebPageBody({
   onClearSelection,
   onReleaseKeys,
   onOpenQuote,
+  onEditQuotedPerson,
   tools,
   ...data
 }: {
@@ -142,6 +143,7 @@ export function WebPageBody({
   memberName(id: string): string;
   compact: boolean;
   quotesError?: string | undefined;
+  canEditQuotedPerson?: boolean | undefined;
   textRoot: RefObject<HTMLDivElement | null>;
   revealWord?: { intentId: string; word: number } | undefined;
   /** A selection made with the keyboard, which the runs draw. */
@@ -155,6 +157,7 @@ export function WebPageBody({
   /** The keyboard's selection becomes an ordinary one (the form stays). */
   onReleaseKeys(): void;
   onOpenQuote(quote: WebPageQuote): void;
+  onEditQuotedPerson?: ((quote: WebPageQuote) => void) | undefined;
   tools: ReactNode;
 }) {
   const articleImageRequest = useMemo(
@@ -172,6 +175,13 @@ export function WebPageBody({
     // The release can outlive a render (including a permission change).
     clearSelection.current = onClearSelection;
   }, [onClearSelection]);
+  // A frozen body must not act on a previous render's source or write grant.
+  // Once thawed, the new card supplies its own exact quote to the live editor.
+  const personScope = { onEditQuotedPerson, canEdit: data.canEditQuotedPerson };
+  const livePersonScope = useRef(personScope);
+  useLayoutEffect(() => {
+    livePersonScope.current = personScope;
+  });
   const shown = useRef<ReactElement>(null);
   const [released, setReleased] = useState(0);
   const scRef = useRef<HTMLDivElement>(null);
@@ -385,6 +395,12 @@ export function WebPageBody({
         onOpenQuote(quote);
         if (range) jump(range, {}, "Quote shown in the text");
       },
+      ...(onEditQuotedPerson && {
+        editQuotedPerson: (quote: WebPageQuote) => {
+          if (livePersonScope.current === personScope && personScope.canEdit)
+            personScope.onEditQuotedPerson?.(quote);
+        },
+      }),
       toggle: (id) => patch({ open: { ...s.open, [id]: !s.open[id] } }),
     },
   );

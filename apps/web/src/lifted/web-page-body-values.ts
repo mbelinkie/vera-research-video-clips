@@ -19,6 +19,7 @@ import {
 } from "react";
 
 import { findExactQuoteSpan } from "../quote-spans.ts";
+import { canEditLibraryQuote } from "../source-action-guards.ts";
 import { liftedCode as bodyCode } from "./web-page-body-code.generated.ts";
 import type { LiftedWebPageBodyProps } from "./web-page-body.generated.tsx";
 import { liftedCode as railCode } from "./video-rail-list-code.generated.ts";
@@ -163,6 +164,8 @@ export type BodyData = {
   compact: boolean;
   /** Why the logged quotes could not be read, if they could not. */
   quotesError?: string | undefined;
+  /** Optional write grant for the per-card person editor. */
+  canEditQuotedPerson?: boolean | undefined;
 };
 
 export type BodyActions = Pick<
@@ -189,6 +192,7 @@ export type BodyActions = Pick<
     say: string,
   ): void;
   openQuote(quote: WebPageQuote, range: [number, number] | undefined): void;
+  editQuotedPerson?(quote: WebPageQuote): void;
   toggle(id: string): void;
 };
 
@@ -353,6 +357,25 @@ export function webPageBodyValues(
       const long = text.length > 200;
       const ex = Boolean(s.open[quote.id]);
       const open = () => actions.openQuote(quote, spans.get(quote.id));
+      const editPerson = actions.editQuotedPerson;
+      const personAction =
+        !data.quotesError &&
+        editPerson &&
+        canEditLibraryQuote(
+          data.canEditQuotedPerson === true,
+          quote,
+          data.source,
+        )
+          ? createElement(
+              "button",
+              {
+                type: "button",
+                className: "article-quote-person-action",
+                onClick: () => editPerson(quote),
+              },
+              speaker?.trim() ? "Edit quoted person" : "Add quoted person",
+            )
+          : null;
       return {
         id: quote.id,
         text,
@@ -362,6 +385,7 @@ export function webPageBodyValues(
         playGlyph: "▶",
         aria: `Quote, logged by ${by}, ${date}: ${text.slice(0, 90)}. Enter shows it in the text.`,
         open,
+        personAction,
         key: (event: KeyboardEvent<HTMLDivElement>) => {
           if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
