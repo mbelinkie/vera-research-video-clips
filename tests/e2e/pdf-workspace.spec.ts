@@ -480,9 +480,9 @@ async function pdfWorkspaceScenario(
         await page.getByRole("button", { name: "Save citation" }).click();
         await expect(page.getByText("Citation saved.")).toBeVisible();
         await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
-        await expect(form.getByLabel("Note", { exact: true })).toHaveValue(
-          note,
-        );
+        await expect(
+          form.getByRole("textbox", { name: "Note", exact: true }),
+        ).toHaveValue(note);
         await page
           .getByRole("button", { name: "← Sources", exact: true })
           .click();
@@ -491,9 +491,9 @@ async function pdfWorkspaceScenario(
           .getByRole("button", { name: "Public record.pdf", exact: true })
           .click();
         await expect(form.locator("blockquote")).toHaveText("Scanned evidence");
-        await expect(form.getByLabel("Note", { exact: true })).toHaveValue(
-          note,
-        );
+        await expect(
+          form.getByRole("textbox", { name: "Note", exact: true }),
+        ).toHaveValue(note);
         await expect(
           form.getByRole("button", { name: "Clear", exact: true }),
         ).toBeEnabled();
