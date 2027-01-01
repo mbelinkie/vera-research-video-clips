@@ -386,7 +386,22 @@ in Research and in a separate Script to Timeline checkout first.
      --authoring-release /absolute/path/to/authoring-release
    ```
 
-4. With the Producer ready to restart the Mac, run the first command and wait
+4. Rehearse a lost host with the same prepared pair. Use a Research release
+   that includes the lost-host check.
+
+   ```sh
+   npm run pilot:mac-check -- --only lost-host \
+     --research-release /absolute/path/to/research-release \
+     --authoring-release /absolute/path/to/authoring-release
+   ```
+
+   The first synthetic host backs up both apps and then permanently closes
+   a project. After that host is removed, a fresh home and PostgreSQL cluster
+   restore the backup and the surviving journal. The check verifies the script
+   history and that the deleted project has no members. Both labs are cleaned up.
+   The iCloud download and same-disk recovery practice above is separate.
+
+5. With the Producer ready to restart the Mac, run the first command and wait
    for `before-restart PASSED`. The drill stays paused inside its dump, with
    the synthetic PostgreSQL cluster running and the journal image mounted.
    Restart the Mac to interrupt that drill, then log back in as the same user
@@ -400,7 +415,7 @@ in Research and in a separate Script to Timeline checkout first.
    npm run pilot:mac-check -- --after-restart
    ```
 
-5. To discard a paused rehearsal or clean up after an interrupted run, use
+6. To discard a paused rehearsal or clean up after an interrupted run, use
    the cleanup command from the same checkout and login. The ownership record
    stays in place until scratch deletion finishes, so cleanup can be retried
    if interrupted.
