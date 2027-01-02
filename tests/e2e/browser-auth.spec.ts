@@ -8638,6 +8638,16 @@ test("1316 a slow project address shows only the loading page until the project"
       await expect(
         status.filter({ hasText: "Loading project…" }),
       ).toBeVisible();
+      // In the middle of the window throughout, with or without the header
+      // and the ways out.
+      const box = (await logo.getByRole("status").boundingBox())!;
+      const size = page.viewportSize()!;
+      expect(
+        Math.abs(box.x + box.width / 2 - size.width / 2),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(box.y + box.height / 2 - size.height / 2),
+      ).toBeLessThanOrEqual(1);
       await expect(page.getByText("Sign in to VERA")).toHaveCount(0);
       await expect(page.getByRole("heading", { name: "Projects" })).toHaveCount(
         0,
