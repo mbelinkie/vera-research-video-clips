@@ -14,6 +14,7 @@ import {
   rmdir,
   unlink,
 } from "node:fs/promises";
+import { uptime } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -174,6 +175,11 @@ function permittedBoundary(
       return false;
   }
 }
+/** A forced flush takes 40 ms or more on a busy Mac, and everyone waits for the
+ * same lock: seven per web request made pages time out. It only matters after a
+ * power cut, which ends every request anyway. The gate itself, startup, and
+ * background work keep theirs. */
+const mustFlush = (boundary: AdmissionBoundary) => boundary !== "http";
 async function privateDirectory(path: string) {
   if (
     !isAbsolute(path) ||
@@ -218,7 +224,15 @@ async function privateJson(path: string): Promise<unknown> {
     await fd.close();
   }
 }
-async function exclusiveJson(path: string, value: unknown) {
+/** Only a web request's lease is written without a forced disk flush, so only a
+ * power cut can leave one unreadable. Whoever held it died with the Mac. */
+async function tornByPowerCut(path: string, error: unknown) {
+  return (
+    error instanceof SyntaxError &&
+    (await lstat(path)).mtimeMs < Date.now() - uptime() * 1000
+  );
+}
+async function exclusiveJson(path: string, value: unknown, flush = true) {
   const fd = await open(
     path,
     constants.O_WRONLY |
@@ -229,7 +243,7 @@ async function exclusiveJson(path: string, value: unknown) {
   );
   try {
     await fd.writeFile(JSON.stringify(value) + "\n");
-    await fd.sync();
+    if (flush) await fd.sync();
   } finally {
     await fd.close();
   }
@@ -271,6 +285,7 @@ export class SharedAdmissionGate {
   private async exclusive<T>(
     action: (durable: <R>(write: () => Promise<R>) => Promise<R>) => Promise<T>,
     waitingSince = Date.now(),
+    flush = true,
   ): Promise<T> {
     await privateDirectory(this.root);
     const until = waitingSince + 1000;
@@ -285,7 +300,7 @@ export class SharedAdmissionGate {
       }
     }
     // If fsync fails, leave the lock to prevent another opener.
-    await syncDirectory(this.root);
+    if (flush) await syncDirectory(this.root);
     let uncertain = false;
     const durable = async <R>(write: () => Promise<R>) => {
       uncertain = true;
@@ -298,7 +313,7 @@ export class SharedAdmissionGate {
     } finally {
       if (!uncertain) {
         await rmdir(this.mutex);
-        await syncDirectory(this.root);
+        if (flush) await syncDirectory(this.root);
       }
     }
   }
@@ -308,6 +323,7 @@ export class SharedAdmissionGate {
    * Maintenance steps stay out of the queue: they may nest lease work. */
   private queued<T>(
     action: (durable: <R>(write: () => Promise<R>) => Promise<R>) => Promise<T>,
+    flush: boolean,
   ): Promise<T> {
     const arrived = Date.now();
     const turn = this.leaseQueue.then(() =>
@@ -320,6 +336,7 @@ export class SharedAdmissionGate {
           }
         },
         Math.max(arrived, this.lastTurn),
+        flush,
       ),
     );
     this.leaseQueue = turn.catch(() => undefined);
@@ -329,11 +346,12 @@ export class SharedAdmissionGate {
     action: (
       durable: <R>(write: () => Promise<R>) => Promise<R>,
     ) => Promise<void>,
+    flush: boolean,
   ): Promise<void> {
     const until = Date.now() + this.releaseWaitMs;
     for (;;) {
       try {
-        return await this.queued(action);
+        return await this.queued(action, flush);
       } catch (error) {
         // Only a wait that never got the mutex is retried. Any other failure
         // is uncertain and must reach the caller, with the lease still held.
@@ -407,6 +425,7 @@ export class SharedAdmissionGate {
     service: AdmissionService,
     boundary: AdmissionBoundary,
   ): Promise<LeaseRecord | undefined> {
+    const flush = mustFlush(boundary);
     return this.queued(async (durable) => {
       const state = await this.read();
       if (state.mode !== "open" || !sameIdentity(state, identity))
@@ -433,14 +452,15 @@ export class SharedAdmissionGate {
         pid: process.pid,
       };
       await durable(async () => {
-        await exclusiveJson(this.leasePath(lease), lease);
-        await syncDirectory(this.leases);
+        await exclusiveJson(this.leasePath(lease), lease, flush);
+        if (flush) await syncDirectory(this.leases);
       });
       return lease;
-    });
+    }, flush);
   }
 
   private leaseOf(record: LeaseRecord): AdmissionLease {
+    const flush = mustFlush(record.boundary);
     let release: Promise<void> | undefined;
     return {
       id: record.lease,
@@ -473,9 +493,9 @@ export class SharedAdmissionGate {
               }
             }
             await unlink(path);
-            await syncDirectory(this.leases);
+            if (flush) await syncDirectory(this.leases);
           });
-        })),
+        }, flush)),
     };
   }
 
@@ -507,7 +527,15 @@ export class SharedAdmissionGate {
         await mkdir(dir, { mode: 0o700 });
         const startup: LeaseRecord[] = [];
         for (const name of await readdir(this.leases)) {
-          const lease = await privateJson(join(this.leases, name));
+          const path = join(this.leases, name);
+          let lease: unknown;
+          try {
+            lease = await privateJson(path);
+          } catch (error) {
+            // retireDeadLeases removes it.
+            if (await tornByPowerCut(path, error)) continue;
+            throw error;
+          }
           if (
             !validIdentity(lease) ||
             !object(lease) ||
@@ -562,7 +590,14 @@ export class SharedAdmissionGate {
       const retired: LeaseRecord[] = [];
       for (const name of await readdir(this.leases)) {
         const path = join(this.leases, name);
-        const lease = (await privateJson(path)) as LeaseRecord;
+        let lease: LeaseRecord;
+        try {
+          lease = (await privateJson(path)) as LeaseRecord;
+        } catch (error) {
+          if (!(await tornByPowerCut(path, error))) throw error;
+          await unlink(path);
+          continue;
+        }
         if (
           !validIdentity(lease) ||
           lease.epoch + 1 !== closed.epoch ||
@@ -623,7 +658,13 @@ export class SharedAdmissionGate {
       const holders = [];
       for (const name of await readdir(this.leases)) {
         const path = join(this.leases, name);
-        const lease = (await privateJson(path)) as LeaseRecord;
+        let lease: LeaseRecord;
+        try {
+          lease = (await privateJson(path)) as LeaseRecord;
+        } catch (error) {
+          if (await tornByPowerCut(path, error)) continue;
+          throw error;
+        }
         if (
           !validIdentity(lease) ||
           !Number.isSafeInteger(lease.pid) ||

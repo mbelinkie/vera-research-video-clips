@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   SharedAdmissionGate,
   type AdmissionIdentity,
@@ -119,6 +121,49 @@ it("closes admission atomically across services and refuses incomplete or uncert
       research.openVerified(next, () => Promise.resolve("c".repeat(64))),
     ).rejects.toThrow();
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it("gives web requests a slot without forcing the disk, and clears one torn by a power cut", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "shared-fence-"));
+  const handle = await open(root);
+  const proto = Object.getPrototypeOf(handle) as { sync(): Promise<void> };
+  await handle.close();
+  const sync = vi.spyOn(proto, "sync");
+  try {
+    const gate = new SharedAdmissionGate(root);
+    const identity: AdmissionIdentity = {
+      deployment: randomUUID(),
+      database: {
+        systemIdentifier: "76543212345",
+        databaseOid: "17890",
+        databaseName: "synthetic",
+      },
+      epoch: 1,
+    };
+    const initial = await gate.initializeClosed(identity, randomUUID());
+    await gate.openVerified(initial, () => Promise.resolve("a".repeat(64)));
+    sync.mockClear();
+    const page = await gate.admit(identity, "research", "http");
+    await page.release();
+    expect(sync).not.toHaveBeenCalled();
+    const startup = await gate.admit(identity, "research", "startup");
+    expect(sync).toHaveBeenCalled();
+    await startup.release();
+
+    // Written today: damaged, so closing refuses. Older than this start of the
+    // Mac: its request died in the power cut.
+    const torn = join(root, "leases", randomUUID() + ".json");
+    await writeFile(torn, "", { mode: 0o600 });
+    await expect(gate.close(identity, randomUUID())).rejects.toThrow();
+    await rm(join(root, "gate.lock"), { recursive: true, force: true });
+    await utimes(torn, new Date(1000), new Date(1000));
+    const closed = await gate.close(identity, randomUUID());
+    await gate.retireDeadLeases(closed, [], () => Promise.resolve(true));
+    await gate.assertDrained(closed);
+  } finally {
+    sync.mockRestore();
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
