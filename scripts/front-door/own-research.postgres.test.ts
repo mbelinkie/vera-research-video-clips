@@ -447,10 +447,14 @@ describe.skipIf(!canRunStack)(
           },
           [narrated.id, first.length] as const,
         );
-        await a
-          .locator(`[data-z42-card="${quote.id}"] [data-q30place]`)
-          .click();
-        await a.locator("[data-q30go]").click();
+        // With words selected, one click places the quote: no dialog to confirm.
+        const place = a.locator(
+          `[data-z42-card="${quote.id}"] [data-q30place]`,
+        );
+        await expect
+          .poll(() => place.innerText(), { timeout: 20_000 })
+          .toBe("Add to selected words");
+        await place.click();
         const boxes = async () =>
           (await rows(project))
             .find(({ id }) => id === narrated.id)!
