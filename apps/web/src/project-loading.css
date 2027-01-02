@@ -8,17 +8,25 @@
   margin-bottom: 0;
 }
 
+/* In the middle of the window, as Authoring's loading page is, so the message
+   stays put while the header arrives and across a switch of modes. */
 .project-loading {
-  padding-block-start: 48px;
+  position: fixed;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  pointer-events: none;
 }
 
 /* Below the message, which does not move when these appear. */
 .project-loading-leave {
+  position: absolute;
+  inset: calc(50% + 40px) 0 auto;
+  pointer-events: auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 20px;
 }
 
 .project-loading-leave > button {
