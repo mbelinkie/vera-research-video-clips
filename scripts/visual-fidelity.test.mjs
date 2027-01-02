@@ -231,6 +231,7 @@ test("region map enforces scope of authority and never locks an overview", () =>
   // Every overview stays pending. So do the Sources list, row and hidden row
   // for now: Matthew, December 28, 2026, "Yes, accept the recommendation."
   // (#1046; each region's note has the details).
+  // The Members conflict notice is unlocked until #1324 locks it again.
   assert.deepEqual(
     regions.regions
       .filter((region) => region.status === "locked")
@@ -276,7 +277,6 @@ test("region map enforces scope of authority and never locks an overview", () =>
       "research.account.members-leave",
       "research.account.members-owner-protected",
       "research.account.members-hand-ownership",
-      "research.account.members-conflict",
       "research.account.members-first-invite",
       "research.account.members-open-to-join",
     ],
@@ -2848,13 +2848,12 @@ test("632 design correction is one property on the invite row", async () => {
   );
 });
 
-test("735 and 516 all twenty-one Members views are locked against r7 at both sizes", () => {
+test("735 and 516 the Members views are locked against r7 at both sizes, all but the conflict notice (#1324)", () => {
   const locked = inputs.regions.regions.filter(
     (r) => r.authority === "tl1106-settings-r7" && r.status === "locked",
   );
   assert.deepEqual(locked.map((r) => r.id).sort(), [
     "research.account.members-20",
-    "research.account.members-conflict",
     "research.account.members-editor-view",
     "research.account.members-first-invite",
     "research.account.members-hand-ownership",
@@ -2875,6 +2874,12 @@ test("735 and 516 all twenty-one Members views are locked against r7 at both siz
     "research.account.members-self-demote",
     "research.account.members-viewer",
   ]);
+  // #1324 locks it again and puts it back in the list above.
+  const conflict = inputs.regions.regions.find(
+    (r) => r.id === "research.account.members-conflict",
+  );
+  assert.equal(conflict.status, "pending");
+  assert.match(conflict.note, /#1324/);
   for (const region of locked) {
     assert.equal(region.plainBackdrop, true);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
