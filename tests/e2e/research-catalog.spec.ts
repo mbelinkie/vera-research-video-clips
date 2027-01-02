@@ -7836,7 +7836,10 @@ test("article selection and note survive a citation revision while away", async 
 test("logs the exact article selection, confirms citation fields, and opens the quote from Library", async ({
   page,
 }) => {
-  const { sent } = await research(page, { articleAuthor: "Article Author" });
+  const { sent, articleQuotePatches } = await research(page, {
+    articleAuthor: "Article Author",
+    editableArticleQuoteId: id(350),
+  });
   const title = page.getByRole("button", {
     name: "A fixture article",
     exact: true,
@@ -7905,6 +7908,46 @@ test("logs the exact article selection, confirms citation fields, and opens the 
   await expect(
     page.locator('[data-f="list"]').getByRole("button", { name: /Literal/ }),
   ).toBeVisible();
+
+  // #1291: logging asked for no name and borrowed none from the article. The
+  // card adds one afterwards, and the card and the Library both show it.
+  const card = page.locator(`[data-open="${id(350)}"]`);
+  await expect(card).toContainText(/Literal/);
+  await expect(card).not.toContainText("Article Author");
+  await card
+    .locator("..")
+    .getByRole("button", { name: "Add quoted person", exact: true })
+    .click();
+  const editor = page.getByRole("region", { name: "Typed quotes" });
+  await editor.getByLabel("Speaker name").fill("Named Witness");
+  await editor.getByLabel("Speaker title / role").fill("Historian");
+  await editor
+    .getByRole("button", { name: "Save changes", exact: true })
+    .click();
+  await expect(editor).toHaveCount(0);
+  await expect(card).toContainText("Named Witness, Historian");
+  expect(articleQuotePatches).toEqual([
+    {
+      projectId,
+      itemId: id(350),
+      body: {
+        expectedVersion: 1,
+        content: {
+          ...(sent[0] as { content: object }).content,
+          speaker: "Named Witness",
+          speakerTitle: "Historian",
+        },
+      },
+    },
+  ]);
+  await page
+    .getByRole("navigation", { name: "Research", exact: true })
+    .locator(LIBRARY_TAB)
+    .click();
+  await library.locator(`[data-row="${id(350)}"]`).click();
+  const detail = library.getByRole("region", { name: "Library item detail" });
+  await expect(detail).toContainText("Named Witness");
+  await expect(detail).toContainText("Historian");
 });
 
 test("RS-1039 editing a selected web quote uses the refreshed words and version", async ({
@@ -8150,10 +8193,32 @@ for (const role of ["researcher", "viewer"] as const) {
     await edit.click();
     await speaker.fill("Unsaved person");
     await page.locator('[data-f="back"]').click();
-    await expect(editor).toHaveCount(0);
-    await page
-      .getByRole("button", { name: "A fixture article", exact: true })
-      .click();
+    // Back leaves at once and closes this editor. The Sources list has its own
+    // "Typed quotes" intake, which must be there idle, with no quote open in it.
+    const openArticle = page.getByRole("button", {
+      name: "A fixture article",
+      exact: true,
+    });
+    await expect(openArticle).toBeVisible();
+    await expect(secondCard).toHaveCount(0);
+    await expect(speaker).toHaveCount(0);
+    await expect(save).toHaveCount(0);
+    await expect(
+      editor.getByRole("button", { name: "Cancel edit" }),
+    ).toHaveCount(0);
+    await expect(
+      editor.getByRole("button", { name: "+ Add", exact: true }),
+    ).toBeVisible();
+    // The typing is kept, not sent: closing the tab here still warns about it.
+    expect(
+      await page.evaluate(() => {
+        const leaving = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(leaving);
+        return leaving.defaultPrevented;
+      }),
+    ).toBe(true);
+    expect(articleQuotePatches).toHaveLength(3);
+    await openArticle.click();
     await expect(speaker).toHaveValue("Unsaved person");
     await expect(editor.getByLabel("Quote text")).toHaveValue(secondText);
     await expect(editor.getByLabel("Quote note")).toHaveAttribute(
