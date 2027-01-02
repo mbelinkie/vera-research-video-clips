@@ -4305,14 +4305,12 @@ function App() {
     session?.authenticated &&
     session.user
   ) {
-    // A retry keeps the card it was pressed on.
-    if (accessPending && linkedRetry === 0) return projectLoadingPage;
+    if (accessPending) return projectLoadingPage;
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
         discordSettings={discordSettings}
         accountReading={accountReading}
-        failed={projectAccess !== "pending"}
         accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}

@@ -8640,7 +8640,11 @@ test("1316 a slow project address shows only the loading page until the project"
       ).toBeVisible();
       // In the middle of the window throughout, with or without the header
       // and the ways out.
-      const box = (await logo.getByRole("status").boundingBox())!;
+      const box = await logo.getByRole("status").evaluate((node) => {
+        const content = document.createRange();
+        content.selectNodeContents(node);
+        return content.getBoundingClientRect().toJSON() as DOMRect;
+      });
       const size = page.viewportSize()!;
       expect(
         Math.abs(box.x + box.width / 2 - size.width / 2),
@@ -8872,7 +8876,21 @@ for (const failure of ["membership", "list", "missing list entry"] as const) {
         page.getByRole("heading", { name: noAccessHeading }),
       ).toHaveCount(0);
       await expectNeutralLink(page, reads, name);
+      // The retry is held, so the page it waits on can be seen (#1316).
+      const again = deferred();
+      await page.route(
+        `**${path}`,
+        async (route) => {
+          await again.promise;
+          await route.continue();
+        },
+        { times: 1 },
+      );
       await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByRole("status")).toHaveText("Loading project…");
+      await expect(page.locator(".project-loading")).toBeVisible();
+      await expect(page.locator("[data-access-check]")).toHaveCount(0);
+      again.release();
       await expect(page.locator("[data-toptitle]")).toHaveText(name);
       await expect(
         page.getByText("Synthetic browser transcript", { exact: true }).first(),

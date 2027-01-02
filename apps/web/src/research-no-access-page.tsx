@@ -146,14 +146,12 @@ export function ResearchNoAccessPage(props: ResearchNoAccessPageProps) {
 }
 
 /**
- * While a linked project's access is being checked, or when the check failed
- * (#800). It has the header of the "Not a member" page and the card of "Your
+ * When the check of a linked project's access failed (#800). It has the header of the "Not a member" page and the card of "Your
  * projects didn’t load", and names no project. New project waits until access
  * is known, so its button is not shown.
  */
 export function ResearchAccessCheckPage(props: {
   account: { name: string };
-  failed: boolean;
   accountNotice?: ReactNode;
   discordSettings?: DiscordSettingsSource | undefined;
   accountReading?: AccountReadingSource | undefined;
@@ -183,26 +181,18 @@ export function ResearchAccessCheckPage(props: {
       />
       {props.accountNotice}
       <main>
-        <div data-access-check={props.failed ? "failed" : "checking"}>
-          {props.failed ? (
-            <>
-              <div role="alert">
-                <h2>Unable to check project access.</h2> <p>Please retry.</p>
-              </div>
-              <div className="research-access-check-actions">
-                <button type="button" data-retry="1" onClick={props.onRetry}>
-                  Retry
-                </button>
-                <button type="button" onClick={props.onGoHome}>
-                  Go to your projects
-                </button>
-              </div>
-            </>
-          ) : (
-            <div role="status">
-              <h2>Checking project access…</h2>
-            </div>
-          )}
+        <div data-access-check>
+          <div role="alert">
+            <h2>Unable to check project access.</h2> <p>Please retry.</p>
+          </div>
+          <div className="research-access-check-actions">
+            <button type="button" data-retry="1" onClick={props.onRetry}>
+              Retry
+            </button>
+            <button type="button" onClick={props.onGoHome}>
+              Go to your projects
+            </button>
+          </div>
         </div>
       </main>
     </div>
