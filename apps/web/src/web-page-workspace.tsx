@@ -52,6 +52,7 @@ import {
   useResearchRead,
 } from "./research-catalog.tsx";
 import { CitationEditor } from "./citation-editor.tsx";
+import { currentArticlePersonQuote } from "./source-action-guards.ts";
 import { findExactQuoteSpan, selectionQuote } from "./quote-spans.ts";
 import { articleWords, spanOf } from "./lifted/web-page-body-values.ts";
 import {
@@ -278,6 +279,7 @@ export function WebPageWorkspace({
   onReasonResolved,
   onLogged,
   onManualQuote,
+  onEditQuotedPerson,
   onViewInLibrary,
   onCaptureCrop,
   recentQuote,
@@ -300,6 +302,7 @@ export function WebPageWorkspace({
   onReasonResolved?(): void;
   onLogged(): void;
   onManualQuote(quote?: Quote): void;
+  onEditQuotedPerson?(quote: Quote): void;
   onViewInLibrary?(quote: Quote): void;
   onCaptureCrop?(target?: CaptureCropTarget): void;
   recentQuote?: Quote | undefined;
@@ -633,6 +636,33 @@ export function WebPageWorkspace({
     [projectId, quotePage, request, sourceId],
   );
   const quotes = useResearchRead(loadQuotes, true, refresh + retry, true);
+  const personCardScope = {
+    source,
+    canWrite,
+    view,
+    quotes,
+    onEditQuotedPerson,
+  };
+  const livePersonCardScope = useRef<typeof personCardScope | undefined>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    livePersonCardScope.current = personCardScope;
+    return () => {
+      livePersonCardScope.current = undefined;
+    };
+  });
+  function editCardPerson(clicked: Quote) {
+    const live = livePersonCardScope.current;
+    if (live !== personCardScope || live.view !== "text") return;
+    const current = currentArticlePersonQuote(
+      live.canWrite && !live.quotes.refused && !live.quotes.error,
+      live.source,
+      live.quotes.data ?? [],
+      clicked,
+    );
+    if (current) live.onEditQuotedPerson?.(current);
+  }
   const [topPicture, setTopPicture] = useState(false);
   const pictureItemId = topPicture ? undefined : selectedQuote?.id;
   const requestOpenQuote = (quote: Quote) => {
@@ -1255,6 +1285,15 @@ export function WebPageWorkspace({
                   )
                 }
                 onOpenQuote={requestOpenQuote}
+                canEditQuotedPerson={
+                  canWrite &&
+                  !quotes.refused &&
+                  !quotes.error &&
+                  view === "text"
+                }
+                onEditQuotedPerson={
+                  onEditQuotedPerson ? editCardPerson : undefined
+                }
                 tools={quoteForm || null}
               />
             ) : (

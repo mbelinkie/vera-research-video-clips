@@ -149,6 +149,34 @@ test("a configured fill replaces a value the design hard-codes", () => {
   );
 });
 
+test("the article's per-card app action adds only one scoped interpolation", async () => {
+  const config = await liftConfig();
+  const region = config.regions.find((r) => r.id === "web-page-body");
+  const { html } = await lockedDesign(
+    ROOT,
+    config.references,
+    region.design,
+    region.file,
+  );
+  const fills = Object.fromEntries(
+    Object.entries(region.fills).filter(
+      ([, value]) => !value.includes("{{ l.personAction }}"),
+    ),
+  );
+  const baseline = liftRegion(html, { ...region, fills });
+  const extended = liftRegion(html, region);
+  assert.match(extended.jsx, /<\/div>\{fill\(l\.personAction\)\}\{l\.long \?/);
+  assert.equal(
+    extended.jsx.replace("{fill(l.personAction)}", ""),
+    baseline.jsx,
+  );
+  assert.deepEqual(extended.rules, baseline.rules);
+  assert.match(
+    Object.fromEntries(extended.props).logged,
+    /personAction: ReactNode/,
+  );
+});
+
 test("a region may start at an <sc-if> holding several blocks", () => {
   const { jsx } = liftRegion(
     '<sc-if value="{{ on }}"><p>a</p><p>b</p></sc-if>',

@@ -1,7 +1,9 @@
+import { createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LibraryItem, LibrarySource } from "@research-video/contracts";
 import { occ, searchMatches } from "./video-transcript-values.ts";
+import { LiftedWebPageBody } from "./web-page-body.generated.tsx";
 
 import {
   articleWords,
@@ -69,7 +71,10 @@ const actions: BodyActions = {
   tools: null,
 };
 
-const values = (over: Partial<Parameters<typeof webPageBodyValues>[0]> = {}) =>
+const values = (
+  over: Partial<Parameters<typeof webPageBodyValues>[0]> = {},
+  bodyActions: BodyActions = actions,
+) =>
   webPageBodyValues(
     {
       source,
@@ -94,7 +99,7 @@ const values = (over: Partial<Parameters<typeof webPageBodyValues>[0]> = {}) =>
       ...over,
     },
     initialArticle,
-    actions,
+    bodyActions,
   );
 
 describe("web page body values", () => {
@@ -202,6 +207,75 @@ describe("web page body values", () => {
     expect(v.logged[1]!.aria).toMatch(
       new RegExp(`^Quote, logged by Maya Chen, ${mayaDay}`),
     );
+  });
+
+  it("offers exact per-card person actions only for writable, readable quotes in scope", () => {
+    const first = quote("q1", "Words", maya, "2026-11-17T16:05:00Z", {
+      speakerTitle: "Archivist",
+    });
+    const second = quote("q2", "Other words", me, "2026-11-19T15:30:00Z", {
+      speaker: "Marisol Vega",
+    });
+    const editQuotedPerson = vi.fn();
+    const openQuote = vi.fn();
+    const toggle = vi.fn();
+    const a = { ...actions, editQuotedPerson, openQuote, toggle };
+    const data = {
+      canEditQuotedPerson: true,
+      quotes: [
+        first,
+        second,
+        { ...first, id: "wrong-source", sourceId: "wrong" },
+        { ...first, id: "wrong-project", projectId: "wrong" },
+      ],
+    };
+    const v = values(data, a);
+    expect(v.logged.map((l) => l.id)).toEqual(["q2", "q1"]);
+    expect(v.logged.map((l) => renderToStaticMarkup(l.personAction))).toEqual([
+      '<button type="button" class="article-quote-person-action">Edit quoted person</button>',
+      '<button type="button" class="article-quote-person-action">Add quoted person</button>',
+    ]);
+    for (const l of v.logged) {
+      expect(isValidElement<{ onClick(): void }>(l.personAction)).toBe(true);
+      if (isValidElement<{ onClick(): void }>(l.personAction))
+        l.personAction.props.onClick();
+    }
+    expect(editQuotedPerson).toHaveBeenCalledTimes(2);
+    expect(editQuotedPerson.mock.calls[0]?.[0]).toBe(second);
+    expect(editQuotedPerson.mock.calls[1]?.[0]).toBe(first);
+    expect(openQuote).not.toHaveBeenCalled();
+    expect(toggle).not.toHaveBeenCalled();
+    for (const denied of [
+      values({ ...data, canEditQuotedPerson: false }, a),
+      values({ ...data, canEditQuotedPerson: undefined }, a),
+      values({ ...data, quotesError: "Read refused" }, a),
+      values(data),
+    ])
+      expect(denied.logged.every((l) => l.personAction === null)).toBe(true);
+  });
+
+  it("renders the optional native button outside the quote opener and before Show all", () => {
+    const longQuote = quote(
+      "long",
+      "x".repeat(201),
+      me,
+      "2026-11-19T15:30:00Z",
+    );
+    const data = { quotes: [longQuote] };
+    const a = { ...actions, editQuotedPerson: vi.fn() };
+    const render = (v: ReturnType<typeof values>) =>
+      renderToStaticMarkup(createElement(LiftedWebPageBody, v));
+    const without = render(values(data, a));
+    const withAction = render(
+      values({ ...data, canEditQuotedPerson: true }, a),
+    );
+    const button =
+      '<button type="button" class="article-quote-person-action">Add quoted person</button>';
+    expect(without).not.toContain("article-quote-person-action");
+    expect(withAction).toContain(
+      `</div></div>${button}<button type="button" data-f="showall"`,
+    );
+    expect(withAction.replace(button, "")).toBe(without);
   });
 
   it("names keyword hits in the project's order and counts the rest", () => {
