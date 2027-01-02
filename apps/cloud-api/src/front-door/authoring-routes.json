@@ -1233,6 +1233,7 @@
   "^/authoring/script-preview-media/bytes/([a-f0-9]{64})/(original|video|sound|photo)$",
   "^/front-door/last-changes\\?person=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$",
   "^/front-door/library-item-use\\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$",
+  "^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\\.[a-zA-Z0-9_-]+)*\\.(?:js|css))$",
   "^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\\.[a-zA-Z0-9_-]+)*\\.(js|css))$",
   "^/next/fonts/([A-Za-z-]+)\\.ttf$",
   "^/projects/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$",

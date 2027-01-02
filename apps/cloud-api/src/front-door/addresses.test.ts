@@ -139,6 +139,11 @@ const patternCases: Record<
     [[`/front-door/last-changes?person=${id}`, []]],
   [String.raw`^/front-door/library-item-use\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
     [[`/front-door/library-item-use?item=${id}`, []]],
+  [String.raw`^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(?:js|css))$`]:
+    [
+      ["/next/bundle.0123456789abcdef.js", ["GET"]],
+      ["/next/bundle.0123456789abcdef.css", ["GET"]],
+    ],
   [String.raw`^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$`]:
     [
       ["/next/regions-index.js", ["GET"]],
