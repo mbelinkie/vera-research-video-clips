@@ -1,10 +1,119 @@
-import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import {
+  OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
+  type OwnHomeState,
   ProjectMemberRosterEntrySchema,
   ProjectMemberSchema,
   type ProjectRole,
 } from "@research-video/contracts";
-import type { HomeProject, HomeRoster } from "./lifted/vera-home-values.ts";
+import type {
+  HomeModeScope,
+  HomeModeSnapshot,
+  HomeProject,
+  HomeRoster,
+} from "./lifted/vera-home-values.ts";
+
+export type HomeReadState = {
+  generation: number;
+  own: OwnHomeState | null;
+  confirmed?: HomeModeSnapshot | undefined;
+  settled?: HomeModeScope | undefined;
+  activitySettled?: HomeModeScope | undefined;
+};
+
+/** Optional activity may survive a failed refresh, but it is never a fresh
+ * opening-mode receipt. Reject responses before and after the effect cleanup. */
+export function useHomeRead(
+  scope: HomeModeScope,
+  enabled: boolean,
+  request: (
+    path: string,
+    init: RequestInit,
+    membershipRead: boolean,
+    readCurrent: () => boolean,
+  ) => Promise<unknown>,
+  isCurrent: () => boolean,
+  setHomeState: Dispatch<SetStateAction<HomeReadState | undefined>>,
+) {
+  useEffect(() => {
+    if (!enabled) {
+      setHomeState((previous) =>
+        previous?.confirmed || previous?.settled
+          ? { ...previous, confirmed: undefined, settled: undefined }
+          : previous,
+      );
+      return;
+    }
+    const controller = new AbortController();
+    const active = () => !controller.signal.aborted && isCurrent();
+    setHomeState((previous) =>
+      previous
+        ? { ...previous, settled: undefined, activitySettled: undefined }
+        : previous,
+    );
+    const currentState = (
+      previous: HomeReadState | undefined,
+    ): HomeReadState =>
+      previous?.generation === scope.generation
+        ? previous
+        : { generation: scope.generation, own: null };
+    // Optional activity and authoritative navigation have independent receipts.
+    // Neither response may overwrite the other's state or revive an old list.
+    void request(
+      "/api/home/opening-modes",
+      { signal: controller.signal },
+      true,
+      active,
+    )
+      .then((payload) => {
+        if (!active()) return;
+        const own = OwnHomeOpeningModesSchema.parse(payload);
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          confirmed: { ...scope, own },
+          settled: scope,
+        }));
+      })
+      .catch(() => {
+        if (!active()) return;
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          confirmed:
+            previous?.confirmed?.generation === scope.generation &&
+            previous.confirmed.projects === scope.projects
+              ? previous.confirmed
+              : undefined,
+          settled: scope,
+        }));
+      });
+    void request("/api/home", { signal: controller.signal }, true, active)
+      .then((payload) => {
+        if (!active()) return;
+        const own = OwnHomeStateSchema.parse(payload);
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          own,
+          activitySettled: scope,
+        }));
+      })
+      .catch(() => {
+        if (!active()) return;
+        setHomeState((previous) => ({
+          ...currentState(previous),
+          activitySettled: scope,
+        }));
+      });
+    return () => controller.abort();
+  }, [scope, enabled, request, isCurrent, setHomeState]);
+}
 
 export function admittedProject(
   projects: readonly { id: string }[],

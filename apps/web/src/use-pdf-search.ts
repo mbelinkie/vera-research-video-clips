@@ -4,6 +4,8 @@ import {
   currentPdfSearchResult,
   groupKeywordMatches,
   scanPdfMatches,
+  withRecognizedPdfPages,
+  type PdfTextItem,
   type PdfIndex,
   type PdfIndexProgress,
   type PdfKeyword,
@@ -105,6 +107,7 @@ export function usePdfSearch(
   query: string,
   catalog: PdfKeywordCatalog,
   skippedPages = "",
+  recognized?: ReadonlyMap<number, readonly PdfTextItem[]>,
 ) {
   const identity = useMemo(
     () => (pdf ? { document: pdf, scope } : undefined),
@@ -119,7 +122,7 @@ export function usePdfSearch(
     const controller = new AbortController();
     const publish = (value: IndexState) => {
       if (!controller.signal.aborted)
-        setResult({ identity, revision: "", value });
+        setResult({ identity, revision: skippedPages, value });
     };
     publish({
       state: "indexing",
@@ -154,13 +157,23 @@ export function usePdfSearch(
     };
   }, [identity, skippedPages]);
 
-  const state: IndexState | undefined = identity
-    ? (currentPdfSearchResult(result, identity, "") ?? {
+  const native: IndexState | undefined = identity
+    ? (currentPdfSearchResult(result, identity, skippedPages) ?? {
         state: "indexing",
         progress: { completed: 0, total: identity.document.numPages },
       })
     : undefined;
-  const index = state?.state === "ready" ? state.index : undefined;
+  const nativeIndex = native?.state === "ready" ? native.index : undefined;
+  const index = useMemo(
+    () =>
+      nativeIndex && recognized
+        ? withRecognizedPdfPages(nativeIndex, recognized)
+        : nativeIndex,
+    [nativeIndex, recognized],
+  );
+  const state: IndexState | undefined = index
+    ? { state: "ready", index }
+    : native;
   const find = useMatches(
     identity,
     index,

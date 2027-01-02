@@ -85,6 +85,11 @@ export async function linuxJournalFolder(
   return journal;
 }
 
+export const secondJournalPath = (scratch: CheckScratch) =>
+  onMac
+    ? join(scratch.root, "journal-disk", "journal")
+    : join(linuxPath(scratch.token) + "-" + scratch.token, "journal");
+
 export async function mountSecondDevice(
   scratch: CheckScratch,
   resume: boolean,

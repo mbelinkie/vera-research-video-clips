@@ -174,6 +174,18 @@ export async function verifySharedDatabaseClosed(
   };
 }
 
+/** #1239: a copy taken while both services run. Exactly the named database, by
+ * the operator, with every runtime login in the state an opening left it. */
+export async function verifySharedDatabaseOpen(
+  db: DatabaseFenceConnection,
+  target: AdmissionFence,
+  operatorLogin: string,
+): Promise<void> {
+  await assertOperatorTarget(db, target, operatorLogin);
+  if ((await roles(db, target)).some((r) => !r.canLogin || !r.canConnect))
+    throw fail();
+}
+
 /** Enable the three runtime logins on exactly one verified, closed database.
  * Trusted promotion only: the caller holds the closed gate, has recorded its
  * proof on both devices, and closes the database again on any failure. */

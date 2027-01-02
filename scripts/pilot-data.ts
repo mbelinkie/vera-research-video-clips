@@ -15,6 +15,7 @@ import {
   rename,
   rm,
   rmdir,
+  writeFile,
 } from "node:fs/promises";
 import { join, dirname, isAbsolute, resolve, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -37,13 +38,17 @@ import {
 } from "./pilot-object-references.ts";
 
 import type { AdmissionFence } from "./pilot-host/shared-admission-fence.ts";
-import { verifySharedDatabaseClosed } from "./pilot-host/shared-database-fence.ts";
+import {
+  verifySharedDatabaseClosed,
+  verifySharedDatabaseOpen,
+} from "./pilot-host/shared-database-fence.ts";
 import { readCanonicalAuthority } from "./pilot-host/shared-canonical-baseline.ts";
 import type { JournalCheckpoint } from "./pilot-host/authority-journal.ts";
 import {
   readSharedBackupInventory,
   readSharedGlobalInventory,
   readRetainedPicture,
+  unlistedPictures,
 } from "./pilot-host/shared-backup-inventory.ts";
 import type { HistoricalSharedManifest } from "./pilot-host/shared-historical-archive.ts";
 import {
@@ -578,6 +583,52 @@ export async function backupPilot(
 /** Trusted offline snapshot adapter, called by the held shared maintenance
  * coordinator. The legacy backup/restore CLI remains standalone-only.
  * No database mutations and no unfence are performed here. */
+/** #1239: a number sequence does not belong to any snapshot, so while people save
+ * the inventory and the dump can read two values. A restore gets the dump's. */
+async function dumpedSequences(
+  dump: string,
+  env: NodeJS.ProcessEnv,
+  sequences: { schema?: unknown; name?: unknown; state: unknown }[],
+) {
+  if (!sequences.length) return;
+  // Beside the backup folder: only the backup's own files belong in it.
+  const list = dirname(dump) + ".sequences";
+  const sql = list + ".sql";
+  try {
+    await runPgTool("pg_restore", env, ["--list", "--file", list, dump]);
+    const lines = (await readFile(list, "utf8"))
+      .split("\n")
+      .filter((line) => / SEQUENCE SET /u.test(line));
+    await writeFile(list, lines.join("\n") + "\n", { mode: 0o600 });
+    await runPgTool("pg_restore", env, [
+      "--use-list",
+      list,
+      "--file",
+      sql,
+      dump,
+    ]);
+    const values = new Map(
+      [
+        ...(await readFile(sql, "utf8")).matchAll(
+          /^SELECT pg_catalog\.setval\('([a-z0-9_.]+)', (\d+), (true|false)\);$/gmu,
+        ),
+      ].map(([, name, last_value, called]) => [
+        name,
+        { last_value, is_called: called === "true" },
+      ]),
+    );
+    if (values.size !== sequences.length) throw sharedMaintenanceRefusal();
+    for (const sequence of sequences) {
+      const value = values.get(`${sequence.schema}.${sequence.name}`);
+      if (!value) throw sharedMaintenanceRefusal();
+      sequence.state = [value];
+    }
+  } finally {
+    await rm(list, { force: true });
+    await rm(sql, { force: true });
+  }
+}
+
 export async function backupSharedPilot(input: {
   operatorUrl: string;
   operatorLogin: string;
@@ -587,8 +638,13 @@ export async function backupSharedPilot(input: {
   objectRoot: string;
   retainedPicturesRoot: string;
   destination: string;
+  /** #1239: copy while both services keep saving. The dump and the inventory
+   * share one snapshot and no stored file ever changes, as in `backupPilot`.
+   * Called with that snapshot's id while it is held, before the dump. */
+  live?: (snapshotId: string) => Promise<void>;
 }) {
   const {
+    live,
     fence,
     checkpoint,
     releases,
@@ -628,7 +684,13 @@ export async function backupSharedPilot(input: {
   try {
     const client = await pool.connect();
     try {
-      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      const verifyDatabase = () =>
+        (live ? verifySharedDatabaseOpen : verifySharedDatabaseClosed)(
+          client,
+          fence,
+          input.operatorLogin,
+        );
+      await verifyDatabase();
       await mkdir(destination, { mode: 0o700 });
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await client.query(
@@ -636,13 +698,14 @@ export async function backupSharedPilot(input: {
       );
       await client.query("SET LOCAL TIME ZONE 'UTC'");
       await client.query("SET LOCAL DateStyle TO 'ISO, YMD'");
-      const inventory = await readSharedBackupInventory(client);
+      const inventory = await readSharedBackupInventory(client, Boolean(live));
       const authority = await readCanonicalAuthority(client);
       const authorityDigest = sha(Buffer.from(JSON.stringify(authority)));
       const references = await readPilotObjectReferences(client);
       const { rows } = await client.query<{ id: string }>(
         "SELECT pg_export_snapshot() AS id",
       );
+      await live?.(rows[0]!.id);
       const dump = join(destination, "catalog.dump");
       // One archive of both schemas, retaining ownership and privileges.
       // The exported snapshot binds the inventory and dump to the same rows.
@@ -665,13 +728,13 @@ export async function backupSharedPilot(input: {
       } finally {
         await dumpHandle.close();
       }
+      if (live)
+        await dumpedSequences(dump, pg.env, inventory.data.sequenceStates);
       const dumpHash = createHash("sha256");
       for await (const chunk of createReadStream(dump))
         dumpHash.update(chunk as Buffer);
       const store = new LocalTranscriptObjectStore(objectRoot);
-      const resolved = await resolveReferences(references.references, store);
       const objects = new Map<string, ObjectEntry>();
-      const heads: BackupManifest["visibleHeads"] = [];
       await mkdir(join(destination, "assets"), { mode: 0o700 });
       const copy = async (
         key: string,
@@ -706,17 +769,16 @@ export async function backupSharedPilot(input: {
           file,
         });
       };
-      for (const ref of resolved)
-        await copy(ref.object_key, ref.object_version_id, ref);
-      for (const key of [
-        ...new Set(resolved.map((ref) => ref.object_key)),
-      ].sort()) {
-        const current = await store.get(key);
-        if (current) await copy(key, current.versionId);
-        heads.push({ key, versionId: current?.versionId ?? null });
-      }
+      const { references: resolved, heads } = await copyReferencedObjects(
+        references.references,
+        store,
+        copy,
+      );
       const pictures = [];
-      for (const pin of inventory.pictures) {
+      for (const pin of [
+        ...inventory.pictures,
+        ...(await unlistedPictures(retainedPicturesRoot, inventory.pictures)),
+      ]) {
         const bytes = await readRetainedPicture(retainedPicturesRoot, pin);
         const file =
           "assets/quote-" +
@@ -758,7 +820,7 @@ export async function backupSharedPilot(input: {
       await writeSynced(join(destination, "manifest.json"), manifestBytes);
       await syncDir(destination);
       await client.query("COMMIT");
-      await verifySharedDatabaseClosed(client, fence, input.operatorLogin);
+      await verifyDatabase();
       return { manifestDigest: sha(manifestBytes), manifest };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);

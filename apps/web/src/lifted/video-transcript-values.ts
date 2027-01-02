@@ -19,6 +19,7 @@ import type {
 import {
   allowsOverlappingCueTiming,
   deriveTranscriptSelection,
+  keywordTerms,
   type TranscriptSelectionBoundary,
 } from "@research-video/transcript";
 import type { CaptureMarks } from "./capture-frame-values.ts";
@@ -129,8 +130,8 @@ const design = code(
   [],
 );
 
-// Capture Frame r13 line 138, with Unicode word characters for the transcript
-// and article Find/keyword paths. Keep the design's apostrophe and hyphen rules;
+// Capture Frame r13 line 138, with Unicode word characters for transcript
+// and article Find. Keep the design's apostrophe and hyphen rules;
 // NFC makes canonically equivalent spellings match without rewriting display text.
 export const norm = (t: string) =>
   t
@@ -140,7 +141,55 @@ export const norm = (t: string) =>
     .replace(/[^\p{L}\p{M}\p{Nd}'-]/gu, "")
     .replace(/^'+|'+$/g, "");
 
-/** Every place `phrase` occurs, as word ranges (the design's `occ`, line 143). */
+function keywordOccurrences({ W, VSENT }: TranscriptText) {
+  // Sources scans segment text. Display tokens can split a single term, so
+  // only use word-level highlights when the whole cue maps term for term.
+  const terms: { term: string; first: number; last: number; cue: number }[] =
+    [];
+  let cue = 0;
+  for (const sentence of VSENT) {
+    if (sentence.gap) continue;
+    const segmentTerms = keywordTerms(sentence.txt);
+    if (!segmentTerms.length) continue;
+    const words = W.slice(sentence.first, sentence.last + 1).flatMap(
+      (word, offset) =>
+        keywordTerms(word.t).map((term) => ({
+          term,
+          index: sentence.first + offset,
+        })),
+    );
+    const aligned =
+      words.length === segmentTerms.length &&
+      words.every(({ term }, i) => term === segmentTerms[i]);
+    segmentTerms.forEach((term, i) => {
+      terms.push({
+        term,
+        first: aligned ? words[i]!.index : sentence.first,
+        last: aligned ? words[i]!.index : sentence.last,
+        cue,
+      });
+    });
+    cue++;
+  }
+  return (phrase: string) => {
+    const wanted = keywordTerms(phrase);
+    const matches: [number, number][] = [];
+    if (!wanted.length) return matches;
+    for (let i = 0; i + wanted.length <= terms.length; i++) {
+      const first = terms[i]!;
+      const last = terms[i + wanted.length - 1]!;
+      if (
+        last.cue - first.cue < 20 &&
+        wanted.every((term, offset) => terms[i + offset]?.term === term)
+      ) {
+        matches.push([first.first, last.last]);
+      }
+    }
+    return matches;
+  };
+}
+
+/** Whole-word matches for the article and PDF readers. */
 export function occ(W: readonly Word[], phrase: string) {
   const n = design.toks(phrase).map(norm);
   const out: [number, number][] = [];
@@ -487,11 +536,15 @@ export function prepareVideoTranscript(
   s: TranscriptState,
 ) {
   const { W, WC, VSENT } = input.text;
-  const kwOcc = input.keywords.map((label) => occ(W, label));
+  const kwOcc = input.keywords.length
+    ? input.keywords.map(keywordOccurrences(input.text))
+    : [];
   const isKw = new Array<boolean>(W.length).fill(false);
   kwOcc.forEach((os) =>
     os.forEach(([a, b]) => {
-      for (let i = a; i <= b; i++) isKw[i] = true;
+      for (let i = a; i <= b; i++) {
+        if (!W[i]?.gap) isKw[i] = true;
+      }
     }),
   );
   const M = searchMatches(W, s.q);

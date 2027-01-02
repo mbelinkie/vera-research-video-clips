@@ -731,17 +731,21 @@ export function PdfScanBanner({
   canCapture,
   onBox,
   onType,
+  canRecognize,
+  onRecognize,
 }: {
   canWrite: boolean;
   canCapture: boolean;
   onBox(): void;
   onType(): void;
+  canRecognize: boolean;
+  onRecognize(): void;
 }) {
   return (
     <div className="pdf-scan-banner" role="note" aria-label="Scanned PDF">
       <span>
-        <b>Scanned PDF.</b> These pages are pictures with no text layer, so text
-        can’t be selected or found.
+        <b>Scanned PDF.</b> Recognize text on an image-only page to select or
+        find its words.
       </span>
       {canWrite && (
         <>
@@ -753,12 +757,7 @@ export function PdfScanBanner({
           </button>
         </>
       )}
-      <button
-        type="button"
-        aria-disabled="true"
-        title="Not available yet"
-        aria-description="Not available yet"
-      >
+      <button type="button" disabled={!canRecognize} onClick={onRecognize}>
         Recognize text
       </button>
     </div>

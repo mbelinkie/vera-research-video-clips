@@ -1,10 +1,13 @@
 // TL#1256: closed-database inventory; no runtime credentials or secrets.
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseFenceConnection } from "./shared-database-fence.ts";
-import { sharedMaintenanceRefusal as refuse } from "./shared-maintenance.ts";
+import {
+  fencedRoles,
+  sharedMaintenanceRefusal as refuse,
+} from "./shared-maintenance.ts";
 
 export const sharedPrincipalNames = [
   "vera_catalog_owner",
@@ -150,9 +153,63 @@ export async function readRetainedPicture(
   }
 }
 
+const pictureKey = (pin: RetainedPicture) =>
+  [pin.project, pin.revision, pin.sha256].join("/");
+
+/** #1239: retained pictures that no saved row names. An edit that was accepted
+ * a moment ago names its picture only inside the live text, and Authoring
+ * keeps the picture before the edit can exist. Anything else in the folder, such
+ * as half a file, is not a picture. */
+export async function unlistedPictures(
+  root: string,
+  listed: readonly RetainedPicture[],
+): Promise<RetainedPicture[]> {
+  const known = new Set(listed.map(pictureKey));
+  const found: RetainedPicture[] = [];
+  for (const project of (await readdir(root)).filter((n) => uuid.test(n)))
+    for (const revision of (await readdir(join(root, project))).filter((n) =>
+      uuid.test(n),
+    ))
+      for (const sha256 of (
+        await readdir(join(root, project, revision))
+      ).filter((n) => hex.test(n))) {
+        const { size } = await lstat(join(root, project, revision, sha256));
+        const pin = { project, revision, sha256, byteCount: size };
+        if (known.has(pictureKey(pin))) continue;
+        const usable = await readRetainedPicture(root, pin).then(
+          () => true,
+          () => false,
+        );
+        if (usable) found.push(pin);
+      }
+  return found.sort((a, b) => pictureKey(a).localeCompare(pictureKey(b)));
+}
+
+/** #1239: what an opening adds, and closing takes away again, is one CONNECT for
+ * each runtime login. Exactly that is required, and left out. */
+function closedDatabaseAcl(text: unknown): string {
+  const entries = String(text).slice(1, -1).split(",");
+  const added = entries.filter((entry) =>
+    fencedRoles.some((name) => entry.startsWith(name + "=")),
+  );
+  if (
+    added.length !== fencedRoles.length ||
+    !added.every((entry) => /^[a-z_]+=c\/[^/]+$/u.test(entry))
+  )
+    throw refuse();
+  return `{${entries.filter((entry) => !added.includes(entry)).join(",")}}`;
+}
+
 /** Capture cluster-global role state and this database's ACL/settings without
- * querying application schemas. No credentials or password hashes. */
-export async function readSharedGlobalInventory(db: DatabaseFenceConnection) {
+ * querying application schemas. No credentials or password hashes. With `open`
+ * both services are running: their logins must be enabled, and are recorded as
+ * the closed state that a restore compares with. */
+export async function readSharedGlobalInventory(
+  db: DatabaseFenceConnection,
+  open = false,
+) {
+  const running = (name: unknown) =>
+    open && (fencedRoles as readonly unknown[]).includes(name);
   const query = async (sql: string, values?: unknown[]) =>
     (await db.query(sql, values)).rows;
   const roles = await query(
@@ -185,7 +242,8 @@ export async function readSharedGlobalInventory(db: DatabaseFenceConnection) {
         r.rolcreatedb !== false ||
         r.rolreplication !== false ||
         r.rolbypassrls !== false ||
-        r.rolcanlogin !== (r.name === "vera_authority_maintenance"),
+        r.rolcanlogin !==
+          (r.name === "vera_authority_maintenance" || running(r.name)),
     ) ||
     memberships.length !== owners.length ||
     memberships.some(
@@ -211,6 +269,10 @@ export async function readSharedGlobalInventory(db: DatabaseFenceConnection) {
     sharedPrincipalNames.includes(String(database[0]?.owner))
   )
     throw refuse();
+  if (open) {
+    for (const role of roles) if (running(role.name)) role.rolcanlogin = false;
+    database[0]!.acl = closedDatabaseAcl(database[0]!.acl);
+  }
   return { roles, memberships, database, databaseSettings };
 }
 
@@ -238,7 +300,10 @@ export function sharedReleaseDigests(inventory: {
 
 /** Capture exact schema, role/ACL, row and sequence inventories on the same
  * transaction as pg_export_snapshot. Never read pg_authid/password hashes. */
-export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
+export async function readSharedBackupInventory(
+  db: DatabaseFenceConnection,
+  open = false,
+) {
   const query = async (sql: string, values?: unknown[]) =>
     (await db.query(sql, values)).rows;
   const namespaces = await query(
@@ -256,7 +321,7 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
     ).length
   )
     throw refuse();
-  const global = await readSharedGlobalInventory(db);
+  const global = await readSharedGlobalInventory(db, open);
   const effective = await query(
     `SELECT r.rolname,n.nspname,has_database_privilege(r.oid,current_database(),'CONNECT') AS connect,
     has_schema_privilege(r.oid,n.oid,'USAGE') AS usage,has_schema_privilege(r.oid,n.oid,'CREATE') AS "create"
@@ -266,10 +331,16 @@ export async function readSharedBackupInventory(db: DatabaseFenceConnection) {
   if (
     effective.length !== sharedPrincipalNames.length * schemas.length ||
     effective.some(
-      (r) => r.connect !== (r.rolname === "vera_authority_maintenance"),
+      (r) =>
+        r.connect !==
+        (r.rolname === "vera_authority_maintenance" ||
+          (open && (fencedRoles as readonly unknown[]).includes(r.rolname))),
     )
   )
     throw refuse();
+  if (open)
+    for (const r of effective)
+      r.connect = r.rolname === "vera_authority_maintenance";
   const relations = await query(
     `SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,pg_get_userbyid(c.relowner) AS owner,CASE WHEN c.relkind IN ('i','I') THEN NULL ELSE ${acl("c.relacl", "CASE WHEN c.relkind='S' THEN 's' ELSE 'r' END::\"char\"", "c.relowner")} END AS acl,
     c.relrowsecurity,c.relforcerowsecurity,c.reloptions

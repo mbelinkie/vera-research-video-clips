@@ -329,6 +329,7 @@ for (const size of sizes) {
     await keep(page, "archived-home");
     await toast(page).getByRole("button", { name: "Undo" }).click();
     await expect(page.locator(`[data-popen="${id}"]`)).toBeVisible();
+    await expect(menuTrigger(page, id)).toBeFocused();
     expect(await access("owner", id)).toMatchObject({ state: "active" });
     await page.close();
   });
@@ -1251,12 +1252,39 @@ for (const size of sizes) {
     );
     await expect(modal).toContainText("June 15, 2020");
     await keep(page, "release-video-selected");
-    await theater.focus();
-    await page.keyboard.press("Enter");
-    if (!reducedMotion) {
-      await expect(theater).toHaveClass(/release-success/);
+    // Hold the real refreshed mode read past dialog close: keyboard focus
+    // must never fall onto a different project's destructive-action menu.
+    let releaseModes!: () => void;
+    const heldModes = new Promise<void>((resolve) => {
+      releaseModes = resolve;
+    });
+    let modeRequested = false;
+    const modePath = "**/api/home/opening-modes";
+    const continuingModes = new Set<Promise<void>>();
+    const holdMode = (route: Route) => {
+      modeRequested = true;
+      const continued = heldModes.then(() => route.continue());
+      continuingModes.add(continued);
+      return continued.finally(() => continuingModes.delete(continued));
+    };
+    await page.route(modePath, holdMode);
+    try {
+      await theater.focus();
+      await page.keyboard.press("Enter");
+      if (!reducedMotion) {
+        await expect(theater).toHaveClass(/release-success/);
+      }
+      await expect.poll(() => modeRequested).toBe(true);
+      await expect(modal).toHaveCount(0);
+      await expect(trigger).toHaveCount(0);
+      await expect(page.locator(".research-home-page")).toBeFocused();
+    } finally {
+      releaseModes();
+      // Keep interception enabled until every held handler has continued its
+      // own request. Removing it earlier can auto-continue in-flight routes.
+      await Promise.all(continuingModes);
+      await page.unrouteAll({ behavior: "wait" });
     }
-    await expect(modal).toHaveCount(0);
     await expect(trigger).toBeFocused();
     await expect(row).toContainText("✓Released June 15, 2020");
     expect(await access("owner", id)).toEqual(before);
@@ -1277,6 +1305,7 @@ for (const size of sizes) {
     await keep(page, "release-removed");
     await modal.getByRole("button", { name: "Save", exact: true }).click();
     await expect(modal).toHaveCount(0);
+    await expect(trigger).toBeFocused();
     await expect(row).toContainText("✓Released");
     await expect(row).not.toContainText("June 15, 2020");
     const fallback = (await row.locator("[data-release-label]").textContent())!;

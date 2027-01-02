@@ -12,6 +12,7 @@ import {
   processingItem,
 } from "../../../tests/fixtures/batches/source-processing.ts";
 import { AddSourceDialog } from "./add-source-dialog.tsx";
+import { createPendingPdfLinks } from "./pending-pdf-links.ts";
 import type { ResearchRequest } from "./research-library-data.ts";
 import { renderPanel } from "./test-support/render-panel.ts";
 
@@ -203,10 +204,12 @@ async function openBulkAdd(
     vi.stubGlobal("HTMLTextAreaElement", window.HTMLTextAreaElement);
     return null;
   }
+  const pendingPdfLinks = createPendingPdfLinks();
   const dialog = (at: string) => (
     <>
       <Types />
       <AddSourceDialog
+        pendingPdfLinks={pendingPdfLinks}
         request={server.request}
         projectId={at}
         canWrite

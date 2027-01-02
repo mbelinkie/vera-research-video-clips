@@ -225,6 +225,8 @@ export async function addPdf(
       ),
       projectId,
     );
+    if (typeof pdf === "string" && source.kind !== "pdf")
+      throw new Error("The saved PDF could not be verified.");
     return { id: source.id };
   } catch (error) {
     const refusal = pdfImportRefusal(error);

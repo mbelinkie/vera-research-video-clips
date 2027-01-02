@@ -98,7 +98,9 @@ export async function gateProblem(
   if (!fence) return "the shared catalog has never been opened";
   const operation = await readOperation(settings.home).catch(() => undefined);
   if (fence.mode === "closed")
-    return operation && (await ownerStillRunning(operation.owner))
+    return operation &&
+      !operation.live &&
+      (await ownerStillRunning(operation.owner))
       ? `the shared catalog is closed for a ${operation.kind} that is running`
       : "the shared catalog is closed and nothing is working on it; run `npm run pilot -- shared-recover`";
   if (!sameOpening(fence, record.identity))
@@ -234,6 +236,7 @@ export async function authoringCommand(
   );
   await access(script, constants.R_OK);
   const intake = await intakeTokenFile(settings);
+  const research = settings.authoringResearch;
   return {
     cwd: root,
     args: ["--import", "tsx", script],
@@ -258,6 +261,16 @@ export async function authoringCommand(
       VERA_STT_SHARED_ADMISSION_ROOT: settings.gateRoot,
       VERA_STT_SHARED_IDENTITY: JSON.stringify(record.identity),
       VERA_STT_SHARED_PENDING_FILE: pendingReleasePath(record.roots.research),
+      // Off by default. Authoring proves who is asking, and holds no credential.
+      ...(research && {
+        VERA_STT_SHARED_RESEARCH_ORIGIN: `http://127.0.0.1:${research.port}`,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: research.mediaRoot,
+        VERA_STT_SHARED_RESEARCH_PYTHON: research.python,
+        VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: research.exportRoot,
+        ...(research.preparedRoot && {
+          VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: research.preparedRoot,
+        }),
+      }),
     },
   };
 }

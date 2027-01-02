@@ -51,6 +51,7 @@ import {
 } from "@research-video/catalog/language-services";
 import {
   PaidServiceSchema,
+  PaidServiceJobQuerySchema,
   UpdatePaidServicePolicySchema,
   UpdatePaidServiceLimitSchema,
   CreatePaidServiceRequestSchema,
@@ -78,7 +79,8 @@ import {
   SetItemHiddenRequestSchema,
   ItemListQuerySchema,
   ResearchSearchQuerySchema,
-  LibraryImportRequestSchema,
+  DialogImportSearchQuerySchema,
+  LibraryImportCommandSchema,
   ItemCountQuerySchema,
   LibraryEntryQuerySchema,
   ItemSnapshotQuerySchema,
@@ -384,6 +386,10 @@ export interface CloudApiDependencies {
   /** Runs before every other hook, e.g. Cloudflare Access verification. */
   ingressGuard?: (request: FastifyRequest) => Promise<void>;
   authoringPassagePictures?: true;
+  /** Private Authoring credentials enumerate only their issued memberships. */
+  issuedProjectMemberships?: (
+    request: FastifyRequest,
+  ) => ReadonlyMap<string, number>;
   /**
    * Write and storage limits. Browser listeners always have them; the Mac
    * shares one instance across its listeners.
@@ -1782,12 +1788,40 @@ export function createCloudApi(
     );
   });
 
+  app.get(
+    "/api/projects/:projectId/library/import-search",
+    async (request, reply) => {
+      const actor = await authenticate(request);
+      const { projectId } = IdParamsSchema.parse(request.params);
+      reply.header("cache-control", "private, no-store");
+      return catalog.searchDialogImport(
+        actor,
+        projectId,
+        DialogImportSearchQuerySchema.parse(request.query),
+      );
+    },
+  );
+
   app.get("/api/projects", async (request, reply) => {
     reply.header("cache-control", "private, no-store");
     const { state } = z
       .object({ state: z.enum(["active", "archived"]).default("active") })
       .parse(request.query);
-    return catalog.listProjects(await authenticate(request), false, state);
+    const actor = await authenticate(request);
+    const issuedMemberships = dependencies.issuedProjectMemberships?.(request);
+    return issuedMemberships
+      ? catalog.listProjects(actor, false, state, true, issuedMemberships)
+      : catalog.listProjects(actor, false, state);
+  });
+
+  // Opening modes are authoritative, but optional activity must not block them.
+  app.get("/api/home/opening-modes", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const actor = await authenticate(request);
+    return catalog.getOwnHomeOpeningModes(
+      actor,
+      authoringGated(request, actor.userId),
+    );
   });
 
   /** Each person's own view of their projects, never anyone else's (#306). */
@@ -2011,6 +2045,16 @@ export function createCloudApi(
       .catch(() => undefined);
     return metadata?.videoId === videoId ? metadata.durationMs : undefined;
   };
+  app.get("/api/projects/:projectId/paid-service-jobs", async (request) => {
+    const actor = await authenticate(request);
+    const { projectId } = IdParamsSchema.parse(request.params);
+    return catalog.lookupPaidServiceJob(
+      actor,
+      projectId,
+      PaidServiceJobQuerySchema.parse(request.query),
+    );
+  });
+
   const paidRequestsPath = "/api/projects/:projectId/paid-service-requests";
   const PaidRequestParamsSchema = IdParamsSchema.extend({
     requestId: z.uuid(),
@@ -3357,11 +3401,22 @@ export function createCloudApi(
   app.post(libraryImportRoute, async (request, reply) => {
     const { projectId } = IdParamsSchema.parse(request.params);
     const actor = await authenticate(request);
-    const input = LibraryImportRequestSchema.parse(request.body);
+    const input = LibraryImportCommandSchema.parse(request.body);
     reply.header("cache-control", "private, no-store");
-    return catalog.importLibrary(actor, projectId, input, (records) =>
-      usage?.chargeLibraryImport(request, records),
-    );
+    const charge = (records: number) =>
+      usage?.chargeLibraryImport(request, records, projectId);
+    return "kind" in input
+      ? catalog.importDialog(actor, projectId, input, charge)
+      : catalog.importLibrary(actor, projectId, input, charge);
+  });
+
+  app.get(libraryImportRoute + "/:operationId", async (request, reply) => {
+    const { projectId, operationId } = IdParamsSchema.extend({
+      operationId: z.uuid(),
+    }).parse(request.params);
+    const actor = await authenticate(request);
+    reply.header("cache-control", "private, no-store");
+    return catalog.dialogImportStatus(actor, projectId, operationId);
   });
 
   app.post("/api/projects/:projectId/library/seen", async (request, reply) => {

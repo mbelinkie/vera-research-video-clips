@@ -79,6 +79,8 @@ import { help } from "./help/help-state.ts";
 import { takeDiscordResult } from "./discord-account-values.ts";
 import {
   useHomeRosters,
+  useHomeRead,
+  type HomeReadState,
   projectAfterList,
   admittedProject,
   homeMemberAdmitted,
@@ -87,6 +89,11 @@ import {
   newProjectCheck,
   ProjectCreationError,
 } from "./lifted/vera-new-project-values.ts";
+import {
+  homeOpeningMode,
+  homeAuthoringGate,
+  type HomeProject,
+} from "./lifted/vera-home-values.ts";
 import { FirstProjectPage, ProfileSetup } from "./research-account-pages.tsx";
 import { keepReloadPlace, placeInTab, reloadedPlace } from "./reload-place.ts";
 import {
@@ -147,7 +154,6 @@ import {
   ProjectRoleSchema,
   OwnProjectMembershipSchema,
   ProjectSchema,
-  OwnHomeStateSchema,
   OwnProjectAccessSchema,
   ResearchProjectAccessSchema,
   ProjectSummarySchema,
@@ -158,7 +164,6 @@ import {
   type PublishedClipEvidenceTracks,
   type ClipCandidate,
   type NormalizedTranscript,
-  type OwnHomeState,
   type PlannedDowntimeProjection,
   type Project,
   type ProjectSummary,
@@ -606,6 +611,7 @@ function App() {
       latestLinkedScope.current = undefined;
       setResearchTab("sources");
       setProjects([]);
+      latestHomeState.current = undefined;
       setHomeState(undefined);
       setLinkedProjectId(link?.projectId);
       setLinkedBootstrapOwned(Boolean(link));
@@ -1241,13 +1247,10 @@ function App() {
         >
       >)[]
   >([]);
-  // What only this person sees on home (#306). It is a convenience: without
-  // it the page works as before, and the server decides about a name anyway.
-  const [homeState, setHomeState] = useState<{
-    generation: number;
-    own: OwnHomeState | null;
-    settledFor: typeof projects | undefined;
-  }>();
+  // Personal Home activity is optional; an opening-mode receipt is not.
+  const [homeState, setHomeState] = useState<HomeReadState>();
+  const latestHomeState = useRef(homeState);
+  latestHomeState.current = homeState;
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
   const [projectId, setProjectId] = useState(
@@ -1357,47 +1360,30 @@ function App() {
       .map((project) => project.name);
   const projectsLoaded =
     projectLoad?.generation === generation && projectLoad.status === "loaded";
-  useEffect(() => {
-    // Only home shows it, so it never competes with opening a project.
-    if (
-      !browserMode ||
-      explicitFixture ||
-      !sessionUserId ||
-      !projectsLoaded ||
-      projectId
-    )
-      return;
-    const controller = new AbortController();
-    setHomeState((current) =>
-      current ? { ...current, settledFor: undefined } : current,
-    );
-    // `true`: losing only this request must not take the page away.
-    void accountRequest("/api/home", { signal: controller.signal }, true)
-      .then((payload) => {
-        if (!controller.signal.aborted)
-          setHomeState({
-            generation,
-            own: OwnHomeStateSchema.parse(payload),
-            settledFor: projects,
-          });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setHomeState((current) => ({
-            generation,
-            own: current?.generation === generation ? current.own : null,
-            settledFor: projects,
-          }));
-      });
-    return () => controller.abort();
-  }, [
+  const homeModeScope = useMemo(
+    () => ({ generation, projects }),
+    [generation, projects],
+  );
+  const homeReadCurrent = useCallback(
+    () =>
+      accountScope.current(generation) &&
+      latestProjects.current === projects &&
+      !currentSettingsProject.current,
+    [accountScope, generation, projects],
+  );
+  useHomeRead(
+    homeModeScope,
+    Boolean(
+      browserMode &&
+      !explicitFixture &&
+      sessionUserId &&
+      projectsLoaded &&
+      !projectId,
+    ),
     accountRequest,
-    generation,
-    projectId,
-    projects,
-    projectsLoaded,
-    sessionUserId,
-  ]);
+    homeReadCurrent,
+    setHomeState,
+  );
   // Reading an archived project writes nothing (#286). Home does not list one,
   // and bringing it back while it is open reports it then.
   const openedProject = projects.find((project) => project.id === projectId);
@@ -3368,6 +3354,15 @@ function App() {
     expiredDraft.current = undefined;
     captureExpiry.clear();
     renewalSelection.current = "";
+    if (nextProjectId) {
+      // Returning to Home must read the mode just used in this visit.
+      latestHomeState.current = undefined;
+      setHomeState((previous) =>
+        previous
+          ? { ...previous, confirmed: undefined, settled: undefined }
+          : previous,
+      );
+    }
     currentSettingsProject.current = nextProjectId;
     latestTranscriptScope.current = "";
     latestActionScope.current = "";
@@ -3503,30 +3498,58 @@ function App() {
     generation,
     accountRequest,
   );
-  async function openHomeProject(id: string) {
+  const openingMode = (project: HomeProject) =>
+    homeOpeningMode(
+      project,
+      homeModeScope,
+      currentHome?.confirmed,
+      currentHome?.settled,
+    );
+  function currentOpeningMode(id: string) {
+    const listed = latestProjects.current.find((project) => project.id === id);
+    const summary = ProjectSummarySchema.safeParse(listed);
+    const state = latestHomeState.current;
+    return summary.success
+      ? homeOpeningMode(
+          summary.data,
+          { generation, projects: latestProjects.current },
+          state?.confirmed,
+          state?.settled,
+        )
+      : { status: "unavailable" as const };
+  }
+  async function openHomeProject(id: string, onAccepted?: () => void) {
     if (
       !accountScope.current(generation) ||
       currentSettingsProject.current ||
       latestLinkedScope.current ||
+      latestProjects.current !== projects ||
       !admittedProject(latestProjects.current, id)
     )
       return;
+    const mode = currentOpeningMode(id);
+    if (!sessionUserId || mode.status !== "ready") return;
     const attempt = ++homeOpen.current;
     const read = projectRead.current;
-    const active = () =>
-      accountScope.current(generation) &&
-      homeOpen.current === attempt &&
-      projectRead.current === read &&
-      !currentSettingsProject.current &&
-      !latestLinkedScope.current &&
-      admittedProject(latestProjects.current, id);
-    if (!sessionUserId) return;
-    if (
-      own?.projects.find((project) => project.projectId === id)?.opensIn ===
-      "authoring"
-    ) {
+    const active = () => {
+      const current = currentOpeningMode(id);
+      return (
+        accountScope.current(generation) &&
+        homeOpen.current === attempt &&
+        projectRead.current === read &&
+        latestProjects.current === projects &&
+        !currentSettingsProject.current &&
+        !latestLinkedScope.current &&
+        admittedProject(latestProjects.current, id) &&
+        current.status === "ready" &&
+        current.mode === mode.mode
+      );
+    };
+    if (!active()) return;
+    onAccepted?.();
+    if (mode.mode === "authoring") {
       // Authoring is its own page. The front door checks access there.
-      window.location.assign(`/p/${id}/authoring`);
+      if (active()) window.location.assign(`/p/${id}/authoring`);
       return;
     }
     try {
@@ -4136,11 +4159,11 @@ function App() {
                     addedBy={registrationVisit.addedBy}
                     projects={homeProjects}
                     status={homeStatus}
+                    openingMode={openingMode}
                     canStartProjects={canStartProjects}
-                    onOpen={(id) => {
-                      registrationVisit.finish();
-                      void openHomeProject(id);
-                    }}
+                    onOpen={(id) =>
+                      void openHomeProject(id, registrationVisit.finish)
+                    }
                     onNew={openNew}
                     onRetry={() => void refreshAccountProjects()}
                   />
@@ -4167,7 +4190,12 @@ function App() {
         onRefresh={refreshAccountProjects}
         projects={homeProjects}
         status={homeStatus}
-        activityPending={currentHome?.settledFor !== projects}
+        activityPending={currentHome?.activitySettled?.projects !== projects}
+        openingMode={openingMode}
+        authoringGated={homeAuthoringGate(
+          homeModeScope,
+          currentHome?.confirmed,
+        )}
         rosters={rosters}
         own={own}
         ownProjectNames={ownProjectNames}

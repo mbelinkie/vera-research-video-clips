@@ -968,34 +968,65 @@ describe("capture worker", () => {
     ]);
   }, 10_000);
 
-  it("keeps the original page top and restores the reader on an unstable stitch", async () => {
-    const fixture = createFixture({
-      onContent: (_tab, message) => {
-        if (message.type === "vera.capture.top-next") {
-          return {
-            ok: true,
-            value: {
-              delta: 360,
-              rect: { left: 0, top: 0, right: 800, bottom: 600 },
-              viewport: { width: 800, height: 600 },
-            },
-          };
-        }
-      },
-    });
-    await loadWorker(fixture.chrome);
-    const start = await startWeb(fixture, "page");
-    expect(start.ok).toBe(true);
-    const draft = await webUpload(fixture, start);
-    expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(3);
-    expect(draft.top).toMatchObject({ width: 2, height: 3 });
-    expect(draft.passage).toMatchObject({ width: 2, height: 3 });
-    expect(
-      fixture.chrome.tabs.sendMessage.mock.calls.map(
-        ([, message]: any[]) => message.type,
-      ),
-    ).toContain("vera.capture.page-restore");
-  }, 10_000);
+  it.each(["decode fails", "restore fails"])(
+    "keeps the first page-top image when %s and only decodes after restoration",
+    async (failure) => {
+      const capture = Buffer.from(PNG);
+      capture.writeUInt32BE(800, 16);
+      capture.writeUInt32BE(600, 20);
+      const first = capture.toString("base64");
+      const second = Buffer.concat([capture, Buffer.from([1])]).toString(
+        "base64",
+      );
+      const events: string[] = [];
+      const decode = vi.fn(async () => {
+        events.push("decode");
+        throw new Error("bitmap unavailable");
+      });
+      vi.stubGlobal("createImageBitmap", decode);
+
+      const fixture = createFixture({
+        onContent: (_tab, message) => {
+          if (message.type === "vera.capture.top-next") {
+            return {
+              ok: true,
+              value: {
+                delta: 360,
+                rect: { left: 0, top: 0, right: 800, bottom: 600 },
+                viewport: { width: 800, height: 600 },
+              },
+            };
+          }
+          if (message.type === "vera.capture.page-restore") {
+            events.push("restore requested");
+            return Promise.resolve().then(() => {
+              if (failure === "restore fails")
+                return { ok: false, error: "original scroll unavailable" };
+              events.push("restored");
+              return { ok: true, value: identity() };
+            });
+          }
+        },
+      });
+      fixture.chrome.tabs.captureVisibleTab
+        .mockResolvedValueOnce(PNG_DATA_URL)
+        .mockResolvedValueOnce(`data:image/png;base64,${first}`)
+        .mockResolvedValueOnce(`data:image/png;base64,${second}`);
+      await loadWorker(fixture.chrome);
+      const start = await startWeb(fixture, "page");
+      const draft = await webUpload(fixture, start);
+
+      expect(fixture.chrome.tabs.captureVisibleTab).toHaveBeenCalledTimes(3);
+      expect(draft.top).toEqual({ data: first, width: 800, height: 600 });
+      expect(draft.passage).toMatchObject({ width: 2, height: 3 });
+      expect(events).toEqual(
+        failure === "decode fails"
+          ? ["restore requested", "restored", "decode"]
+          : ["restore requested"],
+      );
+    },
+    10_000,
+  );
 
   it.each(["Chrome declines capture", "page cannot reach the top"])(
     "can save the quote and passage picture when %s",

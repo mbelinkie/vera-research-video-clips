@@ -12,6 +12,7 @@ import { afterEach, expect, it } from "vitest";
 import { SharedProjectCatalog } from "@research-video/catalog";
 import {
   OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
   type AuthenticatedActor,
   type OwnHomeState,
 } from "@research-video/contracts";
@@ -337,6 +338,90 @@ it("306 opens each project in each person's own last mode and keeps both modes' 
   await f.addSource(mira, shared.id);
   expect(f.row(await f.homeOf(jonah), shared.id).researchUpdated).toBe(true);
   expect(JSON.stringify(await f.homeOf(jonah))).not.toContain(second.id);
+});
+
+it("1244 reads saved active member opening modes without consulting optional Authoring activity", async () => {
+  // Mac-only Authoring requires a loopback host as well as a local peer.
+  const f = await setup({
+    authoring: "Mac only",
+    origin: "http://127.0.0.1:43999",
+  });
+  const [alex, jonah, outsider] = [
+    await f.person("alex"),
+    await f.person("jonah"),
+    await f.person("outsider"),
+  ];
+  const shared = await f.catalog.createProject(alex.actor, {
+    name: "Restored",
+  });
+  const privateProject = await f.catalog.createProject(alex.actor, {
+    name: "Private",
+  });
+  await inviteAndAcceptFixtureMember(
+    f.catalog,
+    alex.actor,
+    shared.id,
+    jonah.actor.userId,
+    "editor",
+  );
+  const page = await f.get(alex, `/p/${shared.id}/authoring`);
+  expect([page.statusCode, page.body]).toEqual([
+    200,
+    "<title>Authoring</title>",
+  ]);
+  expect((await f.open(jonah, shared.id)).statusCode).toBe(204);
+  const read = async (who: Person, extra: object = {}) => {
+    const answer = await f.get(who, "/api/home/opening-modes", extra);
+    expect(answer.statusCode, answer.body).toBe(200);
+    expect(answer.headers["cache-control"]).toMatch(/no-store/u);
+    return OwnHomeOpeningModesSchema.parse(answer.json());
+  };
+  const before = f.asked.length;
+  const alexModes = await read(alex);
+  expect(alexModes).toEqual({
+    authoringGated: false,
+    projects: expect.arrayContaining([
+      { projectId: shared.id, opensIn: "authoring" },
+      { projectId: privateProject.id, opensIn: "research" },
+    ]),
+  });
+  expect(alexModes.projects).toHaveLength(2);
+  expect((await read(jonah)).projects).toEqual([
+    { projectId: shared.id, opensIn: "research" },
+  ]);
+  expect((await read(outsider)).projects).toEqual([]);
+  expect(await read(alex, tunnel)).toMatchObject({
+    authoringGated: true,
+    projects: expect.arrayContaining([
+      { projectId: shared.id, opensIn: "research" },
+    ]),
+  });
+  expect(f.asked).toHaveLength(before);
+  await f.catalog.changeProjectState(alex.actor, shared.id, "archive", {
+    expectedVersion: (await f.catalog.getProjectSummary(alex.actor, shared.id))
+      .version,
+    idempotencyKey: randomUUID(),
+  });
+  expect((await read(alex)).projects).toEqual([
+    { projectId: privateProject.id, opensIn: "research" },
+  ]);
+  expect((await read(jonah)).projects).toEqual([]);
+  const archived = (
+    await f.catalog.listProjects(alex.actor, false, "archived")
+  ).find(({ id }) => id === shared.id)!;
+  await f.catalog.changeProjectState(alex.actor, shared.id, "restore", {
+    expectedVersion: archived.version,
+    idempotencyKey: randomUUID(),
+  });
+  expect((await read(alex)).projects).toContainEqual({
+    projectId: shared.id,
+    opensIn: "authoring",
+  });
+  expect((await read(jonah)).projects).toEqual([
+    { projectId: shared.id, opensIn: "research" },
+  ]);
+  expect((await read(outsider)).projects).toEqual([]);
+  expect(f.asked).toHaveLength(before);
 });
 
 it("1103 names who last changed Research and when, new until the reader opens it", async () => {
@@ -708,6 +793,7 @@ it.each([
         `/api/projects/${id}`,
         `/api/projects/${id}/my-membership`,
         "/api/home",
+        "/api/home/opening-modes",
         "/api/projects",
         "/api/projects?state=archived",
       ]) {

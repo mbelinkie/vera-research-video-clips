@@ -269,3 +269,16 @@ it("keeps first-visit New active with an empty cutoff and allows clearing it", (
     true,
   );
 });
+
+it("shows receipt count as a distinct filter with real matched total", () => {
+  const onClearImported = vi.fn();
+  const values = liftedLibraryViewValues(
+    state({ importedCount: 4, matched: 3, onClearImported }),
+  );
+  expect(values.shownLabel).toBe("Showing 3 of 16 items");
+  expect(values.anyFilter).toBe(true);
+  expect(values.acts[0]?.on).toBe("false");
+  expect(values.chips[0]?.label).toBe("Imported just now (4)");
+  values.chips[0]?.clear?.(click);
+  expect(onClearImported).toHaveBeenCalledOnce();
+});

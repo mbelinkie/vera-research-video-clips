@@ -13,11 +13,15 @@ import {
   readAccessIntent,
   type AccessLaunchd,
 } from "./access-intent.ts";
-import { signInsPath, syncDirectory, writeState } from "./files.ts";
+import { readState, signInsPath, syncDirectory, writeState } from "./files.ts";
 import {
+  BackupNotPossible,
+  ownerStillRunning,
+  runSharedLiveBackup,
   sha256File,
   type BackupResult,
   type HostSettings,
+  type RunState,
 } from "./operations.ts";
 import { backupName, backupsToPrune } from "./retention.ts";
 import {
@@ -52,6 +56,7 @@ import {
   leaseholderIsGone,
   pathExists,
   readBackups,
+  readCutOffBackup,
   readOperation,
   readRecord,
   readStartRefusal,
@@ -381,6 +386,9 @@ async function openedRelease(
   return startServices(ctx, record);
 }
 
+const notOpen =
+  "The shared catalog is not open. Run `npm run pilot -- shared-recover`.";
+
 /** One operation from its note to its end. The gate must be open and known. */
 async function operate<T>(
   ctx: SharedHostContext,
@@ -396,9 +404,7 @@ async function operate<T>(
   const fence = await new SharedAdmissionGate(ctx.shared.gateRoot).current();
   if (!fence || fence.mode !== "open" || !sameOpening(fence, record.identity)) {
     if (!plan.replaces) await assertNoSharedOperation(home);
-    throw new Error(
-      "The shared catalog is not open. Run `npm run pilot -- shared-recover`.",
-    );
+    throw new Error(notOpen);
   }
   if (await pathExists(pilotUpdateLockPath(home)))
     throw new Error(
@@ -464,12 +470,15 @@ async function finishOperation(
     operation.kind !== "undo"
   )
     await listBackup(ctx, operation, host);
-  // Plain copies of a backup that a crash left in the private staging folder.
+  await clearStaging(home);
+  await clearOperation(home);
+}
+/** Plain copies of a backup that a crash left in the private staging folder. */
+async function clearStaging(home: string) {
   const staging = join(home, "staging");
   for (const name of await readdir(staging).catch(() => [] as string[]))
     if (/^(?:shared-backup-|historical-)/u.test(name))
       await rm(join(staging, name), { recursive: true, force: true });
-  await clearOperation(home);
 }
 
 async function listBackup(
@@ -484,18 +493,29 @@ async function listBackup(
   // Only a backup that was read back and verified on both journal disks counts.
   const stage = await host.journal.readMaintenanceStage(operation);
   if (stage?.stage !== "verified") return;
-  const file = `vera-shared-${operation}.verabk`;
-  const entry: SharedBackupEntry = {
-    operation,
-    at: new Date().toISOString(),
-    file,
-    kind: kind === "drill" || kind === "update" ? kind : "backup",
-    releases: from.releases,
-    roots: from.roots,
-    approved: from.approved,
-  };
-  await writeBackups(ctx.settings.home, [...list, entry]);
+  await writeBackups(ctx.settings.home, [
+    ...list,
+    backupEntry(
+      operation,
+      kind === "drill" || kind === "update" ? kind : "backup",
+      from,
+    ),
+  ]);
 }
+const backupFileOf = (operation: string) => `vera-shared-${operation}.verabk`;
+const backupEntry = (
+  operation: string,
+  kind: SharedBackupEntry["kind"],
+  from: SharedRecord,
+): SharedBackupEntry => ({
+  operation,
+  at: new Date().toISOString(),
+  file: backupFileOf(operation),
+  kind,
+  releases: from.releases,
+  roots: from.roots,
+  approved: from.approved,
+});
 
 /** Today's retention rule, on the listed shared backups only. */
 export function sharedBackupsToPrune(
@@ -513,45 +533,127 @@ export function sharedBackupsToPrune(
     .filter((entry) => !keep.includes(entry.operation));
 }
 
-export async function sharedBackup(
-  ctx: SharedHostContext,
-  options: { drill?: boolean } = {},
-): Promise<BackupResult & { operation: string; problems: string[] }> {
-  const { home, destination } = ctx.settings;
+async function assertBackupDestination(destination: string) {
   await access(destination).catch(() => {
     throw new Error(
       `Backup destination ${destination} is missing (is iCloud Drive or the drive available?)`,
     );
   });
-  const { result, problems } = await operate(
-    ctx,
-    { kind: options.drill ? "drill" : "backup" },
-    async (run) => {
-      const saved = await runSharedNightlyBackup(run.host, {
-        drill: options.drill === true,
-      });
-      await finishOperation(ctx, run.operation, run.host);
-      return { saved, operation: run.operation.operation };
-    },
-  );
+}
+
+/** Only while this process holds the operation's note, or the list could lose
+ * an entry. The newest backup that a drill restored is kept, as in #1237. */
+async function pruneBackups(ctx: SharedHostContext): Promise<string[]> {
+  const { home, destination } = ctx.settings;
   const list = await readBackups(home);
-  const doomed = sharedBackupsToPrune(list);
+  const proven = (await readState<RunState>(join(home, "state", "drill.json")))
+    ?.lastSuccess?.backup;
+  const doomed = sharedBackupsToPrune(
+    list,
+    list.filter(({ file }) => file === proven).map((e) => e.operation),
+  );
   for (const entry of doomed)
-    if (entry.file === `vera-shared-${entry.operation}.verabk`)
+    if (entry.file === backupFileOf(entry.operation))
       await rm(join(destination, entry.file), { force: true });
   if (doomed.length)
     await writeBackups(
       home,
       list.filter((entry) => !doomed.includes(entry)),
     );
-  return {
-    name: basename(result.saved.name),
-    bytes: (await stat(result.saved.name)).size,
-    sha256: await sha256File(result.saved.name),
-    pruned: doomed.map((entry) => entry.file),
-    operation: result.operation,
-    problems,
+  return doomed.map((entry) => entry.file);
+}
+
+const backupResult = async (
+  file: string,
+  pruned: string[],
+): Promise<BackupResult> => ({
+  name: basename(file),
+  bytes: (await stat(file)).size,
+  sha256: await sha256File(file),
+  pruned,
+});
+
+/** #1239: a backup that closes nothing, for every hour. Only its own note keeps
+ * updates and restores waiting; people and both services never notice it. */
+export async function sharedLiveBackup(
+  ctx: SharedHostContext,
+): Promise<BackupResult & { operation: string }> {
+  const { settings, shared } = ctx;
+  const { home, destination } = settings;
+  await assertBackupDestination(destination);
+  const unfinished = await readOperation(home);
+  if (unfinished && !(await ownerStillRunning(unfinished.owner)))
+    await assertNoSharedOperation(home).catch((error: unknown) => {
+      throw new BackupNotPossible(message(error));
+    });
+  const cutOff = await readCutOffBackup(home);
+  const { operation } = await beginOperation(home, {
+    operation: randomUUID(),
+    kind: "backup",
+    live: true,
+  });
+  const discard = async (own: string) => {
+    if ((await readBackups(home)).some((entry) => entry.operation === own))
+      return;
+    for (const name of [backupFileOf(own), backupFileOf(own) + ".partial"])
+      await rm(join(destination, name), { force: true });
   };
+  try {
+    await clearStaging(home);
+    if (cutOff) await discard(cutOff.operation);
+    // Read under the note: no update or restore can replace it now.
+    const record = await requireRecord(home);
+    const fence = await new SharedAdmissionGate(shared.gateRoot).current();
+    if (!fence || fence.mode !== "open" || !sameOpening(fence, record.identity))
+      throw new BackupNotPossible(notOpen);
+    const database = record.identity.database.databaseName;
+    const saved = await runSharedLiveBackup({
+      settings: { ...settings, objectRoot: record.objects },
+      identity: record.identity,
+      operation,
+      operatorLogin: shared.operatorLogin,
+      operatorUrl: await sharedDatabaseUrl(shared, "operator", database),
+      journal: journalOf(shared, record.identity.deployment),
+      connectMaintenance: () => connectMaintenance(shared, database),
+      retainedPicturesRoot: record.pictures,
+      releases: record.releases,
+      approved: record.approved,
+    });
+    await writeBackups(home, [
+      ...(await readBackups(home)),
+      backupEntry(operation, "backup", record),
+    ]);
+    const pruned = await pruneBackups(ctx);
+    return { ...(await backupResult(saved.name, pruned)), operation };
+  } catch (error) {
+    await discard(operation).catch(() => undefined);
+    throw error;
+  } finally {
+    await clearOperation(home);
+  }
+}
+
+/** The weekly drill. Its throwaway copy needs the shared logins disabled, so
+ * unlike the hourly backup it closes both services until it is done. */
+export async function sharedDrill(
+  ctx: SharedHostContext,
+): Promise<BackupResult & { operation: string; problems: string[] }> {
+  await assertBackupDestination(ctx.settings.destination);
+  const { result, problems } = await operate(
+    ctx,
+    { kind: "drill" },
+    async (run) => {
+      const saved = await runSharedNightlyBackup(run.host, { drill: true });
+      await listBackup(ctx, run.operation, run.host);
+      const pruned = await pruneBackups(ctx);
+      await finishOperation(ctx, run.operation, run.host);
+      return {
+        ...(await backupResult(saved.name, pruned)),
+        operation: run.operation.operation,
+      };
+    },
+  );
+  return { ...result, problems };
 }
 
 const migratorFor = (shared: SharedSettings, roots: ReleasePair) =>

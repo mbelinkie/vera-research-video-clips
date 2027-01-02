@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { ProjectRoleSchema } from "./project-role.js";
+export { ProjectRoleSchema } from "./project-role.js";
 import { AuthoringLibraryClipSchema } from "./authoring-library-clip.js";
 import {
   AudioMimeSchema,
@@ -7,6 +9,7 @@ import {
   MaxAudioBytes,
   MaxAudioDurationMs,
 } from "./library.js";
+import { LibraryImportProvenanceSchema } from "./library-import.js";
 import { LocalFileIdentitySchema } from "./local-file-identity.js";
 import { MaxPdfBytes, MaxPdfUploadBytes } from "./pdf.js";
 
@@ -113,14 +116,6 @@ export const LanguageTagSchema = z
       return z.NEVER;
     }
   });
-
-export const ProjectRoleSchema = z.enum([
-  "owner",
-  "administrator",
-  "editor",
-  "researcher",
-  "viewer",
-]);
 
 export const AssignableProjectRoleSchema = ProjectRoleSchema.exclude(["owner"]);
 
@@ -1214,6 +1209,18 @@ export const HomeLastChangeSchema = z.discriminatedUnion("who", [
     at: UtcTimestampSchema,
   }),
 ]);
+/** The current member's authoritative opening modes, independent of activity. */
+export const OwnHomeOpeningModesSchema = z.strictObject({
+  authoringGated: z.boolean(),
+  projects: z.array(
+    z.strictObject({
+      projectId: IdSchema,
+      opensIn: ShellModeSchema,
+    }),
+  ),
+});
+export type OwnHomeOpeningModes = z.infer<typeof OwnHomeOpeningModesSchema>;
+
 /** The person's own home (#306). A null last change means nobody has changed
  * that side. What Authoring did not say, or may not be told to this person, has
  * a null `authoringUpdated` and no `authoringLastChange` at all. */
@@ -4734,7 +4741,12 @@ export const ClipCandidateSchema = z.object({
 export const AuthoringClipCatalogRowSchema = ClipCandidateSchema.omit({
   languageEvidence: true,
   wordTiming: true,
-}).strict();
+})
+  .extend({
+    /** Present only on a copy: the project and clip it was imported from. */
+    importProvenance: LibraryImportProvenanceSchema.optional(),
+  })
+  .strict();
 const AuthoringClipCatalogCursorSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{10,1024}$/);
@@ -5574,6 +5586,7 @@ export const CreateClipExportRequestSchema = createExportRequestBaseSchema
   .safeExtend({
     sourceRights: ExportSourceRightsSnapshotSchema,
     targetWorkerId: IdSchema.optional(),
+    confirmedCanceledRequestId: IdSchema.optional(),
   })
   .superRefine(requireBilingualSubtitleTrackSnapshots)
   .superRefine(requireSourceRightsSnapshot);
@@ -6599,6 +6612,11 @@ export const PaidServiceSchema = z.enum([
   "translation",
   "narration",
 ]);
+/** Research owns paid video processing, not Authoring narration. */
+export const PaidServiceJobQuerySchema = z.strictObject({
+  sourceId: IdSchema,
+  service: z.enum(["transcription", "translation"]),
+});
 export const PaidServicePolicySchema = z.enum([
   "off",
   "approval_required",
@@ -8105,6 +8123,15 @@ export const TranscriptionBatchItemSchema = BatchPreflightItemSchema.extend({
     })
     .optional(),
 });
+
+/** A durable, source-scoped receipt, independent of the batch list and its cap.
+ * blocksStart describes duplicate-work protection, not permission to spend. */
+export const PaidServiceJobLookupSchema = z.strictObject({
+  job: TranscriptionBatchItemSchema.nullable(),
+  blocksStart: z.boolean(),
+});
+export type PaidServiceJobLookup = z.infer<typeof PaidServiceJobLookupSchema>;
+export type PaidServiceJobQuery = z.infer<typeof PaidServiceJobQuerySchema>;
 
 export const TranscriptionBatchProgressSchema = z.object({
   total: z.number().int().nonnegative(),

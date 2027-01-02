@@ -149,7 +149,9 @@ describe("still detail values", () => {
     values.d.openSrc?.(click);
     expect(input.onOpenSource).toHaveBeenCalledOnce();
     values.d.copy?.(click);
-    expect(input.onCopy).toHaveBeenCalledWith("Survey image.png\nSurvey");
+    expect(input.onCopy).toHaveBeenCalledWith(
+      "Survey image.png\nSurvey, Photo: Survey team",
+    );
     values.prev?.(click);
     values.next?.(click);
     expect(input.onStep).toHaveBeenNthCalledWith(1, -1);

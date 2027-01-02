@@ -39,6 +39,12 @@ import {
   withCheckLock,
   type CheckScratch,
 } from "./mac-check-safety.ts";
+import {
+  captureLostHost,
+  downloadLostHost,
+  rehearseLostHost,
+} from "./mac-check-lost-host.ts";
+import { createSnapshotRehearsal } from "./mac-check-snapshot-root.ts";
 import { drainDelayMs } from "./mac-check-drain.ts";
 import { requireRehearsalResearch } from "./mac-check-release.ts";
 import {
@@ -67,11 +73,16 @@ const checks = [
   "restore",
   "update",
   "backup-time",
+  "lost-host",
+  "lost-host-snapshot",
   "before-restart",
   "after-restart",
 ] as const;
 type Check = (typeof checks)[number];
 const regular = checks.slice(0, -2);
+const defaults = regular.filter(
+  (check) => check !== "lost-host" && check !== "lost-host-snapshot",
+);
 const uid = userInfo().uid;
 const domain = `gui/${uid}`;
 const target = (scratch: CheckScratch, job: (typeof checkJobs)[number]) =>
@@ -149,12 +160,15 @@ function options(args: string[]) {
     "Supply both update release folders",
   );
   assert(
-    opts.only !== "update" || opts.research,
-    "Update requires both release folders",
+    !["update", "lost-host", "lost-host-snapshot"].includes(opts.only ?? "") ||
+      opts.research,
+    "Update and lost-host checks require both release folders",
   );
   assert(
-    !opts.only || opts.only === "update" || !opts.research,
-    "Release folders are only used by update",
+    !opts.only ||
+      ["update", "lost-host", "lost-host-snapshot"].includes(opts.only) ||
+      !opts.research,
+    "Release folders are only used by update or lost-host",
   );
   return opts;
 }
@@ -584,15 +598,17 @@ async function timedBackup(mac: SyntheticMac) {
     }
   })();
   try {
-    const evidence = await succeeded(mac, "backup");
+    const backup = await succeeded(mac, "backup");
+    assert(!closed, "A listener closed during the hourly backup");
+    const evidence = await succeeded(mac, "drill");
     await healthy(mac);
     finished = true;
     await polling;
     assert(
       closed && firstOpen,
-      "Could not observe both listeners closed during backup",
+      "Could not observe both listeners closed during the drill",
     );
-    return `Both listeners were closed for about ${((firstOpen - closed) / 1_000).toFixed(2)} s with synthetic data. ${evidence}`;
+    return `Both listeners stayed open during the backup, and were closed for about ${((firstOpen - closed) / 1_000).toFixed(2)} s during the drill, with synthetic data. ${backup} ${evidence}`;
   } finally {
     finished = true;
     await polling;
@@ -674,16 +690,17 @@ export async function prepareRestart(
   realRestart: boolean,
 ) {
   await writeFile(mac.at("pause-dump"), "", { flag: "wx", mode: 0o600 });
-  await mac.launchctl("bootstrap", domain, mac.plistPath("backup"));
-  await mac.launchctl("kickstart", mac.target("backup"));
+  // The drill still closes both services for its copy; a backup does not (#1239).
+  await mac.launchctl("bootstrap", domain, mac.plistPath("drill"));
+  await mac.launchctl("kickstart", mac.target("drill"));
   await until(
     async () => ((await present(mac.at("dump-paused"))) ? true : undefined),
-    "Backup did not reach its PostgreSQL dump",
+    "The drill did not reach its PostgreSQL dump",
   );
   const closed = await fence(mac);
   assert(
     closed.mode === "closed",
-    "Backup started copying before both services were closed",
+    "The drill started copying before both services were closed",
   );
   const dump = Number(await readFile(mac.at("dump-paused"), "utf8"));
   const started = await startTime(dump);
@@ -706,7 +723,7 @@ export async function prepareRestart(
     return {
       disposition: "await-reboot" as const,
       evidence:
-        "Backup is paused inside its dump with both services closed. Restart the Mac, then run --after-restart.",
+        "The drill is paused inside its dump with both services closed. Restart the Mac, then run --after-restart.",
     };
   await mac.powerCut();
   await until(
@@ -716,8 +733,22 @@ export async function prepareRestart(
   return {
     disposition: "preserve" as const,
     evidence:
-      "The stand-in interrupted the paused backup with both services closed. Run --after-restart.",
+      "The stand-in interrupted the paused drill with both services closed. Run --after-restart.",
   };
+}
+
+async function checkVacantLab(location: string, token: string) {
+  await requireVacant(location);
+  await checkSecondDevice(token);
+  for (const job of checkJobs)
+    await requireVacant(
+      join(
+        userInfo().homedir,
+        "Library/LaunchAgents",
+        `com.vera-research.mac-check.${token}.${job}.plist`,
+      ),
+    );
+  if (onMac) await vacantLabels(realLaunchctl, uid, token);
 }
 
 async function main(args: string[]) {
@@ -726,7 +757,7 @@ async function main(args: string[]) {
       "npm run pilot:mac-check -- [--only CHECK | --platform-only | --before-restart | --after-restart | --clean]",
     );
     console.log(
-      "Update takes --research-release DIR --authoring-release DIR. Checks: " +
+      "Update and lost-host checks take --research-release DIR --authoring-release DIR. Checks: " +
         checks.join(", "),
     );
     return;
@@ -753,7 +784,7 @@ async function main(args: string[]) {
     return;
   }
   const resume = opts.mode === "after-restart";
-  const selected = opts.mode ? [opts.mode] : opts.only ? [opts.only] : regular;
+  const selected = opts.mode ? [opts.mode] : opts.only ? [opts.only] : defaults;
   const statuses = new Map<Check, string>(
     checks.map((check) => [check, "NOT RUN | Not selected"]),
   );
@@ -773,19 +804,7 @@ async function main(args: string[]) {
     assert(bin, "Install PostgreSQL server programs before running the check");
     const prior = resume ? openScratch(location) : undefined;
     const token = prior?.token ?? randomBytes(8).toString("hex");
-    if (!resume) {
-      await requireVacant(location);
-      await checkSecondDevice(token);
-      for (const job of checkJobs)
-        await requireVacant(
-          join(
-            userInfo().homedir,
-            "Library/LaunchAgents",
-            `com.vera-research.mac-check.${token}.${job}.plist`,
-          ),
-        );
-      if (onMac) await vacantLabels(realLaunchctl, uid, token);
-    }
+    if (!resume) await checkVacantLab(location, token);
     const restart =
       prior &&
       (JSON.parse(await readFile(join(prior.root, "restart.json"), "utf8")) as
@@ -839,6 +858,78 @@ async function main(args: string[]) {
     );
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
     await withCheckLock(location, startTime, async () => {
+      if (opts.only === "lost-host" || opts.only === "lost-host-snapshot") {
+        const check = opts.only;
+        assert(
+          research && authoring,
+          "Lost-host requires both prepared releases",
+        );
+        const initialReleases = { research, authoring };
+        const cloud =
+          check === "lost-host-snapshot"
+            ? await createSnapshotRehearsal(token)
+            : undefined;
+        const withLab = async <T>(
+          labToken: string,
+          work: (mac: SyntheticMac, scratch: CheckScratch) => Promise<T>,
+        ) => {
+          const scratch = await createScratch(location, labToken);
+          try {
+            await writeFile(join(scratch.root, "pg-bin"), bin, {
+              flag: "wx",
+              mode: 0o600,
+            });
+            let second;
+            if (cloud) {
+              await cloud.bind(scratch);
+              second = join(scratch.root, "journal-second");
+              await mkdir(second, { mode: 0o700 });
+            } else {
+              second = await mountSecondDevice(scratch, false);
+            }
+            const mac = await startSyntheticMac({
+              check: {
+                scratch,
+                checkout: authoring.root,
+                second,
+                resume: false,
+                initialReleases,
+                ...(cloud && { snapshotDestination: cloud.folder }),
+              },
+            });
+            return await work(mac, scratch);
+          } finally {
+            await finishCheck(scratch, "remove");
+          }
+        };
+        try {
+          const evidence = await withLab(token, async (mac, scratch) => {
+            await succeeded(mac, "shared-activate", mac.live, mac.pictures);
+            await healthy(mac);
+            return captureLostHost(mac, scratch, cloud);
+          });
+          if (cloud) await downloadLostHost(evidence, cloud);
+          const fresh = randomBytes(8).toString("hex");
+          assert(fresh !== token, "Fresh lab token collided");
+          await checkVacantLab(location, fresh);
+          await checkPorts(checkPortsList);
+          const result = await withLab(fresh, (mac, scratch) =>
+            rehearseLostHost(mac, scratch, evidence, cloud),
+          );
+          if (cloud && onMac)
+            console.log(
+              "Encrypted synthetic iCloud artifacts retained in " +
+                cloud.folder,
+            );
+          record(check, "PASSED | " + result);
+        } catch (error) {
+          record(check, "FAILED | " + message(error));
+          throw error;
+        } finally {
+          await cloud?.clean();
+        }
+        return;
+      }
       const scratch = prior ?? (await createScratch(location, token));
       scratch.verify();
       const { root } = scratch;
@@ -879,7 +970,7 @@ async function main(args: string[]) {
               interrupted.mode === "closed" &&
                 interrupted.epoch === restart!.epoch &&
                 interrupted.operation === restart!.operation,
-              "The interrupted backup's gate did not stay at its recorded fence",
+              "The interrupted drill's gate did not stay at its recorded fence",
             );
             await rm(mac.at("pause-dump"), { force: true });
             for (const job of ["api", "worker", "authoring", "broker"] as const)
@@ -892,7 +983,7 @@ async function main(args: string[]) {
               recovered.mode === "open" &&
                 recovered.epoch === interrupted.epoch &&
                 recovered.operation === interrupted.operation,
-              "Recovery did not reopen from the interrupted backup",
+              "Recovery did not reopen from the interrupted drill",
             );
             await healthy(mac);
             return (

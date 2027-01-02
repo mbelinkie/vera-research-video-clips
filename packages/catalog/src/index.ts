@@ -15,6 +15,8 @@ import {
   OwnProjectShellStateSchema,
   PlannedDowntimeDismissalSchema,
   OwnHomeStateSchema,
+  OwnHomeOpeningModesSchema,
+  type OwnHomeOpeningModes,
   type ObservedShellMode,
   type HomeLastChange,
   type OwnHomeState,
@@ -74,8 +76,10 @@ import {
   type PilotQueueCancel,
   type PilotQueueList,
   type ResearchSearchQuery,
+  type DialogImportSearchQuery,
   type SourceKeywordHitsQuery,
   type LibraryImportRequest,
+  type DialogImportRequest,
   type PilotQueueCancelResult,
   AccountPaidServicesSchema,
   type AccountPaidServices,
@@ -90,6 +94,9 @@ import {
   type PaidServiceRequest,
   type PaidServiceRequestEstimate,
   type PaidServiceRequestList,
+  PaidServiceJobLookupSchema,
+  type PaidServiceJobLookup,
+  type PaidServiceJobQuery,
   type MonthlyPaidServiceLimit,
   type UpdatePaidServiceLimit,
   OwnProjectAccessSchema,
@@ -629,8 +636,16 @@ import {
   readEffectiveProjectRole,
   readVeraAdministrator,
 } from "./project-authority.ts";
-import { importLibraryRecords } from "./library-import.ts";
-import { searchMemberResearch } from "./library-queries.ts";
+import {
+  importLibraryRecords,
+  importDialogRecords,
+  readDialogImportStatus,
+} from "./library-import.ts";
+import {
+  importProvenanceOf,
+  searchMemberResearch,
+  searchDialogImport,
+} from "./library-queries.ts";
 import {
   libraryClipBasis,
   lockLibraryClipForBuild,
@@ -3701,10 +3716,7 @@ export class SharedProjectCatalog {
             "A different immutable cancellation is already reconciled.",
           );
         }
-        if (
-          String(delivery.state) !== "canceled" ||
-          String(delivery.delivery_clip_export_status) !== "canceled"
-        ) {
+        if (String(delivery.state) !== "canceled") {
           throw new CatalogConflictError(
             "The existing cancellation has inconsistent authoritative state.",
           );
@@ -4742,9 +4754,81 @@ export class SharedProjectCatalog {
     );
   }
 
+  async importDialog(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    input: DialogImportRequest,
+    chargeWrites?: (records: number) => void,
+  ) {
+    const now = this.now().toISOString();
+    return this.transaction(() =>
+      importDialogRecords(
+        this.sql,
+        actor,
+        targetProjectId,
+        input,
+        now,
+        async (id) => {
+          await this.authorizeLocked(actor, id, "write");
+        },
+        (id, clipId) => this.readClipCandidate(id, clipId),
+        (id, videoId, versionId) =>
+          this.enqueueProjectVideoKeywordScan(id, videoId, versionId, now),
+        chargeWrites,
+      ),
+    );
+  }
+
+  async dialogImportStatus(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    operationId: string,
+  ) {
+    return this.transaction(
+      () =>
+        readDialogImportStatus(
+          this.sql,
+          actor,
+          targetProjectId,
+          operationId,
+          (id) => this.authorize(actor, id, "write"),
+        ),
+      { repeatableRead: true },
+    );
+  }
+
   async searchResearch(actor: AuthenticatedActor, query: ResearchSearchQuery) {
     await this.requireRegistered(actor);
     return searchMemberResearch(this.sql, actor.userId, query);
+  }
+
+  async searchDialogImport(
+    actor: AuthenticatedActor,
+    targetProjectId: string,
+    query: DialogImportSearchQuery,
+  ) {
+    return this.transaction(
+      async () => {
+        await this.requireRegistered(actor);
+        const {
+          rows: [membership],
+        } = await this.database.query<{ role: ProjectRole }>(
+          "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [targetProjectId, actor.userId],
+        );
+        const role = membership?.role;
+        requirePermission(role, "read");
+        await this.requireActiveProject(targetProjectId);
+        return searchDialogImport(
+          this.sql,
+          actor.userId,
+          targetProjectId,
+          role,
+          query,
+        );
+      },
+      { repeatableRead: true },
+    );
   }
 
   async listProjects(
@@ -4754,10 +4838,13 @@ export class SharedProjectCatalog {
     state: "active" | "archived" = "active",
     /** Account-personal views are not widened by project authority. */
     membersOnly = false,
+    /** A private credential only lists memberships it was issued under. */
+    issuedMemberships?: ReadonlyMap<string, number>,
   ): Promise<ProjectSummary[]> {
     await this.requireRegistered(actor);
     const administrator =
       !membersOnly &&
+      issuedMemberships === undefined &&
       (await isVeraAdministrator(this.sql, actor, this.hostedProjectCreation));
     const result = await this.database.query<DbRow>(
       `SELECT p.id, p.name, p.description, p.kind, p.visibility, p.version,
@@ -4773,6 +4860,8 @@ export class SharedProjectCatalog {
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = account.id
        ${RELEASE_SUMMARY_JOINS}
        WHERE (pm.user_id IS NOT NULL OR $5::boolean) AND p.state = $3
+         AND ($7::uuid[] IS NULL OR (pm.project_id, pm.version) IN
+           (SELECT * FROM unnest($7::uuid[], $8::integer[])))
          AND (NOT $2::boolean
               OR $5::boolean
               OR pm.role IN ('owner','administrator','editor','researcher'))
@@ -4784,6 +4873,8 @@ export class SharedProjectCatalog {
         this.now().toISOString(),
         administrator,
         actor.externalSubject,
+        issuedMemberships ? [...issuedMemberships.keys()] : null,
+        issuedMemberships ? [...issuedMemberships.values()] : null,
       ],
     );
     const veraAdministrator =
@@ -4908,6 +4999,35 @@ export class SharedProjectCatalog {
            research_seen_revision=GREATEST(project_member_shell_state.research_seen_revision,excluded.research_seen_revision)`,
         [projectId, actor.userId, observed.revision],
       );
+    });
+  }
+
+  /** Navigation needs only the current actor's active memberships and saved
+   * modes. Do not wait for optional activity or query Authoring to open Home. */
+  async getOwnHomeOpeningModes(
+    actor: AuthenticatedActor,
+    authoringGated: boolean,
+  ): Promise<OwnHomeOpeningModes> {
+    await this.requireRegistered(actor);
+    const { rows } = await this.database.query<DbRow>(
+      `SELECT p.id, s.last_mode
+       FROM projects p JOIN project_members m ON m.project_id=p.id
+       JOIN users u ON u.id=m.user_id
+       LEFT JOIN project_member_shell_state s ON s.project_id=m.project_id AND s.user_id=m.user_id
+       WHERE m.user_id=$1 AND u.external_subject=$2
+         AND NOT u.admission_disabled AND NOT u.profile_pending AND p.state='active'
+       ORDER BY p.id`,
+      [actor.userId, actor.externalSubject],
+    );
+    return OwnHomeOpeningModesSchema.parse({
+      authoringGated,
+      projects: rows.map((row) => ({
+        projectId: row.id,
+        opensIn:
+          !authoringGated && row.last_mode === "authoring"
+            ? "authoring"
+            : "research",
+      })),
     });
   }
 
@@ -5197,6 +5317,100 @@ export class SharedProjectCatalog {
   ) {
     await this.authorize(actor, projectId, "write", true);
     return this.paidRequests.startContext(projectId, actor.userId, requestId);
+  }
+
+  /** Paid job recovery is independent of the newest worklist item, batch
+   * visibility and the submitter's identity. No provider call or spending
+   * information is needed to recover the item. */
+  async lookupPaidServiceJob(
+    actor: AuthenticatedActor,
+    projectId: string,
+    query: PaidServiceJobQuery,
+  ): Promise<PaidServiceJobLookup> {
+    return this.transaction(
+      async () => {
+        await this.authorize(actor, projectId, "read");
+        const source = await this.database.query(
+          "SELECT 1 FROM project_videos WHERE project_id=$1 AND video_id=$2",
+          [projectId, query.sourceId],
+        );
+        if (!source.rows.length)
+          throw new CatalogNotFoundError("Video source not found.");
+        return this.findPaidServiceJob(projectId, query);
+      },
+      { repeatableRead: true },
+    );
+  }
+
+  private async findPaidServiceJob(
+    projectId: string,
+    { sourceId, service }: PaidServiceJobQuery,
+  ): Promise<PaidServiceJobLookup> {
+    const result = await this.database.query<DbRow>(
+      `SELECT bi.*, j.state AS job_state,
+              j.payload->'translationConsent'->>'provider' AS translation_provider
+       FROM transcription_batch_items bi
+       JOIN transcription_batches b ON b.id=bi.batch_id
+       LEFT JOIN jobs j ON j.id=bi.job_id AND j.project_id=b.project_id
+       WHERE b.project_id=$1 AND bi.catalog_video_id=$2
+         AND bi.preflight_status='ready'
+         AND (($3='transcription' AND b.transcription_grant_id IS NOT NULL
+               AND (j.id IS NULL OR j.payload ? 'transcriptionGrantId'))
+           OR ($3='translation' AND b.translation_grant_id IS NOT NULL
+               AND (j.id IS NULL OR j.payload ? 'translationGrantId')))
+         AND (bi.job_id IS NOT NULL OR bi.state='needs_language_confirmation')
+       ORDER BY bi.created_at DESC, bi.id DESC`,
+      [projectId, sourceId, service],
+    );
+    let latest: TranscriptionBatchItem | null = null;
+    for (const row of result.rows) {
+      const item = mapBatchItem(row);
+      latest ??= item;
+      // Canceling an item awaiting an answer leaves its job in
+      // needs_user_action. The canceled receipt must not block a new Start;
+      // another non-canceled item for that job will still be considered.
+      if (item.state === "canceled" && row.job_state === "needs_user_action")
+        continue;
+      // The batch item is also the receipt when a language decision has kept
+      // admission from creating a job. A terminal unpaid failure can be
+      // started again; never replace an in-flight or usable completed job.
+      let blocksStart =
+        item.state === "needs_language_confirmation" ||
+        ["queued", "claimed", "processing", "needs_user_action"].includes(
+          String(row.job_state),
+        );
+      // A completed local fallback or a settled unsuccessful paid attempt is
+      // not a completed paid result. Recover a live operation or a successful
+      // provider result even if the worker failed before publication. An
+      // explicitly canceled job retains the existing new-Start policy (#1023).
+      if (!blocksStart && item.jobId && item.state !== "canceled") {
+        const operationId =
+          service === "transcription"
+            ? item.jobId
+            : row.translation_provider
+              ? deterministicProviderOperationId(
+                  item.jobId,
+                  "translation",
+                  String(row.translation_provider),
+                )
+              : undefined;
+        if (operationId) {
+          const operations = await this.database.query(
+            `SELECT 1 FROM cloud_provider_operations
+             WHERE id=$1 AND project_id=$2 AND service=$3
+               AND state IN ('staging','submitted','running','succeeded')`,
+            [operationId, projectId, service],
+          );
+          blocksStart = operations.rows.length > 0;
+        }
+      }
+      if (blocksStart)
+        return PaidServiceJobLookupSchema.parse({ job: item, blocksStart });
+    }
+    return PaidServiceJobLookupSchema.parse({
+      job: latest,
+      blocksStart: false,
+    });
   }
 
   /** The YouTube ID of a source in this project, for a fresh length lookup. */
@@ -6260,7 +6474,8 @@ export class SharedProjectCatalog {
         }
         const result = await this.database.query<DbRow>(
           `SELECT ${withLibrary ? "logged.*" : "c.*"}, c.id AS listed_id, to_char(c.created_at AT TIME ZONE 'UTC',
-            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+            ${importProvenanceOf(withLibrary ? "logged" : "c")} AS import_provenance
            FROM ${clipIndex} c
            ${withLibrary ? "LEFT JOIN clip_candidates logged ON logged.project_id = c.project_id AND logged.id = c.id" : ""}
            WHERE c.project_id = $1
@@ -6306,8 +6521,15 @@ export class SharedProjectCatalog {
           projectId,
           clips: rows.map(
             (row) =>
-              libraryClips?.get(String(row.listed_id)) ??
-              mapClipCandidateBase(row, tagsByClip.get(String(row.id)) ?? []),
+              libraryClips?.get(String(row.listed_id)) ?? {
+                ...mapClipCandidateBase(
+                  row,
+                  tagsByClip.get(String(row.id)) ?? [],
+                ),
+                ...(row.import_provenance
+                  ? { importProvenance: row.import_provenance }
+                  : {}),
+              },
           ),
           nextCursor:
             result.rows.length > parsed.limit && last
@@ -6903,7 +7125,7 @@ export class SharedProjectCatalog {
     const requests = (
       await this.database.query<DbRow>(
         `SELECT er.id, er.job_id, er.selection_snapshot, er.batch_item_id,
-              er.retry_of_request_id, j.state
+              er.retry_of_request_id, er.request_origin, j.state
        FROM export_requests er
        LEFT JOIN jobs j ON j.id = er.job_id AND j.project_id = er.project_id
        WHERE er.project_id = $1 AND er.clip_id = $2`,
@@ -8403,16 +8625,33 @@ export class SharedProjectCatalog {
         clipId,
         clipRow,
       );
-      if (revised) {
-        const active = history.some(
+      const fromLibrary = input.requestOrigin === "clip_library";
+      const restarting =
+        !reexport && fromLibrary && clipRow.export_status === "canceled";
+      if (
+        history.some(
           ({ request }) =>
+            (revised ||
+              fromLibrary ||
+              request.request_origin === "clip_library") &&
             !["complete", "failed", "canceled"].includes(String(request.state)),
-        );
-        if (active) {
+        )
+      ) {
+        throw new CatalogConflictError("This clip has an export in progress.");
+      }
+      if (restarting || input.confirmedCanceledRequestId !== undefined) {
+        const current = restarting
+          ? (await this.loadClipLibraryLeaves(projectId, clipId)).rows.find(
+              (leaf) => leaf.state === "canceled",
+            )
+          : undefined;
+        if (!current || current.id !== input.confirmedCanceledRequestId) {
           throw new CatalogConflictError(
-            "This clip has an export in progress.",
+            "Refresh the current export before starting another.",
           );
         }
+      }
+      if (revised) {
         if (reexport) {
           if (
             !history.some(
@@ -8425,7 +8664,7 @@ export class SharedProjectCatalog {
               "This artifact version was exported from an earlier or unverified range of the clip.",
             );
           }
-        } else {
+        } else if (!restarting) {
           const allHistorical = history.every(
             ({ relation }) => relation === "historical",
           );
@@ -8444,7 +8683,8 @@ export class SharedProjectCatalog {
         }
       } else if (
         !reexport &&
-        input.requestOrigin === "clip_library" &&
+        fromLibrary &&
+        !restarting &&
         clipRow.export_status !== "not_requested"
       ) {
         throw new CatalogConflictError(
@@ -8453,6 +8693,7 @@ export class SharedProjectCatalog {
       }
       if (
         !reexport &&
+        !restarting &&
         history.some(
           ({ request, relation }) =>
             request.batch_item_id && relation !== "historical",
@@ -16621,6 +16862,28 @@ export class SharedProjectCatalog {
         throw new CatalogInvalidRequestError(
           "The batch must match the approved source and provider.",
         );
+      }
+      // A new submission ID (reload, lost reply or second tab) is not
+      // evidence of new paid work. Check the durable source/service receipt
+      // under the same project lock as admission. Ordinary multi-source
+      // batches and deliberate starts after unpaid terminal failure retain
+      // their existing rules; an exact submission replay returned above.
+      const paidSource = input.items[0]?.catalogVideoId;
+      if (
+        input.submission &&
+        !input.paidStart &&
+        input.items.length === 1 &&
+        consents.length === 1 &&
+        paidSource
+      ) {
+        const prior = await this.findPaidServiceJob(input.projectId, {
+          sourceId: paidSource,
+          service: consents[0]!.service,
+        });
+        if (prior.blocksStart)
+          throw new CatalogConflictError(
+            "Paid work already exists for this source and service. Reload its existing job before starting again.",
+          );
       }
       if (consents.length) {
         if (input.chromeRequestId)
@@ -26074,22 +26337,41 @@ export class SharedProjectCatalog {
 
   private loadClipLibraryLeaves(projectId: string, clipId: string) {
     return this.database.query<DbRow>(
-      `SELECT request.*, job.state, batch_item.batch_id,
-              progress.execution_id, progress.export_request_id,
-              progress.attempt, progress.sequence, progress.stage,
-              progress.basis_points, progress.updated_at AS progress_updated_at
-       FROM export_requests request
-       JOIN jobs job ON job.id = request.job_id
-       LEFT JOIN logged_export_batch_items batch_item
-         ON batch_item.id = request.batch_item_id
-       LEFT JOIN logged_export_execution_progress progress
-         ON progress.export_request_id = request.id
-       WHERE request.project_id = $1 AND request.clip_id = $2
-         AND NOT EXISTS (
-           SELECT 1 FROM export_requests child
-           WHERE child.retry_of_request_id = request.id
-         )
-       ORDER BY request.updated_at DESC, request.id DESC
+      // Only the canceled state needs a canceled leaf. Retain one for display
+      // while keeping previous cancellations out of the actionable request list.
+      `WITH latest_cancellation AS (
+         SELECT payload->>'exportRequestId' AS request_id
+         FROM sync_events
+         WHERE project_id = $1 AND entity_id = $2
+           AND event_type = 'clip_candidate.export_canceled'
+         ORDER BY sequence DESC
+         LIMIT 1
+       )
+       SELECT * FROM (
+         SELECT DISTINCT ON (CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END)
+                request.*, job.state, batch_item.batch_id,
+                progress.execution_id, progress.export_request_id,
+                progress.attempt, progress.sequence, progress.stage,
+                progress.basis_points, progress.updated_at AS progress_updated_at
+         FROM export_requests request
+         JOIN jobs job ON job.id = request.job_id
+         JOIN clip_candidates clip ON clip.id = request.clip_id
+         LEFT JOIN logged_export_batch_items batch_item
+           ON batch_item.id = request.batch_item_id
+         LEFT JOIN logged_export_execution_progress progress
+           ON progress.export_request_id = request.id
+         WHERE request.project_id = $1 AND request.clip_id = $2
+           AND (job.state <> 'canceled' OR clip.export_status = 'canceled')
+           AND NOT EXISTS (
+             SELECT 1 FROM export_requests child
+             WHERE child.retry_of_request_id = request.id
+           )
+         ORDER BY CASE WHEN job.state = 'canceled' THEN NULL ELSE request.id END,
+                  (job.state = 'canceled' AND request.id::text =
+                   (SELECT request_id FROM latest_cancellation)) DESC NULLS LAST,
+                  request.updated_at DESC, request.id DESC
+       ) leaves
+       ORDER BY (state = 'complete'), updated_at DESC, id DESC
        LIMIT 11`,
       [projectId, clipId],
     );

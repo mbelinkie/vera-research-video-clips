@@ -39,6 +39,9 @@ export type MaintenanceStage = {
   kind: "backup" | "restore" | "update" | "rollback";
   stage: "prepared" | "started" | "verified";
   evidenceDigest: string;
+  /** #1239: only a backup taken while both services ran. Such backups do not
+   * close anything, so several share an epoch and only this orders them. */
+  takenAt?: string;
 };
 type SignedStage = MaintenanceStage & { mac: string };
 
@@ -428,6 +431,8 @@ async function validatePaths(p: JournalPaths) {
 export class AuthorityJournal {
   private turn: Promise<void> = Promise.resolve();
   private uncaptured = false;
+  /** The folder's own time when it was last captured without a lock. */
+  private capturedAt = 0;
   private publisher: ReturnType<typeof startPublisher> | undefined;
   constructor(private readonly paths: JournalPaths) {}
 
@@ -464,11 +469,29 @@ export class AuthorityJournal {
    * uncaptured. Refused if anything was written meanwhile. */
   private captureIdle() {
     return this.queue(async () => {
+      this.capturedAt = await this.changedAt();
       const before = await this.verify();
       const capture = await captureJournal(this.paths.independent);
       if ((await this.verify()).head !== before.head) throw refuse();
       return capture;
     });
+  }
+  /** Every file here is replaced by a rename, which this folder's time shows. */
+  private async changedAt() {
+    return (await lstat(this.paths.independent)).mtimeMs;
+  }
+  /** What another process wrote: a backup taken while this broker runs records
+   * its stages here but never writes to the queue (#1239). Once nothing changed
+   * between two looks, so that its three records usually make one copy. */
+  private watchChanges(everyMs: number) {
+    let seen = this.capturedAt;
+    return setInterval(() => {
+      void this.changedAt().then(async (now) => {
+        const settled = now === seen;
+        seen = now;
+        if (settled && now !== this.capturedAt) await this.captureIdle();
+      }, snapshotFailed);
+    }, everyMs);
   }
   /** The running broker only, before it accepts a change: the one process that
    * sends the queue to iCloud Drive. Returns how to stop, which never waits. */
@@ -479,13 +502,26 @@ export class AuthorityJournal {
     const { snapshot, independent, deployment } = this.paths;
     if (!snapshot) return () => undefined;
     await this.captureIdle();
-    const publisher = start(independent, snapshot.folder, deployment);
+    const publisher = start(
+      independent,
+      snapshot.folder,
+      deployment,
+      snapshot.rehearsal &&
+        publishElsewhere(
+          independent,
+          snapshot.folder,
+          deployment,
+          snapshot.rehearsal,
+        ),
+    );
     this.publisher = publisher;
     const timer = setInterval(() => {
       if (this.uncaptured) void this.captureIdle();
       publisher.retry();
     }, everyMs);
+    const watch = this.watchChanges(Math.min(everyMs, 5_000));
     return () => {
+      clearInterval(watch);
       clearInterval(timer);
       publisher.stop();
     };
@@ -502,9 +538,15 @@ export class AuthorityJournal {
     await this.captureIdle();
     if (this.uncaptured) return false;
     try {
-      await (run ?? publishElsewhere(independent, snapshot.folder, deployment))(
-        AbortSignal.timeout(limitMs),
-      );
+      await (
+        run ??
+        publishElsewhere(
+          independent,
+          snapshot.folder,
+          deployment,
+          snapshot.rehearsal,
+        )
+      )(AbortSignal.timeout(limitMs));
       return true;
     } catch (error) {
       snapshotFailed(error);
@@ -724,6 +766,7 @@ export class AuthorityJournal {
         bytes(prior.checkpoint) !== bytes(next.checkpoint) ||
         prior.kind !== next.kind ||
         prior.manifestDigest !== next.manifestDigest ||
+        prior.takenAt !== next.takenAt ||
         !(
           (prior.stage === "prepared" &&
             next.stage === "started" &&
@@ -738,7 +781,13 @@ export class AuthorityJournal {
       mac: authenticate(key, "maintenance-stage-v1", next),
     };
     await this.writeCopies(paths, signed);
-    if (next.kind === "backup" && next.stage === "verified")
+    // Beside a running broker there is no lock to capture under: two processes
+    // would number the same copy. The broker finds this record by itself.
+    if (
+      next.kind === "backup" &&
+      next.stage === "verified" &&
+      next.takenAt === undefined
+    )
       await this.captureLocked();
   }
 

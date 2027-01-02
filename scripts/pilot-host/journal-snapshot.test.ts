@@ -15,7 +15,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthorityJournal,
   initializeAuthorityJournal,
@@ -95,6 +95,7 @@ const removal = (user = randomUUID()) =>
   });
 const backup = async (
   stages: MaintenanceStage["stage"][] = ["prepared", "started", "verified"],
+  takenAt?: string,
 ) => {
   const operation = randomUUID();
   const { deployment, sequence, head, ceiling } = await journal.verify();
@@ -118,6 +119,7 @@ const backup = async (
       kind: "backup",
       stage,
       evidenceDigest: "b".repeat(64),
+      ...(takenAt && { takenAt }),
     });
   return operation;
 };
@@ -230,6 +232,28 @@ describe("writing the copy", () => {
     }
     await settled();
     expect((await open()).latest.sequence).toBe(2);
+  });
+
+  it("leaves a backup taken beside the running broker to the broker (#1239)", async () => {
+    // Two processes that both numbered the next copy would leave two histories.
+    const broker = new AuthorityJournal(paths);
+    const stop = await broker.startSnapshots(idle, 20);
+    try {
+      const before = await queued();
+      const seen = broker as unknown as { captureIdle(): Promise<void> };
+      const captures = vi.spyOn(seen, "captureIdle").mockResolvedValue();
+      const operation = await backup(undefined, "2026-12-30 10:15:02 UTC");
+      expect(await queued()).toEqual(before);
+      captures.mockRestore();
+      await expect.poll(queued).toHaveLength(before.length + 1);
+      await settled();
+      expect((await open()).latest.sequence).toBe(1);
+      expect((await (await open()).stage(operation))?.takenAt).toBe(
+        "2026-12-30 10:15:02 UTC",
+      );
+    } finally {
+      stop();
+    }
   });
 
   it("clears a fresh interrupted copy after a restart with nothing new to send", async () => {

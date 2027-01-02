@@ -1,4 +1,7 @@
-import { ProjectSummarySchema } from "@research-video/contracts";
+import {
+  OwnHomeOpeningModesSchema,
+  ProjectSummarySchema,
+} from "@research-video/contracts";
 import { buildLargeProject } from "./large-project.ts";
 import { createRouteModel } from "./routes.ts";
 
@@ -51,6 +54,24 @@ export function createSwitchRoutes(
         kind: "json" as const,
         status: 200,
         json: summaries.filter((p) => !revoked.has(p.id)),
+      };
+    if (
+      url.pathname === "/cloud-api/api/home/opening-modes" &&
+      request.method === "GET" &&
+      !url.search
+    )
+      return {
+        kind: "json" as const,
+        status: 200,
+        json: OwnHomeOpeningModesSchema.parse({
+          authoringGated: true,
+          projects: summaries
+            .filter((p) => !revoked.has(p.id))
+            .map((p) => ({
+              projectId: p.id,
+              opensIn: "research",
+            })),
+        }),
       };
     const project = models.find((p) =>
       url.pathname.startsWith(`${base}/${p.id}/`),

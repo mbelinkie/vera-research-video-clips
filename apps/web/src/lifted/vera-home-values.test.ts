@@ -1,6 +1,8 @@
 import type { OwnHomeState } from "@research-video/contracts";
 import { expect, test, vi } from "vitest";
 import {
+  homeOpeningMode,
+  homeAuthoringGate,
   veraHomeValues,
   type HomeProject,
   type HomeRoster,
@@ -40,6 +42,115 @@ function input(overrides: Partial<Parameters<typeof veraHomeValues>[0]> = {}) {
     ...overrides,
   };
 }
+
+const modeScope = { generation: 3, projects };
+function confirmedMode(
+  lastMode: "research" | "authoring" | null,
+  authoringGated = false,
+) {
+  const own: OwnHomeState = {
+    authoringGated,
+    ownProjectNames: [],
+    projects: [
+      {
+        projectId: "own",
+        lastMode,
+        opensIn: lastMode ?? "research",
+        researchUpdated: false,
+        researchLastChange: null,
+        authoringUpdated: authoringGated ? null : false,
+      },
+    ],
+  };
+  return { ...modeScope, own };
+}
+
+test("1244 resolves only authoritative member modes, including null and gated Authoring", () => {
+  const member = projects[1]!;
+  expect(homeOpeningMode(member, modeScope)).toEqual({ status: "pending" });
+  for (const [saved, gated, mode] of [
+    [null, false, "research"],
+    ["research", false, "research"],
+    ["authoring", false, "authoring"],
+    ["authoring", true, "research"],
+  ] as const) {
+    expect(
+      homeOpeningMode(member, modeScope, confirmedMode(saved, gated)),
+    ).toEqual({ status: "ready", mode });
+  }
+});
+
+test("1244 never treats a missing member or failed mode read as default Research", () => {
+  const missing = projects[0]!;
+  const confirmed = confirmedMode("authoring");
+  expect(homeOpeningMode(missing, modeScope, confirmed, modeScope)).toEqual({
+    status: "unavailable",
+  });
+  expect(
+    homeOpeningMode(projects[1]!, modeScope, undefined, modeScope),
+  ).toEqual({ status: "unavailable" });
+  // An optional same-list refresh or failure need not discard an already
+  // confirmed destination for an unchanged Home visit.
+  expect(
+    homeOpeningMode(projects[1]!, modeScope, confirmed, modeScope),
+  ).toEqual({ status: "ready", mode: "authoring" });
+});
+
+test("1244 rejects old account and replaced-list replies, even for the same restored ID", () => {
+  const member = projects[1]!;
+  const old = confirmedMode("research");
+  expect(homeAuthoringGate(modeScope, old)).toBe(false);
+  expect(homeAuthoringGate(modeScope, confirmedMode("authoring", true))).toBe(
+    true,
+  );
+  const restored = { ...modeScope, projects: [...projects] };
+  const switched = { ...modeScope, generation: modeScope.generation + 1 };
+  for (const current of [restored, switched]) {
+    expect(homeAuthoringGate(current, old)).toBeUndefined();
+    expect(homeOpeningMode(member, current, old, old)).toEqual({
+      status: "pending",
+    });
+    expect(homeOpeningMode(member, current, old, current)).toEqual({
+      status: "unavailable",
+    });
+    expect(
+      homeOpeningMode(
+        member,
+        current,
+        { ...confirmedMode("authoring"), ...current },
+        current,
+      ),
+    ).toEqual({ status: "ready", mode: "authoring" });
+  }
+  expect(
+    homeOpeningMode(member, { ...modeScope, projects: [projects[0]!] }, old),
+  ).toEqual({ status: "unavailable" });
+  expect(
+    homeOpeningMode({ ...member, state: "archived" }, modeScope, old),
+  ).toEqual({ status: "unavailable" });
+});
+
+test("1244 preserves explicit nonmember administrator Research access, not member admin fallback", () => {
+  const member = projects[1]!;
+  const admin = { ...member, administratorAccess: { membershipRole: null } };
+  const memberAdmin = {
+    ...member,
+    administratorAccess: { membershipRole: "owner" as const },
+  };
+  expect(homeOpeningMode(admin, modeScope)).toEqual({
+    status: "ready",
+    mode: "research",
+  });
+  expect(homeOpeningMode(admin, modeScope, confirmedMode("authoring"))).toEqual(
+    { status: "ready", mode: "research" },
+  );
+  expect(homeOpeningMode(memberAdmin, modeScope)).toEqual({
+    status: "pending",
+  });
+  expect(
+    homeOpeningMode(memberAdmin, modeScope, confirmedMode("authoring")),
+  ).toEqual({ status: "ready", mode: "authoring" });
+});
 
 test("611 lists Viewer and owner using verified metadata; no invented activity or roster", () => {
   const params = input();
@@ -467,3 +578,103 @@ test("973 separates pending personal activity from nonmember Administrator rows"
     href: "/p/view/research",
   });
 });
+
+test.each([true, false])(
+  "1244 current Authoring gate %s governs held, failed and stale activity",
+  (authoringGated) => {
+    const stale: OwnHomeState = {
+      authoringGated: !authoringGated,
+      ownProjectNames: [],
+      projects: [
+        {
+          projectId: "own",
+          lastMode: "authoring",
+          opensIn: "authoring",
+          researchUpdated: true,
+          researchLastChange: { who: "you", at: "2026-12-07T08:00:00Z" },
+          authoringUpdated: authoringGated ? true : null,
+          ...(authoringGated
+            ? {
+                authoringLastChange: {
+                  who: "member" as const,
+                  name: "Stale author",
+                  at: "2026-12-09T08:00:00Z",
+                },
+              }
+            : {}),
+        },
+        {
+          projectId: "view",
+          lastMode: "research",
+          opensIn: "research",
+          researchUpdated: true,
+          researchLastChange: {
+            who: "member",
+            name: "Researcher",
+            at: "2026-12-08T08:00:00Z",
+          },
+          authoringUpdated: false,
+          authoringLastChange: null,
+        },
+      ],
+    };
+    const current = {
+      ...modeScope,
+      own: {
+        authoringGated,
+        projects: stale.projects.map(({ projectId, opensIn }) => ({
+          projectId,
+          opensIn,
+        })),
+      },
+    };
+    for (const [own, activityPending] of [
+      [undefined, true],
+      [undefined, false],
+      [stale, true],
+      [stale, false],
+    ] as const) {
+      const rows = veraHomeValues(
+        input({
+          own,
+          activityPending,
+          authoringGated: homeAuthoringGate(modeScope, current),
+          openingMode: (p) => homeOpeningMode(p, modeScope, current),
+          sortActivity: stale,
+        }),
+      ).rows;
+      const row = rows.find(({ id }) => id === "own")!;
+      expect(row.href).toBe(
+        `/p/own/${authoringGated ? "research" : "authoring"}`,
+      );
+      expect(row.aNA).toBe(authoringGated);
+      if (authoringGated) {
+        expect(row).toMatchObject({
+          aNew: false,
+          aSeen: false,
+          aWho: "",
+          aWhen: "",
+          aLine: undefined,
+        });
+        expect(row.aria).toContain("Authoring: not available yet");
+        expect(row.aria).not.toContain("Stale author");
+        expect(rows.map(({ id }) => id)).toEqual(["view", "own"]);
+      } else {
+        expect(row.aWho).toBe(
+          !own && activityPending
+            ? "Loading your projects"
+            : "Last update unavailable",
+        );
+        expect(row.aSeen).toBe(true);
+      }
+      expect(row.rWho).toBe(
+        own
+          ? "You"
+          : activityPending
+            ? "Loading your projects"
+            : "Last update unavailable",
+      );
+      expect(row.rNew).toBe(Boolean(own));
+    }
+  },
+);

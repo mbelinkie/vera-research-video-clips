@@ -21,9 +21,15 @@ export const macCheckLaunchctlProtocol = 2;
 /** #1237: this code's `backup` copies while people keep saving. Releases
  * without this line pause saves for every backup, so they stay nightly. */
 export const liveBackupProtocol = 1;
+/** #1239: and so does the shared one. Releases that have only the line above
+ * close both services for every shared backup. */
+export const sharedLiveBackupProtocol = 1;
 /** Whether the code a LaunchAgent will run, not the code writing it, backs up
  * without pausing saves. */
-export async function backsUpLive(root: string): Promise<boolean> {
+export async function backsUpLive(
+  root: string,
+  shared = false,
+): Promise<boolean> {
   const source = await readFile(
     join(root, "scripts/pilot-host/launchd.ts"),
     "utf8",
@@ -31,7 +37,9 @@ export async function backsUpLive(root: string): Promise<boolean> {
     if (error.code === "ENOENT") return "";
     throw error;
   });
-  return /^export const liveBackupProtocol = 1;$/mu.test(source);
+  return shared
+    ? /^export const sharedLiveBackupProtocol = 1;$/mu.test(source)
+    : /^export const liveBackupProtocol = 1;$/mu.test(source);
 }
 export function runPilotLaunchctl(args: string[], timeout?: number) {
   const check = checkEnvironment();
@@ -112,7 +120,7 @@ export type LaunchdSettings = {
   drillWeekday: number;
   /** #287: leaves both services time for a full drain. */
   shared?: boolean;
-  /** `backsUpLive(repoRoot)`. Without it backups are nightly, not hourly. */
+  /** `backsUpLive(repoRoot, shared)`. Without it backups are nightly, not hourly. */
   liveBackup?: boolean;
 };
 
@@ -189,9 +197,9 @@ export function renderPlist(job: PilotJob, settings: LaunchdSettings): string {
   const schedule = check
     ? ""
     : job === "backup"
-      ? // #1237: hourly. The shared backup closes both services while it
-        // runs, and an older release pauses saves, so those stay nightly.
-        `<key>StartCalendarInterval</key><dict>${settings.shared || !settings.liveBackup ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
+      ? // #1237, #1239: hourly. An older release pauses saves or closes both
+        // services while it copies, so it stays nightly.
+        `<key>StartCalendarInterval</key><dict>${!settings.liveBackup ? `<key>Hour</key><integer>${settings.backupHour}</integer>` : ""}<key>Minute</key><integer>15</integer></dict>`
       : job === "drill"
         ? `<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>${settings.drillWeekday}</integer><key>Hour</key><integer>${(settings.backupHour + 1) % 24}</integer><key>Minute</key><integer>15</integer></dict>`
         : "";

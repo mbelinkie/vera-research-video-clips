@@ -6,7 +6,16 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readPrivateEnvFile } from "./files.ts";
-import { isInICloudDrive } from "./journal-snapshot.ts";
+import { isInICloudDrive, type SnapshotTarget } from "./journal-snapshot.ts";
+import {
+  verifySnapshotRehearsal,
+  type SnapshotRehearsal,
+} from "./testing/mac-check-snapshot-root.ts";
+import {
+  AUTHORING_RESEARCH_NAMES,
+  authoringResearchSettings,
+  type AuthoringResearchSettings,
+} from "./shared-authoring-research.ts";
 
 export type SharedLogin = "research" | "authoring" | "broker" | "maintenance";
 export type SharedSecret =
@@ -19,13 +28,15 @@ export type SharedSettings = Readonly<{
   journalPrimary: string;
   journalSecond: string;
   /** #1238: set when both journal folders may share a disk. */
-  journalSnapshot?: { folder: string; keyFile: string };
+  journalSnapshot?: SnapshotTarget;
   assetsRoot: string;
   countdownRoot: string;
   authoringPort: number;
   authoringRepo: string;
   gateRoot: string;
   brokerSocket: string;
+  /** script-to-timeline #2055: absent unless AUTHORING_RESEARCH_PORT is set. */
+  authoringResearch?: AuthoringResearchSettings;
 }>;
 
 /** Every missing or unsafe piece at once. Names files and settings, never values. */
@@ -124,6 +135,10 @@ async function privateFolderProblem(path: string): Promise<string | undefined> {
 export async function readSharedSettings(
   home: string,
   pilotEnv: Readonly<Record<string, string | undefined>>,
+  {
+    closingAccess = false,
+    rehearsal,
+  }: { closingAccess?: boolean; rehearsal?: SnapshotRehearsal } = {},
 ): Promise<SharedSettings> {
   const file = join(home, "shared.env");
   let env: Record<string, string>;
@@ -140,7 +155,12 @@ export async function readSharedSettings(
   for (const name of NAMES)
     if (!env[name]) problems.push(`${name} is missing in shared.env`);
   for (const name of Object.keys(env))
-    if (name !== SAME_DISK && !(NAMES as readonly string[]).includes(name))
+    if (
+      name !== SAME_DISK &&
+      !([...NAMES, ...AUTHORING_RESEARCH_NAMES] as readonly string[]).includes(
+        name,
+      )
+    )
       problems.push(`${name} does not belong in shared.env`);
   for (const name of ["AUTHORING_PORT", "AUTHORING_FRONT_DOOR_SECRET_FILE"])
     if (pilotEnv[name] !== undefined)
@@ -168,7 +188,19 @@ export async function readSharedSettings(
       `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION and PILOT_BACKUP_KEY_FILE in pilot.env`,
     );
   // Anywhere else, one dead disk could take the journal and every copy of it.
-  if (sameDisk === "on" && copyTo && !isInICloudDrive(copyTo))
+  if (rehearsal) await verifySnapshotRehearsal(rehearsal, copyTo);
+  if (
+    rehearsal &&
+    (sameDisk !== "on" ||
+      copyTo !== rehearsal.folder ||
+      keyFile !== join(home, "backup.key"))
+  )
+    problems.push("snapshot rehearsal paths differ from the private lab");
+  if (
+    sameDisk === "on" &&
+    copyTo &&
+    !isInICloudDrive(copyTo, rehearsal?.cloudHome)
+  )
     problems.push(
       `${SAME_DISK}=on needs PILOT_BACKUP_DESTINATION to be a folder in iCloud Drive`,
     );
@@ -181,7 +213,13 @@ export async function readSharedSettings(
     journalSecond: folder("SHARED_JOURNAL_SECOND"),
     ...(sameDisk === "on" &&
       copyTo &&
-      keyFile && { journalSnapshot: { folder: copyTo, keyFile } }),
+      keyFile && {
+        journalSnapshot: {
+          folder: copyTo,
+          keyFile,
+          ...(rehearsal && { rehearsal }),
+        },
+      }),
     assetsRoot: folder("SHARED_ASSETS_ROOT"),
     countdownRoot: folder("SHARED_COUNTDOWN_ROOT"),
     authoringPort: port("SHARED_AUTHORING_PORT", env.SHARED_AUTHORING_PORT),
@@ -213,6 +251,10 @@ export async function readSharedSettings(
   for (const [name, value] of ports.slice(1))
     if (value === settings.authoringPort)
       problems.push(`SHARED_AUTHORING_PORT must differ from ${name}`);
+  // Missing Authoring media tools must never prevent closing access.
+  const authoringResearch = closingAccess
+    ? undefined
+    : await authoringResearchSettings(env, pilotEnv, ports, problems);
   const destination = pilotEnv.PILOT_BACKUP_DESTINATION;
   const folders: [string, string][] = [
     ["SHARED_SECRETS_DIR", settings.secretsDir],
@@ -261,7 +303,7 @@ export async function readSharedSettings(
       );
   }
   if (problems.length) throw new SharedRefusal(problems);
-  return settings;
+  return { ...settings, ...(authoringResearch && { authoringResearch }) };
 }
 
 const PASSWORD = /^[\x21-\x7e]{16,256}$/u;

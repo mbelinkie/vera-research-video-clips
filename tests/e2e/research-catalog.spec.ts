@@ -56,6 +56,7 @@ import {
   type LibraryItem,
   type LibrarySource,
   type ProjectMemberSummary,
+  OwnHomeOpeningModesSchema,
   NormalizedTranscriptSchema,
   encodeCompactClipEvidence,
 } from "@research-video/contracts";
@@ -491,6 +492,9 @@ async function research(
     [articleId]: { total: 2, unread: 1 },
     [videoId]: { total: 2, unread: 1 },
   };
+  const admittedProjectIds = options.attribution
+    ? [projectId, otherProjectId]
+    : [projectId];
   await page.route("**/cloud-api/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -589,12 +593,26 @@ async function research(
         ? route.fulfill({ status: 403, json: {} })
         : route.fulfill({ json: roster });
     }
+    // The signed-in fixture has no Authoring service. Home must receive the
+    // current member's opening mode for every admitted project, independently
+    // of the delayed/failed Sources attribution roster.
+    if (
+      path === "/api/home/opening-modes" &&
+      method === "GET" &&
+      options.attribution?.browserSession
+    )
+      return route.fulfill({
+        json: OwnHomeOpeningModesSchema.parse({
+          authoringGated: true,
+          projects: admittedProjectIds.map((projectId) => ({
+            projectId,
+            opensIn: "research",
+          })),
+        }),
+      });
     if (path === "/api/projects")
       return route.fulfill({
-        json: (options.attribution
-          ? [projectId, otherProjectId]
-          : [projectId]
-        ).map((scope) => ({
+        json: admittedProjectIds.map((scope) => ({
           id: scope,
           name: scope === projectId ? "Research fixture" : "Other fixture",
           description: "",
@@ -2998,6 +3016,7 @@ async function installLocalVideoStub(
         "loadedmetadata",
         "canplay",
         "durationchange",
+        "playing",
         "timeupdate",
       ];
       for (const name of events)
@@ -3185,6 +3204,41 @@ async function openLocalVideo(
 }
 
 for (const caller of ["Sources", "Library"] as const) {
+  test(`local converted video: ${caller} falls back when a playing original has no picture`, async ({
+    page,
+  }) => {
+    const { path, checks } = await stubLocalVideo(page, "available");
+    await openLocalVideo(page, caller);
+    const original = page.getByLabel("Original video", { exact: true });
+    const converted = page.getByLabel("Converted original video", {
+      exact: true,
+    });
+    await expect(original).toHaveAttribute("src", path + "/original");
+    const initialChecks = await checks();
+    await videoMetadata(original, 40);
+    await original.evaluate((element: HTMLVideoElement) => {
+      Object.defineProperties(element, {
+        readyState: { value: 2 },
+        videoWidth: { value: 0, configurable: true },
+        seeking: { value: false },
+      });
+      element.dispatchEvent(new Event("timeupdate"));
+    });
+    await expect(original).toBeVisible();
+    await original.evaluate(async (element: HTMLVideoElement, caller) => {
+      await element.play();
+      if (caller === "Sources") {
+        element.dispatchEvent(new Event("playing"));
+      } else {
+        element.currentTime = 1;
+        element.dispatchEvent(new Event("timeupdate"));
+      }
+    }, caller);
+    await expect(converted).toHaveAttribute("src", path + "/playable?start=0");
+    await expect(original).toHaveCount(0);
+    expect(await checks()).toBe(initialChecks);
+  });
+
   test(`local converted video: ${caller} plays 31s saved range on relative clock`, async ({
     page,
   }) => {
@@ -3524,6 +3578,13 @@ test("local converted video: working original retains absolute clock and does no
   await openLocalVideo(page, "Library");
   const original = page.getByLabel("Original video", { exact: true });
   await videoMetadata(original, 32);
+  await original.evaluate((element: HTMLVideoElement) => {
+    Object.defineProperties(element, {
+      readyState: { value: 2 },
+      videoWidth: { value: 640 },
+      seeking: { value: false },
+    });
+  });
   const initialChecks = await checks();
   await page.getByRole("button", { name: "Play saved range" }).click();
   expect(
@@ -14273,6 +14334,9 @@ for (const viewport of [
       disclosureVersion: 1,
     };
     const requests = new Map<string, ExportRequest>();
+    const collaboratorCanceledId = id(998);
+    const completedHistoryId = id(999);
+    let replaceOnRead = false;
     function receipt(
       clip: (typeof clips)[number],
       requestId: string,
@@ -14309,6 +14373,13 @@ for (const viewport of [
         );
         const clip = clips.find((candidate) => candidate.id === clipId);
         if (!clip) return route.fallback();
+        if (clip.id === second.id && replaceOnRead) {
+          replaceOnRead = false;
+          requests.set(
+            clip.id,
+            receipt(clip, collaboratorCanceledId, "canceled"),
+          );
+        }
         const current = requests.get(clip.id);
         return route.fulfill({
           json: {
@@ -14330,6 +14401,17 @@ for (const viewport of [
                         requestOrigin: "clip_library",
                         updatedAt: now,
                       },
+                      ...(clip.id === second.id
+                        ? [
+                            {
+                              requestId: completedHistoryId,
+                              jobId: id(993),
+                              state: "complete",
+                              requestOrigin: "clip_library",
+                              updatedAt: now,
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
                 hasMoreLeaves: false,
@@ -14367,6 +14449,25 @@ for (const viewport of [
         starts += 1;
         const created = receipt(clips[0]!, id(994), "queued");
         requests.set(first.id, created);
+        return route.fulfill({ json: created });
+      },
+    );
+    const restartedId = id(997);
+    let restarts = 0;
+    await page.route(
+      `**/cloud-api/api/projects/${projectId}/clips/${second.id}/exports`,
+      async (route) => {
+        expect(route.request().method()).toBe("POST");
+        expect(
+          CreateClipExportRequestSchema.parse(route.request().postDataJSON()),
+        ).toMatchObject({
+          requestOrigin: "clip_library",
+          sourceRights: rights,
+          confirmedCanceledRequestId: collaboratorCanceledId,
+        });
+        restarts += 1;
+        const created = receipt(clips[1]!, restartedId, "queued");
+        requests.set(second.id, created);
         return route.fulfill({ json: created });
       },
     );
@@ -14482,6 +14583,36 @@ for (const viewport of [
     await panel.locator('[data-f="export-request-cancel"]').click();
     await expect(panel).toContainText("Export canceled.");
     await capture("canceled");
+    await close();
+    await open("Second export fixture");
+    await expect(panel).toContainText("Export canceled.");
+    await settings();
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    await checkbox.check();
+    await expect(start).toBeEnabled();
+    // A collaborator canceled another request since the panel was last read.
+    replaceOnRead = true;
+    await start.click();
+    await expect(panel).toContainText("Refresh the current export");
+    await expect(checkbox).not.toBeChecked();
+    await expect(start).toBeDisabled();
+    expect(restarts).toBe(0);
+    await checkbox.check();
+    // Two clicks before the status read for the new request can finish.
+    await start.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(panel).toContainText("Waiting for VERA Desktop");
+    expect(restarts).toBe(1);
+    requests.set(second.id, receipt(clips[1]!, restartedId, "complete"));
+    await expect(panel).toContainText(
+      "Done. The exported file is on that computer.",
+      {
+        timeout: 10_000,
+      },
+    );
     expect(starts).toBe(1);
   });
 }
@@ -16620,6 +16751,289 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         },
       };
     }
+    // #1290: enough words to exceed the staged transcript draw, a genuine
+    // silent gap, and room before/after the spoken transcript in the player.
+    const longPublication = (timed: boolean) => {
+      const publication = publish(timed);
+      const track = timed
+        ? publication.english.track
+        : { ...publication.english.track, timingPrecision: "cue" };
+      const words = (i: number) => [
+        `caption${i}`,
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+      ];
+      const start = (i: number) => 2_000 + i * 4_000 + (i >= 301 ? 6_000 : 0);
+      const segments = Array.from({ length: 400 }, (_, i) => ({
+        id: id(0xa000 + i),
+        trackId: track.id,
+        ordinal: i,
+        startMs: start(i),
+        endMs: start(i) + 3_000,
+        text: words(i).join(" "),
+      }));
+      const english = {
+        track,
+        segments,
+        tokens: segments.flatMap((segment, i) =>
+          words(i).map((text, k) => ({
+            id: id(0xb000 + i * 20 + k),
+            segmentId: segment.id,
+            ordinal: i * 20 + k,
+            text,
+            ...(timed
+              ? {
+                  startMs: start(i) + k * 250,
+                  endMs: start(i) + (k + 1) * 250,
+                  alignmentStatus: "acoustic",
+                }
+              : {}),
+          })),
+        ),
+      };
+      return { ...publication, english, original: english };
+    };
+    const momentTimes = [
+      1_202_350, 1_206_000, 1_208_500, 1_211_000, 1_000, 1_700_000,
+    ];
+    async function openMomentTranscript(
+      page: Page,
+      timed: boolean,
+      hold?: Promise<void>,
+      desktop = false,
+    ) {
+      const column = await openVideo(
+        page,
+        true,
+        transcript,
+        false,
+        desktop ? { durationMs: 1_800_000, playerDuration: 1800 } : undefined,
+        async () => {
+          if (!desktop)
+            await page.route("https://www.youtube.com/iframe_api", (route) =>
+              route.fulfill({
+                contentType: "application/javascript",
+                body: youtubeApiStub
+                  .replace(
+                    "getDuration(){return 600}",
+                    "getDuration(){return 1800}",
+                  )
+                  .replace(
+                    "window.__veraSeekCalls=[];",
+                    "window.__veraSeekCalls=[];window.__veraPlayCalls=0;",
+                  )
+                  .replace(
+                    "playVideo(){",
+                    "playVideo(){window.__veraPlayCalls++;",
+                  ),
+              }),
+            );
+          await page.route(`**/sources/${videoId}/youtube-details`, (route) =>
+            route.fulfill({
+              json: {
+                sourceId: videoId,
+                title: "A fixture video",
+                reason: null,
+                url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                moments: momentTimes.map((timecodeMs, i) => ({
+                  id: id(900 + i),
+                  timecodeMs,
+                  note: `Moment ${i}`,
+                  authorId: userId,
+                  authorName: "Fixture Researcher",
+                  createdAt: now,
+                })),
+              },
+            }),
+          );
+          await page.route(
+            "**/transcripts/clip-evidence/M7lc1UVf-VE*",
+            async (route) => {
+              await hold;
+              await route.fulfill({ json: longPublication(timed) });
+            },
+          );
+          // This immutable publication is still current on a refresh. Without
+          // its version receipt the reader must rebuild the word map, which
+          // legitimately invalidates an in-flight flash.
+          await page.route(
+            "**/transcripts/clip-evidence-version/M7lc1UVf-VE",
+            (route) =>
+              route.fulfill({
+                json: {
+                  transcriptVersionId: id(timed ? 0x9102 : 0x9101),
+                  preferredLanguage: "en",
+                  translationVersionIds: [],
+                },
+              }),
+          );
+        },
+      );
+      const text = column.getByRole("document", { name: /^Transcript\./ });
+      const rail = page.getByRole("complementary", { name: "Player" });
+      return {
+        text,
+        rail,
+        scroller: text.locator("xpath=.."),
+        amber: text.locator(
+          '[data-c][style*="244, 225, 185"], [data-c][style*="#f4e1b9"]',
+        ),
+        cue: (i: number) =>
+          rail.getByRole("button", {
+            name: new RegExp(`^Cue the player to .*Moment ${i}(?:$|[,.])`),
+          }),
+      };
+    }
+
+    for (const timed of [false, true]) {
+      test(`saved moment transcript: late paused cue, gap and endpoints (${timed ? "word" : "caption"} timing)`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({
+          reducedMotion: timed ? "reduce" : "no-preference",
+        });
+        const f = await openMomentTranscript(page, timed);
+        await expect(f.text).toContainText("caption0");
+        const scrollTop = () => f.scroller.evaluate((node) => node.scrollTop);
+        const resetScroll = () =>
+          f.scroller.evaluate((node) => {
+            node.scrollTop = 0;
+          });
+        const expected = (i: number) =>
+          `caption${i} one two three four five six seven eight nine`;
+        const flash = async (i: number, phrase: string) => {
+          const cue = f.cue(i);
+          await cue.click();
+          // The amber phase lasts only 650 ms. Sample the text and geometry
+          // together, before unrelated player assertions, so a fade between
+          // separate browser calls cannot masquerade as a failed scroll.
+          await expect
+            .poll(
+              () =>
+                f.amber.evaluateAll((runs) => {
+                  const view = runs[0]
+                    ?.closest('[role="document"]')
+                    ?.parentElement?.getBoundingClientRect();
+                  return {
+                    phrase: runs.map((run) => run.textContent).join(""),
+                    visible:
+                      !!view &&
+                      runs.every((run) => {
+                        const rect = run.getBoundingClientRect();
+                        return (
+                          rect.top >= view.top && rect.bottom <= view.bottom
+                        );
+                      }),
+                  };
+                }),
+              { intervals: [20, 50, 100] },
+            )
+            .toEqual({ phrase, visible: true });
+          await expect(cue).toBeFocused();
+          await expect(
+            f.rail.getByRole("button", { name: "Play", exact: true }),
+          ).toBeVisible();
+          await expect
+            .poll(() => seeks(page).then((calls) => calls.at(-1)))
+            .toBe(momentTimes[i]! / 1000);
+        };
+        await resetScroll();
+        await flash(0, timed ? "one" : expected(300));
+        expect(await scrollTop()).toBeGreaterThan(300);
+        expect(
+          await f.scroller.evaluate(
+            (node) => getComputedStyle(node).scrollBehavior,
+          ),
+        ).toBe("auto");
+        // The same moment restarts its flash, and the user may read elsewhere.
+        await expect(f.amber).toHaveCount(0);
+        await resetScroll();
+        await flash(0, timed ? "one" : expected(300));
+        await resetScroll();
+        await expect(f.amber).toHaveCount(0);
+        expect(await scrollTop()).toBe(0);
+        await flash(1, expected(300));
+        await flash(2, expected(300)); // equal gap distance: earlier line
+        await flash(3, expected(301));
+        await flash(4, expected(0));
+        await flash(5, expected(399));
+        expect(
+          await page.evaluate(() => Reflect.get(window, "__veraPlayCalls")),
+        ).toBe(0);
+        expect(await seeks(page)).toEqual(
+          [momentTimes[0], ...momentTimes].map((ms) => ms! / 1000),
+        );
+      });
+    }
+
+    test("saved moment transcript: selection and both marks survive a cue", async ({
+      page,
+    }) => {
+      const f = await openMomentTranscript(page, true, undefined, true);
+      await expect(f.text).toContainText("caption0");
+      await f.text.focus();
+      await f.text.press("Shift+ArrowRight");
+      await f.text.press("Shift+ArrowRight");
+      const tools = page.locator('[data-f="tools"]');
+      const input = tools.getByRole("textbox", { name: /^In time/ });
+      const output = tools.getByRole("textbox", { name: /^Out time/ });
+      const blue = f.text.locator(
+        '[data-c][style*="#b9d3f5"], [data-c][style*="185, 211, 245"]',
+      );
+      await expect(input).toBeVisible();
+      await expect(output).toBeVisible();
+      const selection = (await blue.allTextContents()).join("");
+      expect(selection.trim()).not.toBe("");
+      const marks = [await input.inputValue(), await output.inputValue()];
+      await f.cue(0).click();
+      await expect(f.amber).toHaveText("one");
+      expect((await blue.allTextContents()).join("")).toBe(selection);
+      // Before the first word cues the entire first caption, including the
+      // selected words. Preserve blue and show the amber edge on that overlap.
+      await f.cue(4).click();
+      await expect
+        .poll(() => f.amber.allTextContents().then((runs) => runs.join("")))
+        .toBe("caption0 one two three four five six seven eight nine");
+      await expect(blue.first()).toHaveCSS("box-shadow", /inset/);
+      expect((await blue.allTextContents()).join("")).toBe(selection);
+      await expect(input).toHaveValue(marks[0]!);
+      await expect(output).toHaveValue(marks[1]!);
+      await expect(
+        f.rail.getByRole("button", { name: "Play", exact: true }),
+      ).toBeVisible();
+    });
+
+    test("saved moment transcript: loading cue is never replayed on readiness", async ({
+      page,
+    }) => {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        const f = await openMomentTranscript(page, false, hold);
+        await expect(f.text).toHaveCount(0);
+        await f.cue(0).click();
+        await expect.poll(() => seeks(page)).toEqual([momentTimes[0]! / 1000]);
+        release();
+        await expect(f.text).toContainText("caption0");
+        await expect(f.text).toContainText("caption399");
+        await expect(f.amber).toHaveCount(0);
+        expect(await f.scroller.evaluate((node) => node.scrollTop)).toBe(0);
+        await f.cue(0).click();
+        await expect(f.amber.first()).toBeVisible();
+      } finally {
+        release();
+      }
+    });
+
     const at = (page: Page, seconds: number) =>
       page.evaluate((time) => {
         Reflect.get(window, "__veraPlayers")[0].time = time;
@@ -17032,9 +17446,12 @@ test.describe("video source transcript column (RS-DF-13d)", () => {
         page.getByRole("region", { name: "Transcript" }),
       ).toContainText("Trying again automatically.");
       ready = true;
+      // A failed publication read backs off to the four-second refresh
+      // cadence, plus the polling tick and rendering. Keep the actual arrival
+      // and all draft assertions, but allow multiple retry ticks on a busy host.
       await expect(
         page.getByRole("document", { name: /^Transcript\./ }),
-      ).toContainText("Line number0 shade cover");
+      ).toContainText("Line number0 shade cover", { timeout: 12_000 });
       await expect(
         tools.getByRole("textbox", { name: /^In time/ }),
       ).toHaveValue("0:00.0");
@@ -23093,3 +23510,531 @@ test("RS-1046 retained speech opens the exact cue without autoplay or logging", 
   ).toBeInViewport();
   expect(sent).toEqual([]);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+]) {
+  test(`RS#292 exact imported Library view at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires signed-in browser fixture",
+    );
+    await page.setViewportSize(viewport);
+    const { items, sources } = await research(page, {
+      attribution: { browserSession: true, roster: async () => [] },
+    });
+    const origin = {
+      id: otherProjectId,
+      name: "Other fixture",
+      role: "owner" as const,
+    };
+    const source = { ...sources[0]!, projectId: otherProjectId };
+    const originItem = LibraryItemSchema.parse({
+      id: id(7001),
+      projectId: otherProjectId,
+      sourceId: source.id,
+      kind: "quote",
+      content: {
+        text: "Cross-project exact quotation",
+        speaker: "Fixture speaker",
+        location: "¶3",
+      },
+      notes: "Keep this exact quotation.",
+      topics: ["Fixture topic"],
+      version: 1,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const extraOriginItems = [id(7004), id(7005)].map((itemId, index) =>
+      LibraryItemSchema.parse({
+        ...originItem,
+        id: itemId,
+        notes: "",
+        topics: [],
+        ...(index === 0
+          ? {
+              kind: "clip",
+              content: {
+                text: "Cross-project timed clip",
+                startMs: 760_000,
+                endMs: 772_500,
+              },
+            }
+          : { content: { text: "Cross-project range item 2" } }),
+      }),
+    );
+    const copy = LibraryItemSchema.parse({
+      ...originItem,
+      id: id(7002),
+      projectId,
+      sourceId: sources[0]!.id,
+    });
+    // Same-time non-receipt record must not appear.
+    const decoy = LibraryItemSchema.parse({
+      ...copy,
+      id: id(7003),
+      content: { text: "Not in receipt" },
+    });
+    const prefix = `**/cloud-api/api/projects/${projectId}/library`;
+    await page.route(prefix + "/import-search?**", (route) => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      const already = query === "already imported";
+      const results =
+        query === "unmatched"
+          ? []
+          : already
+            ? [originItem]
+            : [originItem, ...extraOriginItems];
+      return route.fulfill({
+        json: {
+          targetProjectId: projectId,
+          targetRole: "owner",
+          projects: [origin],
+          loggers: [{ id: userId, name: "Fixture Owner" }],
+          hasMoreLoggers: false,
+          results: results.map((item) => ({
+            project: origin,
+            item,
+            source,
+            loggerName: "Fixture Owner",
+            canImport: !already,
+            copyStatus: already ? "already" : "new",
+          })),
+          hasMore: false,
+        },
+      });
+    });
+    let posts = 0;
+    let sent: unknown;
+    await page.route(prefix + "/imports", async (route) => {
+      posts++;
+      const body = route.request().postDataJSON();
+      // The retry after the dropped connection is the very same import.
+      if (posts === 2) sent = body;
+      if (posts === 3) expect(body).toEqual(sent);
+      expect(body.items).toEqual([
+        { originProjectId: otherProjectId, itemId: originItem.id, version: 1 },
+      ]);
+      if (posts === 1) {
+        await route.fulfill({
+          status: 400,
+          json: {
+            error: {
+              code: "invalid_request",
+              message: "Fixture refusal",
+              retryable: false,
+            },
+          },
+        });
+        return;
+      }
+      if (posts === 2) {
+        await route.abort("failed");
+        return;
+      }
+      items.push(copy, decoy);
+      await route.fulfill({
+        json: {
+          kind: "dialog",
+          operationId: body.operationId,
+          targetProjectId: projectId,
+          importedBy: userId,
+          importedAt: now,
+          imported: 1,
+          already: 0,
+          deleted: 0,
+          unavailable: 0,
+          changed: 0,
+          items: [
+            {
+              status: "imported",
+              originProjectId: otherProjectId,
+              originItemId: originItem.id,
+              requestedVersion: 1,
+              originVersion: 1,
+              targetItemId: copy.id,
+              targetVersion: 1,
+            },
+          ],
+        },
+      });
+    });
+    await page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB)
+      .click();
+    const library = page.getByRole("region", { name: "Research library" });
+    await page.route(prefix + "/imports/*", (route) =>
+      route.fulfill({ json: { status: "unknown" } }),
+    );
+    const entry = library.getByRole("button", {
+      name: "Import from other projects…",
+      exact: true,
+    });
+    await entry.focus();
+    await entry.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Import from other projects",
+    });
+    await expect(
+      dialog.getByText("Cross-project exact quotation"),
+    ).toBeVisible();
+    const search = dialog.locator("[data-imp-q]");
+    const close = dialog.locator("[data-imp-close]");
+    const cancel = dialog.locator("[data-imp-cancel]");
+    // Real keyboard events: modal wrap in both directions and Escape restores entry focus.
+    await expect(search).toBeFocused();
+    await close.focus();
+    await close.press("Shift+Tab");
+    await expect(cancel).toBeFocused();
+    await cancel.press("Tab");
+    await expect(close).toBeFocused();
+    await close.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    await entry.press("Enter");
+    await expect(dialog.locator("[data-imp-shown]")).toHaveText(
+      "3 results in 1 project",
+    );
+    const go = dialog.locator("[data-imp-go]");
+    await expect(go).toBeDisabled();
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-size",
+      "11.5px",
+    );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
+    await expect(dialog.getByText("You: Producer")).toHaveCSS(
+      "color",
+      "rgb(154, 161, 171)",
+    );
+    await expect(cancel).toHaveCSS("height", "30px");
+    await expect(cancel).toHaveCSS("font-size", "12.5px");
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "font-size",
+      "11px",
+    );
+    await expect(dialog.locator(".ri-label-clip")).toHaveCSS(
+      "color",
+      "rgb(143, 184, 214)",
+    );
+    await expect(dialog.locator(".ri-row-source").first()).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(dialog.getByText("Tick all 3 results")).toHaveCSS(
+      "color",
+      "rgb(231, 228, 221)",
+    );
+    await expect(go).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(
+      dialog.getByText(originItem.id, { exact: true }),
+    ).toBeVisible();
+    const ticks = dialog.locator("[data-tick]");
+    await search.fill("already imported");
+    const alreadyStatus = dialog.getByText("Already in this Library", {
+      exact: true,
+    });
+    await expect(alreadyStatus).toHaveCSS("font-weight", "600");
+    await expect(alreadyStatus).toHaveCSS("color", "rgb(231, 228, 221)");
+    await expect(ticks).toHaveCount(1);
+    await expect(ticks.first()).toBeDisabled();
+    await expect(ticks.first()).toHaveCSS("opacity", "1");
+    await expect(ticks.first()).toHaveCSS("width", "16px");
+    await expect(ticks.first()).toHaveCSS(
+      "border-top-color",
+      "rgb(107, 114, 124)",
+    );
+    await expect(ticks.first()).toHaveCSS(
+      "background-color",
+      "rgb(27, 30, 36)",
+    );
+    await expect(dialog.getByText(copy.id, { exact: true })).toHaveCount(0);
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(ticks).toHaveCount(3);
+    await ticks.first().press("Space");
+    await expect(dialog.getByRole("listitem").first()).toHaveCSS(
+      "background-color",
+      "rgb(22, 25, 28)",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-weight",
+      "600",
+    );
+    await expect(dialog.locator("[data-imp-count]")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await ticks.last().press("Shift+Space");
+    for (let index = 0; index < 3; index++)
+      await expect(ticks.nth(index)).toBeChecked();
+    await dialog
+      .getByRole("button", { name: "Show ticked (3)" })
+      .press("Enter");
+    await expect(search).toBeDisabled();
+    await dialog.locator("[data-imp-clear]").press("Enter");
+    await expect(search).toBeEnabled();
+    await expect(search).toBeFocused();
+    await search.fill("unmatched");
+    await expect(dialog.locator("[data-imp-none]")).toContainText(
+      "No items match “unmatched” in your other projects",
+    );
+    await dialog.locator("[data-imp-none] button").press("Enter");
+    await expect(search).toBeFocused();
+    await expect(ticks).toHaveCount(3);
+    // Undo the range, then import just the exact receipt item.
+    await ticks.last().press("Space");
+    await ticks.nth(1).press("Space");
+    await expect(ticks.first()).toBeChecked();
+    await expect(ticks.last()).not.toBeChecked();
+    const previewClose = dialog.locator(
+      viewport.width === 1280 ? "[data-pv-close]" : "[data-pv-back]",
+    );
+    await dialog
+      .getByRole("button", { name: /Preview .*Cross-project timed clip/ })
+      .press("Enter");
+    await expect(dialog.locator(".ri-preview-head")).toHaveCSS(
+      "position",
+      "sticky",
+    );
+    await expect(dialog.getByText("12:40.0", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("12:52.5", { exact: true })).toBeVisible();
+    const preview = dialog.getByRole("complementary", {
+      name: "Preview from Other fixture",
+    });
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "font-size",
+      "15px",
+    );
+    await expect(preview.locator(".ri-preview-text")).toHaveCSS(
+      "line-height",
+      "23.25px",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "font-weight",
+      "400",
+    );
+    await expect(preview.locator(".ri-source-detail")).toHaveCSS(
+      "color",
+      "rgb(217, 220, 226)",
+    );
+    await expect(preview.getByText("Topics", { exact: true })).toHaveCount(0);
+    await expect(preview.getByText("Note", { exact: true })).toHaveCount(0);
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
+    const row = dialog.locator("[data-res-open]").first();
+    await row.press("Enter");
+    await expect(dialog.locator("[data-pv-title]")).toBeFocused();
+    await expect(dialog.locator(".ri-kind-tag")).toHaveText("Quote");
+    await expect(preview.getByText("¶3", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Fixture topic")).toBeVisible();
+    await expect(preview.getByText("Keep this exact quotation.")).toBeVisible();
+    await expect(
+      preview.getByText("Quoted person", { exact: true }),
+    ).toHaveCount(0);
+    await expect(dialog.locator(".ri-source-box")).toBeVisible();
+    await expect(previewClose).toBeVisible();
+    await previewClose.press("Enter");
+    await expect(row).toBeFocused();
+    await go.press("Enter");
+    await expect(dialog.locator("[data-imp-banner]")).toContainText(
+      "Fixture refusal",
+    );
+    await expect(dialog.locator("[data-imp-banner] strong")).toHaveText(
+      "Nothing was imported.",
+    );
+    await expect(dialog.locator("[data-imp-banner]")).toHaveCSS(
+      "font-size",
+      "12.5px",
+    );
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    // A dropped connection hides the whole page. Once the server confirms the
+    // same person, the import that was waiting comes back with it.
+    const reconnect = page.getByRole("button", { name: "Try now" });
+    await expect(reconnect).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Cross-project exact quotation")).toHaveCount(
+      0,
+    );
+    await reconnect.click();
+    await expect(go).toHaveText("Check again");
+    await expect(go).toBeFocused();
+    await expect(dialog.locator("[data-imp-banner]")).toContainText(
+      "The import may have finished",
+    );
+    await expect(ticks.first()).toBeChecked();
+    await expect(ticks.last()).not.toBeChecked();
+    expect(posts).toBe(2);
+    await go.press("Enter");
+    await expect(go).toHaveText("Try again");
+    await expect(go).toBeFocused();
+    await go.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      library.getByRole("button", { name: "Remove imported just now filter" }),
+    ).toContainText("Imported just now (1)");
+    const rows = library.getByRole("listbox").getByRole("option");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute("data-row", copy.id);
+    await expect(rows.first()).toBeFocused();
+    await expect(
+      library.getByRole("status").filter({ hasText: "Imported 1 item" }),
+    ).toBeVisible();
+    expect(posts).toBe(3);
+    await library
+      .getByRole("button", { name: "Show all", exact: true })
+      .click();
+    await expect(rows).toHaveCount(5);
+  });
+}
+
+// The import held through a dropped connection belongs to one person. Signing
+// out, or someone else signing in, must leave nothing of it behind.
+for (const next of ["signed out", "another account"] as const) {
+  test(`RS#292 exact imported Library view keeps nothing for ${next}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium-attribution",
+      "Requires signed-in browser fixture",
+    );
+    const { sources } = await research(page, {
+      attribution: { browserSession: true, roster: async () => [] },
+    });
+    const origin = {
+      id: otherProjectId,
+      name: "Other fixture",
+      role: "owner" as const,
+    };
+    const source = { ...sources[0]!, projectId: otherProjectId };
+    const item = LibraryItemSchema.parse({
+      id: id(7001),
+      projectId: otherProjectId,
+      sourceId: source.id,
+      kind: "quote",
+      content: { text: "Cross-project exact quotation" },
+      notes: "",
+      topics: [],
+      version: 1,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const prefix = `**/cloud-api/api/projects/${projectId}/library`;
+    await page.route(prefix + "/import-search?**", (route) =>
+      route.fulfill({
+        json: {
+          targetProjectId: projectId,
+          targetRole: "owner",
+          projects: [origin],
+          loggers: [{ id: userId, name: "Fixture Owner" }],
+          hasMoreLoggers: false,
+          results: [
+            {
+              project: origin,
+              item,
+              source,
+              loggerName: "Fixture Owner",
+              canImport: true,
+              copyStatus: "new",
+            },
+          ],
+          hasMore: false,
+        },
+      }),
+    );
+    let posts = 0;
+    let checks = 0;
+    await page.route(prefix + "/imports", (route) => {
+      posts++;
+      return route.abort("failed");
+    });
+    await page.route(prefix + "/imports/*", (route) => {
+      checks++;
+      return route.fulfill({ json: { status: "unknown" } });
+    });
+    const libraryTab = page
+      .getByRole("navigation", { name: "Research", exact: true })
+      .locator(LIBRARY_TAB);
+    await libraryTab.click();
+    const entry = page.getByRole("button", {
+      name: "Import from other projects…",
+      exact: true,
+    });
+    await entry.click();
+    const dialog = page.getByRole("dialog", {
+      name: "Import from other projects",
+    });
+    await dialog.locator("[data-tick]").first().check();
+    await dialog.locator("[data-imp-go]").click();
+    const lost = page.getByRole("heading", { name: "VERA is unavailable" });
+    await expect(lost).toBeVisible();
+    let who: "first account" | typeof next = "first account";
+    await page.route("**/cloud-api/api/session", (route) =>
+      route.fulfill({
+        json:
+          who === "signed out"
+            ? { authenticated: false, registered: false }
+            : {
+                authenticated: true,
+                registered: true,
+                canStartProjects: true,
+                csrfToken: "A".repeat(43),
+                user: {
+                  id: who === "another account" ? id(7999) : userId,
+                  displayName: who,
+                },
+              },
+      }),
+    );
+    const recheck = async () => {
+      const answered = page.waitForResponse("**/cloud-api/api/session");
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await answered;
+    };
+    if (next === "signed out") {
+      // Sign out while the import is held and open again. This tab loses the
+      // answer, so only the next check of the session confirms it.
+      await recheck();
+      await expect(dialog.locator("[data-imp-go]")).toHaveText("Check again");
+      await page.route("**/cloud-api/auth/logout", (route) =>
+        route.abort("failed"),
+      );
+      // The open dialog covers the menu, so press its controls directly.
+      await page.locator("[data-acct-btn]").dispatchEvent("click");
+      await page
+        .locator('[role="menuitem"]', { hasText: /^Sign out/ })
+        .dispatchEvent("click");
+      await expect(lost).toBeVisible();
+    }
+    who = next;
+    await recheck();
+    await expect(lost).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Cross-project exact quotation")).toHaveCount(
+      0,
+    );
+    // Nor does it come back when the first person returns to the same Library.
+    who = "first account";
+    await recheck();
+    await page
+      .getByRole("link", { name: /^Open Research fixture in Research/ })
+      .click();
+    await libraryTab.click();
+    await expect(entry).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect({ posts, checks }).toEqual({ posts: 1, checks: 0 });
+  });
+}

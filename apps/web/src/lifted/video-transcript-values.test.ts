@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { NormalizedTranscript } from "@research-video/contracts";
 import {
   allowsOverlappingCueTiming,
+  scanProjectKeywords,
   segmentAtTime,
 } from "@research-video/transcript";
 
@@ -411,6 +412,101 @@ describe("lifted values", () => {
     // Keywords are bold in the text.
     const canopy = props.chunks[0]!.runs.find((r) => r.t === "canopy");
     expect(canopy?.st).toContain("font-weight:700");
+  });
+
+  it.each([
+    {
+      phrase: "Canopy",
+      language: "en",
+      cue: "Canopy and post-canopy.",
+      words: ["Canopy", "and", "post-canopy."],
+      count: 2,
+      range: [2, 2],
+      startMs: 2200,
+    },
+    {
+      phrase: "新能源",
+      language: "zh",
+      cue: "新能源",
+      words: ["新", "能源"],
+      count: 1,
+      range: [0, 1],
+      startMs: 1000,
+    },
+  ])(
+    "agrees with the Sources scanner and jumps to $phrase",
+    async ({ phrase, language, cue, words, count, range, startMs }) => {
+      const id = (n: number) =>
+        `019fbb95-cd76-7920-93fa-e23ba755ee${String(n).padStart(2, "0")}`;
+      const line = { ...segment(id(2), 0, 1000, 3000, cue), trackId: id(1) };
+      const transcript: NormalizedTranscript = {
+        track: {
+          ...track("word"),
+          id: id(1),
+          kind: "original",
+          source: "fixture",
+          language,
+        },
+        segments: [line],
+        tokens: words.map((text, ordinal) => ({
+          id: id(10 + ordinal),
+          segmentId: line.id,
+          ordinal,
+          text,
+          startMs: 1000 + ordinal * 600,
+          endMs: 1500 + ordinal * 600,
+        })),
+      };
+      const scan = await scanProjectKeywords({
+        projectId: id(3),
+        projectVideoId: id(4),
+        transcriptVersionId: id(5),
+        keywordSetVersion: 1,
+        tracks: [transcript],
+        aliases: [{ keywordId: id(6), aliasId: id(7), language, phrase }],
+      });
+      const text = transcriptText(transcript);
+      const { props, jump } = values({ text });
+      const next =
+        count > 1 ? { kwOn: phrase, kwAt: { [phrase]: count - 2 } } : {};
+      const input = {
+        text,
+        keywords: [phrase],
+        clips: undefined,
+        ph: 0,
+        playing: false,
+      };
+      const reader = videoTranscriptValues(
+        input,
+        { ...initialTranscript, ...next },
+        { ...props, jump, jumpMatch: vi.fn() },
+      );
+      expect(scan.occurrenceCount).toBe(count);
+      expect(
+        prepareVideoTranscript(input, initialTranscript).hits[0]?.os,
+      ).toHaveLength(scan.occurrenceCount);
+      reader.kwChips[0]!.jump!({} as never);
+      expect(jump).toHaveBeenCalledWith(
+        range,
+        { kwOn: phrase, kwAt: { [phrase]: count - 1 } },
+        `${phrase}, ${count} of ${count}`,
+      );
+      expect(scan.artifact.occurrences.at(-1)?.startMs).toBe(startMs);
+      expect(seekTarget(text, jump.mock.calls[0]![0][0])).toBe(startMs);
+    },
+  );
+
+  it("maps keyword phrases across multiple terms inside a display word", () => {
+    const text = transcriptText({
+      track: track("cue"),
+      segments: [segment("s1", 0, 1000, 3000, "Canopy and post-canopy.")],
+      tokens: [],
+    });
+    const matches = prepareVideoTranscript(
+      { text, keywords: ["post-canopy", "canopy and post"], clips: undefined },
+      initialTranscript,
+    ).hits;
+    expect(matches.map(({ os }) => os)).toEqual([[[2, 2]], [[0, 2]]]);
   });
 
   it("underlines logged words: solid for mine, dotted for others", () => {

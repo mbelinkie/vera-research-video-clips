@@ -38,6 +38,10 @@ import {
   type IndexedPdfPage,
   type PdfMatch,
 } from "./pdf-search-index.ts";
+import {
+  drawRecognizedPdfLayer,
+  type RecognizedPdfPage,
+} from "./pdf-ocr-model.ts";
 import { PdfHighlights, type Highlight } from "./pdf-highlights.tsx";
 import { readPdfSelection, type PdfSelectionOutcome } from "./pdf-selection.ts";
 
@@ -62,6 +66,7 @@ export function PdfPage({
   saved,
   boxTool,
   scanActions,
+  recognized,
 }: {
   pdf: PDFDocumentProxy;
   page: number;
@@ -83,6 +88,7 @@ export function PdfPage({
   saved?: readonly Highlight[] | undefined;
   boxTool?: ReactNode;
   scanActions?: ReactNode;
+  recognized?: RecognizedPdfPage | undefined;
   highlight: Highlight | undefined;
   keywordTarget?:
     Extract<RetainedKeywordTarget, { kind: "pdf_keyword" }> | undefined;
@@ -111,7 +117,8 @@ export function PdfPage({
     page: number;
     zoom: PdfZoom;
     width: number;
-    layer: TextLayer;
+    layer: Pick<TextLayer, "textDivs" | "textContentItemsStr">;
+    recognized: RecognizedPdfPage | undefined;
     viewport: PageViewport;
     transform: number[];
   }>();
@@ -216,16 +223,22 @@ export function PdfPage({
       );
       await Promise.all([render.promise, textLayer.render()]);
       if (!cancelled) {
+        const hasNativeText = Boolean(layer.textContent?.trim());
+        const recognizedLayer =
+          !hasNativeText && recognized
+            ? drawRecognizedPdfLayer(layer, recognized, viewport)
+            : undefined;
         setRendered({
           pdf,
           page,
           zoom,
           width: availableWidth,
-          layer: textLayer,
+          layer: recognizedLayer ?? textLayer,
+          recognized,
           viewport,
           transform,
         });
-        setStatus(layer.textContent?.trim() ? "ready" : "image");
+        setStatus(hasNativeText || recognizedLayer ? "ready" : "image");
       }
     }
     void draw().catch(() => {
@@ -239,14 +252,18 @@ export function PdfPage({
       render?.cancel();
       textLayer?.cancel();
       layer.replaceChildren();
+      layer.style.removeProperty("width");
+      layer.style.removeProperty("height");
+      layer.removeAttribute("data-main-rotation");
     };
-  }, [page, pdf, zoom, availableWidth, onFitZoom]);
+  }, [page, pdf, zoom, availableWidth, onFitZoom, recognized]);
 
   const current =
     rendered?.pdf === pdf &&
     rendered.page === page &&
     rendered.zoom === zoom &&
-    rendered.width === availableWidth
+    rendered.width === availableWidth &&
+    rendered.recognized === recognized
       ? rendered
       : undefined;
 
@@ -322,6 +339,20 @@ export function PdfPage({
     if (!geometry) return;
     const rects = keywordMatches.flatMap((match) => geometry(match) ?? []);
     if (!rects.length) return;
+    if (current.recognized) {
+      for (const rect of rects) {
+        const mark = original.ownerDocument.createElement("div");
+        mark.className = "pdf-ocr-keyword";
+        Object.assign(mark.style, {
+          left: `${rect.left}px`,
+          top: `${rect.top}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`,
+        });
+        ink.append(mark);
+      }
+      return () => ink.replaceChildren();
+    }
     const source = canvas.current;
     if (!source || !source.width || !source.height) return;
     const ownerDocument = original.ownerDocument;
@@ -562,6 +593,12 @@ export function PdfPage({
           </p>
           {scanActions}
         </div>
+      )}
+      {current && status === "ready" && recognized && (
+        <p className="pdf-scan-note">
+          Recognized text is available while this PDF is open. Check it against
+          the page before quoting.
+        </p>
       )}
       {currentError && (
         <p role="alert">This PDF page could not be displayed.</p>

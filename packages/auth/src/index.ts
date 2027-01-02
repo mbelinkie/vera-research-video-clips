@@ -68,15 +68,22 @@ const permissions: Record<ProjectRole, ReadonlySet<ProjectPermission>> = {
   viewer: new Set(["read"]),
 };
 
+export function hasProjectPermission(
+  role: ProjectRole | undefined,
+  permission: ProjectPermission,
+): role is ProjectRole {
+  return (
+    !!role &&
+    Object.hasOwn(permissions, role) &&
+    permissions[role].has(permission)
+  );
+}
+
 export function requirePermission(
   role: ProjectRole | undefined,
   permission: ProjectPermission,
 ): asserts role is ProjectRole {
-  if (
-    !role ||
-    !Object.hasOwn(permissions, role) ||
-    !permissions[role].has(permission)
-  ) {
+  if (!hasProjectPermission(role, permission)) {
     throw new AuthorizationError("You do not have access to this project.");
   }
 }

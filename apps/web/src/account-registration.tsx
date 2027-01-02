@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   roleName,
   type HomeProject,
+  type HomeModeReadiness,
   type HomeStatus,
 } from "./lifted/vera-home-values.ts";
 import { VeraLogo } from "./vera-logo.tsx";
@@ -350,6 +351,7 @@ export function RegistrationWelcome({
   addedBy,
   projects,
   status,
+  openingMode,
   canStartProjects,
   onOpen,
   onNew,
@@ -359,6 +361,7 @@ export function RegistrationWelcome({
   addedBy?: string | undefined;
   projects: readonly HomeProject[];
   status: HomeStatus;
+  openingMode?: ((project: HomeProject) => HomeModeReadiness) | undefined;
   canStartProjects: boolean;
   onOpen(id: string): void;
   onNew(): void;
@@ -411,6 +414,7 @@ export function RegistrationWelcome({
             <h2>Your projects</h2>
             {projects.map((project) => {
               const role = roleName(project.currentUserRole);
+              const mode = openingMode?.(project);
               return (
                 <div className="registration-project" key={project.id}>
                   <div>
@@ -420,14 +424,26 @@ export function RegistrationWelcome({
                       {addedBy && ` · added by ${addedBy}`}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="registration-button"
-                    aria-label={`Open ${project.name}`}
-                    onClick={() => onOpen(project.id)}
-                  >
-                    Open
-                  </button>
+                  {mode?.status === "pending" ? (
+                    <span role="status">Loading opening mode…</span>
+                  ) : mode?.status === "unavailable" ? (
+                    <button
+                      type="button"
+                      className="registration-button"
+                      onClick={onRetry}
+                    >
+                      Try again
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="registration-button"
+                      aria-label={`Open ${project.name}`}
+                      onClick={() => onOpen(project.id)}
+                    >
+                      Open
+                    </button>
+                  )}
                 </div>
               );
             })}

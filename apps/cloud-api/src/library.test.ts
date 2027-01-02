@@ -13,6 +13,7 @@ import {
   CreateSourceRequestSchema,
   LibrarySourceSchema,
   ResearchSearchPageSchema,
+  DialogImportSearchPageSchema,
   UpdateSourceRequestSchema,
 } from "@research-video/contracts";
 import { canonicalWebLink, runCloudMigrations } from "@research-video/db-cloud";
@@ -304,6 +305,64 @@ describe("cross-project research search", () => {
       results: [],
       hasMore: false,
     });
+    // RS#292: target scope, viewer permissions and hide filtering are checked
+    // by the real server before paging, not by the renderer after the response.
+    const dialogPath = a.path + "/library/import-search";
+    const dialog = async (query = "") => {
+      const response = await reader.request("GET", dialogPath + query);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      return DialogImportSearchPageSchema.parse(response.json());
+    };
+    expect(await dialog("?limit=1")).toMatchObject({
+      targetProjectId: a.project.id,
+      targetRole: "viewer",
+      projects: [{ id: b.project.id, name: b.name, role: "viewer" }],
+      hasMore: true,
+      results: [
+        { project: { id: b.project.id, role: "viewer" }, canImport: false },
+      ],
+    });
+    expect((await dialog("?originProjectId=" + c.project.id)).results).toEqual(
+      [],
+    );
+    expect((await dialog("?originProjectId=" + a.project.id)).results).toEqual(
+      [],
+    );
+    expect(
+      (await reader.request("GET", c.path + "/library/import-search"))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await reader.request(
+          "GET",
+          "/api/projects/" + randomUUID() + "/library/import-search",
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await reader.request("GET", dialogPath + "?targetRole=owner"))
+        .statusCode,
+    ).toBe(400);
+    const hiddenPath = b.path + "/items/" + b.items[0]!.id + "/hidden";
+    expect(
+      (await owner.request("PUT", hiddenPath, { hidden: true })).statusCode,
+    ).toBe(200);
+    const visible = await dialog("?limit=3");
+    expect(visible.hasMore).toBe(false);
+    expect(visible.results.map((x) => x.item.id).sort()).toEqual(
+      b.items
+        .slice(1)
+        .map((x) => x.id)
+        .sort(),
+    );
+    expect(
+      (await search()).results.some((x) => x.item.id === b.items[0]!.id),
+    ).toBe(true);
+    expect(
+      (await owner.request("PUT", hiddenPath, { hidden: false })).statusCode,
+    ).toBe(200);
     const roster = await owner.read<{ userId: string; version: number }[]>(
       "GET",
       a.path + "/members",

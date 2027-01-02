@@ -15,6 +15,7 @@ import {
   type ResearchRequest,
 } from "./research-library-data.ts";
 import { researchError, useResearchMutation } from "./research-catalog.tsx";
+import { sourceCitationParts } from "./source-citation.ts";
 
 const fields = {
   title: "Title",
@@ -39,24 +40,14 @@ function fieldText(source: LibrarySource, field: keyof typeof fields) {
 export function citationLine(source: LibrarySource): string {
   const { bibliography: b, details } = source;
   const authors = b.authors?.value?.join(", ");
-  const title = b.title?.value;
   const article = "subtype" in details && details.subtype === "print_article";
-  const parts = article
-    ? [
-        authors,
-        title && `“${title}”`,
-        b.publication?.value,
-        b.date?.value,
-        b.url?.value,
-      ]
-    : [authors, title, b.publisher?.value, b.date?.value];
   const needed = article
     ? { byline: authors, publication: b.publication, date: b.date, URL: b.url }
     : { author: authors, publisher: b.publisher, year: b.date };
   const missing = Object.entries(needed)
     .filter(([, value]) => !value)
     .map(([name]) => name);
-  const known = parts.filter(Boolean).join(", ");
+  const known = sourceCitationParts(source).join(", ");
   if (!missing.length) return known;
   return `${known ? `${known}. ` : ""}Incomplete: no ${missing.join(", ")}.`;
 }

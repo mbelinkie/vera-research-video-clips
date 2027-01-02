@@ -6,12 +6,23 @@ been run on the Producer's Mac, and nothing here turns it on. One setting will:
 `PILOT_SHARED_CATALOG=on`.
 
 Research's credential listener for Authoring (#2055) is off when
-`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. The listener binds to
-`127.0.0.1` on its own port and uses the existing `front-door.secret`.
-Authoring's private Research origin is configured separately. Leave this off until
-Authoring sends a distinct `issuedAt` for each credential exchange
-(script-to-timeline #2055): Research refuses a repeated proof, so two reads
-started in the same millisecond would otherwise lose one.
+`AUTHORING_RESEARCH_PORT` is unset in `pilot.env`. That one setting turns on both
+sides: Research binds the listener to `127.0.0.1` on its own port, using the existing
+`front-door.secret`, and the host tells Authoring where it is. Authoring then also
+needs its media places in `shared.env`, or shared mode refuses to start and names
+what is missing:
+
+| Setting                         | Meaning                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `SHARED_RESEARCH_PYTHON`        | The Python program with Authoring's locked packages                         |
+| `SHARED_RESEARCH_MEDIA_ROOT`    | The folder that holds Authoring's verified copies of clips                  |
+| `SHARED_RESEARCH_PREPARED_ROOT` | Optional. Prepared build inputs, in one folder per project, named by its ID |
+
+Finished cuts are read from the folder Research writes them to (`CLIP_EXPORT_DIR`).
+Without `AUTHORING_RESEARCH_PORT` these three are ignored. None of them is a
+credential: Authoring proves which person is asking, for each read. A credential
+lasts 30 seconds, and stops at once when the person leaves a project it was given
+for, even if they are invited back.
 
 Through this listener, any member can read, but only someone who can edit the
 project can start a clip cut. Two cuts run at once; a third is told to try again
@@ -19,17 +30,52 @@ project can start a clip cut. Two cuts run at once; a third is told to try again
 waiting for it has gone or the service closes. The port must differ from every
 other one, `PILOT_OWNER_PORT` included, or Research refuses to start and says why.
 
-## What each operation promises
+## The hourly backup (#1239)
+
+Every hour at quarter past, one encrypted backup of both services and their files
+is made **while people keep saving**. Nothing closes and nobody is signed out. It is
+`sharedLiveBackup`, and `backup` runs the same thing by hand.
+
+- **One moment.** Research and Authoring are in one PostgreSQL database, so one snapshot
+  holds both. The dump and the list of files come from that snapshot. Stored files
+  never change, and Authoring keeps a picture on disk before a script can mention it.
+  So files copied a little later are still the right ones.
+- **The journal** is not in the database. It has to be the same before and after the
+  snapshot, and until the backup is recorded. If a member, a role or a project changes
+  meanwhile, that backup is thrown away and tried once more after 3 minutes. The change
+  itself goes through. The backup never takes the journal's writer lock.
+- **Something deleted during the copy** also makes that backup fail and try again.
+- **Edits typed in the last seconds** may not be in the script's history yet. They are in
+  the backup, and Authoring finishes them when it starts after a restore. All pictures
+  Authoring holds are copied, because such an edit may be the only thing naming one.
+- **Cut off** (a crash, a power cut): nothing was closed, so there is nothing to recover.
+  It was never listed, and the next backup removes what it left. Good backups are
+  untouched.
+- **Updates and restores** wait up to 2 minutes for a running backup. A backup and a drill
+  wait up to 10 minutes for each other. `start`, `stop`, `connect` and `disconnect` do not
+  wait.
+
+Retention and space are as in [the hosting guide](mac-pilot-hosting.md#backups): about 70
+files. `status` warns when the newest is older than 3 hours. The **weekly drill** still
+closes both services, because its throwaway copy needs the shared logins switched off.
+A release from before this change also closes both for a backup, so it stays nightly.
+
+With `SHARED_JOURNAL_SAME_DISK=on`, the journal broker makes the journal copy for a backup
+within about 10 seconds. If the Mac is lost in those seconds, `restore-lost
+--journal-snapshot` names the newest backup as one the journal has never seen. Move that
+one file out of the folder, and restore the backup from an hour earlier.
+
+## What each of the other operations promises
 
 All four stop and drain both services first, under one fence. They live in
 `scripts/pilot-host/shared-release.ts`.
 
-| Operation                | Ends with                                                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runSharedNightlyBackup` | One encrypted backup of both services and their files; the same database reopened, row for row unchanged. `{ drill: true }` also test-restores. |
-| `runSharedUpdate`        | Migrations run on a verified copy, and the copy opened. If anything fails, the untouched original reopens with its previous releases.           |
-| `runSharedRestore`       | An earlier backup opened, after every later removal is applied and every old session, pairing and agent credential is outdated.                 |
-| `reopenSharedOriginal`   | The way out of an interrupted operation: the database that was running, opened again.                                                           |
+| Operation                | Ends with                                                                                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runSharedNightlyBackup` | Only for the weekly drill. One encrypted backup of both services and their files; the same database reopened, row for row unchanged. `{ drill: true }` also test-restores. |
+| `runSharedUpdate`        | Migrations run on a verified copy, and the copy opened. If anything fails, the untouched original reopens with its previous releases.                                      |
+| `runSharedRestore`       | An earlier backup opened, after every later removal is applied and every old session, pairing and agent credential is outdated.                                            |
+| `reopenSharedOriginal`   | The way out of an interrupted operation: the database that was running, opened again.                                                                                      |
 
 If a step cannot be proved, both services stay closed. That is deliberate.
 
@@ -75,8 +121,9 @@ All are `npm run pilot -- <command>`, and need `PILOT_SHARED_CATALOG=on`.
 | `shared-activate DATABASE PICTURES`        | The first opening, at the cutover                                                                             |
 | `start`, `stop`, `install`, `check`        | As before, for both services and the broker                                                                   |
 
-Both services are closed while a backup runs. People stay signed in afterwards, except
-in the Mac-only launcher, which is opened again. A restore signs everyone out: it deletes
+Both services are closed while a drill, an update or a restore runs, not while a backup
+does. People stay signed in after a drill or an update, except in the Mac-only launcher,
+which is opened again. A restore signs everyone out: it deletes
 `state/sign-ins.enc`.
 
 Authoring writes retained quote pictures into the folder the active shared release
@@ -226,7 +273,7 @@ the cutover (#287, #288), with the Producer present.
 
 ### Settings for the switch
 
-`shared.env` beside `pilot.env` (0600) holds the nine places listed in
+`shared.env` beside `pilot.env` (0600) holds the nine required places listed in
 [section 13.1 of the design](../design/287-front-door.md). Also make, each 0700:
 `shared/gate` and `shared/run` in the pilot home, the secrets folder, both journal
 folders, the assets folder and the countdown folder. The secrets folder holds
@@ -321,7 +368,8 @@ in Research and in a separate Script to Timeline checkout first.
    original child to record successful shutdown on exit. The kill check observes that child's exit and the
    front door's return. The restore check saves a synthetic edit after the
    backup, reads it back, then verifies that restore recovers the backed-up
-   history. The timing check measures when both synthetic listeners are down.
+   history. The timing check requires both synthetic listeners to stay
+   up during a backup, and measures when they are down during a drill.
 
 3. For the update, prepare two release folders. Use a Research release that
    supports rehearsal launchctl protocol 2, with dependencies and built
@@ -338,10 +386,34 @@ in Research and in a separate Script to Timeline checkout first.
      --authoring-release /absolute/path/to/authoring-release
    ```
 
-4. With the Producer ready to restart the Mac, run the first command and wait
-   for `before-restart PASSED`. The backup stays paused inside its dump, with
+4. Rehearse a lost host with the same prepared pair. Use a Research release
+   that includes the lost-host check.
+
+   ```sh
+   npm run pilot:mac-check -- --only lost-host \
+     --research-release /absolute/path/to/research-release \
+     --authoring-release /absolute/path/to/authoring-release
+   ```
+
+   The first synthetic host backs up both apps and then permanently closes
+   a project. After that host is removed, a fresh home and PostgreSQL cluster
+   restore the backup and the surviving journal. The check verifies the script
+   history and that the deleted project has no members. Both labs are cleaned up.
+   For the same-disk variant, first get approval to create a new folder inside
+   `VERA Synthetic Recovery Rehearsals` in the login user's iCloud Drive.
+   Run the same prepared pair with `--only lost-host-snapshot` in place of
+   `--only lost-host`. The check uses two same-disk journals in each private lab.
+   It retains only encrypted synthetic artifacts in the run folder, waits for
+   native upload receipts, and re-downloads the objects before opening a fresh
+   host. The key stays outside iCloud. It also previews the older uploaded
+   baseline without disconnecting the Mac and checks that the later removal
+   and closure survive the confirmed recovery of the newest snapshot.
+   The prepared Research release must include this variant.
+
+5. With the Producer ready to restart the Mac, run the first command and wait
+   for `before-restart PASSED`. The drill stays paused inside its dump, with
    the synthetic PostgreSQL cluster running and the journal image mounted.
-   Restart the Mac to interrupt that backup, then log back in as the same user
+   Restart the Mac to interrupt that drill, then log back in as the same user
    and return to the same Research checkout. The second command remounts the
    image, reloads the rehearsal jobs, runs `shared-recover`, and checks that
    both apps reopen at the recorded backup fence.
@@ -352,7 +424,7 @@ in Research and in a separate Script to Timeline checkout first.
    npm run pilot:mac-check -- --after-restart
    ```
 
-5. To discard a paused rehearsal or clean up after an interrupted run, use
+6. To discard a paused rehearsal or clean up after an interrupted run, use
    the cleanup command from the same checkout and login. The ownership record
    stays in place until scratch deletion finishes, so cleanup can be retried
    if interrupted.
@@ -384,7 +456,7 @@ the stand-in.
 needs only this repository.
 
 `shared-opening.postgres.test.ts`, `shared-lost.postgres.test.ts`, `shared-lost-snapshot.postgres.test.ts`, `shared-lost-faults.postgres.test.ts`,
-`shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
+`shared-live-backup.postgres.test.ts`, `shared-host.postgres.test.ts`, `shared-host-faults.postgres.test.ts` and
 `shared-host-update.postgres.test.ts` run the real commands from the generated
 LaunchAgents. They need the same, plus `VERA_AUTHORING_CHECKOUT` and Node 24. The
 three `shared-host` files also run in the PostgreSQL verifier job:

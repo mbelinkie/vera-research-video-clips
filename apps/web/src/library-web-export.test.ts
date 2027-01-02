@@ -261,6 +261,32 @@ describe("Library web export", () => {
       "did not match this project",
     );
   });
+  it("shows the replacement export instead of an older failed request", () => {
+    const failed = {
+      ...leaf,
+      requestId: id(9),
+      jobId: id(10),
+      state: "failed" as const,
+    };
+    expect(
+      webExportLeaf({
+        ...entry,
+        clip: { ...clip, exportStatus: "failed" },
+        currentLeaves: [failed],
+      }),
+    ).toBe(failed);
+
+    for (const state of ["queued", "complete"] as const) {
+      const replacement = { ...leaf, state };
+      expect(
+        webExportLeaf({
+          ...entry,
+          clip: { ...clip, exportStatus: state },
+          currentLeaves: [failed, replacement],
+        }),
+      ).toBe(replacement);
+    }
+  });
   it("keeps a fresh queued leaf through a preset outage and recovers the catalog", async () => {
     const waiting = {
       ...entry,
@@ -426,6 +452,34 @@ describe("Library web export", () => {
     await expect(startWebExport(input)).rejects.toThrow("Refresh");
     expect(request).toHaveBeenCalledTimes(1);
   });
+  it("rechecks the exact canceled request that the user confirmed", async () => {
+    const canceled = { ...leaf, state: "canceled" };
+    const request = vi.fn(async () =>
+      json(
+        page([
+          {
+            ...entry,
+            clip: { ...clip, exportStatus: "canceled" },
+            currentLeaves: [canceled],
+          },
+        ]),
+      ),
+    );
+    const input = {
+      request,
+      item,
+      source,
+      selection,
+      confirmed: true,
+      key: "test",
+      signal: new AbortController().signal,
+      stillCurrent: () => true,
+    };
+    await expect(
+      startWebExport({ ...input, confirmedCanceledRequestId: id(99) }),
+    ).rejects.toThrow("Refresh");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it("refuses a create receipt for a different clip or project", async () => {
     for (const wrong of [
       { ...receipt, clipId: id(99) },
@@ -475,7 +529,11 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
   it("cancels only the exact queued leaf and requires renewed rights for retry", async () => {
-    const waiting = { ...entry, currentLeaves: [leaf] };
+    const waiting = {
+      ...entry,
+      clip: { ...clip, exportStatus: "queued" },
+      currentLeaves: [leaf],
+    };
     const request = vi.fn(async () => json(page([waiting])));
     request.mockResolvedValueOnce(json(page([waiting]))).mockResolvedValueOnce(
       json({
@@ -503,9 +561,12 @@ describe("Library web export", () => {
     );
     request.mockClear();
     const failed = { ...leaf, state: "failed" as const };
-    request.mockResolvedValueOnce(
-      json(page([{ ...entry, currentLeaves: [failed] }])),
-    );
+    const failedEntry = {
+      ...entry,
+      clip: { ...clip, exportStatus: "failed" },
+      currentLeaves: [failed],
+    };
+    request.mockResolvedValueOnce(json(page([failedEntry])));
     await expect(
       updateWebExport({
         ...input,
@@ -516,10 +577,9 @@ describe("Library web export", () => {
     ).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
+    const otherFailure = { ...failed, requestId: id(99) };
     request.mockResolvedValueOnce(
-      json(
-        page([{ ...entry, currentLeaves: [{ ...failed, requestId: id(99) }] }]),
-      ),
+      json(page([{ ...failedEntry, currentLeaves: [otherFailure] }])),
     );
     await expect(
       updateWebExport({
@@ -532,9 +592,7 @@ describe("Library web export", () => {
     expect(request).toHaveBeenCalledTimes(1);
     request.mockClear();
     request
-      .mockResolvedValueOnce(
-        json(page([{ ...entry, currentLeaves: [failed] }])),
-      )
+      .mockResolvedValueOnce(json(page([failedEntry])))
       .mockResolvedValueOnce(
         json({
           request: {
