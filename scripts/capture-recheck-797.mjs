@@ -27,9 +27,9 @@ const json = (status, value) => (route) =>
   route.fulfill({ status, json: value });
 const NOWHERE = "00000000-0000-4000-8000-00000000f253";
 const LINK = `/?projectId=${NOWHERE}&sourceId=00000000-0000-4000-8000-00000000f254`;
-const linked = (id, membership, wait) => ({
+const linked = (id, membership, wait, selector = PAGE) => ({
   id,
-  selector: PAGE,
+  selector,
   async open(page, app) {
     await page.route("**/my-membership", membership);
     await page.goto(app.origin + LINK);
@@ -106,7 +106,12 @@ export const states = [
   web("new-name-taken"),
   web("new-create-failed"),
   web("not-member", { code: undefined }),
-  linked("linked-checking", () => {}, "Loading project…"),
+  linked(
+    "linked-checking",
+    () => {},
+    "Loading project…",
+    "main.shell:has(> .project-loading)",
+  ),
   linked(
     "linked-failed",
     json(500, { error: { code: "internal_error", message: "Synthetic" } }),
