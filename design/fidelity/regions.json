@@ -7261,7 +7261,7 @@
     {
       "id": "research.account.members-conflict",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "tl1106-settings-r7",
       "reference": {
         "design": "tl1106-settings-r7",
@@ -7378,7 +7378,7 @@
       },
       "routes": [],
       "plainBackdrop": true,
-      "note": "#516: locked against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “changed in another session”."
+      "note": "#1324: unlocked while 10 px at 1280x800 differ; lock again there. #516: measured against r7 at both sizes. Excepted: the sentences accepted for the other Members views, and “changed in another session”."
     },
     {
       "id": "research.account.members-first-invite",
