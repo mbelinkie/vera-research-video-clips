@@ -18,7 +18,7 @@ const hostingFolder = fileURLToPath(
   new URL("../dist/help-hosting", import.meta.url),
 );
 const notFound = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer"><title>Not found</title></head><body><main><h1>Not found</h1></main></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer"><title>Not found</title></head><body><main><h1>Not found</h1><p><a href="/">Back to Help home</a></p></main></body></html>
 `;
 
 function httpsAddress(value: string, message: string): URL {

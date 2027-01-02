@@ -211,3 +211,57 @@ test("standalone static host redirects directories and serves headers and real 4
     await context.close();
   }
 });
+
+test("missing Help pages link to the same site's home without script", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    const elsewhere: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).origin !== address)
+        elsewhere.push(request.url());
+    });
+    for (const path of [
+      "/not-a-page/",
+      "/unapproved/index.html",
+      "/missing/deep/path/index.html?from=old-link",
+    ]) {
+      const response = await page.goto(address + path);
+      expect(response?.status()).toBe(404);
+      expect(response?.headers()["x-robots-tag"]).toBe(
+        "noindex, nofollow, noarchive",
+      );
+      await expect(
+        page.getByRole("heading", { name: "Not found" }),
+      ).toBeVisible();
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+        "content",
+        "noindex, nofollow, noarchive",
+      );
+      const link = page.getByRole("link", { name: "Back to Help home" });
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute("href", "/");
+      await page.keyboard.press("Tab");
+      await expect(link).toBeFocused();
+      const [home] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() === `${address}/` &&
+            response.request().isNavigationRequest(),
+        ),
+        page.keyboard.press("Enter"),
+      ]);
+      expect(home.status()).toBe(200);
+      await expect(page).toHaveURL(`${address}/`);
+      await expect(
+        page.getByRole("heading", { name: "How can we help?" }),
+      ).toBeVisible();
+    }
+    expect(elsewhere).toEqual([]);
+    expect(await context.cookies()).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
