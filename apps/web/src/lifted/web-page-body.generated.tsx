@@ -67,6 +67,7 @@ export type LiftedWebPageBodyProps = {
     open: ComponentProps<"div">["onClick"];
     key: ComponentProps<"div">["onKeyDown"];
     aria: ComponentProps<"div">["aria-label"];
+    personAction: ReactNode;
     long: unknown;
     toggleLabel: ReactNode;
     toggle: ComponentProps<"button">["onClick"];
@@ -460,6 +461,7 @@ export function LiftedWebPageBody({
                     ) : null}
                   </div>
                 </div>
+                {fill(l.personAction)}
                 {l.long ? (
                   <>
                     <button

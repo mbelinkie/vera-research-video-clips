@@ -12,6 +12,12 @@ PLACEHOLDER. The approved text for this page comes from #841.
 
 ### Unfinished notes
 
+On a saved article with readable text, choose **Add quoted person** on a logged
+quote's own card, or **Edit quoted person** to correct its name and title. Both
+are optional: you can log a quote without them, and the article's author is not
+used as its speaker. Saving changes updates that quote in the article and in
+Library. The quote's words, topics and note stay unchanged.
+
 On a typed article, you can switch between **Edit quoted person** and **Type a quote** and return to either draft. Saving a citation keeps your unfinished quote.
 
 If you go back to Sources before saving a quote note, reopen the source in the same tab to finish it. You can switch projects and return to the note while the same account still has permission to edit the project. If someone else changed the quote, review their saved version before you save.
