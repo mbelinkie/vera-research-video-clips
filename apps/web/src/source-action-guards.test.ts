@@ -100,20 +100,16 @@ describe("source action admission and receipts", () => {
       ),
     ).toBeUndefined();
     expect(
-      currentArticlePersonQuote(
-        true,
-        original,
-        [quote],
-        { ...quote, sourceId: id(8) },
-      ),
+      currentArticlePersonQuote(true, original, [quote], {
+        ...quote,
+        sourceId: id(8),
+      }),
     ).toBeUndefined();
     expect(
-      currentArticlePersonQuote(
-        true,
-        original,
-        [quote],
-        { ...quote, projectId: id(8) },
-      ),
+      currentArticlePersonQuote(true, original, [quote], {
+        ...quote,
+        projectId: id(8),
+      }),
     ).toBeUndefined();
     expect(
       currentArticlePersonQuote(
