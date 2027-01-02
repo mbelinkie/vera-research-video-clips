@@ -8654,6 +8654,13 @@ test("1316 a slow project address shows only the loading page until the project"
     await expectQuiet();
     await expect(page.locator("[data-toptitle]")).toHaveCount(0);
     await expect(logo).toHaveAttribute("data-first", "");
+    // However long the check takes, no other screen comes in between.
+    await expect(logo.getByRole("button", { name: "Sign out" })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expectQuiet();
+    await expect(page.locator("[data-toptitle]")).toHaveCount(0);
+    await expect(logo).toHaveAttribute("data-first", "");
     accessCheck!.release();
     await expect.poll(() => reads).toBeGreaterThan(1);
     await expect(page.locator("[data-toptitle]")).toHaveText(name);
@@ -8751,12 +8758,12 @@ for (const viewport of [
       await page.goto(`/?projectId=${id}&sourceId=${crypto.randomUUID()}`);
       await expect(page.getByRole("status")).toHaveText("Loading project…");
       await expect(page.locator("[data-product-nav]")).toHaveCount(0);
-      // A check this slow falls back to the page with the account menu (#1316).
+      // A check this slow adds the ways out to the same page (#1316).
       await expect(
-        page.getByRole("status").filter({ hasText: "Checking project access" }),
-      ).toBeVisible({ timeout: 15_000 });
-      await expectStyled();
-      await expect(card.getByRole("button")).toHaveCount(0);
+        page.locator(".project-loading").getByRole("button"),
+      ).toHaveText(["Go to your projects", "Sign out"], { timeout: 15_000 });
+      await expect(page.getByRole("status")).toHaveText("Loading project…");
+      await expect(card).toHaveCount(0);
 
       held.release();
       const retry = card.getByRole("button", { name: "Retry", exact: true });
@@ -9024,18 +9031,12 @@ for (const sameActor of [true, false]) {
           ),
         )
         .toBe(2);
-      // Either pending screen: a slow run falls back to the card (#1316).
       const pending = page
         .getByRole("status")
-        .filter({ hasText: /^(Loading project|Checking project access)…$/ });
+        .filter({ hasText: /^Loading project…$/ });
       const expectPending = async () => {
         await expect(pending).toBeVisible();
-        await expectNeutralLink(
-          page,
-          reads,
-          name,
-          (await page.getByText("Loading project…").count()) > 0,
-        );
+        await expectNeutralLink(page, reads, name, true);
       };
       await expectPending();
       // Replace only synthetic test session cookies; do not navigate/reload

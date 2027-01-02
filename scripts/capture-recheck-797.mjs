@@ -106,7 +106,7 @@ export const states = [
   web("new-name-taken"),
   web("new-create-failed"),
   web("not-member", { code: undefined }),
-  linked("linked-checking", () => {}, "Checking project access…"),
+  linked("linked-checking", () => {}, "Loading project…"),
   linked(
     "linked-failed",
     json(500, { error: { code: "internal_error", message: "Synthetic" } }),

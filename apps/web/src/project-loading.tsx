@@ -18,10 +18,24 @@ export function ProjectLoadingBar() {
   );
 }
 
-export function ProjectLoading() {
+/** `leave` adds the ways out, for a check that is taking long. */
+export function ProjectLoading(props: {
+  leave?: { busy: boolean; onGoHome(): void; onSignOut(): void } | undefined;
+}) {
+  const { leave } = props;
   return (
     <div className="project-loading">
       <VeraLoading>Loading project…</VeraLoading>
+      {leave && (
+        <div className="project-loading-leave">
+          <button type="button" onClick={leave.onGoHome}>
+            Go to your projects
+          </button>
+          <button type="button" disabled={leave.busy} onClick={leave.onSignOut}>
+            Sign out
+          </button>
+        </div>
+      )}
     </div>
   );
 }

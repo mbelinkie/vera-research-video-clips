@@ -244,7 +244,7 @@ const explicitFixture =
   fixtureMode === "english-word" || fixtureMode === "auto-word-timed";
 const timedCaptionDemo = fixtureMode === "auto-word-timed";
 
-/** How long a linked access check stays on the quiet loading page (#1316). */
+/** When the loading page adds its ways out of a slow access check (#1316). */
 const ACCESS_QUIET_MS = 5_000;
 
 /** The exact source-rights snapshot a user confirms before any export. */
@@ -2002,7 +2002,7 @@ function App() {
     linkedProjectId && projectAccess !== "member",
   );
   // The loading page has no account menu. A check still unanswered after a
-  // while falls back to the page that has Sign out.
+  // while adds Sign out to it; the page itself stays.
   const accessPending = Boolean(
     unresolvedLinkedProject && projectAccess === "pending",
   );
@@ -4014,9 +4014,31 @@ function App() {
     discordNotice.identity === sessionIdentity(session) ? (
       <DiscordAccountNotice message={discordNotice.message} />
     ) : null;
+  const leaveLinkedProject = () => {
+    if (
+      !accountScope.current(generation) ||
+      latestLinkedScope.current !== linkedScope
+    )
+      return;
+    setResearchTab("sources");
+    openFreshProject("");
+  };
   // One element under one key through every pending check of a project
   // address, so the logo runs on and the words are announced once (#1316).
-  const projectLoading = <ProjectLoading key="project-loading" />;
+  const projectLoading = (
+    <ProjectLoading
+      key="project-loading"
+      leave={
+        accessPending && accessSlow && session?.authenticated
+          ? {
+              busy: sessionBusy,
+              onGoHome: leaveLinkedProject,
+              onSignOut: () => void signOut(),
+            }
+          : undefined
+      }
+    />
+  );
   const projectLoadingPage = (
     <main className="shell">
       <ProjectLoadingBar key="project-loading-bar" />
@@ -4284,8 +4306,7 @@ function App() {
     session.user
   ) {
     // A retry keeps the card it was pressed on.
-    if (accessPending && !accessSlow && linkedRetry === 0)
-      return projectLoadingPage;
+    if (accessPending && linkedRetry === 0) return projectLoadingPage;
     return (
       <ResearchAccessCheckPage
         account={{ name: session.user.displayName }}
@@ -4295,15 +4316,7 @@ function App() {
         accountNotice={discordAccountNotice}
         signOutBusy={sessionBusy}
         onRetry={() => setLinkedRetry((value) => value + 1)}
-        onGoHome={() => {
-          if (
-            !accountScope.current(generation) ||
-            latestLinkedScope.current !== linkedScope
-          )
-            return;
-          setResearchTab("sources");
-          openFreshProject("");
-        }}
+        onGoHome={leaveLinkedProject}
         onSignOut={() => void signOut()}
       />
     );

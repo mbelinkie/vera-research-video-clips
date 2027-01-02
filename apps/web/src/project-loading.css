@@ -12,6 +12,26 @@
   padding-block-start: 48px;
 }
 
+/* Below the message, which does not move when these appear. */
+.project-loading-leave {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.project-loading-leave > button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--font-ui);
+  cursor: pointer;
+}
+
 /* The header's two rows (TL1104 r2), empty but for the logo, at the edges the
    header has. Not the header's class: nothing may take this for the header. */
 .shell > .project-loading-bar {

@@ -39,6 +39,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/98-z83-intro-outro.region.js": ["GET"],
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
+  "/next/bundle-files.js": ["GET"],
   "/next/catalog-members.js": ["GET"],
   "/next/gap-clip-preparation.js": ["GET"],
   "/next/music-warnings-model.js": ["GET"],
@@ -441,13 +442,13 @@ function drift(snapshot: readonly string[], live: readonly string[]): string[] {
 
 const checkout = process.env.VERA_AUTHORING_CHECKOUT;
 // Authoring adds this one with vera-script-to-timeline#2605. Either side may
-// land first, so the snapshot does not hold it yet.
+// land first, so the snapshot must hold it whether or not Authoring has it yet.
 const aheadList = "/next/bundle-files.js";
 it.skipIf(!checkout)(
   "names every address added to or missing from the Authoring snapshot",
   () => {
-    const live = readInventory(checkout!).filter((path) => path !== aheadList);
-    expect(drift(addresses, live)).toEqual([]);
+    const live = new Set([...readInventory(checkout!), aheadList]);
+    expect(drift(addresses, [...live])).toEqual([]);
   },
 );
 

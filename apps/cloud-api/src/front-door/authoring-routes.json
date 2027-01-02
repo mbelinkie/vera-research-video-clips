@@ -293,6 +293,7 @@
   "/next/build-handoff.css",
   "/next/build-handoff.js",
   "/next/build-messages.js",
+  "/next/bundle-files.js",
   "/next/capture-pdf-selection.css",
   "/next/capture-pdf-selection.js",
   "/next/card-pictures.js",
