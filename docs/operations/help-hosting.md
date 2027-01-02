@@ -1,4 +1,4 @@
-# Research Help static hosting (#840)
+# Research Help static hosting (#840, #1320)
 
 **Local preparation only.** This runbook does not authorize release. Help stays
 switched off until the Producer approves the actual text (#841) and separately
@@ -34,6 +34,10 @@ even to a preview hostname.
    ```sh
    env -u VITE_RESEARCH_HELP npm run build:help:hosting
    test ! -e dist/help-hosting
+   VITE_RESEARCH_HELP=off npm run build:help:hosting
+   test ! -e dist/help-hosting
+   env -u VITE_RESEARCH_HELP npm run build:help
+   test ! -e dist/help
    ```
 
 3. **Only with approved text and release authorization**, prepare a local upload
@@ -66,9 +70,23 @@ even to a preview hostname.
 standalone static host, built from synthetic `tests/fixtures/help` via
 `tests/help/build-web.ts`. It exercises directory redirects, actual generated
 headers, search, direct navigation, the 404 page and excluded content without
-VERA. This is a simulation, not a Cloudflare or real outage receipt. Run with
-Help unset for the normal production build. The test fixture must never be
-uploaded or exposed outside loopback.
+VERA. At 1280 × 800 and 1024 × 768, verify reading and search from the
+generated files with no Research service, sign-in or remote requests. For an
+unknown or withdrawn article, including a nested missing path, verify an HTTP
+404 with the robots header and a generic page containing the native
+`Back to Help home` link (`href="/"`). With JavaScript disabled, Tab to that
+link and press Enter: the same static site's root must return 200 and show Help
+home, without a provider or Research address in the link.
+
+For an independent plain-file smoke check, generate the synthetic bundle in a
+fresh temporary directory with `node --import tsx tests/help/build-web.ts
+<temporary-directory>/site` and serve only that directory with a loopback-bound
+static file server. Check home, article reading and search with no VERA service.
+An ordinary file server may not implement the `_headers` and custom 404
+contract; use the suite's static host for those checks. This is local evidence,
+not a Cloudflare or real outage receipt. Run with Help unset for the normal
+production build. The test fixture must never be uploaded or exposed outside
+loopback.
 
 ## Separate authorized release and live checklist
 
@@ -98,8 +116,10 @@ results, tester and time:
   paths). Confirm 200 for served content, canonical redirect for index, real
   404 for missing pages (not SPA fallback), `X-Robots-Tag` on HTML, assets and
   errors, security headers and no-store. Inspect HTML for robots meta and the
-  generic 404 without article content. Check all public aliases; verify the
-  approved corpus only and no raw files.
+  generic 404 without article content. From a nested missing URL, follow the
+  root-relative Help home link with JavaScript disabled and confirm the same
+  hostname serves Help home with status 200. Check all public aliases; verify
+  the approved corpus only and no raw files.
 - In a separately authorized maintenance window, with the Mac service/tunnel
   stopped by its operator, use a fresh outside browser to repeat reading,
   search, copy and assets. Open VERA may be unavailable; Help must still work.
@@ -129,4 +149,4 @@ survive; noindex is not a guarantee of confidentiality. Do not restore an old
 bundle containing withdrawn words. Record the withdrawal action and checks.
 
 No live hosting, DNS/account change, real outage or app activation is claimed
-by the #840 code change.
+by the #840/#1320 code changes.

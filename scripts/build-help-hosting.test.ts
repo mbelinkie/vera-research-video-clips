@@ -74,6 +74,7 @@ it("stages only public approved pages, search, styles and static host metadata",
   }
   const missing = await readFile(join(site, "404.html"), "utf8");
   expect(missing).toContain("<h1>Not found</h1>");
+  expect(missing).toContain('<a href="/">Back to Help home</a>');
   expect(missing).not.toContain("Sample page");
   const headers = await readFile(join(site, "_headers"), "utf8");
   expect(headers).toContain("/*\n  X-Robots-Tag: noindex, nofollow, noarchive");
@@ -190,13 +191,16 @@ it("rebuilds approved text and removes an article withdrawn to placeholder", asy
       "/unapproved/",
       "/write-scene/",
       "/_headers",
+      "/missing/deeper/article/index.html",
     ]) {
       const response = await fetch(base + path, { redirect: "manual" });
       expect(response.status, path).toBe(404);
       expect(response.headers.get("x-robots-tag")).toBe(
         "noindex, nofollow, noarchive",
       );
-      expect(await response.text()).toContain("<h1>Not found</h1>");
+      const missing = await response.text();
+      expect(missing).toContain("<h1>Not found</h1>");
+      expect(missing).toContain('<a href="/">Back to Help home</a>');
     }
     for (const path of ["/add-source", "/add-source/index.html"]) {
       const response = await fetch(base + path, { redirect: "manual" });
