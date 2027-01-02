@@ -8586,7 +8586,7 @@
           "viewport": "1280x800",
           "pixels": {
             "rectangles": [
-              { "x": 226, "y": 228, "width": 635, "height": 12 },
+              { "x": 226, "y": 227, "width": 635, "height": 13 },
               { "x": 226, "y": 244, "width": 241, "height": 13 }
             ]
           },

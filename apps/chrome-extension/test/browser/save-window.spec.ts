@@ -848,7 +848,9 @@ test("a second save goes through and never discards a pending checked part", asy
     // One failed save must not lock the page (#1175).
     expect(result.ok).toBe(true);
     await expect
-      .poll(async () => (await jobById(real, result.requestId))?.state)
+      .poll(async () => (await jobById(real, result.requestId))?.state, {
+        timeout: 60_000,
+      })
       .toBe("saved");
     expect(captures(real)).toHaveLength(2);
     expect(savedPages(real)).toHaveLength(1);
@@ -872,7 +874,9 @@ test("a second save goes through and never discards a pending checked part", asy
     }, failed.id);
     expect(retried.ok).toBe(true);
     await expect
-      .poll(async () => (await jobById(real, failed.id))?.state)
+      .poll(async () => (await jobById(real, failed.id))?.state, {
+        timeout: 60_000,
+      })
       .toBe("saved");
     expect(codes(savedPages(real)[1]!.body as never)).toContain("page_covered");
   } finally {

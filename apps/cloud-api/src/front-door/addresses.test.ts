@@ -31,11 +31,15 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/authoring/projects/:id/intro-outro": dataMethods,
   "/authoring/projects/:id/intro-picture": dataMethods,
   "/authoring/projects/:id/intro-picture/:id": dataMethods,
+  "/authoring/projects/:id/presenter-recordings/edit-preview": dataMethods,
+  "/authoring/projects/:id/presenter-recordings/edit-preview/:id": dataMethods,
   "/authoring/projects/:id/preview-plan/cached": dataMethods,
   "/authoring/projects/:id/preview-plan/cached/from/:id": dataMethods,
+  "/next/98-z75-recording-edit.region.js": ["GET"],
   "/next/98-z83-intro-outro.region.js": ["GET"],
   "/next/article-presentation-model.js": ["GET"],
   "/next/article-presentation-player.js": ["GET"],
+  "/next/bundle-files.js": ["GET"],
   "/next/catalog-members.js": ["GET"],
   "/next/gap-clip-preparation.js": ["GET"],
   "/next/music-warnings-model.js": ["GET"],
@@ -48,6 +52,11 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/presenter-row-plan.js": ["GET"],
   "/next/presenter-row-player.js": ["GET"],
   "/next/quote-passage.js": ["GET"],
+  "/next/recording-edit-hold-model.js": ["GET"],
+  "/next/recording-edit-view.js": ["GET"],
+  "/next/recording-edit.css": ["GET"],
+  "/next/recording-warning-preference.js": ["GET"],
+  "/next/row-text-paint.js": ["GET"],
   "/next/saira-extra-condensed-semibold.ttf": ["GET"],
   "/next/script-preview-font.css": ["GET"],
   "/next/script-preview-quote.js": ["GET"],
@@ -60,6 +69,7 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/next/z32-still-credit.js": ["GET"],
   "/next/z33-quote-box-action.js": ["GET"],
   "/next/z33-quote-box.js": ["GET"],
+  "/next/z41-library-selection.js": ["GET"],
   "/next/z44-research-capture.js": ["GET"],
   "/next/z83-intro-outro-data.js": ["GET"],
   "/next/z83-intro-outro-model.js": ["GET"],
@@ -68,6 +78,8 @@ const addedAddressMethods: Readonly<Record<string, readonly string[]>> = {
   "/plain-research-card.js": ["GET"],
   "/v1/projects/:id/document/page-authoring/article-presentation": [],
   "/v1/projects/:id/document/page-authoring/article-raster": [],
+  "/v1/projects/:id/presenter-recordings/edit-preview": [],
+  "/v1/projects/:id/presenter-recordings/edit-preview/:id": [],
 };
 
 function methodsAtFrontDoor(address: string): string[] {
@@ -127,6 +139,11 @@ const patternCases: Record<
     [[`/front-door/last-changes?person=${id}`, []]],
   [String.raw`^/front-door/library-item-use\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`]:
     [[`/front-door/library-item-use?item=${id}`, []]],
+  [String.raw`^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(?:js|css))$`]:
+    [
+      ["/next/bundle.0123456789abcdef.js", ["GET"]],
+      ["/next/bundle.0123456789abcdef.css", ["GET"]],
+    ],
   [String.raw`^/next/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$`]:
     [
       ["/next/regions-index.js", ["GET"]],
@@ -361,6 +378,14 @@ it("keeps intro and outro data and pictures project-scoped", () => {
   }
 });
 
+it("serves the list of Authoring files to fetch ahead as a page file", () => {
+  // Research reads it while idle (#1317). A page file is not activity and
+  // spends no usage place.
+  const path = "/next/bundle-files.js";
+  expect(matchAuthoringAddress("GET", path)).toEqual({ kind: "asset", path });
+  expect(methodMismatches(path, ["GET"])).toEqual([]);
+});
+
 it("admits the bundled preview font by exact GET path", () => {
   const font = "/next/saira-extra-condensed-semibold.ttf";
   expect(matchAuthoringAddress("GET", font)).toEqual({
@@ -421,10 +446,14 @@ function drift(snapshot: readonly string[], live: readonly string[]): string[] {
 }
 
 const checkout = process.env.VERA_AUTHORING_CHECKOUT;
+// Authoring adds this one with vera-script-to-timeline#2605. Either side may
+// land first, so the snapshot must hold it whether or not Authoring has it yet.
+const aheadList = "/next/bundle-files.js";
 it.skipIf(!checkout)(
   "names every address added to or missing from the Authoring snapshot",
   () => {
-    expect(drift(addresses, readInventory(checkout!))).toEqual([]);
+    const live = new Set([...readInventory(checkout!), aheadList]);
+    expect(drift(addresses, [...live])).toEqual([]);
   },
 );
 

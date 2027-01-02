@@ -4025,6 +4025,7 @@ for (const canManage of [false, true])
       await expect(oldWorkspace).toBeAttached();
       await expect(oldWorkspace).toBeHidden();
       await expect(page.getByText("16:9 YouTube player")).toBeHidden();
+      await expect(page.locator("#video-url")).toBeHidden();
       await expect(bar).toHaveCount(0);
       await page.locator("[data-acct-btn]").click();
       const account = page.getByRole("menu", { name: "Account" });
@@ -4035,12 +4036,15 @@ for (const canManage of [false, true])
       await expect(account).toHaveCount(0);
     };
     const sources = page.getByRole("region", { name: "Research sources" });
+    await expect(sources).toBeVisible();
+    await expectClean();
     for (const name of ["A fixture video", "A fixture article"]) {
       await sources.getByRole("button", { name, exact: true }).click();
       await expect(page).toHaveURL(/sourceId=/);
       await expectClean();
       await page.locator('[data-f="back"]').click();
       await expect(sources).toBeVisible();
+      await expectClean();
     }
     await page.locator('[data-restab="library"]').click();
     const library = page.getByRole("region", { name: "Research library" });

@@ -447,10 +447,14 @@ describe.skipIf(!canRunStack)(
           },
           [narrated.id, first.length] as const,
         );
-        await a
-          .locator(`[data-z42-card="${quote.id}"] [data-q30place]`)
-          .click();
-        await a.locator("[data-q30go]").click();
+        // With words selected, one click places the quote: no dialog to confirm.
+        const place = a.locator(
+          `[data-z42-card="${quote.id}"] [data-q30place]`,
+        );
+        await expect
+          .poll(() => place.innerText(), { timeout: 20_000 })
+          .toBe("Add to selected words");
+        await place.click();
         const boxes = async () =>
           (await rows(project))
             .find(({ id }) => id === narrated.id)!
@@ -460,7 +464,9 @@ describe.skipIf(!canRunStack)(
           .poll(
             () =>
               b.evaluate(
-                `import("/next/app.js").then(app => app.currentProject().head.document
+                // The page's own script, whatever it is called: another copy of it
+                // would start the editor a second time.
+                `import(document.querySelector('script[type="module"][src]').src).then(app => app.currentProject().head.document
                   .activeDraft.blocks.find(row => row.id === "${narrated.id}").overlayEvents.filter(event => event.quoteBox).length)`,
               ),
             { timeout: 20_000 },

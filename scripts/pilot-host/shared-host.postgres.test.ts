@@ -41,7 +41,10 @@ run("both services from their own LaunchAgents", () => {
     });
     const page = await me.call("GET", `/p/${mac.projectId}/authoring`);
     expect(page.status).toBe(200);
-    expect(page.text).toContain('src="/next/app.js"');
+    // One joined script under its own content name, or the separate files.
+    expect(page.text).toMatch(
+      /<script type="module" src="\/next\/(?:app|bundle\.[A-Z0-9]+)\.js">/u,
+    );
     expect(await me.history()).toHaveLength(1);
     // Straight to Authoring's port, as a tunnel pointed there would arrive.
     const authoring = mac.ports.authoring;

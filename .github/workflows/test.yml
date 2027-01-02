@@ -22,8 +22,8 @@ jobs:
   core:
     name: Core checks
     runs-on: ubuntu-24.04
-    # About 28 minutes on the slowest runners, 16 on the fastest.
-    timeout-minutes: 35
+    # 22 to 33 minutes when it passes; at 35 about one run in four was cut off.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
