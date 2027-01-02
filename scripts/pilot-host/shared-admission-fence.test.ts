@@ -125,7 +125,7 @@ it("closes admission atomically across services and refuses incomplete or uncert
   }
 }, 15_000);
 
-it("gives web requests a slot without forcing the disk, and clears one torn by a power cut", async () => {
+it("gives web requests and background work a slot without forcing the disk, and clears one torn by a power cut", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "shared-fence-"));
   const handle = await open(root);
   const proto = Object.getPrototypeOf(handle) as { sync(): Promise<void> };
@@ -145,8 +145,10 @@ it("gives web requests a slot without forcing the disk, and clears one torn by a
     const initial = await gate.initializeClosed(identity, randomUUID());
     await gate.openVerified(initial, () => Promise.resolve("a".repeat(64)));
     sync.mockClear();
-    const page = await gate.admit(identity, "research", "http");
-    await page.release();
+    for (const work of ["http", "materializer", "worker"] as const) {
+      const short = await gate.admit(identity, "research", work);
+      await short.release();
+    }
     expect(sync).not.toHaveBeenCalled();
     const startup = await gate.admit(identity, "research", "startup");
     expect(sync).toHaveBeenCalled();

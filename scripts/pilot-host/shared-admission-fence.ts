@@ -176,10 +176,12 @@ function permittedBoundary(
   }
 }
 /** A forced flush takes 40 ms or more on a busy Mac, and everyone waits for the
- * same lock: seven per web request made pages time out. It only matters after a
- * power cut, which ends every request anyway. The gate itself, startup, and
- * background work keep theirs. */
-const mustFlush = (boundary: AdmissionBoundary) => boundary !== "http";
+ * same lock: seven per web request made pages time out, and the once-a-second
+ * background pass kept the worker from ever getting a turn. It only matters
+ * after a power cut, which ends every request and piece of background work
+ * anyway. The gate itself, startup and the broker keep theirs. */
+const mustFlush = (boundary: AdmissionBoundary) =>
+  boundary === "startup" || boundary === "broker";
 async function privateDirectory(path: string) {
   if (
     !isAbsolute(path) ||
@@ -224,8 +226,8 @@ async function privateJson(path: string): Promise<unknown> {
     await fd.close();
   }
 }
-/** Only a web request's lease is written without a forced disk flush, so only a
- * power cut can leave one unreadable. Whoever held it died with the Mac. */
+/** Leases for web requests and background work are written without a forced
+ * flush, so a power cut can leave one unreadable. Whoever held it died with the Mac. */
 async function tornByPowerCut(path: string, error: unknown) {
   return (
     error instanceof SyntaxError &&
